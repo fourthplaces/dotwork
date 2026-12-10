@@ -325,6 +325,11 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         descriptor: MTLRenderPipelineDescriptor,
         destinationURL: URL
     ) {
+        #if targetEnvironment(simulator)
+        // iOS 26 Simulator's MTLSimDriver aborts inside `MTLBinaryArchive.serialize(to:)`
+        // with `Target device architecture is nil`; skip disk binary-archive caching on Simulator.
+        return
+        #else
         nonisolated(unsafe) let boxedArchive = archive
         nonisolated(unsafe) let boxedDesc = descriptor
         archiveWriteQueue.async {
@@ -345,6 +350,7 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
                 try? FileManager.default.removeItem(at: tmpURL)
             }
         }
+        #endif
     }
 
     private func ensureTarget(

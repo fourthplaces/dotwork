@@ -1,0 +1,743 @@
+target html
+
+import "../tokens.pc" as t
+import "../props.pc" as api
+
+// ── 1. Broadsheet Masthead (1:1 Web counterpart) ──
+public component BroadsheetMasthead implements api.BroadsheetMastheadProps {
+  prop paperName: string = "Minnesota, Together."
+  prop dateLine: string = "Monday, September 14, 2026"
+  prop editionLine: string = "Twin Cities · Vol. 1, No. 3"
+
+  render header root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s2
+      paddingTop: t.s2
+      paddingBottom: t.s4
+      width: 100%
+    }
+    div metaRow {
+      style {
+        display: flex
+        justifyContent: space-between
+        alignItems: baseline
+        fontSize: t.footnoteSize
+        lineHeight: t.footnoteLine
+      }
+      span dateText {
+        style {
+          fontWeight: 600
+          color: t.textSecondary
+        }
+        text dateLine
+      }
+      span editionText {
+        style {
+          color: t.textTertiary
+        }
+        text editionLine
+      }
+    }
+    hr topRule {
+      style {
+        border: none
+        borderTopStyle: solid
+        borderTopWidth: 1px
+        borderTopColor: t.borderStrong
+        margin: 0px
+        width: 100%
+      }
+    }
+    h1 nameplate {
+      style {
+        margin: 0px
+        fontFamily: "Georgia, 'New York', 'Iowan Old Style', serif"
+        fontSize: 42px
+        lineHeight: 1.06
+        letterSpacing: -0.02em
+        fontWeight: 700
+        color: t.text
+      }
+      text paperName
+    }
+    hr bottomRule {
+      style {
+        border: none
+        borderTopStyle: solid
+        borderTopWidth: 1px
+        borderTopColor: t.borderSubtle
+        margin: 0px
+        width: 100%
+      }
+    }
+  }
+}
+
+// ── 2. Broadsheet Lead Story (1:1 Web counterpart) ──
+public component BroadsheetLeadStory implements api.BroadsheetLeadStoryProps {
+  prop kicker: string = "COMMUNITY"
+  prop title: string = "The Neighbors Who Keep Showing Up, One Grocery Box at a Time"
+  prop deck: string = "A neighborhood delivery network pairs familiar faces with a dependable weekly route, bringing groceries and a little company to people who cannot easily get out."
+  prop leadBody: string = "The work begins with a folding table, a stack of boxes, and a list of neighbors. Before the first car leaves, volunteers check the route together."
+  prop byline: string = "By Mara Ellison"
+  prop timestamp: string = "Updated 8:30 a.m."
+  prop location: string = "Minneapolis"
+  prop photoCaption: string = "Morning route currents across south Minneapolis — tinted by the active Prism OKLCH theme."
+  prop photoCredit: string = "DOTWORK · PRISM EDITION"
+  prop accentHex: string = "#b65a18"
+  prop groundHex: string = "#fbfaf8"
+
+  render article root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s3
+      width: 100%
+    }
+    div kickerRow {
+      style {
+        display: flex
+        justifyContent: space-between
+        alignItems: baseline
+        fontSize: 11px
+        letterSpacing: 0.06em
+        textTransform: uppercase
+      }
+      span kickerLabel {
+        style {
+          fontWeight: 700
+          color: t.accentInk
+        }
+        text kicker
+      }
+      span locLabel {
+        style {
+          color: t.textTertiary
+        }
+        text location
+      }
+    }
+    h2 headlineLabel {
+      style {
+        margin: 0px
+        fontFamily: "Georgia, 'New York', 'Iowan Old Style', serif"
+        fontSize: t.leadTitleSize
+        lineHeight: t.leadTitleLine
+        letterSpacing: -0.015em
+        fontWeight: 700
+        color: t.text
+      }
+      text title
+    }
+    p deckLabel {
+      style {
+        margin: 0px
+        fontSize: t.deckSize
+        lineHeight: t.deckLine
+        color: t.textSecondary
+      }
+      text deck
+    }
+    figure mediaFigure {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.s2
+        margin: 0px
+        paddingTop: t.s1
+      }
+      div leadArt {
+        style {
+          width: 100%
+          height: 220px
+          borderRadius: t.radiusXs
+          cornerShape: squircle
+          background: t.accentTint
+          borderStyle: solid
+          borderWidth: hairline
+          borderColor: t.borderSubtle
+        }
+      }
+      figcaption captionText {
+        style {
+          fontSize: 13px
+          lineHeight: 1.4
+          color: t.textSecondary
+        }
+        text photoCaption
+      }
+      span creditText {
+        style {
+          fontSize: 10px
+          letterSpacing: 0.05em
+          fontWeight: 600
+          textTransform: uppercase
+          color: t.textTertiary
+        }
+        text photoCredit
+      }
+    }
+    p bodyExcerpt {
+      style {
+        margin: 0px
+        fontFamily: "Georgia, 'New York', 'Iowan Old Style', serif"
+        fontSize: t.bodySize
+        lineHeight: t.bodyLine
+        color: t.text
+      }
+      text leadBody
+    }
+    div bylineRow {
+      style {
+        display: flex
+        justifyContent: space-between
+        alignItems: baseline
+        paddingTop: t.s1
+        fontSize: t.footnoteSize
+      }
+      span bylineLabel {
+        style {
+          fontWeight: 600
+          color: t.textSecondary
+        }
+        text byline
+      }
+      span updatedLabel {
+        style {
+          fontVariantNumeric: tabular-nums
+          color: t.textTertiary
+        }
+        text timestamp
+      }
+    }
+  }
+}
+
+// ── 3. Broadsheet Supporting Story (1:1 Web counterpart) ──
+public component BroadsheetSupportingStory implements api.BroadsheetSupportingStoryProps {
+  prop kicker: string = "PUBLIC LIFE"
+  prop title: string = "Three Libraries Test Later Weeknight Hours"
+  prop deck: string = "The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through December."
+  prop byline: string = "Staff report"
+  prop timestamp: string = "Sep. 13"
+  prop location: string = "Saint Paul"
+
+  render article root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s2
+      width: 100%
+    }
+    div kickerRow {
+      style {
+        display: flex
+        justifyContent: space-between
+        fontSize: 11px
+        letterSpacing: 0.06em
+        textTransform: uppercase
+      }
+      span kickerLabel {
+        style {
+          fontWeight: 700
+          color: t.accentInk
+        }
+        text kicker
+      }
+      span locLabel {
+        style {
+          color: t.textTertiary
+        }
+        text location
+      }
+    }
+    h3 headlineLabel {
+      style {
+        margin: 0px
+        fontFamily: "Georgia, 'New York', 'Iowan Old Style', serif"
+        fontSize: t.secondTitleSize
+        lineHeight: t.secondTitleLine
+        letterSpacing: -0.01em
+        fontWeight: 700
+        color: t.text
+      }
+      text title
+    }
+    p deckLabel {
+      style {
+        margin: 0px
+        fontSize: t.bodySize
+        lineHeight: t.bodyLine
+        color: t.textSecondary
+      }
+      text deck
+    }
+    div metaRow {
+      style {
+        display: flex
+        justifyContent: space-between
+        fontSize: t.footnoteSize
+        paddingTop: t.s1
+      }
+      span bylineLabel {
+        style {
+          color: t.textSecondary
+        }
+        text byline
+      }
+      span dateLabel {
+        style {
+          fontVariantNumeric: tabular-nums
+          color: t.textTertiary
+        }
+        text timestamp
+      }
+    }
+  }
+}
+
+// ── 4. Broadsheet Brief (1:1 Web counterpart) ──
+public component BroadsheetBrief implements api.BroadsheetBriefProps {
+  prop kicker: string = "TRANSIT"
+  prop title: string = "Bus Rapid Transit Adds Heated Shelters Along Lake Street"
+  prop timestamp: string = "2h ago"
+
+  render article root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s1
+      width: 100%
+    }
+    div topRow {
+      style {
+        display: flex
+        justifyContent: space-between
+        fontSize: 10px
+        letterSpacing: 0.06em
+        textTransform: uppercase
+      }
+      span kickerLabel {
+        style {
+          fontWeight: 700
+          color: t.accentInk
+        }
+        text kicker
+      }
+      span timeLabel {
+        style {
+          fontVariantNumeric: tabular-nums
+          color: t.textTertiary
+        }
+        text timestamp
+      }
+    }
+    h4 titleLabel {
+      style {
+        margin: 0px
+        fontFamily: "Georgia, 'New York', 'Iowan Old Style', serif"
+        fontSize: t.briefTitleSize
+        lineHeight: t.briefTitleLine
+        fontWeight: 700
+        color: t.text
+      }
+      text title
+    }
+  }
+}
+
+// ── 5. Broadsheet Resource Panel (`mode: t.block`, 1:1 Web counterpart) ──
+public component BroadsheetResourcePanel implements api.BroadsheetResourcePanelProps {
+  prop kicker: string = "GUIDE · RESOURCES"
+  prop title: string = "School-Year Free Meal Map & Neighborhood Pantries"
+  prop deck: string = "Updated walk-in pantry hours, weekend produce pickups, and no-form-required youth meal sites across Hennepin and Ramsey counties."
+  prop statusText: string = "Verified Sep. 14 · 38 sites open"
+  prop actionLabel: string = "Open Guide"
+
+  render aside root(mode: t.block) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s2
+      padding: t.s4
+      background: t.blockBg
+      borderRadius: t.radiusXs
+      cornerShape: squircle
+      width: 100%
+      boxSizing: border-box
+    }
+    span kickerLabel {
+      style {
+        fontSize: 10px
+        letterSpacing: 0.06em
+        fontWeight: 700
+        textTransform: uppercase
+        color: t.accentInk
+      }
+      text kicker
+    }
+    h4 titleLabel {
+      style {
+        margin: 0px
+        fontFamily: "Georgia, 'New York', 'Iowan Old Style', serif"
+        fontSize: t.briefTitleSize
+        lineHeight: t.briefTitleLine
+        fontWeight: 700
+        color: t.text
+      }
+      text title
+    }
+    p deckLabel {
+      style {
+        margin: 0px
+        fontSize: 13px
+        lineHeight: 1.45
+        color: t.textSecondary
+      }
+      text deck
+    }
+    div footerRow {
+      style {
+        display: flex
+        justifyContent: space-between
+        alignItems: center
+        paddingTop: t.s1
+        gap: t.s2
+      }
+      span statusLabel {
+        style {
+          fontSize: 11px
+          fontWeight: 600
+          color: t.successInk
+        }
+        text statusText
+      }
+      button openBtn {
+        style {
+          padding: 6px 12px
+          background: t.accentSolid
+          color: t.onAccentSolid
+          border: none
+          borderRadius: t.radiusPill
+          fontSize: 12px
+          fontWeight: 600
+          cursor: pointer
+        }
+        text actionLabel
+      }
+    }
+  }
+}
+
+// ── 6. Front Page StoryBrief (1:1 Web counterpart) ──
+public component FrontPageBrief implements api.FrontPageBriefProps {
+  prop kicker: string = "TRANSIT"
+  prop title: string = "Larkfield’s ferry is back, and the fare is staying put"
+  prop figureValue: string = "11 wks"
+  prop figureLabel: string = "on the bank for repairs"
+  prop point: string = "The Mathilde went back on the water after eleven weeks of hull repairs, and the board kept the $4 fare until December."
+  prop detailOneLabel: string = "THE RETURN"
+  prop detailOneText: string = "Crossings start at dawn. The first boat left the east landing at 6:10 with nine cars and a school bus."
+  prop detailTwoLabel: string = "THE FARE"
+  prop detailTwoText: string = "Still $4 a car, $1 on foot. The board put off a raise after riders packed its last meeting."
+  variant depth = sentences | headlines | point | glance
+
+  render article root(mode: t.block) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s2
+      padding: t.s4
+      background: t.blockBg
+      borderRadius: t.radiusSm
+      cornerShape: squircle
+      width: 100%
+      height: 100%
+      boxSizing: border-box
+    }
+    div topRow {
+      style {
+        display: flex
+        justifyContent: space-between
+        alignItems: baseline
+      }
+      span kickerLabel {
+        style {
+          fontSize: 10px
+          letterSpacing: 0.06em
+          fontWeight: 700
+          textTransform: uppercase
+          color: t.accentInk
+        }
+        text kicker
+      }
+      span figureText {
+        style {
+          fontFamily: "Georgia, 'New York', serif"
+          fontSize: 18px
+          fontWeight: 700
+          fontVariantNumeric: tabular-nums
+          color: t.accent
+        }
+        text figureValue
+      }
+    }
+    h3 titleLabel {
+      style {
+        margin: 0px
+        fontFamily: "Georgia, 'New York', serif"
+        fontSize: 22px
+        lineHeight: 1.18
+        fontWeight: 700
+        color: t.text
+      }
+      style variant sentences {
+        fontSize: 28px
+        lineHeight: 1.12
+      }
+      style variant point {
+        fontSize: 18px
+      }
+      style variant glance {
+        fontSize: 15px
+      }
+      text title
+    }
+    p pointLabel {
+      style {
+        margin: 0px
+        fontSize: 14px
+        lineHeight: 1.45
+        color: t.textSecondary
+      }
+      style variant glance {
+        display: none
+      }
+      text point
+    }
+    div sectionOne {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.s1
+        paddingTop: t.s2
+        borderTopStyle: solid
+        borderTopWidth: 1px
+        borderTopColor: t.borderSubtle
+      }
+      style variant point {
+        display: none
+      }
+      style variant glance {
+        display: none
+      }
+      span secOneKicker {
+        style {
+          fontSize: 10px
+          letterSpacing: 0.06em
+          fontWeight: 700
+          color: t.textTertiary
+        }
+        text detailOneLabel
+      }
+      p secOneBody {
+        style {
+          margin: 0px
+          fontSize: 13px
+          lineHeight: 1.45
+          color: t.text
+        }
+        text detailOneText
+      }
+    }
+    div sectionTwo {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.s1
+        paddingTop: t.s1
+      }
+      style variant headlines {
+        display: none
+      }
+      style variant point {
+        display: none
+      }
+      style variant glance {
+        display: none
+      }
+      span secTwoKicker {
+        style {
+          fontSize: 10px
+          letterSpacing: 0.06em
+          fontWeight: 700
+          color: t.textTertiary
+        }
+        text detailTwoLabel
+      }
+      p secTwoBody {
+        style {
+          margin: 0px
+          fontSize: 13px
+          lineHeight: 1.45
+          color: t.text
+        }
+        text detailTwoText
+      }
+    }
+  }
+}
+
+// ── 7. Editorial Bit (1:1 Web counterpart) ──
+public component EditorialBit implements api.EditorialBitProps {
+  prop value: string = "14"
+  prop unit: string = "blocks"
+  prop line: string = "covered by weekly volunteer delivery routes"
+  prop ratio: number = 0.78
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s1
+      width: 100%
+    }
+    div figureRow {
+      style {
+        display: flex
+        alignItems: baseline
+        gap: t.s1
+      }
+      span figureVal {
+        style {
+          fontFamily: "Georgia, 'New York', serif"
+          fontSize: 28px
+          lineHeight: 1
+          fontWeight: 700
+          fontVariantNumeric: tabular-nums
+          color: t.accent
+        }
+        text value
+      }
+      span figureUnit {
+        style {
+          fontSize: 13px
+          color: t.textSecondary
+        }
+        text unit
+      }
+    }
+    div meterTrack {
+      style {
+        width: 100%
+        height: 4px
+        borderRadius: t.radiusPill
+        background: t.fill
+        overflow: hidden
+      }
+      div meterFill {
+        style {
+          width: 78%
+          height: 100%
+          background: t.accent
+        }
+      }
+    }
+    span bitLine {
+      style {
+        fontSize: 13px
+        lineHeight: 1.35
+        color: t.textSecondary
+      }
+      text line
+    }
+  }
+}
+
+// ── 8. Ask Composer Bar (1:1 Web counterpart) ──
+public component AskComposerBar implements api.AskComposerBarProps {
+  prop prompt: string = ""
+  prop placeholder: string = "Ask the edition..."
+  variant thinking
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: t.s3
+      padding: 10px 14px
+      background: glass(blur: 20px, fallback: t.overlay)
+      borderRadius: t.radiusXl
+      cornerShape: squircle
+      borderStyle: solid
+      borderWidth: hairline
+      borderColor: t.borderSubtle
+      width: 100%
+      boxSizing: border-box
+    }
+    input promptInput(placeholder: placeholder, value: prompt) {
+      style {
+        flex: 1
+        border: none
+        background: transparent
+        color: t.text
+        fontSize: t.bodySize
+        outline: none
+      }
+    }
+    button sendButton {
+      style {
+        padding: 8px 14px
+        border: none
+        borderRadius: t.radiusPill
+        background: t.accentSolid
+        color: t.onAccentSolid
+        fontSize: 13px
+        fontWeight: 600
+        cursor: pointer
+      }
+      text "Ask"
+    }
+  }
+}
+
+// ── 9. Agent Thinking Banner (1:1 Web counterpart) ──
+public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
+  prop statusText: string = "Reading 12 stories in the edition..."
+  prop accentHex: string = "#b65a18"
+  prop groundHex: string = "#fbfaf8"
+  variant active
+
+  render div root(mode: t.block) {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s3
+      padding: t.s4
+      background: t.blockBg
+      borderRadius: t.radiusMd
+      cornerShape: squircle
+      width: 100%
+      boxSizing: border-box
+    }
+    span statusLabel {
+      style {
+        fontSize: 13px
+        fontWeight: 600
+        color: t.text
+      }
+      text statusText
+    }
+    div engineSurface {
+      style {
+        width: 100%
+        height: 112px
+        borderRadius: t.radiusSm
+        cornerShape: squircle
+        background: t.accentTint
+      }
+    }
+  }
+}

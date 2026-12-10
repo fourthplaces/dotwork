@@ -1,0 +1,661 @@
+target swiftui
+
+import "../tokens.pc" as t
+import "../props.pc" as api
+
+// ── 1. Broadsheet Masthead (NY Times / MN Together nameplate) ──
+public component BroadsheetMasthead implements api.BroadsheetMastheadProps {
+  prop paperName: string = "Minnesota, Together."
+  prop dateLine: string = "Monday, September 14, 2026"
+  prop editionLine: string = "Twin Cities · Vol. 1, No. 3"
+
+  render VStack root {
+    style {
+      width: 100%
+      gap: t.s2
+      paddingTop: t.s2
+      paddingBottom: t.s4
+    }
+    HStack metaRow {
+      style {
+        width: 100%
+      }
+      Text dateText {
+        style {
+          textStyle: caption
+          fontWeight: 600
+          color: t.textSecondary
+        }
+        text dateLine
+      }
+      Spacer
+      Text editionText {
+        style {
+          textStyle: caption
+          color: t.textTertiary
+        }
+        text editionLine
+      }
+    }
+    Divider topRule {
+      style {
+        background: t.borderStrong
+      }
+    }
+    Text nameplate {
+      style {
+        fontSize: 40px
+        fontDesign: serif
+        fontWeight: 700
+        color: t.text
+      }
+      text paperName
+    }
+    Divider bottomRule {
+      style {
+        background: t.borderSubtle
+      }
+    }
+  }
+}
+
+// ── 2. Broadsheet Lead Story (6-col anchor, pure-Metal 3:2 lead artwork) ──
+public component BroadsheetLeadStory implements api.BroadsheetLeadStoryProps {
+  prop kicker: string = "COMMUNITY"
+  prop title: string = "The Neighbors Who Keep Showing Up, One Grocery Box at a Time"
+  prop deck: string = "A neighborhood delivery network pairs familiar faces with a dependable weekly route, bringing groceries and a little company to people who cannot easily get out."
+  prop leadBody: string = "The work begins with a folding table, a stack of boxes, and a list of neighbors. Before the first car leaves, volunteers check the route together."
+  prop byline: string = "By Mara Ellison"
+  prop timestamp: string = "Updated 8:30 a.m."
+  prop location: string = "Minneapolis"
+  prop photoCaption: string = "Morning route currents across south Minneapolis — live Metal surface tinted by the active Prism OKLCH theme."
+  prop photoCredit: string = "DOTWORK METAL · PRISM EDITION"
+  prop accentHex: string = "#b65a18"
+  prop groundHex: string = "#fbfaf8"
+
+  render VStack root {
+    style {
+      width: 100%
+      gap: t.s3
+    }
+    HStack kickerRow {
+      style {
+        width: 100%
+        gap: t.s2
+      }
+      Text kickerLabel {
+        style {
+          textStyle: caption
+          fontWeight: 700
+          color: t.accentInk
+        }
+        text kicker
+      }
+      Spacer
+      Text locLabel {
+        style {
+          textStyle: caption
+          color: t.textTertiary
+        }
+        text location
+      }
+    }
+    Text headlineLabel {
+      style {
+        fontSize: t.leadTitleSize
+        fontDesign: serif
+        fontWeight: 700
+        color: t.text
+      }
+      text title
+    }
+    Text deckLabel {
+      style {
+        fontSize: t.deckSize
+        color: t.textSecondary
+      }
+      text deck
+    }
+    VStack mediaFigure {
+      style {
+        width: 100%
+        gap: t.s2
+        paddingTop: t.s1
+      }
+      DotworkView leadArt(bundle: "agent-thinking", accentRole: accentHex, groundRole: groundHex) {
+        style {
+          width: 100%
+          height: 220px
+          borderRadius: t.radiusXs
+          cornerShape: squircle
+        }
+      }
+      HStack captionRow {
+        style {
+          width: 100%
+          gap: t.s2
+        }
+        Text captionText {
+          style {
+            textStyle: caption
+            color: t.textSecondary
+          }
+          text photoCaption
+        }
+        Spacer
+      }
+      Text creditText {
+        style {
+          textStyle: caption2
+          fontWeight: 600
+          color: t.textTertiary
+        }
+        text photoCredit
+      }
+    }
+    Text bodyExcerpt {
+      style {
+        fontSize: t.bodySize
+        fontDesign: serif
+        color: t.text
+      }
+      text leadBody
+    }
+    HStack bylineRow {
+      style {
+        width: 100%
+        gap: t.s2
+        paddingTop: t.s1
+      }
+      Text bylineLabel {
+        style {
+          textStyle: footnote
+          fontWeight: 600
+          color: t.textSecondary
+        }
+        text byline
+      }
+      Spacer
+      Text updatedLabel {
+        style {
+          textStyle: footnote
+          fontVariantNumeric: tabular-nums
+          color: t.textTertiary
+        }
+        text timestamp
+      }
+    }
+  }
+}
+
+// ── 3. Broadsheet Supporting Story (flat, unboxed, separated by hairlines) ──
+public component BroadsheetSupportingStory implements api.BroadsheetSupportingStoryProps {
+  prop kicker: string = "PUBLIC LIFE"
+  prop title: string = "Three Libraries Test Later Weeknight Hours"
+  prop deck: string = "The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through December."
+  prop byline: string = "Staff report"
+  prop timestamp: string = "Sep. 13"
+  prop location: string = "Saint Paul"
+
+  render VStack root {
+    style {
+      width: 100%
+      gap: t.s2
+    }
+    HStack kickerRow {
+      style {
+        width: 100%
+      }
+      Text kickerLabel {
+        style {
+          textStyle: caption
+          fontWeight: 700
+          color: t.accentInk
+        }
+        text kicker
+      }
+      Spacer
+      Text locLabel {
+        style {
+          textStyle: caption
+          color: t.textTertiary
+        }
+        text location
+      }
+    }
+    Text headlineLabel {
+      style {
+        fontSize: t.secondTitleSize
+        fontDesign: serif
+        fontWeight: 700
+        color: t.text
+      }
+      text title
+    }
+    Text deckLabel {
+      style {
+        fontSize: t.bodySize
+        color: t.textSecondary
+      }
+      text deck
+    }
+    HStack metaRow {
+      style {
+        width: 100%
+        paddingTop: t.s1
+      }
+      Text bylineLabel {
+        style {
+          textStyle: caption
+          color: t.textSecondary
+        }
+        text byline
+      }
+      Spacer
+      Text dateLabel {
+        style {
+          textStyle: caption
+          fontVariantNumeric: tabular-nums
+          color: t.textTertiary
+        }
+        text timestamp
+      }
+    }
+  }
+}
+
+// ── 4. Broadsheet Brief (right rail item, flat hairline separated) ──
+public component BroadsheetBrief implements api.BroadsheetBriefProps {
+  prop kicker: string = "TRANSIT"
+  prop title: string = "Bus Rapid Transit Adds Heated Shelters Along Lake Street"
+  prop timestamp: string = "2h ago"
+
+  render VStack root {
+    style {
+      width: 100%
+      gap: t.s1
+    }
+    HStack topRow {
+      style {
+        width: 100%
+      }
+      Text kickerLabel {
+        style {
+          textStyle: caption2
+          fontWeight: 700
+          color: t.accentInk
+        }
+        text kicker
+      }
+      Spacer
+      Text timeLabel {
+        style {
+          textStyle: caption2
+          fontVariantNumeric: tabular-nums
+          color: t.textTertiary
+        }
+        text timestamp
+      }
+    }
+    Text titleLabel {
+      style {
+        fontSize: t.briefTitleSize
+        fontDesign: serif
+        fontWeight: 700
+        color: t.text
+      }
+      text title
+    }
+  }
+}
+
+// ── 5. Broadsheet Resource Panel (`mode: t.block` — surfaces.block proof!) ──
+public component BroadsheetResourcePanel implements api.BroadsheetResourcePanelProps {
+  prop kicker: string = "GUIDE · RESOURCES"
+  prop title: string = "School-Year Free Meal Map & Neighborhood Pantries"
+  prop deck: string = "Updated walk-in pantry hours, weekend produce pickups, and no-form-required youth meal sites across Hennepin and Ramsey counties."
+  prop statusText: string = "Verified Sep. 14 · 38 sites open"
+  prop actionLabel: string = "Open Guide"
+
+  render VStack root(mode: t.block) {
+    style {
+      width: 100%
+      gap: t.s2
+      padding: t.s4
+      background: t.blockBg
+      borderRadius: t.radiusXs
+      cornerShape: squircle
+    }
+    Text kickerLabel {
+      style {
+        textStyle: caption2
+        fontWeight: 700
+        color: t.accentInk
+      }
+      text kicker
+    }
+    Text titleLabel {
+      style {
+        fontSize: t.briefTitleSize
+        fontDesign: serif
+        fontWeight: 700
+        color: t.text
+      }
+      text title
+    }
+    Text deckLabel {
+      style {
+        textStyle: footnote
+        color: t.textSecondary
+      }
+      text deck
+    }
+    HStack footerRow {
+      style {
+        width: 100%
+        paddingTop: t.s1
+      }
+      Text statusLabel {
+        style {
+          textStyle: caption2
+          fontWeight: 600
+          color: t.successInk
+        }
+        text statusText
+      }
+      Spacer
+      Button openBtn(buttonStyle: "borderedProminent", controlSize: "small", tint: t.accentSolid, sensoryFeedback: "selection") {
+        Text openBtnLabel {
+          style {
+            textStyle: caption
+            fontWeight: 600
+            color: t.onAccentSolid
+          }
+          text actionLabel
+        }
+      }
+    }
+  }
+}
+
+// ── 6. Front Page StoryBrief (`The Larkfield Reader` responsive depth card) ──
+public component FrontPageBrief implements api.FrontPageBriefProps {
+  prop kicker: string = "TRANSIT"
+  prop title: string = "Larkfield’s ferry is back, and the fare is staying put"
+  prop figureValue: string = "11 wks"
+  prop figureLabel: string = "on the bank for repairs"
+  prop point: string = "The Mathilde went back on the water after eleven weeks of hull repairs, and the board kept the $4 fare until December."
+  prop detailOneLabel: string = "THE RETURN"
+  prop detailOneText: string = "Crossings start at dawn. The first boat left the east landing at 6:10 with nine cars and a school bus."
+  prop detailTwoLabel: string = "THE FARE"
+  prop detailTwoText: string = "Still $4 a car, $1 on foot. The board put off a raise after riders packed its last meeting."
+  variant depth = sentences | headlines | point | glance
+
+  render VStack root(mode: t.block) {
+    style {
+      width: 100%
+      gap: t.s2
+      padding: t.s4
+      background: t.blockBg
+      borderRadius: t.radiusSm
+      cornerShape: squircle
+    }
+    HStack topRow {
+      style {
+        width: 100%
+      }
+      Text kickerLabel {
+        style {
+          textStyle: caption2
+          fontWeight: 700
+          color: t.accentInk
+        }
+        text kicker
+      }
+      Spacer
+      Text figureText {
+        style {
+          fontSize: 18px
+          fontDesign: serif
+          fontWeight: 700
+          fontVariantNumeric: tabular-nums
+          color: t.accent
+        }
+        text figureValue
+      }
+    }
+    Text titleLabel {
+      style {
+        fontSize: 22px
+        fontDesign: serif
+        fontWeight: 700
+        color: t.text
+      }
+      style variant sentences {
+        fontSize: 28px
+      }
+      style variant point {
+        fontSize: 18px
+      }
+      style variant glance {
+        fontSize: 16px
+      }
+      text title
+    }
+    Text pointLabel {
+      style {
+        textStyle: subheadline
+        color: t.textSecondary
+      }
+      style variant glance {
+        opacity: 0
+        height: 0px
+      }
+      text point
+    }
+    VStack sectionOne {
+      style {
+        width: 100%
+        gap: t.s1
+        paddingTop: t.s2
+      }
+      style variant point {
+        opacity: 0
+        height: 0px
+      }
+      style variant glance {
+        opacity: 0
+        height: 0px
+      }
+      Divider secRule {
+        style {
+          background: t.borderSubtle
+        }
+      }
+      Text secOneKicker {
+        style {
+          textStyle: caption2
+          fontWeight: 700
+          color: t.textTertiary
+        }
+        text detailOneLabel
+      }
+      Text secOneBody {
+        style {
+          textStyle: footnote
+          color: t.text
+        }
+        text detailOneText
+      }
+    }
+    VStack sectionTwo {
+      style {
+        width: 100%
+        gap: t.s1
+        paddingTop: t.s1
+      }
+      style variant headlines {
+        opacity: 0
+        height: 0px
+      }
+      style variant point {
+        opacity: 0
+        height: 0px
+      }
+      style variant glance {
+        opacity: 0
+        height: 0px
+      }
+      Text secTwoKicker {
+        style {
+          textStyle: caption2
+          fontWeight: 700
+          color: t.textTertiary
+        }
+        text detailTwoLabel
+      }
+      Text secTwoBody {
+        style {
+          textStyle: footnote
+          color: t.text
+        }
+        text detailTwoText
+      }
+    }
+  }
+}
+
+// ── 7. Editorial Bit (Prism `Bits` mini takeaway) ──
+public component EditorialBit implements api.EditorialBitProps {
+  prop value: string = "14"
+  prop unit: string = "blocks"
+  prop line: string = "covered by weekly volunteer delivery routes"
+  prop ratio: number = 0.78
+
+  render VStack root {
+    style {
+      width: 100%
+      gap: t.s1
+    }
+    HStack figureRow {
+      style {
+        gap: t.s1
+      }
+      Text figureVal {
+        style {
+          fontSize: 28px
+          fontDesign: serif
+          fontWeight: 700
+          fontVariantNumeric: tabular-nums
+          contentTransition: "numericText"
+          color: t.accent
+        }
+        text value
+      }
+      Text figureUnit {
+        style {
+          textStyle: footnote
+          color: t.textSecondary
+        }
+        text unit
+      }
+      Spacer
+    }
+    ProgressView meterBar(value: ratio, total: 1) {
+      style {
+        color: t.accent
+      }
+    }
+    Text bitLine {
+      style {
+        textStyle: footnote
+        color: t.textSecondary
+      }
+      text line
+    }
+  }
+}
+
+// ── 8. Ask Composer Bar (Liquid Glass on iOS 26) ──
+public component AskComposerBar implements api.AskComposerBarProps {
+  prop prompt: string = ""
+  prop placeholder: string = "Ask the edition..."
+  variant thinking
+
+  render HStack root {
+    style {
+      width: 100%
+      padding: 10px 14px
+      gap: t.s3
+      background: glass(fallback: t.overlay)
+      borderRadius: t.radiusXl
+      cornerShape: squircle
+      borderColor: t.borderSubtle
+      borderWidth: hairline
+    }
+    TextField promptInput(placeholder: placeholder, text: prompt, submitLabel: "send") {
+      style {
+        textStyle: body
+        color: t.text
+      }
+    }
+    Button sendButton(buttonStyle: "plain", tint: t.accent, sensoryFeedback: "impact", feedbackTrigger: thinking) {
+      style {
+        hitTarget: 44px
+      }
+      Image sendIcon(systemName: t.iconSend) {
+        style {
+          color: t.accentSolid
+          fontSize: 24px
+        }
+      }
+    }
+  }
+}
+
+// ── 9. Agent Thinking Banner (Live Metal DotworkView) ──
+public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
+  prop statusText: string = "Reading 12 stories in the edition..."
+  prop accentHex: string = "#b65a18"
+  prop groundHex: string = "#fbfaf8"
+  variant active
+
+  render VStack root(mode: t.block) {
+    style {
+      width: 100%
+      padding: t.s4
+      gap: t.s3
+      background: t.blockBg
+      borderRadius: t.radiusMd
+      cornerShape: squircle
+    }
+    HStack header {
+      style {
+        gap: t.s2
+      }
+      Image statusIcon(systemName: t.iconAsk) {
+        style {
+          color: t.accent
+          fontSize: 15px
+        }
+      }
+      Text statusLabel {
+        style {
+          textStyle: footnote
+          fontWeight: 600
+          color: t.text
+        }
+        text statusText
+      }
+      Spacer
+    }
+    DotworkView engineSurface(bundle: "agent-thinking", accentRole: accentHex, groundRole: groundHex) {
+      style {
+        width: 100%
+        height: 112px
+        borderRadius: concentric(t.radiusMd, t.s3)
+        cornerShape: squircle
+      }
+    }
+  }
+}

@@ -1,0 +1,79 @@
+// Shared Layer 2 Component Prop Contracts for the 1:1 Prism Playground (`target any`).
+// Statically verified via `implements` against both `pc/ios/app.pc` (SwiftUI 6)
+// and `pc/web/app.pc` (HTML/React).
+
+public type BroadsheetMastheadProps = {
+  paperName: string
+  dateLine: string
+  editionLine: string
+}
+
+public type BroadsheetLeadStoryProps = {
+  kicker: string
+  title: string
+  deck: string
+  leadBody: string
+  byline: string
+  timestamp: string
+  location: string
+  photoCaption: string
+  photoCredit: string
+  accentHex: string
+  groundHex: string
+}
+
+public type BroadsheetSupportingStoryProps = {
+  kicker: string
+  title: string
+  deck: string
+  byline: string
+  timestamp: string
+  location: string
+}
+
+public type BroadsheetBriefProps = {
+  kicker: string
+  title: string
+  timestamp: string
+}
+
+public type BroadsheetResourcePanelProps = {
+  kicker: string
+  title: string
+  deck: string
+  statusText: string
+  actionLabel: string
+}
+
+public type FrontPageBriefProps = {
+  kicker: string
+  title: string
+  figureValue: string
+  figureLabel: string
+  point: string
+  detailOneLabel: string
+  detailOneText: string
+  detailTwoLabel: string
+  detailTwoText: string
+  depth?: "sentences" | "headlines" | "point" | "glance"
+}
+
+public type EditorialBitProps = {
+  value: string
+  unit: string
+  line: string
+  ratio: number
+}
+
+public type AskComposerBarProps = {
+  prompt: string
+  placeholder: string
+  thinking?: bool
+}
+
+public type AgentThinkingBannerProps = {
+  statusText: string
+  accentHex: string
+  groundHex: string
+  active?: bool
+}

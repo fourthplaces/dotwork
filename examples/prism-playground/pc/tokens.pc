@@ -1,0 +1,688 @@
+// 100% Authentic Proved Prism UI v0.178.0 Tokens (generated from scripts/palettes/roots.json + scripts/color/rules.mjs)
+// 11 Live Page Colors (Coconut, Pear, Peach, Apricot, Almond, Lemon, Honeydew, Lime, Blueberry, Plum, System)
+// x 11 Live Accents x Light/Dark + contextual `block` surface remapping (`mode: t.block`).
+
+public variant dark
+public variant mobile trigger { viewport.width < 700px }
+public variant mid trigger { viewport.width < 1100px }
+public variant block
+
+// 11 Live Prism Page Colors
+public variant pageCoconut
+public variant pagePear
+public variant pagePeach
+public variant pageApricot
+public variant pageAlmond
+public variant pageLemon
+public variant pageHoneydew
+public variant pageLime
+public variant pageBlueberry
+public variant pagePlum
+public variant pageSystem
+
+// 11 Live Prism Accents
+public variant accentCoconut
+public variant accentPear
+public variant accentPeach
+public variant accentApricot
+public variant accentAlmond
+public variant accentLemon
+public variant accentHoneydew
+public variant accentLime
+public variant accentBlueberry
+public variant accentPlum
+public variant accentSystem
+
+// ── 1. Base Light (Coconut + Coconut Apricot Accent) ──
+public token ground: color = #fbfaf8
+public token blockBg: color = #e9e8e6
+public token raised: color = #fefefd
+public token overlay: color = #fefefd
+public token well: color = #e9e8e6
+public token blockWell: color = #d7d6d4
+public token field: color = #e9e8e6
+public token blockField: color = #fefefd
+public token fill: color = #e9e8e6
+public token blockFill: color = #d7d6d4
+public token text: color = #1b1917
+public token textSecondary: color = #4c4a48
+public token textTertiary: color = #6b6866
+public token borderSubtle: color = #d8d6d4
+public token blockBorder: color = #c7c6c4
+public token borderStrong: color = #a4a3a1
+public token marker: color = #fde047
+public token accent: color = #b65a18
+public token accentInk: color = #883e01
+public token accentTint: color = #f9e1d4
+public token accentSolid: color = #934100
+public token onAccentSolid: color = #fbfaf8
+public token infoInk: color = #00526d
+public token successInk: color = #00592d
+public token warningInk: color = #694300
+public token dangerInk: color = #970033
+public token chart1: color = #016c07
+public token chart2: color = #e8723e
+public token chart3: color = #005257
+public token chart4: color = #c96dc5
+
+// Spacing (4pt / 4px Prism scale)
+public token s1: length = 4px
+public token s2: length = 8px
+public token s3: length = 12px
+public token s4: length = 16px
+public token s5: length = 20px
+public token s6: length = 24px
+public token s8: length = 32px
+
+// Radii (Prism v0.153+ Apple continuous scale)
+public token radiusXs: length = 6px
+public token radiusSm: length = 10px
+public token radiusMd: length = 14px
+public token radiusLg: length = 20px
+public token radiusXl: length = 26px
+public token radiusPill: length = 9999px
+
+// Editorial & UI Typography Scale
+public token bodySize: length = 15px
+public token bodyLine: length = 22px
+public token deckSize: length = 16px
+public token deckLine: length = 23px
+public token footnoteSize: length = 12px
+public token footnoteLine: length = 16px
+public token leadTitleSize: length = 36px
+public token leadTitleLine: length = 41px
+public token secondTitleSize: length = 24px
+public token secondTitleLine: length = 28px
+public token briefTitleSize: length = 19px
+public token briefTitleLine: length = 23px
+
+// Target-keyed Semantic Icons (SF Symbols on Apple, Material Symbols on Web)
+public token iconBroadsheet = select(swiftui: "newspaper", html: "newspaper", fallback: "newspaper")
+public token iconFrontPage = select(swiftui: "rectangle.grid.3x2", html: "dashboard", fallback: "dashboard")
+public token iconAsk = select(swiftui: "sparkles", html: "auto_awesome", fallback: "auto_awesome")
+public token iconComponents = select(swiftui: "square.stack.3d.up", html: "widgets", fallback: "widgets")
+public token iconColors = select(swiftui: "paintpalette", html: "palette", fallback: "palette")
+public token iconBookmark = select(swiftui: "bookmark", html: "bookmark", fallback: "bookmark")
+public token iconBookmarkFill = select(swiftui: "bookmark.fill", html: "bookmark", fallback: "bookmark")
+public token iconSend = select(swiftui: "arrow.up.circle.fill", html: "arrow_upward", fallback: "arrow_upward")
+public token iconShare = select(swiftui: "square.and.arrow.up", html: "ios_share", fallback: "ios_share")
+
+// ── 2. Light Page Colors (before dark) ──
+token variant pagePear {
+  ground: #dde1dc
+  blockBg: #cfd3ce
+  raised: #f5f7f5
+  overlay: #f5f7f5
+  well: #cfd3ce
+  blockWell: #c1c5c0
+  field: #cfd3ce
+  blockField: #f5f7f5
+  fill: #cfd3ce
+  blockFill: #c1c5c0
+  text: #2c322b
+  textSecondary: #383e37
+  textTertiary: #565c55
+  borderSubtle: #c2c6c1
+  blockBorder: #b5b9b4
+  borderStrong: #9a9f99
+  marker: #fde047
+}
+token variant pagePeach {
+  ground: #f7d7d3
+  blockBg: #fae7e4
+  raised: #fdf4f3
+  overlay: #fdf4f3
+  well: #ebc9c5
+  blockWell: #edd8d4
+  field: #ebc9c5
+  blockField: #fdf4f3
+  fill: #ebc9c5
+  blockFill: #edd8d4
+  text: #4e201d
+  textSecondary: #5e2e2b
+  textTertiary: #7f4c48
+  borderSubtle: #debbb7
+  blockBorder: #e1c9c5
+  borderStrong: #ba928e
+  marker: #fde047
+}
+token variant pageApricot {
+  ground: #ffe1bf
+  blockBg: #f1d3b1
+  raised: #fff7ed
+  overlay: #fff7ed
+  well: #f1d3b1
+  blockWell: #e3c5a3
+  field: #f1d3b1
+  blockField: #fff7ed
+  fill: #f1d3b1
+  blockFill: #e3c5a3
+  text: #452900
+  textSecondary: #583a14
+  textTertiary: #775933
+  borderSubtle: #e3c5a2
+  blockBorder: #d6b896
+  borderStrong: #ba9c79
+  marker: #fde047
+}
+token variant pageAlmond {
+  ground: #ecdec6
+  blockBg: #f3ebdc
+  raised: #faf6ef
+  overlay: #faf6ef
+  well: #dfd0b7
+  blockWell: #e5dccb
+  field: #dfd0b7
+  blockField: #faf6ef
+  fill: #dfd0b7
+  blockFill: #e5dccb
+  text: #412c00
+  textSecondary: #4e390f
+  textTertiary: #6e572f
+  borderSubtle: #d2c3a9
+  blockBorder: #d8cebb
+  borderStrong: #ac9b7e
+  marker: #fde047
+}
+token variant pageLemon {
+  ground: #f8f3c0
+  blockBg: #e9e4b2
+  raised: #fdfcee
+  overlay: #fdfcee
+  well: #e9e4b2
+  blockWell: #dad5a4
+  field: #e9e4b2
+  blockField: #fdfcee
+  fill: #e9e4b2
+  blockFill: #dad5a4
+  text: #373100
+  textSecondary: #4d471a
+  textTertiary: #6c6639
+  borderSubtle: #dad5a3
+  blockBorder: #ccc796
+  borderStrong: #afaa7a
+  marker: #fde047
+}
+token variant pageHoneydew {
+  ground: #e2edcb
+  blockBg: #d4dfbc
+  raised: #f7faf0
+  overlay: #f7faf0
+  well: #d4dfbc
+  blockWell: #c6d1ad
+  field: #d4dfbc
+  blockField: #f7faf0
+  fill: #d4dfbc
+  blockFill: #c6d1ad
+  text: #2a3505
+  textSecondary: #3b4619
+  textTertiary: #586538
+  borderSubtle: #c5d1ad
+  blockBorder: #b9c4a0
+  borderStrong: #9ca882
+  marker: #fde047
+}
+token variant pageLime {
+  ground: #c8e7e5
+  blockBg: #def0ef
+  raised: #f0f8f8
+  overlay: #f0f8f8
+  well: #badad8
+  blockWell: #cee2e1
+  field: #badad8
+  blockField: #f0f8f8
+  fill: #badad8
+  blockFill: #cee2e1
+  text: #003937
+  textSecondary: #114543
+  textTertiary: #326461
+  borderSubtle: #abccca
+  blockBorder: #bed4d3
+  borderStrong: #81a6a4
+  marker: #fde047
+}
+token variant pageBlueberry {
+  ground: #bfdfee
+  blockBg: #d8ebf5
+  raised: #edf6fa
+  overlay: #edf6fa
+  well: #b1d2e2
+  blockWell: #c8dde8
+  field: #b1d2e2
+  blockField: #edf6fa
+  fill: #b1d2e2
+  blockFill: #c8dde8
+  text: #003649
+  textSecondary: #0b3e52
+  textTertiary: #2f5d72
+  borderSubtle: #a3c5d5
+  blockBorder: #b9cfdb
+  borderStrong: #7ba0b1
+  marker: #fde047
+}
+token variant pagePlum {
+  ground: #e8d9f1
+  blockBg: #f1e8f7
+  raised: #f9f4fb
+  overlay: #f9f4fb
+  well: #dbcbe4
+  blockWell: #e3d9ea
+  field: #dbcbe4
+  blockField: #f9f4fb
+  fill: #dbcbe4
+  blockFill: #e3d9ea
+  text: #3d2549
+  textSecondary: #4b3258
+  textTertiary: #6a5078
+  borderSubtle: #cebdd8
+  blockBorder: #d6cadd
+  borderStrong: #a895b3
+  marker: #fde047
+}
+token variant pageSystem {
+  ground: #ffffff
+  blockBg: #f2f2f7
+  raised: #ffffff
+  overlay: #ffffff
+  well: #eeeef0
+  blockWell: #e1e1e5
+  field: #eeeef0
+  blockField: #ffffff
+  fill: #eeeef0
+  blockFill: #e1e1e5
+  text: #000000
+  textSecondary: #636369
+  textTertiary: #6c6c70
+  borderSubtle: #e7e7e8
+  blockBorder: #dadadf
+  borderStrong: #aeaeb2
+  marker: #fde047
+}
+
+// ── 3. Dark Base (Coconut Dark) ──
+token variant dark {
+  ground: #141312
+  blockBg: #22211f
+  raised: #32312f
+  overlay: #3c3a38
+  well: #0b0a09
+  blockWell: #0b0a09
+  field: #0b0a09
+  blockField: #32312f
+  fill: #2b2a29
+  blockFill: #2b2a29
+  text: #f5f3ef
+  textSecondary: #acaba7
+  textTertiary: #999894
+  borderSubtle: #2e2d2b
+  blockBorder: #2e2d2b
+  borderStrong: #666562
+  marker: #fde047
+  accent: #f9aa60
+  accentInk: #f9aa60
+  accentTint: #3f3023
+  accentSolid: #e5974c
+  onAccentSolid: #141312
+  infoInk: #78dcff
+  successInk: #40e8ba
+  warningInk: #e6d130
+  dangerInk: #ffbcdc
+  chart1: #7dc052
+  chart2: #bb6e65
+  chart3: #12c2cb
+  chart4: #b95eb5
+}
+
+// ── 4. Dark Page Colors ──
+token variant dark + pagePear {
+  ground: #1c1f1b
+  blockBg: #292c28
+  raised: #393c38
+  overlay: #424641
+  well: #111310
+  blockWell: #111310
+  field: #111310
+  blockField: #393c38
+  fill: #333532
+  blockFill: #333532
+  text: #dce4da
+  textSecondary: #b3bbb1
+  textTertiary: #9fa79d
+  borderSubtle: #333632
+  blockBorder: #333632
+  borderStrong: #636862
+  marker: #fde047
+}
+token variant dark + pagePeach {
+  ground: #2d1715
+  blockBg: #3b2523
+  raised: #4b3533
+  overlay: #543e3c
+  well: #1d0d0c
+  blockWell: #1d0d0c
+  field: #1d0d0c
+  blockField: #4b3533
+  fill: #442e2c
+  blockFill: #442e2c
+  text: #fbd8d4
+  textSecondary: #d1b0ac
+  textTertiary: #bd9c98
+  borderSubtle: #462e2b
+  blockBorder: #462e2b
+  borderStrong: #7b5f5b
+  marker: #fde047
+}
+token variant dark + pageApricot {
+  ground: #2c1f0e
+  blockBg: #392c1c
+  raised: #493c2d
+  overlay: #524536
+  well: #1d1307
+  blockWell: #1d1307
+  field: #1d1307
+  blockField: #493c2d
+  fill: #423626
+  blockFill: #423626
+  text: #f3ddc5
+  textSecondary: #cfbaa2
+  textTertiary: #baa58e
+  borderSubtle: #443624
+  blockBorder: #443624
+  borderStrong: #776652
+  marker: #fde047
+}
+token variant dark + pageAlmond {
+  ground: #271c0a
+  blockBg: #342a18
+  raised: #443a29
+  overlay: #4d4333
+  well: #191105
+  blockWell: #191105
+  field: #191105
+  blockField: #443a29
+  fill: #3d3323
+  blockFill: #3d3323
+  text: #efdfc4
+  textSecondary: #c6b79c
+  textTertiary: #b2a389
+  borderSubtle: #3f3320
+  blockBorder: #3f3320
+  borderStrong: #72644f
+  marker: #fde047
+}
+token variant dark + pageLemon {
+  ground: #25220d
+  blockBg: #322f1b
+  raised: #423f2c
+  overlay: #4b4835
+  well: #171506
+  blockWell: #171506
+  field: #171506
+  blockField: #423f2c
+  fill: #3b3826
+  blockFill: #3b3826
+  text: #e6e3c5
+  textSecondary: #c1bfa1
+  textTertiary: #adaa8d
+  borderSubtle: #3c3923
+  blockBorder: #3c3923
+  borderStrong: #6d6a51
+  marker: #fde047
+}
+token variant dark + pageHoneydew {
+  ground: #1b210d
+  blockBg: #282e1b
+  raised: #383e2c
+  overlay: #414735
+  well: #101406
+  blockWell: #101406
+  field: #101406
+  blockField: #383e2c
+  fill: #323825
+  blockFill: #323825
+  text: #dce6c9
+  textSecondary: #b3bda1
+  textTertiary: #9fa98d
+  borderSubtle: #323923
+  blockBorder: #323923
+  borderStrong: #626a53
+  marker: #fde047
+}
+token variant dark + pageLime {
+  ground: #072322
+  blockBg: #17312f
+  raised: #28403f
+  overlay: #324a48
+  well: #031615
+  blockWell: #031615
+  field: #031615
+  blockField: #28403f
+  fill: #223938
+  blockFill: #223938
+  text: #c4eae8
+  textSecondary: #9cc1bf
+  textTertiary: #88acab
+  borderSubtle: #1f3b3a
+  blockBorder: #1f3b3a
+  borderStrong: #4e6d6c
+  marker: #fde047
+}
+token variant dark + pageBlueberry {
+  ground: #122a34
+  blockBg: #213741
+  raised: #314750
+  overlay: #3b4f59
+  well: #091b22
+  blockWell: #091b22
+  field: #091b22
+  blockField: #314750
+  fill: #2b4049
+  blockFill: #2b4049
+  text: #cdedfe
+  textSecondary: #aacada
+  textTertiary: #96b5c5
+  borderSubtle: #29424d
+  blockBorder: #29424d
+  borderStrong: #587380
+  marker: #fde047
+}
+token variant dark + pagePlum {
+  ground: #24192a
+  blockBg: #312738
+  raised: #413747
+  overlay: #4a4050
+  well: #170f1b
+  blockWell: #170f1b
+  field: #170f1b
+  blockField: #413747
+  fill: #3a3040
+  blockFill: #3a3040
+  text: #ebdaf5
+  textSecondary: #c2b2cc
+  textTertiary: #ae9eb8
+  borderSubtle: #3c3043
+  blockBorder: #3c3043
+  borderStrong: #6e6176
+  marker: #fde047
+}
+token variant dark + pageSystem {
+  ground: #000000
+  blockBg: #1c1c1e
+  raised: #1c1c1e
+  overlay: #2c2c2e
+  well: #1c1c1f
+  blockWell: #2c2c2e
+  field: #1c1c1f
+  blockField: #2c2c2e
+  fill: #2c2c2e
+  blockFill: #2c2c2e
+  text: #ffffff
+  textSecondary: #a4a4ab
+  textTertiary: #98989d
+  borderSubtle: #2a2a2c
+  blockBorder: #2a2a2c
+  borderStrong: #636366
+  marker: #fde047
+}
+
+// ── 5. Light Accents ──
+token variant accentPear {
+  accent: #014d5f
+  accentInk: #014d5f
+  accentTint: #b5d2dc
+  accentSolid: #004d5f
+  onAccentSolid: #dde1dc
+}
+token variant accentPeach {
+  accent: #701c13
+  accentInk: #701c13
+  accentTint: #eac1ba
+  accentSolid: #701c13
+  onAccentSolid: #f7d7d3
+}
+token variant accentApricot {
+  accent: #721901
+  accentInk: #721901
+  accentTint: #f6c6ba
+  accentSolid: #721901
+  onAccentSolid: #ffe1bf
+}
+token variant accentAlmond {
+  accent: #583701
+  accentInk: #583701
+  accentTint: #e0c8ab
+  accentSolid: #583701
+  onAccentSolid: #ecdec6
+}
+token variant accentLemon {
+  accent: #454706
+  accentInk: #454706
+  accentTint: #dde1b2
+  accentSolid: #454706
+  onAccentSolid: #f8f3c0
+}
+token variant accentHoneydew {
+  accent: #384c0e
+  accentInk: #384c0e
+  accentTint: #cbdbb5
+  accentSolid: #384c0e
+  onAccentSolid: #e2edcb
+}
+token variant accentLime {
+  accent: #014d5f
+  accentInk: #014d5f
+  accentTint: #acd4e1
+  accentSolid: #004d5f
+  onAccentSolid: #c8e7e5
+}
+token variant accentBlueberry {
+  accent: #014d5f
+  accentInk: #014d5f
+  accentTint: #a3cedc
+  accentSolid: #004d5f
+  onAccentSolid: #bfdfee
+}
+token variant accentPlum {
+  accent: #52407d
+  accentInk: #52407d
+  accentTint: #cec6e9
+  accentSolid: #52407d
+  onAccentSolid: #e8d9f1
+}
+token variant accentSystem {
+  accent: #1887f6
+  accentInk: #0154a2
+  accentTint: #dfedfe
+  accentSolid: #1e6ef4
+  onAccentSolid: #ffffff
+}
+
+// ── 6. Dark Accents ──
+token variant dark + accentPear {
+  accent: #a8e7fd
+  accentInk: #a8e7fd
+  accentTint: #2b444c
+  accentSolid: #95d3e9
+  onAccentSolid: #1c1f1b
+}
+token variant dark + accentPeach {
+  accent: #eeaca0
+  accentInk: #f5b2a6
+  accentTint: #553732
+  accentSolid: #da998e
+  onAccentSolid: #2d1715
+}
+token variant dark + accentApricot {
+  accent: #ffa189
+  accentInk: #ffb8a5
+  accentTint: #593b34
+  accentSolid: #ea8e77
+  onAccentSolid: #2c1f0e
+}
+token variant dark + accentAlmond {
+  accent: #fbd7ab
+  accentInk: #fbd7ab
+  accentTint: #4e3c25
+  accentSolid: #e7c498
+  onAccentSolid: #271c0a
+}
+token variant dark + accentLemon {
+  accent: #d5f49e
+  accentInk: #d5f49e
+  accentTint: #3e482e
+  accentSolid: #c2e08b
+  onAccentSolid: #25220d
+}
+token variant dark + accentHoneydew {
+  accent: #d5f49e
+  accentInk: #d5f49e
+  accentTint: #3a442a
+  accentSolid: #c2e08b
+  onAccentSolid: #1b210d
+}
+token variant dark + accentLime {
+  accent: #a8e7fd
+  accentInk: #a8e7fd
+  accentTint: #244550
+  accentSolid: #95d3e9
+  onAccentSolid: #072322
+}
+token variant dark + accentBlueberry {
+  accent: #a8e7fd
+  accentInk: #a8e7fd
+  accentTint: #2d4f5a
+  accentSolid: #95d3e9
+  onAccentSolid: #122a34
+}
+token variant dark + accentPlum {
+  accent: #d6cbfe
+  accentInk: #d6cbfe
+  accentTint: #413b55
+  accentSolid: #c3b8ea
+  onAccentSolid: #24192a
+}
+token variant dark + accentSystem {
+  accent: #0491fe
+  accentInk: #5dabfe
+  accentTint: #1b2735
+  accentSolid: #1e6ef4
+  onAccentSolid: #ffffff
+}
+
+// ── 7. Contextual Surface (`mode: t.block` — Prism UI surfaces.block) ──
+token variant block {
+  well: blockWell
+  field: blockField
+  fill: blockFill
+  borderSubtle: blockBorder
+}
+
+// ── 8. Mobile typography adjustments ──
+token variant mobile {
+  bodySize: 16px
+  bodyLine: 23px
+  leadTitleSize: 28px
+  leadTitleLine: 33px
+  secondTitleSize: 21px
+  secondTitleLine: 25px
+}

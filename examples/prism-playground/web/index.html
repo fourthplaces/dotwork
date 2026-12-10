@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Prism UI Playground — Web 1:1 (Compiled from Paperclip)</title>
+  <link rel="stylesheet" href="./src/generated/pc/tokens.pc.css" />
+  <link rel="stylesheet" href="./src/generated/pc/web/app.pc.css" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--ground, #fbfaf8);
+      color: var(--text, #1b1917);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 180ms ease, color 180ms ease;
+    }
+    .shell {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+    @media (max-width: 820px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+    }
+    .sidebar {
+      border-right: 1px solid var(--borderSubtle, #d8d6d4);
+      padding: 20px 14px;
+      background: var(--ground, #fbfaf8);
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .sidebar-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      padding: 4px 10px 14px;
+      margin: 0;
+    }
+    .nav-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      width: 100%;
+      padding: 10px 12px;
+      border: none;
+      border-radius: var(--radiusSm, 10px);
+      background: transparent;
+      color: var(--text, #1b1917);
+      cursor: pointer;
+      text-align: left;
+    }
+    .nav-btn:hover { background: var(--fill, #e9e8e6); }
+    .nav-btn.active { background: var(--blockBg, #e9e8e6); }
+    .nav-btn .label { font-size: 14px; font-weight: 600; color: var(--text); }
+    .nav-btn.active .label { color: var(--accentInk); }
+    .nav-btn .sub { font-size: 12px; color: var(--textSecondary); }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 28px;
+      background: color-mix(in oklab, var(--ground, #fbfaf8) 84%, transparent);
+      backdrop-filter: blur(20px) saturate(1.4);
+      border-bottom: 1px solid var(--borderSubtle, #d8d6d4);
+    }
+    .topbar-title { font-size: 15px; font-weight: 600; }
+    .topbar-controls { display: flex; align-items: center; gap: 10px; }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 9999px;
+      border: 1px solid var(--borderSubtle);
+      background: var(--raised);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .swatch-pair { display: inline-flex; align-items: center; }
+    .swatch-dot {
+      width: 13px; height: 13px; border-radius: 50%;
+      border: 1px solid var(--borderStrong);
+      display: inline-block;
+    }
+    .swatch-dot.accent { border: none; margin-left: -4px; }
+
+    .content {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 28px 64px;
+    }
+    .serif { font-family: "New York", "Iowan Old Style", Georgia, serif; }
+    .kicker {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accentInk);
+    }
+    .section-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--textSecondary);
+      margin: 0 0 14px;
+    }
+    .chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 22px; }
+    .chip {
+      padding: 6px 12px;
+      border-radius: 9999px;
+      border: none;
+      background: var(--fill);
+      color: var(--textSecondary);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .chip.active {
+      background: var(--accentTint);
+      color: var(--accentInk);
+      font-weight: 600;
+    }
+
+    /* 6:3:3 NYT / MN Together Broadsheet Lead Grid */
+    .lead-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 6fr) minmax(0, 3fr) minmax(0, 3fr);
+      gap: 0;
+      align-items: start;
+    }
+    .lead-col-main { padding-right: 22px; }
+    .lead-col-mid {
+      padding: 0 20px;
+      border-left: 1px solid var(--borderSubtle);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .lead-col-rail {
+      padding-left: 20px;
+      border-left: 1px solid var(--borderSubtle);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    @media (max-width: 960px) {
+      .lead-grid { grid-template-columns: 1fr; gap: 20px; }
+      .lead-col-main, .lead-col-mid, .lead-col-rail { padding: 0; border-left: none; }
+      .lead-col-mid, .lead-col-rail { border-top: 1px solid var(--borderSubtle); padding-top: 20px; }
+    }
+    .rule { border: none; border-top: 1px solid var(--borderSubtle); margin: 0; }
+    .rule-strong { border: none; border-top: 1px solid var(--borderStrong); margin: 24px 0 18px; }
+    .lead-art-web {
+      width: 100%;
+      height: 220px;
+      border-radius: var(--radiusXs, 6px);
+      position: relative;
+      overflow: hidden;
+      background: radial-gradient(circle at 62% 56%, var(--accent) 0%, color-mix(in oklab, var(--accent) 42%, var(--ground)) 38%, color-mix(in oklab, var(--text) 78%, var(--accent)) 100%);
+      border: 1px solid var(--borderSubtle);
+    }
+    .lead-art-web::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: repeating-linear-gradient(118deg, transparent 0 4px, rgb(255 255 255 / 0.08) 4px 6px);
+      mix-blend-mode: overlay;
+    }
+    .story-click { cursor: pointer; }
+    .story-click:hover h2, .story-click:hover h3, .story-click:hover h4 { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+
+    .trio-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+    }
+    @media (max-width: 820px) { .trio-grid { grid-template-columns: 1fr; } }
+    .event-leaf { display: flex; gap: 14px; align-items: flex-start; }
+    .leaf-date { color: var(--accentInk); line-height: 0.9; }
+    .leaf-month { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }
+    .leaf-day { display: block; font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
+
+    .bits-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+    }
+    @media (max-width: 720px) { .bits-grid { grid-template-columns: 1fr; } }
+
+    /* Front Page 12-col Responsive Grid */
+    .fp-top {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .fp-right { display: flex; flex-direction: column; gap: 14px; }
+    .fp-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .fp-glances { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    @media (max-width: 820px) {
+      .fp-top, .fp-pair { grid-template-columns: 1fr; }
+      .fp-glances { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    /* Theme popover drawer */
+    .theme-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgb(0 0 0 / 0.35);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 20px;
+    }
+    .theme-modal-backdrop.open { display: flex; }
+    .theme-modal {
+      width: 100%;
+      max-width: 620px;
+      background: var(--overlay);
+      color: var(--text);
+      border-radius: var(--radiusLg, 20px);
+      padding: 22px;
+      box-shadow: 0 12px 40px rgb(0 0 0 / 0.22);
+      border: 1px solid var(--borderSubtle);
+    }
+    .swatch-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .swatch-tile {
+      border: 1px solid var(--borderSubtle);
+      border-radius: 10px;
+      padding: 8px;
+      background: var(--ground);
+      color: var(--text);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+    }
+    .swatch-tile.active { border: 2px solid var(--accent); font-weight: 700; }
+    .swatch-preview {
+      width: 100%; height: 28px; border-radius: 6px;
+      display: flex; align-items: center; justify-content: center; gap: 4px;
+      border: 1px solid rgb(0 0 0 / 0.08);
+    }
+    .swatch-preview span { width: 10px; height: 10px; border-radius: 50%; }
+
+    .article-view { max-width: 680px; margin: 12px auto 0; }
+    .marker-box {
+      display: inline-block;
+      background: color-mix(in oklab, var(--marker) 55%, transparent);
+      padding: 2px 6px;
+      border-radius: 3px;
+    }
+    .spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 720px) { .spec-grid { grid-template-columns: 1fr; } }
+    .flat-card {
+      padding: 18px;
+      border-radius: var(--radiusMd, 14px);
+      border: 1px solid var(--borderSubtle);
+    }
+    .block-card {
+      padding: 18px;
+      border-radius: var(--radiusMd, 14px);
+      background: var(--blockBg);
+    }
+    .field-input {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--borderSubtle);
+      background: var(--field);
+      color: var(--text);
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <h1 class="sidebar-title">Prism UI</h1>
+      <button class="nav-btn active" data-tab="broadsheet">
+        <span class="label">Broadsheet</span>
+        <span class="sub">Minnesota, Together.</span>
+      </button>
+      <button class="nav-btn" data-tab="frontPage">
+        <span class="label">Front Page</span>
+        <span class="sub">The Larkfield Reader</span>
+      </button>
+      <button class="nav-btn" data-tab="ask">
+        <span class="label">Ask &amp; Surface</span>
+        <span class="sub">1:1 Paperclip Composer</span>
+      </button>
+      <button class="nav-btn" data-tab="components">
+        <span class="label">Components</span>
+        <span class="sub">Flat, Block &amp; Controls</span>
+      </button>
+      <button class="nav-btn" data-tab="colors">
+        <span class="label">Colors</span>
+        <span class="sub">11 × 11 Proved OKLCH</span>
+      </button>
+    </aside>
+
+    <div>
+      <header class="topbar">
+        <div class="topbar-title" id="topbar-title">Broadsheet · Web 1:1 (Paperclip tokens.pc)</div>
+        <div class="topbar-controls">
+          <button class="pill-btn" id="open-theme-btn">
+            <span class="swatch-pair">
+              <span class="swatch-dot" style="background: var(--ground)"></span>
+              <span class="swatch-dot accent" style="background: var(--accent)"></span>
+            </span>
+            <span id="theme-pill-label">Coconut · Coconut</span>
+          </button>
+          <button class="pill-btn" id="toggle-dark-btn">Dark</button>
+        </div>
+      </header>
+
+      <main class="content" id="main-content"></main>
+    </div>
+  </div>
+
+  <div class="theme-modal-backdrop" id="theme-modal">
+    <div class="theme-modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <strong>Page Color &amp; Accent (Proved Prism UI v0.178.0)</strong>
+        <button class="pill-btn" id="close-theme-btn">Done</button>
+      </div>
+      <div id="theme-modal-body"></div>
+    </div>
+  </div>
+
+  <script>
+    const PALETTES = [
+      { id: 'coconut', label: 'Coconut', light: '#fbfaf8', dark: '#141312', accent: '#b65a18' },
+      { id: 'pear', label: 'Pear', light: '#dde1dc', dark: '#1c1f1c', accent: '#014d5f' },
+      { id: 'peach', label: 'Peach', light: '#f7d7d3', dark: '#2a1917', accent: '#701c12' },
+      { id: 'apricot', label: 'Apricot', light: '#ffe1bf', dark: '#2d1e0f', accent: '#721901' },
+      { id: 'almond', label: 'Almond', light: '#ecdec6', dark: '#251d10', accent: '#583701' },
+      { id: 'lemon', label: 'Lemon', light: '#f8f3c0', dark: '#25220f', accent: '#444706' },
+      { id: 'honeydew', label: 'Honeydew', light: '#e2edcb', dark: '#1c2011', accent: '#384c0f' },
+      { id: 'lime', label: 'Lime', light: '#c8e7e5', dark: '#0c2222', accent: '#014d5f' },
+      { id: 'blueberry', label: 'Blueberry', light: '#badae9', dark: '#122a34', accent: '#014d5f' },
+      { id: 'plum', label: 'Plum', light: '#e8d9f1', dark: '#231a28', accent: '#52407d' },
+      { id: 'system', label: 'System', light: '#ffffff', dark: '#000000', accent: '#1e6ef4' },
+    ];
+
+    const state = {
+      tab: 'broadsheet',
+      page: 'coconut',
+      accent: 'coconut',
+      dark: false,
+      category: 'All',
+      articleOpen: false,
+      counter: 1284,
+    };
+
+    const pascal = (s) => s[0].toUpperCase() + s.slice(1);
+
+    function syncThemeAttrs() {
+      const variants = [`page${pascal(state.page)}`, `accent${pascal(state.accent)}`];
+      if (state.dark) variants.push('dark');
+      document.documentElement.setAttribute('data-pc-variant', variants.join(' '));
+      document.getElementById('theme-pill-label').textContent = `${pascal(state.page)} · ${pascal(state.accent)}`;
+      document.getElementById('toggle-dark-btn').textContent = state.dark ? 'Light' : 'Dark';
+    }
+
+    function renderThemePickers(container) {
+      container.innerHTML = `
+        <div class="section-label">Page Color (11 Live Prism Palettes)</div>
+        <div class="swatch-grid" style="margin-bottom:20px;">
+          ${PALETTES.map(p => `
+            <button class="swatch-tile ${state.page === p.id ? 'active' : ''}" data-pick-page="${p.id}">
+              <div class="swatch-preview" style="background:${state.dark ? p.dark : p.light}">
+                <span style="background:${p.accent}"></span>
+              </div>
+              <span>${p.label}</span>
+            </button>
+          `).join('')}
+        </div>
+        <div class="section-label">Accent (Orthogonal to Page Color)</div>
+        <div class="swatch-grid">
+          ${PALETTES.map(a => `
+            <button class="swatch-tile ${state.accent === a.id ? 'active' : ''}" data-pick-accent="${a.id}">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span style="width:12px;height:12px;border-radius:50%;background:${a.accent};display:inline-block;"></span>
+                <span>${a.label}</span>
+              </div>
+            </button>
+          `).join('')}
+        </div>
+      `;
+      container.querySelectorAll('[data-pick-page]').forEach(btn => {
+        btn.onclick = () => {
+          state.page = btn.dataset.pickPage;
+          state.accent = btn.dataset.pickPage;
+          syncThemeAttrs();
+          render();
+          renderThemePickers(document.getElementById('theme-modal-body'));
+        };
+      });
+      container.querySelectorAll('[data-pick-accent]').forEach(btn => {
+        btn.onclick = () => {
+          state.accent = btn.dataset.pickAccent;
+          syncThemeAttrs();
+          render();
+          renderThemePickers(document.getElementById('theme-modal-body'));
+        };
+      });
+    }
+
+    function renderBroadsheet() {
+      if (state.articleOpen) {
+        return `
+          <div class="article-view">
+            <button class="pill-btn" id="back-edition" style="margin-bottom:18px;">← Back to Minnesota, Together.</button>
+            <div class="kicker">COMMUNITY</div>
+            <h1 class="serif" style="font-size:42px;line-height:1.08;letter-spacing:-0.015em;margin:10px 0 14px;">The Neighbors Who Keep Showing Up, One Grocery Box at a Time</h1>
+            <p style="font-size:19px;line-height:1.45;color:var(--textSecondary);margin:0 0 18px;">A neighborhood delivery network pairs familiar faces with a dependable weekly route, bringing groceries and a little company to people who cannot easily get out.</p>
+            <hr class="rule" />
+            <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--textSecondary);padding:10px 0 20px;">
+              <strong>By Mara Ellison · Minneapolis</strong><span>Updated 8:30 a.m.</span>
+            </div>
+            <div style="margin:6px 0 22px;">
+              <div class="section-label" style="margin-bottom:6px;">KEY LINE · PRISM MARKER</div>
+              <div class="serif marker-box" style="font-size:20px;font-weight:600;">The same driver returns each week whenever possible</div>
+              <svg width="310" height="12" viewBox="0 0 310 12" style="display:block;margin-top:2px;">
+                <path d="M2 5 Q155 8 306 3" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"/>
+                <path d="M304 6 Q180 10 72 9" fill="none" stroke="var(--accent)" stroke-opacity="0.82" stroke-width="1.7" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <p class="serif" style="font-size:20px;line-height:1.6;">The work begins with a folding table, a stack of boxes, and a list of neighbors. Before the first car leaves, volunteers check the route together: who needs a call, who has stairs, and who might welcome a few minutes of conversation.</p>
+            <p class="serif" style="font-size:20px;line-height:1.6;">In this neighborhood network, residents take turns packing groceries and making a short delivery round. The same driver returns each week whenever possible, making the handoff a familiar part of the day.</p>
+            <aside class="block-card" data-pc-variant="block" style="margin-top:24px;">
+              <div class="kicker">CONTEXT · BLOCK SURFACE</div>
+              <h4 class="serif" style="font-size:19px;margin:6px 0;">About this Prism Broadsheet specimen</h4>
+              <p style="font-size:13px;color:var(--textSecondary);margin:0;">Every color, hairline, and surface step comes from Prism UI's proved OKLCH rules compiled through Paperclip — 1:1 with the native iPadOS / iOS SwiftUI 6 build.</p>
+            </aside>
+          </div>
+        `;
+      }
+
+      const cats = ['All', 'Community', 'Housing', 'Food', 'Events', 'Getting Around'];
+      return `
+        <header style="display:flex;flex-direction:column;gap:8px;padding-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;">
+            <span style="font-weight:600;color:var(--textSecondary)">Monday, September 14, 2026</span>
+            <span style="color:var(--textTertiary)">Twin Cities · Vol. 1, No. 3</span>
+          </div>
+          <hr class="rule" style="border-top-color:var(--borderStrong)" />
+          <h1 class="serif" style="margin:0;font-size:44px;line-height:1.06;letter-spacing:-0.02em;">Minnesota, Together.</h1>
+          <hr class="rule" />
+        </header>
+
+        <div class="chips">
+          ${cats.map(c => `<button class="chip ${state.category === c ? 'active' : ''}" data-cat="${c}">${c}</button>`).join('')}
+        </div>
+
+        <div class="section-label">TODAY’S EDITION</div>
+        <section class="lead-grid">
+          <div class="lead-col-main story-click" id="open-lead-article">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+              <span class="kicker">COMMUNITY</span><span style="font-size:11px;color:var(--textTertiary)">Minneapolis</span>
+            </div>
+            <h2 class="serif" style="margin:0 0 10px;font-size:36px;line-height:1.12;letter-spacing:-0.015em;">The Neighbors Who Keep Showing Up, One Grocery Box at a Time</h2>
+            <p style="margin:0 0 14px;font-size:16px;line-height:1.45;color:var(--textSecondary);">A neighborhood delivery network pairs familiar faces with a dependable weekly route, bringing groceries and a little company to people who cannot easily get out.</p>
+            <div class="lead-art-web"></div>
+            <div style="font-size:12px;color:var(--textSecondary);margin-top:8px;">Tinted live by ${pascal(state.page)} · ${pascal(state.accent)} — pure Metal on iOS/iPadOS, CSS OKLCH tokens on Web.</div>
+            <div style="font-size:10px;letter-spacing:0.06em;font-weight:600;color:var(--textTertiary);margin:4px 0 12px;">DOTWORK · PRISM EDITION</div>
+            <p class="serif" style="margin:0 0 10px;font-size:16px;line-height:1.5;">The work begins with a folding table, a stack of boxes, and a list of neighbors. Before the first car leaves, volunteers check the route together.</p>
+            <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--textSecondary);">
+              <strong>By Mara Ellison</strong><span style="color:var(--textTertiary)">Updated 8:30 a.m.</span>
+            </div>
+          </div>
+
+          <div class="lead-col-mid">
+            <article class="story-click" onclick="window.__openLead()">
+              <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="kicker">PUBLIC LIFE</span><span style="font-size:11px;color:var(--textTertiary)">Saint Paul</span></div>
+              <h3 class="serif" style="margin:0 0 8px;font-size:24px;line-height:1.18;">Three Libraries Test Later Weeknight Hours</h3>
+              <p style="margin:0 0 8px;font-size:14px;line-height:1.45;color:var(--textSecondary);">The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through December.</p>
+              <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--textTertiary);"><span>Staff report</span><span>Sep. 13</span></div>
+            </article>
+            <hr class="rule" />
+            <article class="story-click" onclick="window.__openLead()">
+              <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="kicker">NEIGHBOR TO NEIGHBOR</span><span style="font-size:11px;color:var(--textTertiary)">Minneapolis</span></div>
+              <h3 class="serif" style="margin:0 0 8px;font-size:24px;line-height:1.18;">A Block Club’s Tool Library Makes Repairs a Shared Affair</h3>
+              <p style="margin:0 0 8px;font-size:14px;line-height:1.45;color:var(--textSecondary);">A shared garage of tools helps renters and homeowners finish small repairs while trading practical knowledge across generations.</p>
+              <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--textTertiary);"><span>By Eliza North</span><span>Sep. 12</span></div>
+            </article>
+          </div>
+
+          <div class="lead-col-rail">
+            <article>
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span class="kicker">GETTING AROUND</span><span style="font-size:11px;color:var(--textTertiary)">2h ago</span></div>
+              <h4 class="serif" style="margin:0;font-size:19px;line-height:1.22;">Bus Rapid Transit Adds Heated Shelters Along Lake Street</h4>
+            </article>
+            <hr class="rule" />
+            <article>
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span class="kicker">FOOD</span><span style="font-size:11px;color:var(--textTertiary)">4h ago</span></div>
+              <h4 class="serif" style="margin:0;font-size:19px;line-height:1.22;">Indoor Farmers Market Extends Saturday Run Into November</h4>
+            </article>
+            <aside class="block-card" data-pc-variant="block">
+              <div class="kicker" style="margin-bottom:6px;">GUIDE · RESOURCES</div>
+              <h4 class="serif" style="margin:0 0 8px;font-size:19px;line-height:1.2;">School-Year Free Meal Map &amp; Pantries</h4>
+              <p style="margin:0 0 12px;font-size:13px;line-height:1.45;color:var(--textSecondary);">Updated walk-in pantry hours and no-form youth meal sites across Hennepin and Ramsey counties.</p>
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span style="font-size:11px;font-weight:600;color:var(--successInk)">38 sites verified</span>
+                <button style="padding:5px 12px;border-radius:9999px;border:none;background:var(--accentSolid);color:var(--onAccentSolid);font-size:12px;font-weight:600;cursor:pointer;">Open</button>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <hr class="rule-strong" />
+        <div class="section-label">AROUND THE TWIN CITIES</div>
+        <section class="trio-grid">
+          <div class="event-leaf">
+            <div class="leaf-date"><span class="leaf-month">SEP</span><span class="leaf-day">19</span></div>
+            <div>
+              <h4 class="serif" style="margin:0 0 6px;font-size:19px;line-height:1.2;">Autumn Fix-It Clinic Opens Tables for Lamps, Coats and Bikes</h4>
+              <p style="margin:0;font-size:13px;color:var(--textSecondary);line-height:1.4;">Volunteer menders and bike mechanics host a free Saturday morning session at the community center.</p>
+            </div>
+          </div>
+          <div>
+            <div class="kicker" style="margin-bottom:6px;">GETTING AROUND</div>
+            <h4 class="serif" style="margin:0 0 6px;font-size:21px;line-height:1.2;">Bus Rapid Transit Adds Heated Shelters Along Lake Street</h4>
+            <p style="margin:0;font-size:14px;color:var(--textSecondary);line-height:1.45;">Fourteen corridor platforms receive wind-shielded glass and real-time arrival displays ahead of first frost.</p>
+          </div>
+          <div>
+            <div class="kicker" style="margin-bottom:6px;">FOOD</div>
+            <h4 class="serif" style="margin:0 0 6px;font-size:21px;line-height:1.2;">Indoor Farmers Market Extends Saturday Run Into November</h4>
+            <p style="margin:0;font-size:14px;color:var(--textSecondary);line-height:1.45;">Twenty-two regional growers move inside the depot hall with root vegetables, cider, and hot soups.</p>
+          </div>
+        </section>
+
+        <hr class="rule-strong" />
+        <div class="section-label">IN SHORT · EDITION BITS</div>
+        <section class="bits-grid">
+          ${[
+            ['14', 'blocks', 'covered by weekly volunteer grocery routes', 78],
+            ['38', 'sites', 'verified free youth meal & pantry pickups', 92],
+            ['9 PM', 'close', 'new Tue/Thu library branch pilot hours', 65],
+          ].map(([v, u, l, pct]) => `
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <div style="display:flex;align-items:baseline;gap:6px;">
+                <span class="serif" style="font-size:28px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums;">${v}</span>
+                <span style="font-size:13px;color:var(--textSecondary);">${u}</span>
+              </div>
+              <div style="height:4px;border-radius:9999px;background:var(--fill);overflow:hidden;">
+                <div style="width:${pct}%;height:100%;background:var(--accent);"></div>
+              </div>
+              <div style="font-size:13px;color:var(--textSecondary);">${l}</div>
+            </div>
+          `).join('')}
+        </section>
+      `;
+    }
+
+    function renderFrontPage() {
+      return `
+        <header style="display:flex;flex-direction:column;gap:8px;padding-bottom:18px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;">
+            <span style="font-weight:600;color:var(--textSecondary)">Friday, November 6, 2026</span>
+            <span style="color:var(--textTertiary)">Wide · 12-col Responsive Editorial Grid</span>
+          </div>
+          <hr class="rule" style="border-top-color:var(--borderStrong)" />
+          <h1 class="serif" style="margin:0;font-size:44px;line-height:1.06;letter-spacing:-0.02em;">The Larkfield Reader</h1>
+          <hr class="rule" />
+        </header>
+        <div class="fp-top">
+          <article class="block-card" data-pc-variant="block">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;">
+              <span class="kicker">TRANSIT</span>
+              <span class="serif" style="font-size:20px;font-weight:700;color:var(--accent)">11 wks</span>
+            </div>
+            <h2 class="serif" style="margin:0 0 10px;font-size:28px;line-height:1.14;">Larkfield’s ferry is back, and the fare is staying put</h2>
+            <p style="margin:0 0 14px;font-size:15px;color:var(--textSecondary);line-height:1.45;">The Mathilde went back on the water after eleven weeks of hull repairs, and the board kept the $4 fare until it votes in December.</p>
+            <hr class="rule" style="margin:12px 0;" />
+            <div style="font-size:10px;font-weight:700;color:var(--textTertiary);letter-spacing:0.06em;">THE RETURN</div>
+            <p style="margin:4px 0 12px;font-size:13px;line-height:1.45;">Crossings start at dawn. The first boat left the east landing at 6:10, with nine cars and a school bus.</p>
+            <div style="font-size:10px;font-weight:700;color:var(--textTertiary);letter-spacing:0.06em;">THE FARE</div>
+            <p style="margin:4px 0 0;font-size:13px;line-height:1.45;">Still $4 a car, $1 on foot. The transit board put off a raise to December after riders packed its last meeting.</p>
+          </article>
+          <div class="fp-right">
+            <article class="block-card" data-pc-variant="block">
+              <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="kicker">SCHOOLS</span><span class="serif" style="font-size:18px;font-weight:700;color:var(--accent)">8:40</span></div>
+              <h3 class="serif" style="margin:0 0 8px;font-size:22px;line-height:1.18;">Later school start wins a first vote, with buses still the catch</h3>
+              <p style="margin:0;font-size:14px;color:var(--textSecondary);line-height:1.45;">The school board backed an 8:40 first bell; drivers say two routes can’t make it without a third bus.</p>
+            </article>
+            <div class="fp-pair">
+              <article class="block-card" data-pc-variant="block">
+                <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="kicker">FOOD</span><span class="serif" style="font-size:17px;font-weight:700;color:var(--accent)">3 → 1</span></div>
+                <h4 class="serif" style="margin:0 0 6px;font-size:18px;">Night market vendors get one permit instead of three</h4>
+                <p style="margin:0;font-size:13px;color:var(--textSecondary);">One permit for food, music and the stall, starting in spring.</p>
+              </article>
+              <article class="block-card" data-pc-variant="block">
+                <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="kicker">LIBRARIES</span><span class="serif" style="font-size:17px;font-weight:700;color:var(--accent)">4</span></div>
+                <h4 class="serif" style="margin:0 0 6px;font-size:18px;">Branch libraries add Sunday hours</h4>
+                <p style="margin:0;font-size:13px;color:var(--textSecondary);">Four branches open Sundays from noon to five.</p>
+              </article>
+            </div>
+          </div>
+        </div>
+        <div class="fp-glances">
+          ${[
+            ['PARKS', '1 mi', 'River trail’s missing mile opens'],
+            ['UTILITIES', '+4%', 'Water rates rise 4 percent in July'],
+            ['HEALTH', '9 PM', 'Walk-in clinic stays open until 9'],
+            ['ROADS', '3 wks', 'Mill Street bridge closes nights'],
+          ].map(([k, f, t]) => `
+            <article class="block-card" data-pc-variant="block">
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span class="kicker">${k}</span><span class="serif" style="font-size:15px;font-weight:700;color:var(--accent)">${f}</span></div>
+              <div class="serif" style="font-size:15px;font-weight:700;line-height:1.22;">${t}</div>
+            </article>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    function renderAsk() {
+      return `
+        <div style="max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:16px;">
+          <div class="block-card" data-pc-variant="block">
+            <div style="font-size:13px;font-weight:600;margin-bottom:10px;">Synthesizing edition under ${pascal(state.page)} · ${pascal(state.accent)} (Live Metal on iPadOS/iOS)</div>
+            <div class="lead-art-web" style="height:112px;"></div>
+          </div>
+          <div class="block-card" data-pc-variant="block">
+            <h3 class="serif" style="margin:0 0 8px;font-size:19px;">What connects this week's community reporting?</h3>
+            <p style="margin:0;font-size:15px;line-height:1.5;color:var(--textSecondary);">Three separate Minneapolis and Saint Paul stories converge on neighbor-run resilience: weekly grocery routes covering 14 blocks, a block-club garage tool library, and 38 verified free youth meal sites.</p>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderComponents() {
+      return `
+        <div style="max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:20px;">
+          <div class="section-label">PRISM UI · WEB 1:1 SPECIMEN (SHARED tokens.pc + surfaces.block)</div>
+          <div class="spec-grid">
+            <div class="flat-card">
+              <div class="kicker" style="margin-bottom:6px;">FLAT CARD</div>
+              <div class="serif" style="font-size:32px;font-weight:700;font-variant-numeric:tabular-nums;" id="web-counter">${state.counter}</div>
+              <p style="font-size:13px;color:var(--textSecondary);margin:6px 0 12px;">No fill, 1px hairline edge, zero shadow. Mirrors the SwiftUI Flat Card 1:1.</p>
+              <button id="bump-counter" style="padding:7px 14px;border-radius:9999px;border:none;background:var(--accentSolid);color:var(--onAccentSolid);font-size:13px;font-weight:600;cursor:pointer;">+12 Signals</button>
+            </div>
+            <div class="block-card" data-pc-variant="block">
+              <div class="kicker" style="margin-bottom:6px;">BLOCK CARD · surfaces.block</div>
+              <p style="font-size:13px;color:var(--textSecondary);margin:0 0 12px;">Input inside <code>data-pc-variant="block"</code> automatically remaps <code>--field</code> → <code>--blockField</code> (white in light, raised in dark).</p>
+              <input class="field-input" value="Coconut · Warm Paper" />
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      const main = document.getElementById('main-content');
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
+      const titles = {
+        broadsheet: 'Broadsheet · Web 1:1 (Minnesota, Together.)',
+        frontPage: 'Front Page · Web 1:1 (The Larkfield Reader)',
+        ask: 'Ask & Surface · Web 1:1',
+        components: 'Components · Web 1:1',
+        colors: 'Colors & Tokens · 11 × 11 Proved Prism Palettes',
+      };
+      document.getElementById('topbar-title').textContent = titles[state.tab];
+
+      if (state.tab === 'broadsheet') main.innerHTML = renderBroadsheet();
+      else if (state.tab === 'frontPage') main.innerHTML = renderFrontPage();
+      else if (state.tab === 'ask') main.innerHTML = renderAsk();
+      else if (state.tab === 'components') main.innerHTML = renderComponents();
+      else if (state.tab === 'colors') {
+        main.innerHTML = '<div style="max-width:880px;margin:0 auto;" id="colors-inline"></div>';
+        renderThemePickers(document.getElementById('colors-inline'));
+      }
+
+      document.getElementById('open-lead-article')?.addEventListener('click', () => { state.articleOpen = true; render(); });
+      document.getElementById('back-edition')?.addEventListener('click', () => { state.articleOpen = false; render(); });
+      document.getElementById('bump-counter')?.addEventListener('click', () => { state.counter += 12; render(); });
+      main.querySelectorAll('[data-cat]').forEach(btn => {
+        btn.onclick = () => { state.category = btn.dataset.cat; render(); };
+      });
+    }
+
+    window.__openLead = () => { state.articleOpen = true; render(); };
+
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.onclick = () => { state.tab = btn.dataset.tab; state.articleOpen = false; render(); };
+    });
+    document.getElementById('toggle-dark-btn').onclick = () => { state.dark = !state.dark; syncThemeAttrs(); render(); };
+    document.getElementById('open-theme-btn').onclick = () => {
+      renderThemePickers(document.getElementById('theme-modal-body'));
+      document.getElementById('theme-modal').classList.add('open');
+    };
+    document.getElementById('close-theme-btn').onclick = () => document.getElementById('theme-modal').classList.remove('open');
+    document.getElementById('theme-modal').onclick = (e) => {
+      if (e.target.id === 'theme-modal') document.getElementById('theme-modal').classList.remove('open');
+    };
+
+    syncThemeAttrs();
+    render();
+  </script>
+</body>
+</html>
