@@ -366,3 +366,69 @@ public component BrokenImpl implements api.TypedProps {
         Some(&ContractTargetStatus::Missing)
     );
 }
+
+#[test]
+fn workspace_graph_reads_shared_imports_exactly_once_and_extracts_isolated_subgraphs() {
+    use std::cell::RefCell;
+
+    struct CountingLoader {
+        inner: MemoryFileLoader,
+        reads: RefCell<BTreeMap<String, usize>>,
+    }
+    impl paperclip::FileLoader for CountingLoader {
+        fn load_source(&self, canonical_path: &str) -> Result<String, String> {
+            *self
+                .reads
+                .borrow_mut()
+                .entry(canonical_path.to_string())
+                .or_insert(0) += 1;
+            self.inner.load_source(canonical_path)
+        }
+    }
+
+    let loader = CountingLoader {
+        inner: MemoryFileLoader::default()
+            .with_file("contracts.pc", "public type PillProps = { label: string }\n")
+            .with_file("tokens.pc", "public token accent = #38bdf8\n")
+            .with_file(
+                "web.pc",
+                "target html\nimport \"./contracts.pc\" as c\nimport \"./tokens.pc\" as t\npublic component Pill implements c.PillProps { prop label: string = \"Hi\"\n render span root { style { color: t.accent } text label } }\n",
+            )
+            .with_file(
+                "ios.pc",
+                "target swiftui\nimport \"./contracts.pc\" as c\nimport \"./tokens.pc\" as t\npublic component Pill implements c.PillProps { prop label: string = \"Hi\"\n render Text root { text label } }\n",
+            )
+            .with_file(
+                "android.pc",
+                "target compose\nimport \"./contracts.pc\" as c\nimport \"./tokens.pc\" as t\npublic component Pill implements c.PillProps { prop label: string = \"Hi\"\n render Text root { text label } }\n",
+            ),
+        reads: RefCell::new(BTreeMap::new()),
+    };
+
+    let entries = vec![
+        "contracts.pc".to_string(),
+        "tokens.pc".to_string(),
+        "web.pc".to_string(),
+        "ios.pc".to_string(),
+        "android.pc".to_string(),
+    ];
+    let (graph, errors) = PcGraph::load_workspace_with(&entries, &loader);
+    assert!(errors.is_empty(), "unexpected load errors: {errors:?}");
+    assert_eq!(graph.documents.len(), 5);
+    // O(N) guarantee: shared `contracts.pc` and `tokens.pc` are read from loader EXACTLY ONCE!
+    for (file, count) in loader.reads.borrow().iter() {
+        assert_eq!(
+            *count, 1,
+            "file `{file}` was read {count} times (expected exactly 1)"
+        );
+    }
+
+    // Zero-I/O `subgraph_for` isolates only `android.pc` + its direct imports (no `web.pc`/`ios.pc`)!
+    let android_sub = graph.subgraph_for("android.pc").expect("android subgraph");
+    assert_eq!(android_sub.entry, "android.pc");
+    assert!(android_sub.documents.contains_key("android.pc"));
+    assert!(android_sub.documents.contains_key("contracts.pc"));
+    assert!(android_sub.documents.contains_key("tokens.pc"));
+    assert!(!android_sub.documents.contains_key("web.pc"));
+    assert!(!android_sub.documents.contains_key("ios.pc"));
+}

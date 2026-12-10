@@ -232,7 +232,7 @@ struct ComposeCtx<'a> {
     /// Map `(file, arm_record_name)` -> union membership metadata.
     union_arm_membership: BTreeMap<(String, String), LoweredUnionArm>,
     /// Exact optional Compose imports recorded during emission (never substring-sniffed).
-    extra_imports: RefCell<BTreeSet<&'static str>>,
+    extra_imports: RefCell<BTreeSet<String>>,
     uses_overrides: std::cell::Cell<bool>,
     uses_provenance: std::cell::Cell<bool>,
     current_interactions: RefCell<ComposeInteractionSurface>,
@@ -296,8 +296,8 @@ impl<'a> ComposeCtx<'a> {
         Some(format!(".{fn_name}(\"{}\")", escape_kotlin_str(&key)))
     }
 
-    fn require_import(&self, imp: &'static str) {
-        self.extra_imports.borrow_mut().insert(imp);
+    fn require_import(&self, imp: impl Into<String>) {
+        self.extra_imports.borrow_mut().insert(imp.into());
     }
 
     fn compile(&mut self) -> Result<ComposeOutput, String> {
@@ -924,6 +924,10 @@ impl<'a> ComposeCtx<'a> {
             params.push("    content: @Composable () -> Unit = {}".to_string());
         }
 
+        if tree_uses_experimental_m3(render) {
+            self.require_import("androidx.compose.material3.ExperimentalMaterial3Api");
+            out.push_str("@OptIn(ExperimentalMaterial3Api::class)\n");
+        }
         out.push_str("@Composable\n");
         out.push_str(&format!(
             "fun {name}(\n{}\n) {{\n",
@@ -957,6 +961,7 @@ impl<'a> ComposeCtx<'a> {
 
         // Check if any component variant uses universal container/viewport/system queries
         let mut needs_container_constraints = false;
+        let mut query_needs_reduce_motion = false;
         for v in &comp.variants {
             if let VariantKind::Boolean { triggers, .. } = &v.kind {
                 for g in triggers {
@@ -975,6 +980,9 @@ impl<'a> ComposeCtx<'a> {
                                 paperclip::UniversalQuery::SystemColorScheme(_) => {
                                     self.require_import("androidx.compose.foundation.isSystemInDarkTheme");
                                 }
+                                paperclip::UniversalQuery::SystemReducedMotion(_) => {
+                                    query_needs_reduce_motion = true;
+                                }
                                 paperclip::UniversalQuery::SystemDirection(_) => {
                                     self.require_import("androidx.compose.ui.platform.LocalLayoutDirection");
                                     self.require_import("androidx.compose.ui.unit.LayoutDirection");
@@ -989,6 +997,23 @@ impl<'a> ComposeCtx<'a> {
 
         self.in_composable_body.set(true);
         *self.current_interactions.borrow_mut() = interaction_surface;
+
+        if motion_plan.needs_reduce_motion || query_needs_reduce_motion {
+            self.require_import("android.provider.Settings");
+            self.require_import("androidx.compose.runtime.remember");
+            self.require_import("androidx.compose.ui.platform.LocalContext");
+            out.push_str(
+                "    val _pcContext = LocalContext.current\n\
+                 \x20   val _pcReduceMotion = remember(_pcContext) {\n\
+                 \x20       Settings.Global.getFloat(\n\
+                 \x20           _pcContext.contentResolver,\n\
+                 \x20           Settings.Global.ANIMATOR_DURATION_SCALE,\n\
+                 \x20           1f,\n\
+                 \x20       ) == 0f\n\
+                 \x20   }\n",
+            );
+        }
+
         if needs_container_constraints {
             self.require_import("androidx.compose.foundation.layout.BoxWithConstraints");
             out.push_str("    BoxWithConstraints(modifier = modifier) {\n");
@@ -1024,22 +1049,6 @@ impl<'a> ComposeCtx<'a> {
                 }
             }
             out.push_str("    }\n");
-        }
-
-        if motion_plan.needs_reduce_motion {
-            self.require_import("android.provider.Settings");
-            self.require_import("androidx.compose.runtime.remember");
-            self.require_import("androidx.compose.ui.platform.LocalContext");
-            out.push_str(
-                "    val _pcContext = LocalContext.current\n\
-                 \x20   val _pcReduceMotion = remember(_pcContext) {\n\
-                 \x20       Settings.Global.getFloat(\n\
-                 \x20           _pcContext.contentResolver,\n\
-                 \x20           Settings.Global.ANIMATOR_DURATION_SCALE,\n\
-                 \x20           1f,\n\
-                 \x20       ) == 0f\n\
-                 \x20   }\n",
-            );
         }
 
         if !motion_plan.time_blends.is_empty() {
@@ -1136,9 +1145,7 @@ impl<'a> ComposeCtx<'a> {
             .into_iter()
             .all(|(_, p)| p.optional || p.default.is_some());
         if comp.is_public && can_zero_arg_preview {
-            self.extra_imports
-                .borrow_mut()
-                .insert("androidx.compose.ui.tooling.preview.Preview");
+            self.require_import("androidx.compose.ui.tooling.preview.Preview");
             out.push_str(&format!(
                 "@Preview(showBackground = true)\n@Composable\nprivate fun {name}Preview() {{\n    {name}()\n}}\n\n"
             ));
@@ -1418,7 +1425,18 @@ impl<'a> ComposeCtx<'a> {
                 skip_args.push("skipHeight = true");
             }
         }
-        let is_m3_control = matches!(el.tag.as_str(), "Button" | "TextField" | "Switch" | "Slider");
+        let handles_own_surface = matches!(
+            el.tag.as_str(),
+            "Button"
+                | "TextField"
+                | "Switch"
+                | "Slider"
+                | "TopAppBar"
+                | "CenterAlignedTopAppBar"
+                | "NavigationBar"
+                | "ModalBottomSheet"
+        );
+        let uses_m3_colors = handles_own_surface || el.tag == "Icon";
         let resolved_radius = self.kotlin_animated_style_expr(
             file,
             comp,
@@ -1441,7 +1459,7 @@ impl<'a> ComposeCtx<'a> {
             "background",
             ov_patch.as_deref().map(|o| format!("{o}.background")),
         );
-        let resolved_fg = if is_m3_control {
+        let resolved_fg = if uses_m3_colors {
             self.kotlin_layered_style_expr(
                 file,
                 comp,
@@ -1453,7 +1471,7 @@ impl<'a> ComposeCtx<'a> {
         } else {
             None
         };
-        let resolved_tint = if is_m3_control {
+        let resolved_tint = if uses_m3_colors {
             el.args
                 .iter()
                 .find(|(k, _)| k == "tint")
@@ -1480,9 +1498,10 @@ impl<'a> ComposeCtx<'a> {
         );
 
         // In Jetpack Compose, modifier order is outer-to-inner: clip -> background -> border -> padding -> alpha.
-        // For Material 3 interactive controls (`Button`, `TextField`, `Switch`, `Slider`), shape/colors/contentPadding
-        // are routed into the native Material 3 defaults so default Material containers never paint over `.pc` styles.
-        if !is_m3_control {
+        // For Material 3 controls & chrome that own their containerColor/shape (`Button`, `TextField`,
+        // `Switch`, `Slider`, `TopAppBar`, `CenterAlignedTopAppBar`, `NavigationBar`, `ModalBottomSheet`),
+        // route surface styling into the native Material 3 arguments so outer modifiers never double-paint or clip.
+        if !handles_own_surface {
             if let Some(ref r) = resolved_radius {
                 mod_chain.push_str(&format!(".clip(RoundedCornerShape({r}))"));
                 if ov_patch.is_some() {
@@ -1787,6 +1806,250 @@ impl<'a> ComposeCtx<'a> {
                     ));
                 }
                 out.push_str(&format!("{pad}Slider({})\n", sl_args.join(", ")));
+                return;
+            }
+            "Icon" => {
+                self.require_import("androidx.compose.material3.Icon");
+                self.require_import("androidx.compose.material.icons.Icons");
+                let raw_icon_expr = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| matches!(k.as_str(), "name" | "icon" | "material" | "symbol"))
+                    .map(|(_, v)| v);
+                let material_name = raw_icon_expr
+                    .and_then(|v| resolve_material_icon_name(self.graph, file, v))
+                    .unwrap_or_else(|| "Star".to_string());
+                self.require_import(&format!(
+                    "androidx.compose.material.icons.rounded.{material_name}"
+                ));
+                let content_desc = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| {
+                        matches!(
+                            k.as_str(),
+                            "contentDescription" | "accessibilityLabel" | "aria-label"
+                        )
+                    })
+                    .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "null".to_string());
+                let mut icon_args = vec![
+                    format!("imageVector = Icons.Rounded.{material_name}"),
+                    format!("contentDescription = {content_desc}"),
+                    format!("modifier = {mod_chain}"),
+                ];
+                if let Some(tint) = resolved_tint.as_deref().or(resolved_fg.as_deref()) {
+                    icon_args.push(format!("tint = {tint}"));
+                }
+                out.push_str(&format!("{pad}Icon({})\n", icon_args.join(", ")));
+                return;
+            }
+            "TopAppBar" | "CenterAlignedTopAppBar" => {
+                let m3_name = el.tag.as_str();
+                self.require_import(&format!("androidx.compose.material3.{m3_name}"));
+                let title_expr = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "title" || k == "label")
+                    .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None));
+                let mut bar_args = Vec::new();
+                if let Some(t) = title_expr {
+                    bar_args.push(format!("title = {{ Text(text = {t}) }}"));
+                } else {
+                    bar_args.push("title = {}".to_string());
+                }
+                bar_args.push(format!("modifier = {mod_chain}"));
+                if resolved_bg.is_some() || resolved_fg.is_some() {
+                    self.require_import("androidx.compose.material3.TopAppBarDefaults");
+                    let mut cargs = Vec::new();
+                    if let Some(ref bg) = resolved_bg {
+                        cargs.push(format!("containerColor = {bg}"));
+                    }
+                    if let Some(ref fg) = resolved_fg {
+                        cargs.push(format!("titleContentColor = {fg}"));
+                    }
+                    bar_args.push(format!(
+                        "colors = TopAppBarDefaults.topAppBarColors({})",
+                        cargs.join(", ")
+                    ));
+                }
+                if el.children.is_empty() {
+                    out.push_str(&format!("{pad}{m3_name}({})\n", bar_args.join(", ")));
+                } else {
+                    out.push_str(&format!(
+                        "{pad}{m3_name}(\n{pad}    title = {{\n"
+                    ));
+                    for c in &el.children {
+                        self.emit_child(
+                            file,
+                            comp,
+                            c,
+                            indent + 2,
+                            &merged_typo,
+                            override_surface,
+                            motion_plan,
+                            this_override_field,
+                            out,
+                        );
+                    }
+                    out.push_str(&format!("{pad}    }},\n{pad}    modifier = {mod_chain},\n"));
+                    if resolved_bg.is_some() || resolved_fg.is_some() {
+                        let mut cargs = Vec::new();
+                        if let Some(ref bg) = resolved_bg {
+                            cargs.push(format!("containerColor = {bg}"));
+                        }
+                        if let Some(ref fg) = resolved_fg {
+                            cargs.push(format!("titleContentColor = {fg}"));
+                        }
+                        out.push_str(&format!(
+                            "{pad}    colors = TopAppBarDefaults.topAppBarColors({}),\n",
+                            cargs.join(", ")
+                        ));
+                    }
+                    out.push_str(&format!("{pad})\n"));
+                }
+                return;
+            }
+            "NavigationBar" => {
+                self.require_import("androidx.compose.material3.NavigationBar");
+                let mut nb_args = vec![format!("modifier = {mod_chain}")];
+                if let Some(ref bg) = resolved_bg {
+                    nb_args.push(format!("containerColor = {bg}"));
+                }
+                if let Some(ref fg) = resolved_fg {
+                    nb_args.push(format!("contentColor = {fg}"));
+                }
+                out.push_str(&format!("{pad}NavigationBar({}) {{\n", nb_args.join(", ")));
+                for c in &el.children {
+                    self.emit_child(
+                        file,
+                        comp,
+                        c,
+                        indent + 1,
+                        &merged_typo,
+                        override_surface,
+                        motion_plan,
+                        this_override_field,
+                        out,
+                    );
+                }
+                out.push_str(&format!("{pad}}}\n"));
+                return;
+            }
+            "NavigationBarItem" => {
+                self.require_import("androidx.compose.material3.NavigationBarItem");
+                let selected = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "selected")
+                    .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "false".to_string());
+                let on_click = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .map(|cb| format!("{{ {cb}?.invoke() }}"))
+                    .unwrap_or_else(|| "{}".to_string());
+                let icon_name = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| matches!(k.as_str(), "icon" | "material" | "symbol"))
+                    .and_then(|(_, v)| resolve_material_icon_name(self.graph, file, v))
+                    .unwrap_or_else(|| "Home".to_string());
+                self.require_import("androidx.compose.material3.Icon");
+                self.require_import("androidx.compose.material.icons.Icons");
+                self.require_import(&format!(
+                    "androidx.compose.material.icons.rounded.{icon_name}"
+                ));
+                let lbl = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "label" || k == "title")
+                    .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None));
+                let mut item_args = vec![
+                    format!("selected = {selected}"),
+                    format!("onClick = {on_click}"),
+                    format!(
+                        "icon = {{ Icon(imageVector = Icons.Rounded.{icon_name}, contentDescription = null) }}"
+                    ),
+                    format!("modifier = {mod_chain}"),
+                ];
+                if let Some(l) = lbl {
+                    item_args.push(format!("label = {{ Text(text = {l}) }}"));
+                }
+                out.push_str(&format!("{pad}NavigationBarItem({})\n", item_args.join(", ")));
+                return;
+            }
+            "ModalBottomSheet" => {
+                self.require_import("androidx.compose.material3.ModalBottomSheet");
+                let on_dismiss = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .map(|cb| format!("{{ {cb}?.invoke() }}"))
+                    .unwrap_or_else(|| "{}".to_string());
+                let mut sheet_args = vec![
+                    format!("onDismissRequest = {on_dismiss}"),
+                    format!("modifier = {mod_chain}"),
+                ];
+                if let Some(ref r) = resolved_radius {
+                    sheet_args.push(format!("shape = RoundedCornerShape({r})"));
+                }
+                if let Some(ref bg) = resolved_bg {
+                    sheet_args.push(format!("containerColor = {bg}"));
+                }
+                out.push_str(&format!(
+                    "{pad}ModalBottomSheet({}) {{\n",
+                    sheet_args.join(", ")
+                ));
+                for c in &el.children {
+                    self.emit_child(
+                        file,
+                        comp,
+                        c,
+                        indent + 1,
+                        &merged_typo,
+                        override_surface,
+                        motion_plan,
+                        this_override_field,
+                        out,
+                    );
+                }
+                out.push_str(&format!("{pad}}}\n"));
+                return;
+            }
+            "LazyColumn" => {
+                self.require_import("androidx.compose.foundation.lazy.LazyColumn");
+                let mut lc_args = vec![format!("modifier = {mod_chain}")];
+                if let Some(gap) = self.kotlin_layered_style_expr(
+                    file,
+                    comp,
+                    el,
+                    &["gap", "rowGap", "row-gap"],
+                    PrimitiveType::Length,
+                    "0.dp",
+                ) {
+                    lc_args.push(format!("verticalArrangement = Arrangement.spacedBy({gap})"));
+                }
+                out.push_str(&format!("{pad}LazyColumn({}) {{\n", lc_args.join(", ")));
+                for c in &el.children {
+                    out.push_str(&format!("{pad}    item {{\n"));
+                    self.emit_child(
+                        file,
+                        comp,
+                        c,
+                        indent + 2,
+                        &merged_typo,
+                        override_surface,
+                        motion_plan,
+                        this_override_field,
+                        out,
+                    );
+                    out.push_str(&format!("{pad}    }}\n"));
+                }
+                out.push_str(&format!("{pad}}}\n"));
                 return;
             }
             _ => {}
@@ -3280,11 +3543,24 @@ impl<'a> ComposeCtx<'a> {
             } else if let Some(ref raw_name) = el.name {
                 let pascal = pascal_case(raw_name);
                 match el.tag.as_str() {
-                    "Button" => {
+                    "Button" | "NavigationBarItem" => {
                         let (pref, fb) = if el.id == root_id && raw_name == "root" {
                             ("onClick".to_string(), "onRootClick".to_string())
                         } else {
                             (format!("on{pascal}Click"), format!("on{pascal}Action"))
+                        };
+                        let ident = reserve_ident(pref, fb, used);
+                        out.params.push(ComposeInteractionParam {
+                            ident: ident.clone(),
+                            kotlin_type: "(() -> Unit)?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), ident);
+                    }
+                    "ModalBottomSheet" => {
+                        let (pref, fb) = if el.id == root_id && raw_name == "root" {
+                            ("onDismiss".to_string(), "onRootDismiss".to_string())
+                        } else {
+                            (format!("on{pascal}Dismiss"), format!("on{pascal}Close"))
                         };
                         let ident = reserve_ident(pref, fb, used);
                         out.params.push(ComposeInteractionParam {
@@ -3410,11 +3686,49 @@ impl<'a> ComposeCtx<'a> {
                 }
             }
         }
-        if let Expr::FunctionCall { name, .. } = expr {
+        if let Expr::FunctionCall { name, args } = expr {
             if name.eq_ignore_ascii_case("select") {
                 let chain = self.effective_target_chain();
                 let picked = paperclip::resolve_select_expr(expr, &chain);
                 return self.kotlin_expr(file, &picked, ty);
+            }
+            if name == "continuous" {
+                if let Some(first) = args.first() {
+                    return self.kotlin_expr(
+                        file,
+                        &first.value,
+                        Some(&TypeExpr::Primitive {
+                            primitive: PrimitiveType::Length,
+                        }),
+                    );
+                }
+                return "12.dp".to_string();
+            }
+            if name == "concentric" && args.len() >= 2 {
+                let outer = self.kotlin_expr(
+                    file,
+                    &args[0].value,
+                    Some(&TypeExpr::Primitive {
+                        primitive: PrimitiveType::Length,
+                    }),
+                );
+                let inset = self.kotlin_expr(
+                    file,
+                    &args[1].value,
+                    Some(&TypeExpr::Primitive {
+                        primitive: PrimitiveType::Length,
+                    }),
+                );
+                return format!("maxOf(4.dp, ({outer}) - ({inset}))");
+            }
+            if name == "icon" {
+                let mat = args
+                    .iter()
+                    .find(|a| matches!(a.name.as_deref(), Some("material" | "android")))
+                    .or_else(|| args.first())
+                    .and_then(|a| a.value.as_str_like())
+                    .unwrap_or("star");
+                return format!("\"{}\"", escape_kotlin_str(mat));
             }
         }
         if let Expr::FunctionCall { name, args } = expr {
@@ -3849,6 +4163,90 @@ fn collect_compose_token_variants(doc: &Document) -> Vec<(Option<String>, &Token
     out
 }
 
+fn tree_uses_experimental_m3(el: &ElementNode) -> bool {
+    if matches!(
+        el.tag.as_str(),
+        "TopAppBar" | "CenterAlignedTopAppBar" | "ModalBottomSheet"
+    ) {
+        return true;
+    }
+    el.children.iter().any(|c| match c {
+        ChildNode::Element(child) => tree_uses_experimental_m3(child),
+        ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+            children.iter().any(|sc| match sc {
+                ChildNode::Element(e) => tree_uses_experimental_m3(e),
+                _ => false,
+            })
+        }
+        ChildNode::Text { .. } => false,
+    })
+}
+
+fn resolve_material_icon_name(graph: &PcGraph, file: &str, expr: &Expr) -> Option<String> {
+    let resolved = match expr {
+        Expr::Reference(path) | Expr::Var(path) => graph
+            .resolve_token(file, path)
+            .map(|(_, tok)| &tok.value)
+            .unwrap_or(expr),
+        _ => expr,
+    };
+    let raw = match resolved {
+        Expr::FunctionCall { name, args } if name.eq_ignore_ascii_case("icon") => args
+            .iter()
+            .find(|a| matches!(a.name.as_deref(), Some("material" | "android")))
+            .or_else(|| args.first())
+            .and_then(|a| a.value.as_str_like())?,
+        other => other.as_str_like()?,
+    };
+    Some(map_material_symbol_to_compose_icon(raw))
+}
+
+fn map_material_symbol_to_compose_icon(raw: &str) -> String {
+    let norm = raw.trim().to_ascii_lowercase().replace(['-', '.'], "_");
+    match norm.as_str() {
+        "add" | "plus" => "Add".into(),
+        "arrow_back" | "chevron_left" | "back" => "ArrowBack".into(),
+        "arrow_forward" | "forward" => "ArrowForward".into(),
+        "check" | "checkmark" => "Check".into(),
+        "check_circle" | "checkmark_circle" => "CheckCircle".into(),
+        "close" | "xmark" => "Close".into(),
+        "delete" | "trash" => "Delete".into(),
+        "done" => "Done".into(),
+        "edit" | "pencil" => "Edit".into(),
+        "email" | "mail" | "envelope" => "Email".into(),
+        "favorite" | "heart" => "Favorite".into(),
+        "home" | "house" => "Home".into(),
+        "info" | "info_circle" => "Info".into(),
+        "chevron_right" | "keyboard_arrow_right" => "KeyboardArrowRight".into(),
+        "list" => "List".into(),
+        "lock" => "Lock".into(),
+        "menu" => "Menu".into(),
+        "more_vert" | "ellipsis" => "MoreVert".into(),
+        "notifications" | "bell" => "Notifications".into(),
+        "person" | "account_circle" => "Person".into(),
+        "phone" => "Phone".into(),
+        "place" | "location" | "mappin" => "Place".into(),
+        "play" | "play_arrow" => "PlayArrow".into(),
+        "refresh" => "Refresh".into(),
+        "search" | "magnifyingglass" => "Search".into(),
+        "send" | "paperplane" => "Send".into(),
+        "settings" | "gear" | "gearshape" => "Settings".into(),
+        "share" => "Share".into(),
+        "shopping_cart" | "cart" => "ShoppingCart".into(),
+        "star" | "star_fill" | "sparkles" => "Star".into(),
+        "thumb_up" => "ThumbUp".into(),
+        "warning" | "exclamationmark_triangle" => "Warning".into(),
+        _ => {
+            let p = pascal_case(&norm);
+            if p.is_empty() {
+                "Star".into()
+            } else {
+                p
+            }
+        }
+    }
+}
+
 fn universal_query_to_kotlin_expr(uq: &paperclip::UniversalQuery) -> String {
     match uq {
         paperclip::UniversalQuery::ViewportWidth { op, value_px } => {
@@ -3880,7 +4278,13 @@ fn universal_query_to_kotlin_expr(uq: &paperclip::UniversalQuery) -> String {
         paperclip::UniversalQuery::SystemContrast(c) => {
             if c == "more" { "true".to_string() } else { "false".to_string() }
         }
-        paperclip::UniversalQuery::SystemReducedMotion(r) => r.to_string(),
+        paperclip::UniversalQuery::SystemReducedMotion(r) => {
+            if *r {
+                "_pcReduceMotion".to_string()
+            } else {
+                "!_pcReduceMotion".to_string()
+            }
+        }
         paperclip::UniversalQuery::SystemReducedTransparency(r) => r.to_string(),
         paperclip::UniversalQuery::SystemDirection(d) => {
             if d == "rtl" {

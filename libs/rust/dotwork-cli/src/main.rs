@@ -79,7 +79,7 @@ dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip proj
                        [--kotlin <Art.kt>] [--kotlin-package <pkg>] [--name <Name>] [--receipt]
                                          Compile a skin or remix a .dotwork bundle
   dotwork commands [--json]              List the commands (--json: the full catalog with params)
-  dotwork check [<skin, look, .dotwork, or .pc>]
+  dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]
                                          Check a skin, look, .dotwork bundle, .pc file, or dotwork.toml project
   dotwork config                         Print resolved dotwork.toml project configuration as JSON
   dotwork export <in>... --target web --to <folder> [--title <Title>] [--name <stem>]
@@ -689,16 +689,80 @@ fn list_commands(arguments: &[String]) -> u8 {
 }
 
 fn check(arguments: &[String]) -> u8 {
-    let result = match arguments {
-        [] => {
-            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            check_project_paperclip(&cwd)
+    let mut check_targets = false;
+    let mut explicit_targets: Vec<String> = Vec::new();
+    let mut target_path: Option<String> = None;
+
+    let mut i = 0;
+    while i < arguments.len() {
+        match arguments[i].as_str() {
+            "--targets" => {
+                check_targets = true;
+                if let Some(next_arg) = arguments.get(i + 1) {
+                    if !next_arg.starts_with('-')
+                        && !Path::new(next_arg).exists()
+                        && (next_arg.contains(',')
+                            || matches!(
+                                next_arg.to_ascii_lowercase().as_str(),
+                                "html" | "web" | "react" | "swiftui" | "ios" | "compose" | "android"
+                            ))
+                    {
+                        i += 1;
+                        explicit_targets.extend(
+                            next_arg
+                                .split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                        );
+                    }
+                }
+            }
+            arg if arg.starts_with("--targets=") => {
+                check_targets = true;
+                let rest = &arg["--targets=".len()..];
+                explicit_targets.extend(
+                    rest.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                );
+            }
+            "-h" | "--help" => {
+                println!(
+                    "Usage: dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]"
+                );
+                return exit::DONE;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!(
+                    "dotwork check: unknown flag `{flag}`.\nUsage: dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]"
+                );
+                return exit::USAGE;
+            }
+            pos => {
+                if target_path.is_none() {
+                    target_path = Some(pos.to_string());
+                } else {
+                    eprintln!(
+                        "Usage: dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]"
+                    );
+                    return exit::USAGE;
+                }
+            }
         }
-        [folder] => check_path_value(Path::new(folder)),
-        _ => {
-            eprintln!("Usage: dotwork check [<skin, look, .dotwork, or .pc>]");
-            return exit::USAGE;
-        }
+        i += 1;
+    }
+
+    let result = if check_targets {
+        let start = target_path
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        check_project_targets(&start, &explicit_targets)
+    } else if let Some(ref folder) = target_path {
+        check_path_value(Path::new(folder))
+    } else {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        check_project_paperclip(&cwd)
     };
     match serde_json::to_string_pretty(&result) {
         Ok(text) => println!("{text}"),
@@ -712,6 +776,176 @@ fn check(arguments: &[String]) -> u8 {
     } else {
         exit::COMMAND_ERROR
     }
+}
+
+/// Load every workspace `.pc` file once into a single [`paperclip::PcGraph`] ($O(N)$), run
+/// schema/type/lint validation once across the whole workspace, and verify per-entry target
+/// lowering using zero-reparse subgraphs.
+fn check_workspace_paperclip(
+    cfg: &DotworkConfig,
+    project_root: &Path,
+    files: &[PathBuf],
+    relative_labels: bool,
+) -> (paperclip::PcGraph, Vec<String>, Vec<String>, Vec<String>) {
+    let (workspace_graph, load_errors) = paperclip::PcGraph::load_workspace_fs(files);
+    let mut problems = Vec::new();
+    let mut warnings = Vec::new();
+    let mut checked = Vec::with_capacity(files.len());
+
+    let label_for = |raw_path: &str| -> String {
+        if !relative_labels {
+            return raw_path.to_string();
+        }
+        let p = Path::new(raw_path);
+        let root_canon = project_root
+            .canonicalize()
+            .unwrap_or_else(|_| project_root.to_path_buf());
+        p.strip_prefix(&root_canon)
+            .or_else(|_| p.strip_prefix(project_root))
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| raw_path.to_string())
+    };
+
+    for (entry, err) in load_errors {
+        problems.push(format!("{}: {err}", label_for(&entry)));
+    }
+
+    // 1. Validate & lint the entire workspace graph ONCE (zero redundant work on shared imports).
+    let reg = dotwork_paperclip::dotwork_schema_registry();
+    let linters = dotwork_paperclip::dotwork_linter_registry();
+    let report = paperclip::validate_graph_with_lint(
+        &workspace_graph,
+        &reg,
+        &linters,
+        &cfg.paperclip.lint,
+    );
+    for d in report.all_diagnostics() {
+        let loc = label_for(&d.file);
+        let msg = match d.hint {
+            Some(ref h) if !h.is_empty() => {
+                format!("{loc}:{}:{}: [{}] {} ({h})", d.line, d.col, d.code, d.message)
+            }
+            _ => format!("{loc}:{}:{}: [{}] {}", d.line, d.col, d.code, d.message),
+        };
+        match d.severity {
+            paperclip::DiagnosticSeverity::Error => problems.push(msg),
+            paperclip::DiagnosticSeverity::Warning => warnings.push(msg),
+            paperclip::DiagnosticSeverity::Info => {}
+        }
+    }
+
+    // 2. Lower each workspace entry via zero-reparse `subgraph_for` (no disk reads, no re-parsing).
+    for f in files {
+        let canonical = f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
+        let canon_str = canonical.to_string_lossy().into_owned();
+        let display = if relative_labels {
+            f.strip_prefix(project_root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| f.display().to_string())
+        } else {
+            f.display().to_string()
+        };
+        if let Some(sub) = workspace_graph.subgraph_for(&canon_str) {
+            if let Ok(doc) = sub.entry_doc() {
+                let target = doc.effective_target();
+                if target != "any" {
+                    let lower_result: Result<(), String> = match target {
+                        "dotwork/skin" => dotwork_paperclip::lower_skin(&sub, None)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string()),
+                        "dotwork/brushwork" => dotwork_paperclip::lower_book(&sub, None)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string()),
+                        "swiftui" => paperclip_native::compile_swiftui(&sub)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string()),
+                        "compose" => paperclip_native::compile_compose(&sub)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string()),
+                        _ => paperclip_html::lower_html_css(&sub)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string()),
+                    };
+                    if let Err(e) = lower_result {
+                        problems.push(format!("{display}: {e}"));
+                    }
+                }
+            }
+        }
+        checked.push(display);
+    }
+
+    (workspace_graph, checked, problems, warnings)
+}
+
+pub(crate) fn check_project_targets(start_dir: &Path, explicit_targets: &[String]) -> Value {
+    let cfg = DotworkConfig::load(start_dir);
+    let Some(ref cfg_path) = cfg.config_path else {
+        return json!({
+            "kind": "targets",
+            "ok": false,
+            "problems": ["No dotwork.toml found in current directory or any parent."],
+            "warnings": [],
+        });
+    };
+    let files = match cfg.collect_pc_files() {
+        Ok(f) => f,
+        Err(e) => {
+            return json!({
+                "kind": "targets",
+                "config": cfg_path.display().to_string(),
+                "ok": false,
+                "problems": [e],
+                "warnings": [],
+            });
+        }
+    };
+    let project_root = cfg_path.parent().unwrap_or(start_dir);
+    let (workspace_graph, checked, mut problems, mut warnings) =
+        check_workspace_paperclip(&cfg, project_root, &files, true);
+
+    let (configured_targets, fallbacks) =
+        paperclip::resolve_configured_targets(&cfg.paperclip.targets, explicit_targets);
+    let parity =
+        paperclip::check_multi_target_parity(&workspace_graph, &configured_targets, &fallbacks);
+    let root_canon = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    for finding in &parity.findings {
+        let loc = finding
+            .file
+            .as_deref()
+            .map(|f| {
+                let p = Path::new(f);
+                let rel = p
+                    .strip_prefix(&root_canon)
+                    .or_else(|_| p.strip_prefix(project_root))
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| f.to_string());
+                format!("{rel}: ")
+            })
+            .unwrap_or_default();
+        let line = format!("[{}] {loc}{}", finding.code, finding.message);
+        match finding.severity {
+            paperclip::TargetParitySeverity::Error => problems.push(line),
+            paperclip::TargetParitySeverity::Warning => warnings.push(line),
+        }
+    }
+
+    json!({
+        "kind": "targets",
+        "config": cfg_path.display().to_string(),
+        "ok": problems.is_empty() && parity.ok,
+        "checkedCount": checked.len(),
+        "files": checked,
+        "configuredTargets": parity.configured_targets,
+        "contracts": parity.contracts,
+        "findings": parity.findings,
+        "errorCount": parity.error_count,
+        "warningCount": parity.warning_count,
+        "problems": problems,
+        "warnings": warnings,
+    })
 }
 
 pub(crate) fn check_project_paperclip(start_dir: &Path) -> Value {
@@ -736,21 +970,9 @@ pub(crate) fn check_project_paperclip(start_dir: &Path) -> Value {
             });
         }
     };
-    let mut problems = Vec::new();
-    let mut checked = Vec::new();
-    for f in &files {
-        let res = pc_check(f);
-        if res["ok"] != true {
-            if let Some(arr) = res["problems"].as_array() {
-                for p in arr {
-                    if let Some(s) = p.as_str() {
-                        problems.push(format!("{}: {s}", f.display()));
-                    }
-                }
-            }
-        }
-        checked.push(f.display().to_string());
-    }
+    let project_root = cfg_path.parent().unwrap_or(start_dir);
+    let (_, checked, problems, warnings) =
+        check_workspace_paperclip(&cfg, project_root, &files, false);
     json!({
         "kind": "project",
         "config": cfg_path.display().to_string(),
@@ -758,7 +980,7 @@ pub(crate) fn check_project_paperclip(start_dir: &Path) -> Value {
         "checkedCount": checked.len(),
         "files": checked,
         "problems": problems,
-        "warnings": [],
+        "warnings": warnings,
     })
 }
 

@@ -1259,10 +1259,10 @@ T53 landed the three-layer fallback model and SwiftUI 6 zero-webbyness foundatio
 - [ ] **Real iOS Simulator & Android Compose Live Preview Runners (`dotwork-server/src/runners/`):**
   - Add an iOS Simulator target mode to `runners/swiftui.rs` supporting iOS-only SwiftUI 6 modifiers (`.navigationBarTitleDisplayMode`, `.listStyle(.insetGrouped)`, `.topBarTrailing`, `.scrollDismissesKeyboard`) and linked `DotworkPlayer` Metal `DotworkView` surfaces.
   - Add a Jetpack Compose live preview runner so Studio and agents (`T61` / `T62`) can inspect true Web + iOS + Android renders side by side.
-- [ ] **Jetpack Compose Native Fidelity Parity (`paperclip-native/src/compose.rs`):**
-  - Bring `target compose` to full parity with T53's SwiftUI 6 affordances: reactive `CompositionLocal` multi-axis theming (`mode:` subtree remapping), OKLCH gamut-mapped `Color`, native Material 3 chrome & presentations (`TopAppBar`, `NavigationBar`, `ModalBottomSheet`, `LazyColumn`, `OutlinedTextField`, `Switch`, `Slider`), `WindowSizeClass` responsive queries, `fontScale` accessibility, and semantic Material Symbols icon mapping.
-- [ ] **CI & MCP Multi-Target Contract Drift Gate (`dotwork check --targets`):**
-  - Validate `implements <ContractProps>` completeness across all configured `[[paperclip.targets]]` — flagging missing platform implementations, unmapped semantic icons, invalid fallback chains, or prop/variant signature drift before an agent merges code.
+- [x] **Jetpack Compose Native Fidelity Parity (`paperclip-native/src/compose.rs`, `schema.rs`):**
+  - Brought `target compose` to parity with T53's SwiftUI 6 affordances: reactive `CompositionLocal` multi-axis theming (`mode:` subtree remapping), OKLCH gamut-mapped `Color`, native Material 3 chrome & presentations (`TopAppBar`, `CenterAlignedTopAppBar`, `NavigationBar`, `NavigationBarItem`, `ModalBottomSheet`, `LazyColumn`, `OutlinedTextField`, `Switch`, `Slider`), Layer 1 `continuous()`/`concentric()`/`icon(sf:, material:)` lowering to `Icons.Rounded.*`, and real Android `Settings.Global.ANIMATOR_DURATION_SCALE` reduced-motion queries.
+- [x] **CI & MCP Multi-Target Contract Drift Gate (`paperclip::contracts`, `dotwork check --targets`, `dotwork_check` MCP):**
+  - Validates `implements <ContractProps>` completeness across all configured `[[paperclip.targets]]` (respecting valid fallback chains and rejecting circular or native-to-HTML fallbacks), flags missing platform implementations, prop/variant signature drift, missing `icon(sf:, material:)` keys, and uncovered `select(...)`/`prefer(...)` fallback branches before an agent merges code.
 - [ ] **Portable Engine Fallback & Reactive Theme Binding Matrix:**
   - Formalize `Metal → WebGPU → WebGL2 → static SVG/calm` fallback declarations for mounted `DotworkView` / custom engines with automatic reactive theme-token binding across Web CSS vars, SwiftUI `@Environment`, and Compose `CompositionLocal`.
 

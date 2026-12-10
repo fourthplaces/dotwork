@@ -30,7 +30,7 @@ use crate::catalog;
 use crate::config::DotworkConfig;
 use crate::export_cmd::{execute_export, load_or_compile_bundle, ExportArgs};
 use crate::render_cmd::{execute_render, RenderArgs};
-use crate::{check_path_value, check_project_paperclip};
+use crate::{check_path_value, check_project_paperclip, check_project_targets};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "dotwork-cli";
@@ -322,11 +322,18 @@ pub fn local_tools_list() -> Vec<Value> {
         }),
         json!({
             "name": "dotwork_check",
-            "description": "Validate a skin folder, look folder, .dotwork bundle, .pc file, or (when path is omitted) every .pc file configured in dotwork.toml.",
+            "description": "Validate a skin folder, look folder, .dotwork bundle, .pc file, or every .pc file configured in dotwork.toml. Pass `targets: true` or `targets: [\"html\", \"swiftui\", \"compose\"]` to run the multi-target contract drift gate (`implements <ContractProps>`, variant/prop parity, semantic `icon(...)` keys, and fallback chains).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Optional path to a skin folder, look folder, .dotwork bundle, or .pc file." }
+                    "path": { "type": "string", "description": "Optional path to a skin folder, look folder, .dotwork bundle, .pc file, or project directory." },
+                    "targets": {
+                        "description": "Run multi-target contract drift check (`true` uses `[[paperclip.targets]]` from dotwork.toml, or pass explicit target array e.g. [\"html\", \"swiftui\", \"compose\"]).",
+                        "oneOf": [
+                            { "type": "boolean" },
+                            { "type": "array", "items": { "type": "string" } }
+                        ]
+                    }
                 }
             },
             "annotations": { "readOnlyHint": true }
@@ -895,7 +902,27 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
             Ok(text_block(&loaded.to_json()))
         }
         "dotwork_check" => {
-            let result = if let Some(p) = args.get("path").and_then(Value::as_str) {
+            let targets_arg = args.get("targets");
+            let run_targets = targets_arg.is_some_and(|v| {
+                v.as_bool() == Some(true) || v.as_array().is_some_and(|a| !a.is_empty())
+            });
+            let result = if run_targets {
+                let explicit: Vec<String> = targets_arg
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let start = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| cfg.cwd.clone());
+                check_project_targets(&start, &explicit)
+            } else if let Some(p) = args.get("path").and_then(Value::as_str) {
                 check_path_value(Path::new(p))
             } else {
                 check_project_paperclip(&cfg.cwd)

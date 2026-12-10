@@ -14,6 +14,7 @@ pub mod agent_assist;
 pub mod assets;
 pub mod ast;
 pub mod config;
+pub mod contracts;
 pub mod doc_diff;
 pub mod engine;
 pub mod eval;
@@ -77,6 +78,10 @@ pub use config::{
     AssetPolicy, CssMode, DotworkProjectConfig, ExportProjectConfig, FontConfig, McpProjectConfig,
     PackageMountConfig, PackageSelfConfig, PaperclipProjectConfig, TargetEmitConfig,
     DOTWORK_CONFIG_FILENAME,
+};
+pub use contracts::{
+    check_multi_target_parity, normalize_target_id, resolve_configured_targets,
+    TargetParityFinding, TargetParityReport, TargetParitySeverity,
 };
 pub use doc_diff::{
     apply_refactor_after_raw_edit, diff_documents, suggest_graph_refactors, RefactorSuggestion,
