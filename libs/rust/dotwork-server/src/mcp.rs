@@ -1080,6 +1080,23 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "dotwork_shotgun",
+            "description": "Parallel Shotgun UI synthesis: reads the <20ms Zoom-0 Live AST Map, runs 1 Architect call to plan typed tokens/contracts/slices, fans out parallel fast-model workers, lowers each slice in-process to strict `.pc`, and streams every finished component live into the session via `MutationOp::UpsertComponentSource` without clobbering concurrent Studio edits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "prompt": { "type": "string", "description": "Product/UI prompt to decompose and synthesize in parallel." },
+                    "target": { "type": "string", "description": "Optional target: `html` (default), `swiftui`, or `compose`." },
+                    "file": { "type": "string", "description": "Optional target `.pc` file (defaults to active session entry)." },
+                    "tokensFile": { "type": "string", "description": "Optional tokens file (defaults to `tokens.pc` or `theme.pc`)." },
+                    "maxWorkers": { "type": "integer", "description": "Max parallel slice workers (default 8, max 16)." },
+                    "planOnly": { "type": "boolean", "description": "If true, return only the Architect blueprint without spawning workers." }
+                },
+                "required": ["sessionId", "prompt"]
+            }
+        }),
+        json!({
             "name": "dotwork_pc_read_component",
             "description": "Surgical L2 component reader: returns ONLY the requested component's `.pc` lines + referenced token values + showcase usages (~15-20x smaller than reading the whole file).",
             "inputSchema": {
@@ -3561,6 +3578,32 @@ export default plugin;
                 .unwrap_or(false);
             let result = store.pc_find(&sid, &query, limit, include_tokens)?;
             Ok(ToolReply::json(&serde_json::to_value(result).unwrap_or(Value::Null)))
+        }
+        "dotwork_shotgun" => {
+            let sid = str_arg("sessionId")?;
+            let prompt = str_arg("prompt")?;
+            let req = crate::ShotgunRequest {
+                prompt,
+                target: args.get("target").and_then(Value::as_str).map(str::to_string),
+                file: args.get("file").and_then(Value::as_str).map(str::to_string),
+                tokens_file: args
+                    .get("tokensFile")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                max_workers: args
+                    .get("maxWorkers")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize),
+                plan_only: args
+                    .get("planOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                base_rev: args.get("baseRev").and_then(Value::as_u64),
+            };
+            let outcome = store.run_shotgun(&sid, req).await?;
+            Ok(ToolReply::json(
+                &serde_json::to_value(outcome).unwrap_or(Value::Null),
+            ))
         }
         "dotwork_pc_read_component" => {
             let sid = str_arg("sessionId")?;

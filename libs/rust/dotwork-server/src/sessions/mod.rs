@@ -73,7 +73,13 @@ mod live_draft;
 mod pc_live;
 mod presence;
 mod room_commands;
+mod shotgun;
 mod sources;
+
+pub use shotgun::{
+    ShotgunBlueprint, ShotgunContract, ShotgunOutcome, ShotgunRequest, ShotgunSliceOutcome,
+    ShotgunSliceSpec,
+};
 #[cfg(test)]
 mod tests;
 
