@@ -267,6 +267,15 @@ pub enum ColorRoleHint {
     Border,
 }
 
+/// Workspace component available for PascalCase `<ComponentName prop="val" />` composition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentImportEntry {
+    pub component_name: String,
+    pub namespace: String,
+    pub import_path: String,
+}
+
 /// Options controlling HTML/JSX + Tailwind + CSS -> `.pc` translation.
 #[derive(Debug, Clone)]
 pub struct ImportOptions {
@@ -275,6 +284,10 @@ pub struct ImportOptions {
     pub token_import: Option<String>,
     pub token_alias: String,
     pub tokens: TokenCatalog,
+    /// Workspace public components available for `<MetricTile ... />` composition.
+    pub components: BTreeMap<String, ComponentImportEntry>,
+    /// Optional Studio canvas frame (`(x, y, width, height)`) stamped as `@frame(...)`.
+    pub frame: Option<(i32, i32, u32, u32)>,
     /// When true, raw literals that cannot be snapped emit strict warnings/errors.
     pub strict_tokens: bool,
     /// Ensure interactive buttons satisfy 44px touch-target & focus ring defaults when missing.
@@ -289,6 +302,8 @@ impl Default for ImportOptions {
             token_import: None,
             token_alias: "t".to_string(),
             tokens: TokenCatalog::default(),
+            components: BTreeMap::new(),
+            frame: None,
             strict_tokens: false,
             auto_a11y: true,
         }
@@ -471,6 +486,7 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
         props: &mut props,
         slots: BTreeSet::new(),
         used_tokens: false,
+        used_component_imports: BTreeMap::new(),
         used_triggers: BTreeSet::new(),
         snapped_tokens: Vec::new(),
         proposed_tokens: Vec::new(),
@@ -481,6 +497,7 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
 
     let ir_root = lower_element(&root_elem, true, &mut ctx);
     let used_tokens = ctx.used_tokens;
+    let used_component_imports = ctx.used_component_imports;
     let used_triggers = ctx.used_triggers;
     let slots: Vec<String> = ctx.slots.into_iter().collect();
     let snapped_tokens = ctx.snapped_tokens;
@@ -490,10 +507,19 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
     // Emit Paperclip source.
     let mut out = String::new();
     out.push_str(&format!("target {}\n\n", options.target.directive()));
+    let mut emitted_imports = false;
     if used_tokens {
         if let Some(tok_path) = options.token_import.as_deref() {
-            out.push_str(&format!("import \"{tok_path}\" as {}\n\n", options.token_alias));
+            out.push_str(&format!("import \"{tok_path}\" as {}\n", options.token_alias));
+            emitted_imports = true;
         }
+    }
+    for (ns, path) in &used_component_imports {
+        out.push_str(&format!("import \"{path}\" as {ns}\n"));
+        emitted_imports = true;
+    }
+    if emitted_imports {
+        out.push('\n');
     }
     for trig in &used_triggers {
         match trig.as_str() {
@@ -505,6 +531,12 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
     }
     if !used_triggers.is_empty() {
         out.push('\n');
+    }
+
+    if let Some((fx, fy, fw, fh)) = options.frame {
+        out.push_str(&format!(
+            "/**\n * @frame(x: {fx}, y: {fy}, width: {fw}, height: {fh})\n */\n"
+        ));
     }
 
     out.push_str(&format!("public component {component_name} {{\n"));
@@ -649,6 +681,8 @@ enum VariantDecl {
 
 struct IrNode {
     tag: String,
+    /// When `Some((namespace, ComponentName))`, renders a composed Paperclip child component instance.
+    component_ref: Option<(String, String)>,
     name: String,
     attrs: BTreeMap<String, String>,
     base_styles: BTreeMap<String, String>,
@@ -670,6 +704,7 @@ struct LowerCtx<'a> {
     props: &'a mut BTreeMap<String, String>,
     slots: BTreeSet<String>,
     used_tokens: bool,
+    used_component_imports: BTreeMap<String, String>,
     used_triggers: BTreeSet<String>,
     snapped_tokens: Vec<SnappedToken>,
     proposed_tokens: Vec<ProposedToken>,
@@ -723,6 +758,61 @@ fn infer_semantic_node_name(el: &HtmlElement, tag_lower: &str, counter: usize) -
 
 fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrNode {
     ctx.node_counter += 1;
+    let raw_tag = el.tag.strip_prefix("pc:").unwrap_or(&el.tag);
+    let component_entry = if !is_root
+        && raw_tag
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+    {
+        ctx.options.components.get(raw_tag).cloned()
+    } else {
+        None
+    };
+
+    if let Some(entry) = component_entry {
+        ctx.used_component_imports
+            .insert(entry.namespace.clone(), entry.import_path.clone());
+        let inst_name = el
+            .attr("data-name")
+            .map(to_camel_case)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("{}{}", to_camel_case(&entry.component_name), ctx.node_counter));
+
+        let mut attrs = BTreeMap::new();
+        for (k, v) in &el.attrs {
+            if matches!(k.as_str(), "class" | "className" | "style" | "data-name" | "data-pc-id")
+                || (k.starts_with("on") && k.len() > 2)
+            {
+                continue;
+            }
+            attrs.insert(k.clone(), v.clone());
+        }
+
+        let mut children = Vec::new();
+        for child in &el.children {
+            match child {
+                HtmlAstNode::Element(ce) => {
+                    children.push(IrChild::Element(lower_element(ce, false, ctx)));
+                }
+                HtmlAstNode::Text(t) if !t.trim().is_empty() => {
+                    lower_text_segments(t.trim(), &mut children, ctx);
+                }
+                _ => {}
+            }
+        }
+
+        return IrNode {
+            tag: entry.component_name.clone(),
+            component_ref: Some((entry.namespace, entry.component_name)),
+            name: inst_name,
+            attrs,
+            base_styles: BTreeMap::new(),
+            variant_styles: BTreeMap::new(),
+            children,
+        };
+    }
+
     let tag_lower = el.tag.to_ascii_lowercase();
     let node_name = if is_root {
         "root".to_string()
@@ -920,6 +1010,7 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
 
     IrNode {
         tag: tag_lower,
+        component_ref: None,
         name: node_name,
         attrs,
         base_styles,
@@ -1035,6 +1126,19 @@ fn emit_ir_html(
             .collect();
         format!("({})", joined.join(", "))
     };
+    if let Some((ref ns, ref comp_name)) = node.component_ref {
+        if node.base_styles.is_empty() && node.variant_styles.is_empty() && node.children.is_empty() {
+            out.push_str(&format!("{pad}{ns}.{comp_name} {}{attrs_str}\n", node.name));
+            return;
+        }
+        out.push_str(&format!("{pad}{ns}.{comp_name} {}{attrs_str} {{\n", node.name));
+        emit_style_blocks(&node.base_styles, &node.variant_styles, indent + 1, out);
+        for child in &node.children {
+            emit_ir_child_html(child, indent + 1, prop_renames, out);
+        }
+        out.push_str(&format!("{pad}}}\n"));
+        return;
+    }
     out.push_str(&format!("{pad}{prefix}{} {}{attrs_str} {{\n", node.tag, node.name));
     emit_style_blocks(&node.base_styles, &node.variant_styles, indent + 1, out);
 
@@ -1085,6 +1189,28 @@ fn emit_ir_native(
 ) {
     let pad = "  ".repeat(indent);
     let prefix = if is_root { "render " } else { "" };
+    if let Some((ref ns, ref comp_name)) = node.component_ref {
+        let attrs_str = if node.attrs.is_empty() {
+            String::new()
+        } else {
+            let joined: Vec<String> = node
+                .attrs
+                .iter()
+                .map(|(k, v)| format!("{k}: \"{}\"", escape_pc_string(v)))
+                .collect();
+            format!("({})", joined.join(", "))
+        };
+        if node.children.is_empty() {
+            out.push_str(&format!("{pad}{ns}.{comp_name} {}{attrs_str}\n", node.name));
+        } else {
+            out.push_str(&format!("{pad}{ns}.{comp_name} {}{attrs_str} {{\n", node.name));
+            for child in &node.children {
+                emit_ir_child_native(child, indent + 1, target, prop_renames, out);
+            }
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        return;
+    }
 
     let is_text_only = !node.children.is_empty()
         && node
@@ -2088,6 +2214,7 @@ pub(crate) fn decode_element_styles_for_lens(
         props: &mut dummy_props,
         slots: BTreeSet::new(),
         used_tokens: false,
+        used_component_imports: BTreeMap::new(),
         used_triggers: BTreeSet::new(),
         snapped_tokens: Vec::new(),
         proposed_tokens: Vec::new(),
