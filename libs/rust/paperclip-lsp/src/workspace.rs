@@ -5,9 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use paperclip::{
-    parse_document, parse_document_streaming, Document, DotworkProjectConfig, FileLoader,
-    LintConfig, LinterRegistry, PackageFileLoader, PackageMeta, ParseError, ParsedDocCache,
-    PcGraph, ResolvedImportTarget, TargetSchemaRegistry,
+    parse_document, parse_document_streaming, resolve_configured_targets, Document,
+    DotworkProjectConfig, FileLoader, LintConfig, LinterRegistry, PackageFileLoader, PackageMeta,
+    ParseError, ParsedDocCache, PcGraph, ResolvedImportTarget, TargetEmitConfig,
+    TargetSchemaRegistry,
 };
 
 use crate::protocol::Range;
@@ -118,6 +119,7 @@ pub struct Workspace {
     pub registry: TargetSchemaRegistry,
     pub linters: LinterRegistry,
     pub lint_config: LintConfig,
+    pub target_configs: Vec<TargetEmitConfig>,
     pub cache: ParsedDocCache,
 }
 
@@ -143,6 +145,7 @@ impl Workspace {
             registry,
             linters,
             lint_config: LintConfig::default(),
+            target_configs: Vec::new(),
             cache: ParsedDocCache::new(),
         }
     }
@@ -154,9 +157,26 @@ impl Workspace {
             let cfg = DotworkProjectConfig::load(&norm);
             if cfg.config_path.is_some() {
                 self.lint_config = cfg.paperclip.lint;
+                self.target_configs = cfg.paperclip.targets;
             }
             self.workspace_roots.push(norm);
         }
+    }
+
+    /// Resolve configured `[[paperclip.targets]]` for `focus_path` (from loaded workspace root
+    /// config or upward `dotwork.toml` discovery).
+    pub fn configured_target_parity(
+        &self,
+        focus_path: &str,
+    ) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
+        if !self.target_configs.is_empty() {
+            return resolve_configured_targets(&self.target_configs, &[]);
+        }
+        let cfg = DotworkProjectConfig::load(Path::new(focus_path));
+        if !cfg.paperclip.targets.is_empty() {
+            return resolve_configured_targets(&cfg.paperclip.targets, &[]);
+        }
+        (Vec::new(), BTreeMap::new())
     }
 
     /// Discover project-local engine plugin schemas under `<root>/engines/*/schema.json`

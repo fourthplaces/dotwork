@@ -1,0 +1,61 @@
+target compose
+import "./tokens.pc" as t
+
+public component ExploreScreen {
+  prop query: string = ""
+  prop notificationsOn: boolean = true
+  prop intensity: number = 0.5
+  variant calm trigger { system.reducedMotion == true }
+
+  render Column root {
+    style {
+      background: t.surface
+    }
+    TopAppBar header(title: "Explore") {
+      style {
+        background: t.surface
+        color: t.ink
+      }
+    }
+    LazyColumn feed {
+      style {
+        gap: 12px
+      }
+      Row itemRow {
+        style {
+          gap: 8px
+        }
+        Icon star(name: t.starIcon, contentDescription: "Featured") {
+          style {
+            color: t.accent
+          }
+        }
+        Text {
+          text "Featured"
+        }
+      }
+      TextField searchBox(value: query, placeholder: "Search")
+      Switch notifyToggle(checked: notificationsOn)
+      Slider gainSlider(value: intensity, min: 0, max: 1)
+      Button launchBtn(label: "Launch") {
+        style {
+          background: t.accent
+          color: t.ink
+          borderRadius: t.radius
+        }
+      }
+    }
+    NavigationBar tabs {
+      NavigationBarItem homeTab(selected: true, icon: icon(sf: "house.fill", material: "home"), label: "Home")
+    }
+    ModalBottomSheet details {
+      style {
+        background: t.surface
+        borderRadius: t.radius
+      }
+      Text {
+        text "Details"
+      }
+    }
+  }
+}

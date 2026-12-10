@@ -313,6 +313,16 @@ impl PcGraph {
         loader: &dyn FileLoader,
     ) -> (Self, Vec<(String, String)>) {
         let mut cache = ParsedDocCache::new();
+        Self::load_workspace_cached(entries, loader, &mut cache)
+    }
+
+    /// Cached variant of [`PcGraph::load_workspace_with`] that reuses an existing
+    /// [`ParsedDocCache`] (e.g. inside `paperclip-lsp` across live editor keystrokes).
+    pub fn load_workspace_cached(
+        entries: &[String],
+        loader: &dyn FileLoader,
+        cache: &mut ParsedDocCache,
+    ) -> (Self, Vec<(String, String)>) {
         let overlays = BTreeMap::new();
         let mut graph = PcGraph {
             entry: entries
@@ -330,7 +340,7 @@ impl PcGraph {
             let entry_norm = normalize_path(entry);
             let mut visiting = BTreeSet::new();
             if let Err(err) =
-                graph.load_recursive_cached(&entry_norm, loader, &mut cache, &overlays, &mut visiting)
+                graph.load_recursive_cached(&entry_norm, loader, cache, &overlays, &mut visiting)
             {
                 errors.push((entry_norm, err));
             }
