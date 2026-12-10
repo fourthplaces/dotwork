@@ -9258,7 +9258,7 @@ public component Card {
             out.css
         );
         assert!(
-            out.css.contains("(max-width: 640px)"),
+            out.css.contains("(width < 640px)"),
             "semantic `compact` should emit compact breakpoint:\n{}",
             out.css
         );

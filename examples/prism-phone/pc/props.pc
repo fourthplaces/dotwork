@@ -1,7 +1,8 @@
 // Shared Layer 2 Component Props Types for the Prism UI Phone Template (`target any`).
-// Uses Paperclip's standard `public type` system — zero extra keywords — statically checked
-// against both `target swiftui` (`ios/app.pc`) and `target html` (`web/app.pc`).
+// Uses Paperclip's standard `public type` system — statically checked against `target swiftui`
+// (`ios/app.pc`), `target html` (`web/app.pc`), AND exported directly to A2UI v1.0 `catalog.json`.
 
+/** Editorial story card displaying source, timestamp, headline, summary, claim count, and bookmark state. */
 public type FeedStoryCardProps = {
   title: string
   summary: string
@@ -11,6 +12,7 @@ public type FeedStoryCardProps = {
   saved?: bool
 }
 
+/** Interactive pill chip for filtering feed stories by category with live item count and density size. */
 public type FilterChipProps = {
   label: string
   count: int
@@ -18,6 +20,7 @@ public type FilterChipProps = {
   size?: "sm" | "md"
 }
 
+/** Contextual surface block (`mode: t.block`) for capturing structured reader field notes on a story. */
 public type StoryCalloutProps = {
   eyebrow: string
   heading: string
@@ -26,12 +29,14 @@ public type StoryCalloutProps = {
   actionLabel: string
 }
 
+/** Floating glass input composer (`glass(blur:, fallback:)`) for submitting follow-up questions to Prism. */
 public type AskComposerBarProps = {
   prompt: string
   placeholder: string
   thinking?: bool
 }
 
+/** Live synthesis status banner embedding the token-tinted `DotworkView` (`agent-thinking`) visual engine. */
 public type AgentThinkingBannerProps = {
   statusText: string
   accentHex: string

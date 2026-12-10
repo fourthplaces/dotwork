@@ -15,6 +15,7 @@ targets:
       - path: PrismPhoneApp.swift
       - path: ../Sources/PrismPhoneApp/Generated/App.swift
       - path: ../pc/ios/PrismPhoneController.swift
+      - path: ../pc/ios/PrismMarkerView.swift
       - path: Resources/agent-thinking.dotwork
         buildPhase: resources
     dependencies:
@@ -34,6 +35,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 schemes:
   PrismPhoneIOS:
     build:

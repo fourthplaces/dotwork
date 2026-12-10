@@ -15,6 +15,8 @@ public enum DotworkStreamHost {
     public static var onSaveState: (([String: String]) -> Void)?
     public static var onRestoreState: (([String: String]) -> Void)?
     public static var savedState: [String: String] = [:]
+    public static var activeVariants: Set<String> = []
+    public static let variantsDidChangeNotification = Notification.Name("DotworkStreamVariantsDidChange")
 
     public static func markDirty(duration: Double = 0.45) {
         onDirty?()
@@ -210,6 +212,7 @@ private final class _DWOffscreenWindow: NSWindow {
 private final class _DWRunnerModel: ObservableObject {
     @Published var componentName: String = "__DW_DEFAULT_COMPONENT__"
     @Published var darkMode: Bool = true
+    @Published var activeVariants: Set<String> = []
     @Published var logicalWidth: CGFloat = 393
     @Published var logicalHeight: CGFloat = 852
     var rects: [_DWRectItem] = []
@@ -239,7 +242,9 @@ private struct _DWRootStageView: View {
         .clipped()
         .progressViewStyle(_DWLinearProgressStyle())
         .preferredColorScheme(model.darkMode ? .dark : .light)
+        .environment(\.layoutDirection, model.activeVariants.contains("rtl") ? .rightToLeft : .leftToRight)
         /*__DW_VIEWPORT_MOD__*/
+        /*__DW_THEME_MOD__*/
         .coordinateSpace(name: "_dw_root")
         .onPreferenceChange(_DWBoundsKey.self) { rects in
             model.rects = rects
@@ -809,6 +814,7 @@ private final class _DWStreamRunnerServer {
             "pixelHeight": pixelH,
             "scale": Double(scale),
             "colorScheme": model.darkMode ? "dark" : "light",
+            "variants": Array(model.activeVariants).sorted(),
         ]
         if model.componentName == "DotworkPreviewRoot",
            let fallback = components.first(where: { $0 != "DotworkPreviewRoot" }) {
@@ -1000,12 +1006,48 @@ private final class _DWStreamRunnerServer {
         case "colorScheme":
             let v = (msg["value"] as? String) ?? "dark"
             model.darkMode = (v != "light")
+            if model.darkMode {
+                model.activeVariants.insert("dark")
+            } else {
+                model.activeVariants.remove("dark")
+            }
+            DotworkStreamHost.activeVariants = model.activeVariants
+            NotificationCenter.default.post(
+                name: DotworkStreamHost.variantsDidChangeNotification,
+                object: nil,
+                userInfo: ["variants": Array(model.activeVariants)]
+            )
+            sendImmediatePng = true
+            wake(duration: 0.45, forceKey: true)
+
+        case "variants":
+            let list = (msg["value"] as? [String]) ?? []
+            let nextSet = Set(list)
+            model.activeVariants = nextSet
+            model.darkMode = nextSet.contains("dark")
+            DotworkStreamHost.activeVariants = nextSet
+            NotificationCenter.default.post(
+                name: DotworkStreamHost.variantsDidChangeNotification,
+                object: nil,
+                userInfo: ["variants": list]
+            )
+            rectsDirty = true
             sendImmediatePng = true
             wake(duration: 0.45, forceKey: true)
 
         case "component":
             if let name = msg["name"] as? String, components.contains(name) {
                 model.componentName = name
+                if !model.activeVariants.isEmpty {
+                    let snapshot = Array(model.activeVariants)
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(
+                            name: DotworkStreamHost.variantsDidChangeNotification,
+                            object: nil,
+                            userInfo: ["variants": snapshot]
+                        )
+                    }
+                }
                 rectsDirty = true
                 sendImmediatePng = true
                 hub.broadcastText(helloPayload())

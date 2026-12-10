@@ -1164,3 +1164,105 @@ Expose the newly landed universal Paperclip v2 authoring primitives (`mode: t.bl
 
 ### Done when
 A designer in Dotwork Studio can assign `mode: t.block` from a dropdown, toggle `Squircle` corner smoothing, configure a `Glass` fill with fallback swatch, flip **High Contrast** / **RTL** / **iPhone ↔ iPad** device widths live on both Web and SwiftUI stages, and undo/redo every edit cleanly via invertible AST mutations.
+
+---
+
+## T60 — Zero-Friction Multi-Ecosystem Build Plugins & Legacy-to-`.pc` Importers (3-Minute Agentic Drop-In)
+**Priority:** High (P1 — 2026→2027 Agentic Coding) · **Size:** L  
+**Scope:** `libs/bundler-core`, `libs/vite`, `libs/next` *(new)*, `libs/swift`, `libs/android`, `libs/rust/paperclip-html`, `libs/rust/dotwork-cli`
+
+### Goal
+Let an autonomous coding agent or engineer drop Paperclip into *any* existing Web, iOS, or Android repository in one shot with zero manual `pc:build` plumbing, full production bundler parity, `.pc` DevTools source maps, and automated migration from existing UI code (Tailwind / React / HTML+CSS / Figma).
+
+### Background
+`@dotwork/vite` and `@dotwork/bundler-core` already provide dev-only `.pc` compilation and Draft Take HMR in Vite, but real-world adoption still hits friction across production builds, Next.js/Turbopack/Webpack, Xcode SwiftPM, Android Gradle, and migrating existing components. In an end-to-end agentic coding workflow (2026→2027), agents will only reach for Paperclip by default if installation and incremental migration take one clean command.
+
+### Requirements
+- [ ] **Production + Dev Web Bundler Plugins (`libs/vite`, `libs/bundler-core`, `libs/next`):**
+  - Graduate `@dotwork/vite` from dev-only to full production builds (emitting deduplicated atomic CSS + typed `.tsx`/`.d.ts` transparently without requiring committed generated files or manual `pc:build` scripts).
+  - Ship `@dotwork/next` (Next.js App Router / Turbopack / Webpack) on top of `@dotwork/bundler-core` with sub-50ms HMR and `.pc` source maps pointing browser DevTools straight back to `.pc` lines.
+- [ ] **Native Build-Tool Plugins (`libs/swift`, `libs/android`):**
+  - Ship a SwiftPM build-tool plugin (`PaperclipBuildPlugin`) so Xcode compiles `.pc` → SwiftUI 6 automatically during build with inline diagnostics mapped to `.pc` lines.
+  - Ship a Gradle plugin so Android Studio compiles `.pc` → Jetpack Compose automatically during build with incremental caching.
+- [ ] **Zero-Lock-In Ejectable Output (`dotwork eject` / `paperclip-html` / `paperclip-native`):**
+  - Ensure generated `.tsx`/`.css`/`.swift`/`.kt` code is cleanly formatted, readable, and idiomatic enough for teams (and agents) to eject or inspect without opaque runtime magic.
+- [ ] **Automated Legacy-to-`.pc` Importers (`dotwork import`):**
+  - Add deterministic CLI/MCP importers converting existing **Tailwind/React components**, **raw HTML/CSS**, and **Figma frames** into clean, tokenized `.pc` + `tokens.pc` files with lint verification so agents can migrate existing apps incrementally instead of rewriting from scratch.
+
+### Done when
+A coding agent can run a single install/init flow in an existing Vite, Next.js, Xcode SwiftUI, or Android Compose repo, import an existing Tailwind/React component into `.pc`, get live sub-50ms HMR + production builds with zero manual codegen steps, and pass full CI cleanly.
+
+---
+
+## T61 — Zero-Config Variant-Matrix Catalog & Deterministic Visual Regression Suite (`dotwork test`)
+**Priority:** High (P1 — 2026→2027 Agentic Coding) · **Size:** L  
+**Scope:** `libs/rust/paperclip`, `libs/rust/dotwork-cli`, `libs/rust/dotwork-headless-render`, `libs/rust/dotwork-server`, `libs/html-host`, `libs/studio`
+
+### Goal
+Turn Paperclip's static knowledge of every `component`, `prop` default, `variant`, `slot`, and `token variant` into a **zero-config Component Catalog and deterministic visual regression oracle** (`dotwork test`) — replacing Storybook + manual Playwright visual boilerplate while giving autonomous coding agents an objective visual verification loop on every UI change.
+
+### Background
+In full agentic coding (2026→2027), typechecks and unit tests cannot catch clipped mobile text, broken dark mode, unintended layout shifts, or contrast failures. Because Paperclip already knows every component's full state matrix statically, it can automatically render, inspect, and diff every visual state with zero `.stories.tsx` files.
+
+### Requirements
+- [ ] **Static State-Matrix Enumeration (`libs/rust/paperclip`):**
+  - Enumerate every `public component` × declared `variant` states × document `token variant` themes (`light`/`dark`/modes) × viewport presets (`390px` mobile, `768px` tablet, `1440px` desktop) × accessibility modes (`highContrast`, `reducedMotion`, `rtl`), with optional `@matrix(...)` docco overrides for custom prop fixtures or state pruning.
+- [ ] **Headless Matrix Renderer & Perceptual/Structural Diff Runner (`dotwork test --visual` / `--update`):**
+  - Render the state matrix headlessly across Web (and SwiftUI/Compose runners where available), compute perceptual pixel diffs + structural layout checks (text truncation/overflow, unintended element overlap, `< 44pt` interactive hit targets), and output machine-readable JSON + side-by-side diff PNGs for CI and agents.
+- [ ] **Zero-Config Live Component Catalog (`dotwork dev --catalog` / Studio):**
+  - Auto-generate a searchable, filterable live Component Catalog displaying every component's full variant/theme matrix directly from `.pc` files with zero `.stories.tsx` authoring.
+- [ ] **MCP Visual Oracle Tool (`dotwork_test_matrix`):**
+  - Expose matrix rendering and diffing over MCP so a coding agent receives structured pass/fail counts, failing `(component, variant, theme, viewport)` tuples, layout-overflow diagnostics, and contact-sheet/diff image paths to self-heal visual bugs before finishing a turn.
+
+### Done when
+Running `dotwork test --visual` (or calling `dotwork_test_matrix` over MCP) on any `.pc` project automatically renders and verifies every component across its variant, theme, and breakpoint matrix with zero story files, flags pixel or layout regressions with actionable diagnostics, and updates baselines deterministically.
+
+---
+
+## T62 — Make Paperclip the #1 Agentic UI Format (Closed Verify Loop, `dotwork add` Starter Kits & Tailwind/StyleX Benchmark)
+**Priority:** High (P1 — 2026→2027 Agentic Coding) · **Size:** L  
+**Scope:** `libs/rust/dotwork-server/src/mcp.rs`, `libs/rust/dotwork-cli`, `libs/rust/paperclip/src/lint/`, `docs/paperclip-llms.txt`, `examples/`
+
+### Goal
+Make Paperclip measurably the highest-taste, lowest-regression UI authoring format for frontier coding agents (Claude, Gemini, Codex) in 2026→2027 — so teams pull Paperclip into their stack specifically because autonomous agents produce dramatically better, token-faithful, cascade-free UI in `.pc` than in Tailwind or StyleX.
+
+### Requirements
+- [ ] **Single-Call Closed Agentic UI Verify Loop (`dotwork_ui_verify` MCP tool):**
+  - Combine `parse → typecheck → whole-graph lint → compile → variant-matrix render (T61) → layout/a11y audit` into one fast MCP tool call returning exact `.pc` spans, machine-applicable lint fixes, and rendered contact-sheet thumbnails so agents converge visually in 1–2 turns instead of editing blind.
+- [ ] **Agent-Focused Design-System & Accessibility Lints (`paperclip/src/lint/`):**
+  - Add static + resolved-token guardrails catching common agent failure modes: hardcoded color/spacing/radius/font drift against `tokens.pc`, WCAG contrast ratio violations on resolved light/dark token pairs, `< 44pt` touch targets on interactive controls, unreachable/unused variants, and missing `dark` / `reducedMotion` parity — all with deterministic auto-fix suggestions.
+- [ ] **Shadcn-Style Agent Starter Kits (`dotwork add <primitive>`):**
+  - Ship accessible, tokenized `.pc` + headless-controller starter primitives (Radix / React Aria / Base UI on Web; idiomatic native primitives on SwiftUI 6 & Jetpack Compose) for core UI building blocks (`button`, `dialog`, `popover`, `menu`, `input`, `select`, `tabs`, `table`, `toast`, `sheet`) so agents compose from proven, Studio-editable `.pc` blocks rather than hallucinating raw widgets.
+- [ ] **Always-Synced Agent Spec & Skills Installer (`dotwork init --agent`):**
+  - Auto-generate and install concise agent instructions/skills (`docs/paperclip-llms.txt` + project token/component catalog summary) directly from `pc-spec` so any coding agent writes idiomatic `.pc` on the first attempt with zero stale syntax.
+- [ ] **Repeatable Head-to-Head Agent Eval Suite (Paperclip vs. Tailwind vs. StyleX):**
+  - Build an automated benchmark comparing frontier coding agents building identical multi-screen, responsive, light/dark UIs in **Paperclip (`.pc`) vs. Tailwind vs. StyleX** — measuring token adherence, visual defect rate, dark-mode/responsive breakage, accessibility score, and edit blast radius — and use benchmark failures to tighten `.pc` compiler/linter/kit ergonomics.
+
+### Done when
+An agent using `dotwork init --agent`, `dotwork add`, and `dotwork_ui_verify` reliably generates multi-screen light/dark/responsive UIs with zero lint/a11y/visual-matrix errors and outperforms Tailwind and StyleX baselines on the automated benchmark.
+
+---
+
+## T63 — Production Multi-Target Native Fidelity & Live Preview Parity (Web + iOS SwiftUI 6 + Android Compose)
+**Priority:** High (P1 — 2026→2027 Agentic Coding) · **Size:** L *(Builds on landed T53 & T57)*  
+**Scope:** `libs/rust/paperclip-native`, `libs/rust/dotwork-server/src/runners/`, `libs/swift`, `libs/android`, `libs/studio`, `libs/rust/dotwork-cli`
+
+### Goal
+Close the remaining gaps after T53's SwiftUI 6 proof point so autonomous agents building apps from one `.pc` design system ship **unapologetically native Web + iOS (SwiftUI 6) + Android (Jetpack Compose)** apps with real side-by-side live preview runners and CI-enforced zero cross-target drift.
+
+### Background
+T53 landed the three-layer fallback model and SwiftUI 6 zero-webbyness foundation, and T57 landed Jetpack Compose motion parity. However, `runners/swiftui.rs` still previews via a macOS AppKit `NSHostingView` (blocking iOS-only modifiers and linked `DotworkPlayer` Metal views), Android Compose lacks parity with T53's native chrome/theming/OKLCH affordances and has no live preview runner, and multi-target contract drift is not yet gated end-to-end across all targets.
+
+### Requirements
+- [ ] **Real iOS Simulator & Android Compose Live Preview Runners (`dotwork-server/src/runners/`):**
+  - Add an iOS Simulator target mode to `runners/swiftui.rs` supporting iOS-only SwiftUI 6 modifiers (`.navigationBarTitleDisplayMode`, `.listStyle(.insetGrouped)`, `.topBarTrailing`, `.scrollDismissesKeyboard`) and linked `DotworkPlayer` Metal `DotworkView` surfaces.
+  - Add a Jetpack Compose live preview runner so Studio and agents (`T61` / `T62`) can inspect true Web + iOS + Android renders side by side.
+- [ ] **Jetpack Compose Native Fidelity Parity (`paperclip-native/src/compose.rs`):**
+  - Bring `target compose` to full parity with T53's SwiftUI 6 affordances: reactive `CompositionLocal` multi-axis theming (`mode:` subtree remapping), OKLCH gamut-mapped `Color`, native Material 3 chrome & presentations (`TopAppBar`, `NavigationBar`, `ModalBottomSheet`, `LazyColumn`, `OutlinedTextField`, `Switch`, `Slider`), `WindowSizeClass` responsive queries, `fontScale` accessibility, and semantic Material Symbols icon mapping.
+- [ ] **CI & MCP Multi-Target Contract Drift Gate (`dotwork check --targets`):**
+  - Validate `implements <ContractProps>` completeness across all configured `[[paperclip.targets]]` — flagging missing platform implementations, unmapped semantic icons, invalid fallback chains, or prop/variant signature drift before an agent merges code.
+- [ ] **Portable Engine Fallback & Reactive Theme Binding Matrix:**
+  - Formalize `Metal → WebGPU → WebGL2 → static SVG/calm` fallback declarations for mounted `DotworkView` / custom engines with automatic reactive theme-token binding across Web CSS vars, SwiftUI `@Environment`, and Compose `CompositionLocal`.
+
+### Done when
+A single `.pc` shared-contract kit compiles and previews cleanly across Web, real iOS Simulator (SwiftUI 6 + linked `DotworkView`), and Android Jetpack Compose with reactive multi-axis OKLCH theming, native controls/chrome, and `dotwork check --targets` enforcing zero cross-target contract drift in CI and MCP.

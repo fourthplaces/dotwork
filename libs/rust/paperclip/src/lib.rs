@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2ui;
 pub mod assets;
 pub mod ast;
 pub mod config;
@@ -39,6 +40,7 @@ pub mod tokens_export;
 pub mod tree;
 pub mod typecheck;
 
+pub use a2ui::{export_a2ui_catalog, export_a2ui_catalog_json, A2uiCatalogOptions};
 pub use assets::{
     css_font_format, encode_base64, is_external_or_data_url, mime_for_path, short_asset_hash,
     AssetResolver, FsAssetResolver, HttpUrlAssetResolver, MemoryAssetResolver, NoopAssetResolver,

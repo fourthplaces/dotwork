@@ -358,6 +358,7 @@ public struct PrismMarker<Label: View>: View {
     private let color: Color
     private let seed: String
     private let fontSize: CGFloat
+    private let reducedMotionOverride: Bool
     private let label: () -> Label
 
     @State private var progress: CGFloat = 0
@@ -367,13 +368,19 @@ public struct PrismMarker<Label: View>: View {
         color: Color,
         seed: String,
         fontSize: CGFloat = 20,
+        reducedMotion: Bool = false,
         @ViewBuilder label: @escaping () -> Label
     ) {
         self.variant = variant
         self.color = color
         self.seed = seed
         self.fontSize = fontSize
+        self.reducedMotionOverride = reducedMotion
         self.label = label
+    }
+
+    private var effectiveReduceMotion: Bool {
+        reduceMotion || reducedMotionOverride
     }
 
     public var body: some View {
@@ -386,11 +393,11 @@ public struct PrismMarker<Label: View>: View {
                     color: color,
                     seed: seed,
                     fontSize: fontSize,
-                    progress: reduceMotion ? 1.0 : progress
+                    progress: effectiveReduceMotion ? 1.0 : progress
                 )
             }
             .onAppear {
-                if reduceMotion {
+                if effectiveReduceMotion {
                     progress = 1.0
                 } else {
                     progress = 0.0
@@ -410,7 +417,7 @@ private struct PrismMarkerCanvas: View, @MainActor Animatable {
     let fontSize: CGFloat
     var progress: CGFloat
 
-    var animatableData: CGFloat {
+    nonisolated var animatableData: CGFloat {
         get { progress }
         set { progress = newValue }
     }
@@ -441,7 +448,7 @@ private struct PrismMarkerCanvas: View, @MainActor Animatable {
 
             for ribbon in geom.ribbons {
                 let rev = PrismMarkerKernel.ribbonRevealFraction(ribbon, progress: progress, pace: geom.pace)
-                guard rev > 0.001, ribbon.fillPoints.count >= 3 else { continue }
+                guard rev > 0.001, ribbon.fillPoints.count >= 3, ribbon.centerPoints.count >= 2 else { continue }
                 var fillPath = Path()
                 fillPath.addLines(ribbon.fillPoints)
                 fillPath.closeSubpath()

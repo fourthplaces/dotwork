@@ -1361,3 +1361,304 @@ public component AxisNativeScreen {
         }
     }
 }
+
+#[test]
+fn composed_forwarding_m3_control_styling_hig_forms_and_swift6_runtime_hook_execution() {
+    use paperclip_native::{compile_compose, compose_schema};
+
+    let mut reg = TargetSchemaRegistry::default();
+    reg.register(swiftui_schema());
+    reg.register(compose_schema());
+
+    // 1. SwiftUI: SecureField + TextEditor + Stepper + Composed Component Forwarding
+    let ios_src = r#"
+target swiftui
+
+public component ChipButton {
+  prop label: string = "All"
+
+  render Button root(buttonStyle: "plain") {
+    Text chipLabel { text label }
+  }
+}
+
+public component AccountForm {
+  prop password: string = ""
+  prop bio: string = ""
+  prop retryLimit: int = 3
+
+  render VStack root {
+    SecureField passwordInput(placeholder: "API Secret", text: password, submitLabel: "done")
+    TextEditor bioEditor(text: bio)
+    Stepper retryStepper(label: "Retries", value: retryLimit, min: 1, max: 10, step: 1)
+    Button submitButton(label: "Save", buttonStyle: "borderedProminent")
+  }
+}
+
+public component ComposedSettingsScreen {
+  render VStack root {
+    ChipButton resetChip(label: "Reset")
+    AccountForm accountForm
+  }
+}
+"#;
+    let ios_graph = PcGraph::load(
+        "composed_ios.pc",
+        &MemoryFileLoader::default().with_file("composed_ios.pc", ios_src),
+    )
+    .expect("load composed ios graph");
+    let ios_errors: Vec<_> = validate_graph(&ios_graph, &reg)
+        .into_iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(ios_errors.is_empty(), "composed SwiftUI schema errors: {ios_errors:#?}");
+
+    let sw = compile_swiftui(&ios_graph).expect("compile composed SwiftUI");
+    let swift = &sw.swift;
+
+    // Verify SecureField, TextEditor, Stepper, and composed child hook forwarding!
+    assert!(swift.contains("SecureField(\"API Secret\", text: passwordInput ?? .constant(password))"), "expected SecureField binding:\n{swift}");
+    assert!(swift.contains("TextEditor(text: bioEditor ?? .constant(bio))"), "expected TextEditor binding:\n{swift}");
+    assert!(swift.contains("Stepper(\"Retries\", value: retryStepper ?? .constant(Int(retryLimit)), in: 1...10, step: 1)"), "expected Stepper Int binding + range + step:\n{swift}");
+    assert!(swift.contains("public var onResetChipTap: (@MainActor () -> Void)?"), "expected forwarded onResetChipTap on parent:\n{swift}");
+    assert!(swift.contains("public var accountFormPasswordInput: Binding<String>?"), "expected forwarded accountFormPasswordInput:\n{swift}");
+    assert!(swift.contains("public var onAccountFormPasswordInputSubmit: (@MainActor () -> Void)?"), "expected forwarded onAccountFormPasswordInputSubmit:\n{swift}");
+    assert!(swift.contains("public var accountFormBioEditor: Binding<String>?"), "expected forwarded accountFormBioEditor:\n{swift}");
+    assert!(swift.contains("public var accountFormRetryStepper: Binding<Int>?"), "expected forwarded accountFormRetryStepper:\n{swift}");
+    assert!(swift.contains("public var onAccountFormSubmitButton: (@MainActor () -> Void)?"), "expected forwarded onAccountFormSubmitButton:\n{swift}");
+    assert!(swift.contains("ChipButton(label: \"Reset\", onTap: onResetChipTap"), "expected forwarded ChipButton call:\n{swift}");
+    assert!(
+        swift.contains("AccountForm(passwordInput: accountFormPasswordInput, onPasswordInputSubmit: onAccountFormPasswordInputSubmit, bioEditor: accountFormBioEditor, retryStepper: accountFormRetryStepper, onSubmitButton: onAccountFormSubmitButton"),
+        "expected forwarded AccountForm call:\n{swift}"
+    );
+
+    // Real Swift 6 runtime binary execution: compile & RUN a @MainActor test verifying
+    // bindings write through and closures fire end-to-end (not just -typecheck)!
+    if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp_src = std::env::temp_dir().join("paperclip_hooks_runtime_exec.swift");
+            let tmp_bin = std::env::temp_dir().join("paperclip_hooks_runtime_exec_bin");
+            let runner = format!(
+                r#"{swift}
+
+@MainActor
+final class HookHarness {{
+    var secret: String = ""
+    var bio: String = ""
+    var retries: Int = 2
+    var resetCount: Int = 0
+    var submitCount: Int = 0
+    var savedCount: Int = 0
+}}
+
+@main
+struct NamedHookRuntimeProof {{
+    @MainActor
+    static func main() {{
+        let h = HookHarness()
+        let screen = ComposedSettingsScreen(
+            onResetChipTap: {{ h.resetCount += 1 }},
+            accountFormPasswordInput: Binding(get: {{ h.secret }}, set: {{ h.secret = $0 }}),
+            onAccountFormPasswordInputSubmit: {{ h.submitCount += 1 }},
+            accountFormBioEditor: Binding(get: {{ h.bio }}, set: {{ h.bio = $0 }}),
+            accountFormRetryStepper: Binding(get: {{ h.retries }}, set: {{ h.retries = $0 }}),
+            onAccountFormSubmitButton: {{ h.savedCount += 1 }}
+        )
+
+        // Zero-arg preview also constructs cleanly at runtime
+        _ = ComposedSettingsScreen()
+
+        // Invoke forwarded closures & two-way Bindings directly and verify mutated state!
+        screen.onResetChipTap?()
+        screen.accountFormPasswordInput?.wrappedValue = "sk-prism-11-10"
+        screen.onAccountFormPasswordInputSubmit?()
+        screen.accountFormBioEditor?.wrappedValue = "Native SwiftUI + Metal"
+        screen.accountFormRetryStepper?.wrappedValue = 7
+        screen.onAccountFormSubmitButton?()
+
+        assert(h.resetCount == 1, "expected onResetChipTap to fire")
+        assert(h.secret == "sk-prism-11-10", "expected SecureField Binding write-through")
+        assert(h.submitCount == 1, "expected onAccountFormPasswordInputSubmit to fire")
+        assert(h.bio == "Native SwiftUI + Metal", "expected TextEditor Binding write-through")
+        assert(h.retries == 7, "expected Stepper Binding<Int> write-through")
+        assert(h.savedCount == 1, "expected onAccountFormSubmitButton to fire")
+        print("OK: Verified live Swift 6 @MainActor hook execution & Binding write-through!")
+    }}
+}}
+"#
+            );
+            std::fs::write(&tmp_src, &runner).unwrap();
+            let build = Command::new("swiftc")
+                .args([
+                    "-parse-as-library",
+                    "-swift-version",
+                    "6",
+                    "-sdk",
+                    &sdk_path,
+                    tmp_src.to_str().unwrap(),
+                    "-o",
+                    tmp_bin.to_str().unwrap(),
+                ])
+                .output()
+                .expect("compile Swift 6 hook runtime binary");
+            assert!(
+                build.status.success(),
+                "Swift 6 hook runtime binary compile FAILED:\n{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let run = Command::new(&tmp_bin)
+                .output()
+                .expect("run Swift 6 hook runtime binary");
+            let _ = std::fs::remove_file(&tmp_src);
+            let _ = std::fs::remove_file(&tmp_bin);
+            assert!(
+                run.status.success(),
+                "Swift 6 hook runtime binary execution FAILED:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+    }
+
+    // Real iOS Simulator Swift 6 typecheck for SecureField + TextEditor + Stepper + Composed forwarding
+    if let Ok(ios_sdk) = Command::new("xcrun")
+        .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
+        .output()
+    {
+        if ios_sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&ios_sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("paperclip_composed_ios_sim_check.swift");
+            std::fs::write(&tmp, swift).unwrap();
+            let res = Command::new("xcrun")
+                .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+                .args([
+                    "--sdk",
+                    "iphonesimulator",
+                    "swiftc",
+                    "-typecheck",
+                    "-swift-version",
+                    "6",
+                    "-target",
+                    "arm64-apple-ios17.0-simulator",
+                    "-sdk",
+                    &sdk_path,
+                    tmp.to_str().unwrap(),
+                ])
+                .output()
+                .expect("run iOS simulator swiftc");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "Composed iOS Simulator Swift 6 typecheck FAILED:\n{}\n--- swift ---\n{swift}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+        }
+    }
+
+    // 2. Jetpack Compose: Material 3 native control styling (ButtonDefaults/SwitchDefaults/SliderDefaults/OutlinedTextFieldDefaults)
+    //    + Composed Component Forwarding!
+    let compose_src = r#"
+target compose
+
+public component StyledChip {
+  prop label: string = "All"
+
+  render Button root {
+    style {
+      background: #b65a18
+      color: #ffffff
+      borderRadius: 999px
+      padding: 8px 14px
+    }
+    Text chipLabel { text label }
+  }
+}
+
+public component StyledFilters {
+  prop query: string = ""
+  prop savedOnly: bool = false
+  prop threshold: number = 3
+
+  render Column root {
+    TextField searchInput(placeholder: "Filter...", text: query, submitLabel: "search", tint: #b65a18) {
+      style {
+        background: #f5f2ec
+        color: #1c1917
+        borderRadius: 12px
+      }
+    }
+    Switch savedToggle(checked: savedOnly, tint: #b65a18)
+    Slider claimsSlider(value: threshold, min: 1, max: 10, step: 1, tint: #b65a18)
+  }
+}
+
+public component ComposedAndroidScreen {
+  render Column root {
+    StyledChip allChip(label: "All")
+    StyledFilters filters
+  }
+}
+"#;
+    let c_graph = PcGraph::load(
+        "composed_compose.pc",
+        &MemoryFileLoader::default().with_file("composed_compose.pc", compose_src),
+    )
+    .expect("load composed compose graph");
+    let c_errors: Vec<_> = validate_graph(&c_graph, &reg)
+        .into_iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(c_errors.is_empty(), "composed Compose schema errors: {c_errors:#?}");
+
+    let kt = compile_compose(&c_graph).expect("compile composed Compose");
+    let kotlin = &kt.kotlin;
+
+    // Native Material 3 control styling (never painting background behind Button via Modifier.background!)
+    assert!(kotlin.contains("import androidx.compose.material3.ButtonDefaults"), "expected ButtonDefaults import:\n{kotlin}");
+    assert!(kotlin.contains("import androidx.compose.material3.OutlinedTextFieldDefaults"), "expected OutlinedTextFieldDefaults import:\n{kotlin}");
+    assert!(kotlin.contains("import androidx.compose.material3.SwitchDefaults"), "expected SwitchDefaults import:\n{kotlin}");
+    assert!(kotlin.contains("import androidx.compose.material3.SliderDefaults"), "expected SliderDefaults import:\n{kotlin}");
+    assert!(
+        kotlin.contains("shape = RoundedCornerShape(")
+            && kotlin.contains("999.dp")
+            && kotlin.contains("colors = ButtonDefaults.buttonColors(containerColor = ")
+            && kotlin.contains("Color(0xFFB65A18)")
+            && kotlin.contains("contentColor = Color(0xFFFFFFFF))")
+            && kotlin.contains("contentPadding = ")
+            && kotlin.contains("PaddingValues(horizontal = 14.dp, vertical = 8.dp)"),
+        "expected native Material 3 Button shape/colors/contentPadding:\n{kotlin}"
+    );
+    assert!(
+        !kotlin.contains("Button(onClick = { onClick?.invoke() }, modifier = modifier.clip(")
+            && !kotlin.contains("Button(onClick = { onClick?.invoke() }, modifier = modifier.background("),
+        "Button must NOT paint background/clip on outer Modifier instead of M3 ButtonDefaults/shape:\n{kotlin}"
+    );
+    assert!(
+        kotlin.contains("OutlinedTextFieldDefaults.colors(focusedContainerColor = ")
+            && kotlin.contains("Color(0xFFF5F2EC)")
+            && kotlin.contains("focusedTextColor = Color(0xFF1C1917), unfocusedTextColor = Color(0xFF1C1917), focusedBorderColor = Color(0xFFB65A18), cursorColor = Color(0xFFB65A18))"),
+        "expected native Material 3 OutlinedTextFieldDefaults.colors:\n{kotlin}"
+    );
+    assert!(
+        kotlin.contains("SwitchDefaults.colors(checkedTrackColor = Color(0xFFB65A18))"),
+        "expected native Material 3 SwitchDefaults.colors:\n{kotlin}"
+    );
+    assert!(
+        kotlin.contains("SliderDefaults.colors(thumbColor = Color(0xFFB65A18), activeTrackColor = Color(0xFFB65A18))"),
+        "expected native Material 3 SliderDefaults.colors:\n{kotlin}"
+    );
+
+    // Composed component callback forwarding in Compose
+    assert!(kotlin.contains("onAllChipClick: (() -> Unit)? = null"), "expected forwarded onAllChipClick:\n{kotlin}");
+    assert!(kotlin.contains("onFiltersSearchInputChange: ((String) -> Unit)? = null"), "expected forwarded onFiltersSearchInputChange:\n{kotlin}");
+    assert!(kotlin.contains("onFiltersSearchInputSubmit: (() -> Unit)? = null"), "expected forwarded onFiltersSearchInputSubmit:\n{kotlin}");
+    assert!(kotlin.contains("onFiltersSavedToggleChange: ((Boolean) -> Unit)? = null"), "expected forwarded onFiltersSavedToggleChange:\n{kotlin}");
+    assert!(kotlin.contains("onFiltersClaimsSliderChange: ((Float) -> Unit)? = null"), "expected forwarded onFiltersClaimsSliderChange:\n{kotlin}");
+    assert!(kotlin.contains("StyledChip(label = \"All\", onClick = onAllChipClick"), "expected forwarded StyledChip call:\n{kotlin}");
+    assert!(
+        kotlin.contains("StyledFilters(onSearchInputChange = onFiltersSearchInputChange, onSearchInputSubmit = onFiltersSearchInputSubmit, onSavedToggleChange = onFiltersSavedToggleChange, onClaimsSliderChange = onFiltersClaimsSliderChange"),
+        "expected forwarded StyledFilters call:\n{kotlin}"
+    );
+}
