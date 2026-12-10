@@ -116,6 +116,245 @@ mod brushwork_bundle_tests {
     }
 
     #[test]
+    fn per_slice_concurrent_live_streaming_zero_overwrite_zero_blink_and_clean_bridge() {
+        use dotwork_paperclip::slice::{UiSliceSource, UiSliceSpec};
+        use paperclip::{Expr, MutationOp};
+
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Per-Slice Live Streaming Invariant Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let tokens_pc = "target any\npublic token surface = #f6f2ea\n";
+        let app_pc = "target html\nimport \"./tokens.pc\" as t\npublic component Hero {\n  render section root {\n    style { padding: 16px }\n    h1 { text \"Atelier\" }\n  }\n}\n";
+        let _ = store.write_pc_file(&sid, "tokens.pc", tokens_pc, "designer").unwrap();
+        let _ = store.write_pc_file(&sid, "app.pc", app_pc, "designer").unwrap();
+
+        let committed_before = {
+            let g = store.sessions.read();
+            g.get(&sid).unwrap().html_cache.clone()
+        };
+
+        let actor_a = Actor::new("agent:w1", ParticipantKind::Agent, "Worker 1");
+        let actor_b = Actor::new("agent:w2", ParticipantKind::Agent, "Worker 2");
+        let actor_c = Actor::new("agent:w3", ParticipantKind::Agent, "Worker 3");
+
+        // 1. Stream 3 concurrent partial slices (2 HTML + 1 native .pc) into the SAME `app.pc`!
+        assert!(store
+            .stream_ui_slice_preview(
+                &sid,
+                "app.pc",
+                Some("tokens.pc"),
+                &UiSliceSpec {
+                    name: "MetricStrip".into(),
+                    target: "html".into(),
+                    source: UiSliceSource::Html(
+                        "<section class=\"p-6 bg-[#f6f2ea]\"><h2>$48.2K</h2><span class=\"text-xs".into(),
+                    ),
+                    frame: Some([40.0, 400.0, 420.0, 140.0]),
+                    implements: None,
+                    props: BTreeMap::new(),
+                    variants: BTreeMap::new(),
+                    imports: vec![],
+                },
+                actor_a.clone(),
+                "shotgun:r1:app.pc:MetricStrip",
+            )
+            .expect("stream MetricStrip"));
+
+        assert!(store
+            .stream_ui_slice_preview(
+                &sid,
+                "app.pc",
+                Some("tokens.pc"),
+                &UiSliceSpec {
+                    name: "ActivityFeed".into(),
+                    target: "html".into(),
+                    source: UiSliceSource::Html(
+                        "<div class=\"p-5 bg-[#f6f2ea]\"><h3>Live Activity</h3>".into(),
+                    ),
+                    frame: Some([500.0, 400.0, 420.0, 260.0]),
+                    implements: None,
+                    props: BTreeMap::new(),
+                    variants: BTreeMap::new(),
+                    imports: vec![],
+                },
+                actor_b.clone(),
+                "shotgun:r1:app.pc:ActivityFeed",
+            )
+            .expect("stream ActivityFeed"));
+
+        assert!(store
+            .stream_ui_slice_preview(
+                &sid,
+                "app.pc",
+                Some("tokens.pc"),
+                &UiSliceSpec {
+                    name: "QuickActions".into(),
+                    target: "html".into(),
+                    source: UiSliceSource::Pc(
+                        "public component QuickActions {\n  render div root {\n    button cta { text \"Publish Now".into(),
+                    ),
+                    frame: Some([960.0, 400.0, 320.0, 140.0]),
+                    implements: None,
+                    props: BTreeMap::new(),
+                    variants: BTreeMap::new(),
+                    imports: vec![],
+                },
+                actor_c.clone(),
+                "shotgun:r1:app.pc:QuickActions",
+            )
+            .expect("stream QuickActions"));
+
+        // Verify ZERO overwrites AND 100% pure committed `html_cache`!
+        {
+            let g = store.sessions.read();
+            let s = g.get(&sid).unwrap();
+            assert_eq!(s.html_cache, committed_before);
+            let live_json = serde_json::to_string(
+                s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap(),
+            )
+            .unwrap();
+            assert!(live_json.contains("Atelier"), "{live_json}");
+            assert!(live_json.contains("$48.2K"), "{live_json}");
+            assert!(live_json.contains("Live Activity"), "{live_json}");
+            assert!(live_json.contains("Publish Now"), "{live_json}");
+        }
+
+        // 2. Concurrent human Designer edit to `Hero` while all 3 workers are mid-stream!
+        let base_doc = paperclip::parse_document(app_pc, "app.pc").unwrap();
+        let hero_root_id = base_doc.components[0].render.as_ref().unwrap().id.clone();
+        let human = Actor::new("human:craig", ParticipantKind::Human, "Craig");
+        let _ = store
+            .reconcile_batch(
+                &sid,
+                human,
+                "Edit Hero padding",
+                None,
+                vec![StateOp::Pc {
+                    path: "app.pc".into(),
+                    op: MutationOp::SetElementStyleDecl {
+                        element_id: hero_root_id,
+                        variant_combo: Vec::new(),
+                        property: "padding".into(),
+                        value: Expr::Measurement {
+                            value: 32.0,
+                            unit: "px".into(),
+                        },
+                    },
+                }],
+                ConflictPolicy::LastWriteWins,
+            )
+            .expect("human edit succeeds");
+        {
+            let g = store.sessions.read();
+            let s = g.get(&sid).unwrap();
+            let live_out = s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap();
+            let live_json = serde_json::to_string(live_out).unwrap();
+            assert!(live_out.css.contains("32px"), "human edit immediately reflected in live cache");
+            assert!(live_json.contains("$48.2K"), "Worker 1 did NOT blink out");
+            assert!(live_json.contains("Live Activity"), "Worker 2 did NOT blink out");
+            assert!(live_json.contains("Publish Now"), "Worker 3 did NOT blink out");
+        }
+
+        // 3. Worker 1 commits final `MetricStrip` ($99.9K) while Workers 2 & 3 are STILL streaming!
+        store.clear_streaming_preview(&sid, "shotgun:r1:app.pc:MetricStrip");
+        let _ = store
+            .upsert_ui_slices(
+                &sid,
+                UpsertUiSlicesRequest {
+                    target: Some("html".into()),
+                    file: Some("app.pc".into()),
+                    tokens_file: Some("tokens.pc".into()),
+                    foundation: None,
+                    slices: vec![UiSliceSpec {
+                        name: "MetricStrip".into(),
+                        target: "html".into(),
+                        source: UiSliceSource::Html(
+                            "<section class=\"p-6 bg-[#f6f2ea]\"><h2>$99.9K</h2></section>".into(),
+                        ),
+                        frame: Some([40.0, 400.0, 420.0, 140.0]),
+                        implements: None,
+                        props: BTreeMap::new(),
+                        variants: BTreeMap::new(),
+                        imports: vec![],
+                    }],
+                    base_rev: None,
+                },
+                actor_a,
+            )
+            .expect("commit MetricStrip");
+        {
+            let g = store.sessions.read();
+            let s = g.get(&sid).unwrap();
+            let live_json = serde_json::to_string(
+                s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap(),
+            )
+            .unwrap();
+            assert!(live_json.contains("$99.9K"), "Worker 1 snapped to final committed state");
+            assert!(live_json.contains("Live Activity"), "Worker 2 stayed live (zero blink!)");
+            assert!(live_json.contains("Publish Now"), "Worker 3 stayed live (zero blink!)");
+        }
+
+        // 4. Worker 3 ABORTS -> ONLY Worker 3 disappears; Worker 2 stays live!
+        store.abort_ui_slice_preview(&sid, "app.pc", actor_c, "shotgun:r1:app.pc:QuickActions");
+        {
+            let g = store.sessions.read();
+            let s = g.get(&sid).unwrap();
+            let live_json = serde_json::to_string(
+                s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap(),
+            )
+            .unwrap();
+            assert!(!live_json.contains("Publish Now"), "aborted Worker 3 must vanish cleanly");
+            assert!(live_json.contains("$99.9K"), "committed Worker 1 stays");
+            assert!(live_json.contains("Live Activity"), "sibling Worker 2 stays live!");
+        }
+
+        // 5. Worker 2 (LAST active stream) commits -> bridges `live_html_cache -> committed` and drops it!
+        store.clear_streaming_preview(&sid, "shotgun:r1:app.pc:ActivityFeed");
+        let _ = store
+            .upsert_ui_slices(
+                &sid,
+                UpsertUiSlicesRequest {
+                    target: Some("html".into()),
+                    file: Some("app.pc".into()),
+                    tokens_file: Some("tokens.pc".into()),
+                    foundation: None,
+                    slices: vec![UiSliceSpec {
+                        name: "ActivityFeed".into(),
+                        target: "html".into(),
+                        source: UiSliceSource::Html(
+                            "<div class=\"p-5 bg-[#f6f2ea]\"><h3>Final Activity</h3></div>".into(),
+                        ),
+                        frame: Some([500.0, 400.0, 420.0, 260.0]),
+                        implements: None,
+                        props: BTreeMap::new(),
+                        variants: BTreeMap::new(),
+                        imports: vec![],
+                    }],
+                    base_rev: None,
+                },
+                actor_b,
+            )
+            .expect("commit ActivityFeed");
+        {
+            let g = store.sessions.read();
+            let s = g.get(&sid).unwrap();
+            assert!(s.live_html_cache.is_none(), "live_html_cache must drop after last stream commits");
+            assert!(s.streaming_pc_buffers.is_empty());
+            let final_json = serde_json::to_string(s.html_cache.get("app.pc").unwrap()).unwrap();
+            assert!(final_json.contains("Atelier"));
+            assert!(final_json.contains("$99.9K"));
+            assert!(final_json.contains("Final Activity"));
+            assert!(!final_json.contains("Publish Now"));
+        }
+    }
+
+    #[test]
     fn mixed_engine_compile_with_mounts_and_atomic_child_updates() {
         let store = test_session_store();
         let (sid, _, _) = store

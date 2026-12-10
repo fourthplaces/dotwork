@@ -13,10 +13,10 @@
 
 use std::collections::BTreeMap;
 
-use paperclip::ast::{CallArg, ComponentDecl, DocAnnotation, DocComment, Expr};
+use paperclip::ast::{CallArg, ComponentDecl, DocAnnotation, DocComment, Expr, ImportDecl};
 use paperclip::{
-    graft::merge_pc_documents, normalize_llm_pc_draft, parse_document, serialize_document,
-    Document, MutationOp,
+    graft::merge_pc_documents, normalize_llm_pc_draft, parse_document, parse_document_streaming,
+    serialize_document, Document, MutationOp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -325,6 +325,105 @@ pub fn compile_ui_slice(
         },
         warnings,
     })
+}
+
+/// Tolerant streaming variant of [`compile_ui_slice`] for live intra-slice canvas previews.
+///
+/// - `UiSliceSource::Pc`: uses `paperclip::parse_document_streaming` so partial `.pc` components
+///   recover cleanly across every Dotwork target (`html`, `swiftui`, `compose`,
+///   `dotwork/brushwork`, `dotwork/skin`, `custom/*`).
+/// - `UiSliceSource::Html`: trims any incomplete trailing `<tag...` (before its closing `>`) and
+///   reuses `project_html_dialect`, whose parser (`parse_html_nodes`) automatically unwinds open
+///   elements at EOF — zero hand-rolled HTML tag closers!
+///
+/// Returns `Some(Document)` containing the single normalized partial `ComponentDecl` (plus any
+/// slice imports) ready for per-slice overlay composition, or `None` when not enough tokens have
+/// arrived yet to render a meaningful element.
+pub fn compile_ui_slice_streaming(
+    spec: &UiSliceSpec,
+    tokens_file: Option<&str>,
+    target_file: &str,
+    workspace_files: &BTreeMap<String, String>,
+) -> Option<Document> {
+    let comp_name = sanitize_component_name(&spec.name, 0);
+    let pc_doc_src = match &spec.source {
+        UiSliceSource::Pc(raw) => {
+            let cleaned = strip_code_fences(raw);
+            if !cleaned.contains("render ") && !cleaned.contains("render\t") {
+                return None;
+            }
+            normalize_llm_pc_draft(&cleaned).text
+        }
+        UiSliceSource::Html(raw) => {
+            let cleaned = strip_code_fences(raw);
+            let safe_html = trim_incomplete_trailing_tag(&cleaned);
+            if !safe_html.contains('>') {
+                return None;
+            }
+            let (pc_src, _) = project_html_dialect(
+                spec,
+                &comp_name,
+                safe_html,
+                tokens_file,
+                target_file,
+                workspace_files,
+            );
+            pc_src
+        }
+    };
+
+    let (doc, _) = parse_document_streaming(&pc_doc_src, target_file).ok()?;
+    let mut comp = doc
+        .components
+        .iter()
+        .find(|c| c.name == comp_name)
+        .or_else(|| doc.components.first())
+        .cloned()?;
+    comp.render.as_ref()?;
+
+    comp.name = comp_name;
+    if let Some([x, y, w, h]) = spec.frame {
+        stamp_frame_if_missing(&mut comp, x, y, w, h);
+    }
+
+    let mut imports = doc.imports.clone();
+    for imp in &spec.imports {
+        let alias: String = imp
+            .alias
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let path = imp.path.trim().replace('"', "");
+        if !alias.is_empty()
+            && !path.is_empty()
+            && !imports.iter().any(|e| e.namespace == alias || e.path == path)
+        {
+            imports.push(ImportDecl {
+                id: String::new(),
+                path,
+                namespace: alias,
+                span: Default::default(),
+            });
+        }
+    }
+
+    Some(Document {
+        target: doc.target.clone().or_else(|| {
+            let t = spec.target.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        }),
+        imports,
+        components: vec![comp],
+        ..Default::default()
+    })
+}
+
+fn trim_incomplete_trailing_tag(html: &str) -> &str {
+    match (html.rfind('<'), html.rfind('>')) {
+        (Some(lt), Some(gt)) if lt > gt => &html[..lt],
+        (Some(lt), None) => &html[..lt],
+        _ => html,
+    }
 }
 
 fn stamp_frame_if_missing(comp: &mut ComponentDecl, x: f64, y: f64, w: f64, h: f64) {
@@ -685,5 +784,58 @@ mod tests {
         let mm_out = serialize_document(&mm_doc);
         assert!(mm_out.contains("import \"../engines/liquid-glass/scene.pc\" as fx"), "{mm_out}");
         assert!(mm_out.contains("fx.LiquidSurface shell"), "{mm_out}");
+    }
+
+    #[test]
+    fn streaming_slice_compiler_recovers_partial_html_and_partial_pc_cleanly() {
+        let mut ws = BTreeMap::new();
+        ws.insert(
+            "tokens.pc".to_string(),
+            "target any\npublic token accent = #b83724\npublic token surface = #f6f2ea\n".into(),
+        );
+
+        // 1. Mid-stream HTML+Tailwind with unclosed outer tags AND half-written trailing `<span class="text-xs`
+        let partial_html = UiSliceSpec {
+            name: "MetricStrip".into(),
+            target: "html".into(),
+            source: UiSliceSource::Html(
+                "<section class=\"flex flex-col gap-2 p-6 bg-[#f6f2ea]\"><h2 class=\"text-2xl text-[#b83724]\">$48.2K</h2><span class=\"text-xs".into(),
+            ),
+            frame: Some([40.0, 400.0, 420.0, 140.0]),
+            implements: None,
+            props: BTreeMap::new(),
+            variants: BTreeMap::new(),
+            imports: vec![],
+        };
+        let doc_html = compile_ui_slice_streaming(&partial_html, Some("tokens.pc"), "app.pc", &ws)
+            .expect("partial HTML must compile cleanly via parse_html_nodes stack unwind");
+        assert_eq!(doc_html.components.len(), 1);
+        assert_eq!(doc_html.components[0].name, "MetricStrip");
+        assert!(doc_html.components[0].render.is_some());
+        let html_pc = serialize_document(&doc_html);
+        assert!(html_pc.contains("$48.2K"), "{html_pc}");
+        assert!(!html_pc.contains("span class"), "incomplete trailing tag must be trimmed: {html_pc}");
+
+        // 2. Mid-stream native `.pc` (SwiftUI / custom engine) with unclosed braces & string
+        let partial_pc = UiSliceSpec {
+            name: "LiquidCard".into(),
+            target: "swiftui".into(),
+            source: UiSliceSource::Pc(
+                "public component LiquidCard {\n  render VStack {\n    Text title { text \"Streaming live".into(),
+            ),
+            frame: Some([40.0, 40.0, 320.0, 180.0]),
+            implements: None,
+            props: BTreeMap::new(),
+            variants: BTreeMap::new(),
+            imports: vec![UiImportSpec {
+                path: "./brushwork.pc".into(),
+                alias: "ocean".into(),
+            }],
+        };
+        let doc_pc = compile_ui_slice_streaming(&partial_pc, Some("tokens.pc"), "ios.pc", &ws)
+            .expect("partial native .pc must recover cleanly via parse_document_streaming");
+        assert_eq!(doc_pc.components.len(), 1);
+        assert_eq!(doc_pc.components[0].name, "LiquidCard");
+        assert!(doc_pc.imports.iter().any(|i| i.namespace == "ocean"));
     }
 }

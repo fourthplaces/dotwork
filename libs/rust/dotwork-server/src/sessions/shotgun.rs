@@ -416,18 +416,85 @@ impl SessionStore {
                 workers.push(Box::pin(async move {
                     let _permit = sem.acquire_owned().await.ok();
                     let wt0 = Instant::now();
+                    let worker_actor = Actor::new(
+                        format!("agent:shotgun-worker-{idx}"),
+                        ParticipantKind::Agent,
+                        format!("Shotgun: {}", slice.name),
+                    );
+                    let stream_id = format!("shotgun:{rid}:{t_file}:{}", slice.name);
                     let user_prompt = format!(
                         "Build component `{}` (role: {}).\nProps: {:?}\nVariants: {:?}\nDesign brief: {}",
                         slice.name, slice.role, slice.props, slice.variants, slice.brief
                     );
-                    let noop: TokenDeltaCallback = Arc::new(|_| {});
-                    let raw = match self
-                        .designer
-                        .fast_text_stream(&sys, &user_prompt, noop)
-                        .await
-                    {
+                    let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                    let on_delta: TokenDeltaCallback = Arc::new(move |chunk: &str| {
+                        let _ = delta_tx.send(chunk.to_string());
+                    });
+                    let mut stream_fut =
+                        self.designer.fast_text_stream(&sys, &user_prompt, on_delta);
+                    let mut partial_buf = String::new();
+                    let mut last_preview: Option<Instant> = None;
+                    let mut streamed_any = false;
+                    let mut rx_open = true;
+
+                    let raw_res = loop {
+                        tokio::select! {
+                            biased;
+
+                            maybe_chunk = delta_rx.recv(), if rx_open => {
+                                match maybe_chunk {
+                                    Some(chunk) => {
+                                        partial_buf.push_str(&chunk);
+                                        let due = last_preview.is_none_or(|t| {
+                                            t.elapsed() >= std::time::Duration::from_millis(65)
+                                        });
+                                        if due {
+                                            let preview_source = infer_slice_source(
+                                                &partial_buf,
+                                                if w_dialect == "pc" { Some("pc") } else { None },
+                                            );
+                                            let preview_spec = UiSliceSpec {
+                                                name: slice.name.clone(),
+                                                target: t_kw.clone(),
+                                                source: preview_source,
+                                                frame: slice.frame,
+                                                implements: slice.implements.clone(),
+                                                props: slice.props.clone(),
+                                                variants: slice.variants.clone(),
+                                                imports: slice.imports.clone(),
+                                            };
+                                            if let Ok(true) = self.stream_ui_slice_preview(
+                                                &sid,
+                                                &t_file,
+                                                Some(&tok_file),
+                                                &preview_spec,
+                                                worker_actor.clone(),
+                                                &stream_id,
+                                            ) {
+                                                streamed_any = true;
+                                                last_preview = Some(Instant::now());
+                                            }
+                                        }
+                                    }
+                                    None => rx_open = false,
+                                }
+                            }
+
+                            res = &mut stream_fut => break res,
+                        }
+                    };
+
+                    let raw = match raw_res {
                         Ok(txt) => txt,
                         Err(e) => {
+                            if streamed_any {
+                                self.abort_ui_slice_preview(
+                                    &sid,
+                                    &t_file,
+                                    worker_actor.clone(),
+                                    &stream_id,
+                                );
+                            }
                             return ShotgunSliceOutcome {
                                 name: slice.name,
                                 status: "failed".to_string(),
@@ -437,6 +504,10 @@ impl SessionStore {
                             };
                         }
                     };
+
+                    if streamed_any {
+                        self.clear_streaming_preview(&sid, &stream_id);
+                    }
 
                     let source = infer_slice_source(
                         &raw,
@@ -461,11 +532,7 @@ impl SessionStore {
                             }],
                             base_rev: Some(w_rev),
                         },
-                        Actor::new(
-                            format!("agent:shotgun-worker-{idx}"),
-                            ParticipantKind::Agent,
-                            format!("Shotgun: {}", slice.name),
-                        ),
+                        worker_actor.clone(),
                     );
 
                     let elapsed_ms = wt0.elapsed().as_millis() as u64;
@@ -485,6 +552,13 @@ impl SessionStore {
                                             "warningCount": first.warning_count,
                                         }),
                                     );
+                                } else if streamed_any {
+                                    self.abort_ui_slice_preview(
+                                        &sid,
+                                        &t_file,
+                                        worker_actor.clone(),
+                                        &stream_id,
+                                    );
                                 }
                                 ShotgunSliceOutcome {
                                     name: first.name,
@@ -494,6 +568,14 @@ impl SessionStore {
                                     error: first.error,
                                 }
                             } else {
+                                if streamed_any {
+                                    self.abort_ui_slice_preview(
+                                        &sid,
+                                        &t_file,
+                                        worker_actor.clone(),
+                                        &stream_id,
+                                    );
+                                }
                                 ShotgunSliceOutcome {
                                     name: slice.name,
                                     status: "failed".to_string(),
@@ -503,13 +585,23 @@ impl SessionStore {
                                 }
                             }
                         }
-                        Err(e) => ShotgunSliceOutcome {
-                            name: slice.name,
-                            status: "failed".to_string(),
-                            elapsed_ms,
-                            warning_count: 0,
-                            error: Some(e),
-                        },
+                        Err(e) => {
+                            if streamed_any {
+                                self.abort_ui_slice_preview(
+                                    &sid,
+                                    &t_file,
+                                    worker_actor.clone(),
+                                    &stream_id,
+                                );
+                            }
+                            ShotgunSliceOutcome {
+                                name: slice.name,
+                                status: "failed".to_string(),
+                                elapsed_ms,
+                                warning_count: 0,
+                                error: Some(e),
+                            }
+                        }
                     }
                 }));
             }

@@ -56,8 +56,8 @@ pub use skin::{
     skin_to_pc, skin_to_pc_with_theme,
 };
 pub use slice::{
-    compile_ui_slice, infer_slice_source, merge_doc_imports, merge_ui_foundation,
-    sanitize_component_name, strip_code_fences, CompiledUiSlice, UiFoundationSpec, UiImportSpec,
-    UiSliceSource, UiSliceSpec,
+    compile_ui_slice, compile_ui_slice_streaming, infer_slice_source, merge_doc_imports,
+    merge_ui_foundation, sanitize_component_name, strip_code_fences, CompiledUiSlice,
+    UiFoundationSpec, UiImportSpec, UiSliceSource, UiSliceSpec,
 };
 pub use verify::{sanitize_rel_pc_path, verify_pc_workspace, VerifyRequest, VerifyResult};
