@@ -287,9 +287,9 @@ impl SessionStore {
             }
             batch_ops.push(StateOp::Pc {
                 path: target_file.clone(),
-                op: compiled.op,
+                op: compiled.op.clone(),
             });
-            let commit = self.reconcile_batch(
+            let mut commit = self.reconcile_batch(
                 session_id,
                 actor.clone(),
                 &format!("Upsert slice {comp_name}"),
@@ -297,6 +297,64 @@ impl SessionStore {
                 batch_ops,
                 ConflictPolicy::RejectOnConflict,
             );
+            // If 2+ parallel workers concurrently added the EXACT SAME idempotent `EnsureImport`
+            // (e.g. both `HeroCard` and `MiniCard` mounting `<HeroLottie />` at `base_rev = w_rev`),
+            // the reconciler rejects the duplicate `pc/<file>/import/<ns>` write. Re-check live
+            // imports, drop already-satisfied `EnsureImport` ops, and retry `UpsertComponentSource`
+            // cleanly — preserving full conflict protection on the component itself!
+            let only_import_conflicts = matches!(
+                &commit,
+                Ok(outcome)
+                    if matches!(
+                        &outcome.status,
+                        ReconcileStatus::Blocked { conflicts }
+                            if !conflicts.is_empty()
+                                && conflicts.iter().all(|c| c.path.as_str().contains("/import/"))
+                    )
+            );
+            if only_import_conflicts {
+                let live_imports: Vec<(String, String)> = {
+                    let guard = self.sessions.read();
+                    guard
+                        .get(session_id)
+                        .and_then(|s| s.workspace.text_map_under("pc/").get(&target_file).cloned())
+                        .and_then(|src| paperclip::parse_document(&src, &target_file).ok())
+                        .map(|doc| {
+                            doc.imports
+                                .into_iter()
+                                .map(|i| (i.namespace, i.path))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let mut retry_ops = Vec::with_capacity(compiled.required_imports.len() + 1);
+                for imp in &compiled.required_imports {
+                    if !live_imports
+                        .iter()
+                        .any(|(ns, p)| ns == &imp.alias || p == &imp.path)
+                    {
+                        retry_ops.push(StateOp::Pc {
+                            path: target_file.clone(),
+                            op: paperclip::MutationOp::EnsureImport {
+                                path: imp.path.clone(),
+                                namespace: imp.alias.clone(),
+                            },
+                        });
+                    }
+                }
+                retry_ops.push(StateOp::Pc {
+                    path: target_file.clone(),
+                    op: compiled.op,
+                });
+                commit = self.reconcile_batch(
+                    session_id,
+                    actor.clone(),
+                    &format!("Upsert slice {comp_name}"),
+                    Some(effective_base_rev),
+                    retry_ops,
+                    ConflictPolicy::RejectOnConflict,
+                );
+            }
             match commit {
                 Ok(outcome) => match outcome.status {
                     ReconcileStatus::Committed { .. } => {

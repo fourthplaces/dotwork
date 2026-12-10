@@ -508,9 +508,18 @@ pub(crate) fn engine_requires_interactive_pipeline(
 }
 
 /// JSON-level equivalent of [`engine_requires_interactive_pipeline`] for `brief["pipelines"]`
-/// (also forward-compatible with custom `schema.json` `intakeQuestions`).
+/// and `engines/*/schema.json` (aligned with DW Beyond's `clarifiers` + legacy `intakeQuestions`).
 pub(crate) fn pipeline_json_requires_interactive(p: &Value) -> bool {
     if p.get("supportsLayerSlicing").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if p.get("clarifiers")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .any(|c| c.get("when").and_then(Value::as_str) != Some("never"))
+        })
+    {
         return true;
     }
     if p.get("intakeQuestions")
@@ -531,18 +540,83 @@ pub(crate) fn pipeline_json_requires_interactive(p: &Value) -> bool {
         })
 }
 
+fn target_platform_name(target_kw: &str) -> &'static str {
+    match target_kw.trim().to_ascii_lowercase().as_str() {
+        "swiftui" | "swift" | "ios" | "macos" => "ios",
+        "compose" | "kotlin" | "android" => "android",
+        _ => "web",
+    }
+}
+
+/// Check whether a registered engine supports the parent target's platform (`web`, `ios`, `android`),
+/// reading DW Beyond's optional `pipeline.platforms` / `platforms` array from `schema.json` and
+/// falling back cleanly to `runtime` (`portable-gpu` -> all platforms, `web-dom` -> `web`).
+fn collect_engine_platforms_map(
+    engine_files: &BTreeMap<String, String>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    // Built-in portable GPU targets run everywhere.
+    let all_platforms = vec!["web".to_string(), "ios".to_string(), "android".to_string()];
+    out.insert("dotwork/skin".to_string(), all_platforms.clone());
+    out.insert("dotwork/brushwork".to_string(), all_platforms.clone());
+
+    for (rel, content) in engine_files {
+        if !rel.ends_with("/schema.json") && rel != "schema.json" {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(content) else {
+            continue;
+        };
+        let Some(id) = val
+            .get("id")
+            .or_else(|| val.get("target"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let explicit = val
+            .get("pipeline")
+            .and_then(|p| p.get("platforms"))
+            .or_else(|| val.get("platforms"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
+        let platforms = explicit.unwrap_or_else(|| {
+            match val.get("runtime").and_then(Value::as_str).unwrap_or("web-dom") {
+                "portable-gpu" => all_platforms.clone(),
+                _ => vec!["web".to_string()],
+            }
+        });
+        out.insert(id.to_string(), platforms);
+    }
+    out
+}
+
 fn sanitize_child_pc_file(raw: Option<&str>, comp_name: &str) -> String {
     if let Some(r) = raw.map(str::trim).filter(|s| !s.is_empty()) {
         let cleaned = r
             .trim_start_matches('/')
             .trim_start_matches("./")
             .trim_start_matches("pc/");
-        if !cleaned.is_empty() && !cleaned.contains("..") && !cleaned.contains('\\') {
-            return if cleaned.ends_with(".pc") {
-                cleaned.to_string()
-            } else {
-                format!("{cleaned}.pc")
-            };
+        let stem_raw = cleaned.strip_suffix(".pc").unwrap_or(cleaned);
+        if !stem_raw.is_empty()
+            && !cleaned.contains("..")
+            && !cleaned.contains('/')
+            && !cleaned.contains('\\')
+            && !cleaned.chars().any(|c| c.is_control())
+            && stem_raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return format!("{stem_raw}.pc");
         }
     }
     let mut snake = String::new();
@@ -566,6 +640,26 @@ fn sanitize_child_pc_file(raw: Option<&str>, comp_name: &str) -> String {
     }
 }
 
+/// Detect whether raw HTML/PC worker output references a `<PascalCase>` tag (e.g. `<HeroLottie />`)
+/// that might be a wave-created child slice emitted out-of-order after this parent slice.
+fn raw_mentions_pascal_component_tag(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i] == b'<' && bytes[i + 1].is_ascii_uppercase() {
+            let mut j = i + 2;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'.')
+            {
+                j += 1;
+            }
+            if j > i + 2 && bytes.get(j).is_some_and(|&c| c == b' ' || c == b'/' || c == b'>' || c == b'\n' || c == b'\t') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn collect_existing_mountables(
     pc_files: &BTreeMap<String, String>,
     parent_target: &str,
@@ -587,19 +681,28 @@ fn collect_existing_mountables(
 }
 
 /// Summarize installed mixed-media engines for the Shotgun Architect, cleanly separating
-/// declarative mountable targets (which parallel Shotgun workers can author directly into sibling
-/// `.pc` files) from interactive-pipeline engines (which stay owned by the interactive pipeline).
+/// declarative mountable targets (filtered by parent target `platforms` so web-only engines are
+/// never advertised for iOS/Android) from interactive-pipeline engines.
 fn summarize_installed_mixed_media_engines(
     engine_files: &BTreeMap<String, String>,
     pipeline_interactive: &BTreeMap<String, bool>,
+    parent_target_kw: &str,
     parent_supports_child_mounts: bool,
 ) -> (String, BTreeSet<String>) {
     let reg = session_engine_registry(engine_files);
+    let platforms_map = collect_engine_platforms_map(engine_files);
+    let parent_platform = target_platform_name(parent_target_kw);
     let mut declarative_parts = Vec::new();
     let mut interactive_parts = Vec::new();
     let mut declarative_targets = BTreeSet::new();
     for cap in reg.capabilities_list() {
         if !cap.target_id.starts_with("custom/") && !cap.target_id.starts_with("dotwork/") {
+            continue;
+        }
+        let supports_platform = platforms_map
+            .get(&cap.target_id)
+            .map_or(true, |plats| plats.iter().any(|p| p == parent_platform));
+        if !supports_platform {
             continue;
         }
         let is_mountable = cap.composition.as_ref().is_some_and(|c| c.mountable);
@@ -846,12 +949,27 @@ fn frames_overlap_with_gutter(a: [f64; 4], b: [f64; 4], gutter: f64) -> bool {
 }
 
 /// Deterministically guarantee ZERO overlapping artboards on the canvas (both for instant ghost
-/// placeholders and final committed `.pc` components), even when an LLM picks `[0, 0, w, h]` or
-/// coordinates colliding with existing components / sibling slices.
+/// placeholders and final committed `.pc` components), even when an LLM picks `[0, 0, w, h]`,
+/// non-finite/huge coordinates, or coordinates colliding with 32+ existing components / siblings.
 fn place_non_overlapping_frame(desired: [f64; 4], occupied: &mut Vec<[f64; 4]>) -> [f64; 4] {
-    let w = desired[2].max(120.0).round();
-    let h = desired[3].max(80.0).round();
-    let mut candidate = [desired[0].round(), desired[1].round(), w, h];
+    let safe_coord = |v: f64, fallback: f64| -> f64 {
+        if v.is_finite() {
+            v.clamp(-10_000.0, 100_000.0).round()
+        } else {
+            fallback
+        }
+    };
+    let w = if desired[2].is_finite() {
+        desired[2].clamp(120.0, 4096.0).round()
+    } else {
+        400.0
+    };
+    let h = if desired[3].is_finite() {
+        desired[3].clamp(80.0, 4096.0).round()
+    } else {
+        300.0
+    };
+    let mut candidate = [safe_coord(desired[0], 40.0), safe_coord(desired[1], 40.0), w, h];
 
     if occupied
         .iter()
@@ -884,6 +1002,19 @@ fn place_non_overlapping_frame(desired: [f64; 4], occupied: &mut Vec<[f64; 4]>) 
             } else {
                 cursor_x += w + FRAME_GUTTER_PX;
             }
+        }
+        // Mathematical fallback for arbitrarily dense boards (>32 packed rows/columns):
+        // drop below the absolute lowest existing frame so overlap is impossible.
+        if occupied
+            .iter()
+            .any(|&occ| frames_overlap_with_gutter(candidate, occ, FRAME_GUTTER_PX))
+        {
+            let max_bottom = occupied
+                .iter()
+                .map(|occ| occ[1] + occ[3] + FRAME_GUTTER_PX)
+                .fold(40.0_f64, f64::max)
+                .round();
+            candidate = [40.0, max_bottom, w, h];
         }
     }
 
@@ -985,7 +1116,9 @@ struct WaveDispatchState<'a> {
     occupied_frames_by_file: BTreeMap<String, Vec<[f64; 4]>>,
     blueprint: ShotgunBlueprint,
     shared_sys_by_target: BTreeMap<(String, String), Arc<String>>,
-    child_signals: Vec<(String, String, watch::Receiver<bool>)>,
+    child_mount_list: Vec<(String, String)>,
+    wave_child_signals: Arc<Mutex<Vec<watch::Receiver<bool>>>>,
+    architect_done_rx: watch::Receiver<bool>,
     foundation_applied: bool,
     wave_rev: Option<u64>,
     fanout_t0: Option<Instant>,
@@ -1174,40 +1307,54 @@ impl SessionStore {
                 st.tracked_files.lock().insert(t_file.clone());
                 let sys = Self::ensure_worker_prompt_for(st, &t_kw, &w_dialect);
 
-                // Zero-deadlock parallel synchronization: child engine slices create a watch signal;
-                // parent slices stream in parallel and await only previously-dispatched children
-                // right before committing (after dropping the semaphore permit!).
-                let (mut child_guard, pending_children, mount_hint) = if is_child_slice {
-                    let (tx, rx) = watch::channel(false);
-                    st.child_signals
-                        .push((slice.name.clone(), t_file.clone(), rx));
-                    (Some(ChildCommitGuard(Some(tx))), Vec::new(), String::new())
-                } else {
-                    let mut mount_entries: Vec<String> = st
-                        .existing_mountables
-                        .iter()
-                        .map(|(n, p)| format!("{n} ({p})"))
-                        .collect();
-                    let mut pending = Vec::new();
-                    for (cn, cf, rx) in &st.child_signals {
-                        mount_entries.push(format!("{cn} (./{cf})"));
-                        pending.push(rx.clone());
-                    }
-                    let hint = if mount_entries.is_empty() {
-                        String::new()
-                    } else if w_dialect == "html" {
-                        format!(
-                            "\nAvailable mountable components (embed directly with Tailwind sizing, e.g. `<Name class=\"w-48 h-48 rounded-xl\" />`): {}",
-                            mount_entries.join(", ")
+                // Zero-deadlock parallel synchronization: child engine slices register a watch
+                // signal in shared `wave_child_signals`; parent slices stream in parallel, drop
+                // their semaphore permit, and snapshot `wave_child_signals` right before commit
+                // (also awaiting `architect_done_rx` if raw output references a `<PascalCase>` tag
+                // so out-of-order parent-before-child NDJSON still mounts cleanly!).
+                let (mut child_guard, shared_child_signals, mut arch_done_rx, has_mixed_engines, mount_hint) =
+                    if is_child_slice {
+                        let (tx, rx) = watch::channel(false);
+                        st.child_mount_list
+                            .push((slice.name.clone(), t_file.clone()));
+                        st.wave_child_signals.lock().push(rx);
+                        (
+                            Some(ChildCommitGuard(Some(tx))),
+                            None,
+                            None,
+                            false,
+                            String::new(),
                         )
                     } else {
-                        format!(
-                            "\nAvailable mountable components: {}",
-                            mount_entries.join(", ")
+                        let mut mount_entries: Vec<String> = st
+                            .existing_mountables
+                            .iter()
+                            .map(|(n, p)| format!("{n} ({p})"))
+                            .collect();
+                        for (cn, cf) in &st.child_mount_list {
+                            mount_entries.push(format!("{cn} (./{cf})"));
+                        }
+                        let hint = if mount_entries.is_empty() {
+                            String::new()
+                        } else if w_dialect == "html" {
+                            format!(
+                                "\nAvailable mountable components (embed directly with Tailwind sizing, e.g. `<Name class=\"w-48 h-48 rounded-xl\" />`): {}",
+                                mount_entries.join(", ")
+                            )
+                        } else {
+                            format!(
+                                "\nAvailable mountable components: {}",
+                                mount_entries.join(", ")
+                            )
+                        };
+                        (
+                            None,
+                            Some(st.wave_child_signals.clone()),
+                            Some(st.architect_done_rx.clone()),
+                            !st.declarative_mountable_targets.is_empty(),
+                            hint,
                         )
                     };
-                    (None, pending, hint)
-                };
 
                 let w_rev = if is_child_slice {
                     None
@@ -1337,8 +1484,19 @@ impl SessionStore {
 
                     // Wait for wave-created child engine slices to finish committing so parent
                     // slices see them in `workspace_files` when auto-wiring mounted imports.
-                    for mut rx in pending_children {
-                        let _ = rx.wait_for(|&done| done).await;
+                    // If the parent references a `<PascalCase>` tag in a mixed-media wave, also
+                    // wait for the Architect stream to finish dispatching any out-of-order children!
+                    if has_mixed_engines && raw_mentions_pascal_component_tag(&raw) {
+                        if let Some(ref mut rx) = arch_done_rx {
+                            let _ = rx.wait_for(|&done| done).await;
+                        }
+                    }
+                    if let Some(signals_arc) = shared_child_signals {
+                        let pending: Vec<watch::Receiver<bool>> =
+                            signals_arc.lock().iter().cloned().collect();
+                        for mut rx in pending {
+                            let _ = rx.wait_for(|&done| done).await;
+                        }
                     }
 
                     if streamed_any {
@@ -1567,6 +1725,7 @@ impl SessionStore {
             summarize_installed_mixed_media_engines(
                 &engine_files,
                 &pipeline_interactive,
+                &target_kw,
                 parent_supports_child_mounts,
             );
         let existing_mountables = if parent_supports_child_mounts {
@@ -1625,8 +1784,9 @@ impl SessionStore {
              Lines 2+: {{\"kind\":\"slice\",\"name\":\"PascalCase\",\"role\":\"<=4 words\",\"props\":{{k:\"default\"}},\"frame\":[x,y,w,h],\"brief\":\"<=12 words\"}}\n\
              Rules: Keep every line minimal so workers start fast. Omit `darkOverrides`, `contracts`, \
              `variants`, `imports`, `target`, and `file` unless needed. NEVER self-import the target file, \
-             NEVER re-import existing tokens, use `./` for relative `.pc` imports, and NEVER put \
-             dotted namespace names (`palette.ink`) in `themeTokens`.{mixed_media_rule}"
+             NEVER re-import existing tokens, reuse existing token names from the AST map (NEVER invent \
+             duplicate synonyms like `surfaceColor` when `surface` exists), use `./` for relative `.pc` \
+             imports, and NEVER put dotted namespace names (`palette.ink`) in `themeTokens`.{mixed_media_rule}"
         );
         let context_block = if conversation_context.is_empty() {
             String::new()
@@ -1682,6 +1842,8 @@ impl SessionStore {
                 &target_file,
             ),
         );
+        let (arch_done_tx, arch_done_rx) = watch::channel(false);
+        let mut arch_done_guard = ChildCommitGuard(Some(arch_done_tx));
         let mut st = WaveDispatchState {
             session_id,
             run_id: &run_id,
@@ -1704,7 +1866,9 @@ impl SessionStore {
             occupied_frames_by_file,
             blueprint: ShotgunBlueprint::default(),
             shared_sys_by_target: BTreeMap::new(),
-            child_signals: Vec::new(),
+            child_mount_list: Vec::new(),
+            wave_child_signals: Arc::new(Mutex::new(Vec::new())),
+            architect_done_rx: arch_done_rx,
             foundation_applied: false,
             wave_rev: req.base_rev,
             fanout_t0: None,
@@ -1734,6 +1898,8 @@ impl SessionStore {
                         self.dispatch_plan_line(ev, &mut st, true, &mut active_workers);
                     }
                     rx_open = false;
+                    // Signal parent workers that all child slices (even out-of-order ones) are now registered!
+                    arch_done_guard.signal();
 
                     if st.blueprint.slices.is_empty() {
                         return Err("Architect blueprint returned 0 component slices.".to_string());
@@ -1931,6 +2097,174 @@ mod tests {
             !frames_overlap_with_gutter(occupied[0], f2, 0.0),
             "sibling f2={f2:?} must NOT overlap existing HorizonHeader={:?}",
             occupied[0]
+        );
+    }
+
+    struct SplitMix64(u64);
+    impl SplitMix64 {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            z ^ (z >> 31)
+        }
+        fn range(&mut self, lo: i64, hi: i64) -> i64 {
+            let span = (hi - lo + 1) as u64;
+            lo + (self.next_u64() % span) as i64
+        }
+    }
+
+    #[test]
+    fn fuzz_01_frame_placer_500_random_dense_and_adversarial_boards_never_overlap() {
+        let mut rng = SplitMix64(0xD07_F022_0001);
+        for trial in 0..500 {
+            let existing_n = rng.range(0, 40) as usize;
+            let mut occupied: Vec<[f64; 4]> = Vec::new();
+            for _ in 0..existing_n {
+                let x = rng.range(-400, 2400) as f64;
+                let y = rng.range(-200, 3000) as f64;
+                let w = rng.range(80, 700) as f64;
+                let h = rng.range(60, 500) as f64;
+                occupied.push([x, y, w, h]);
+            }
+            let incoming_n = rng.range(1, 14) as usize;
+            let mut placed = Vec::new();
+            for k in 0..incoming_n {
+                let desired = match rng.range(0, 7) {
+                    0 => [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -50.0],
+                    1 => [0.0, 0.0, 0.0, 0.0],
+                    2 => [1e18, -1e18, 999999.0, -999.0],
+                    _ => [
+                        rng.range(-200, 1600) as f64,
+                        rng.range(-100, 1600) as f64,
+                        rng.range(40, 800) as f64,
+                        rng.range(20, 600) as f64,
+                    ],
+                };
+                let f = place_non_overlapping_frame(desired, &mut occupied);
+                assert!(
+                    f.iter().all(|v| v.is_finite()) && f[2] >= 120.0 && f[3] >= 80.0,
+                    "trial {trial} slice {k} invalid frame: {f:?}"
+                );
+                // Must NEVER overlap any prior occupied frame (existing or previously placed)!
+                for (oi, &prev) in occupied[..occupied.len() - 1].iter().enumerate() {
+                    assert!(
+                        !frames_overlap_with_gutter(f, prev, 0.0),
+                        "trial {trial} slice {k} placed={f:?} overlaps occupied[{oi}]={prev:?}"
+                    );
+                }
+                placed.push(f);
+            }
+            assert_eq!(placed.len(), incoming_n);
+        }
+    }
+
+    #[test]
+    fn fuzz_02_ndjson_scanner_and_child_path_sanitizer_250_adversarial_streams() {
+        let mut rng = SplitMix64(0xD07_F022_0002);
+        let hostile_paths = [
+            "../../etc/passwd",
+            "/abs/evil.pc",
+            "..\\windows\\system.pc",
+            "nested/dir/escape.pc",
+            "hero\0null.pc",
+            "   ",
+            "valid_child.pc",
+            "my-widget",
+            "a/b/c",
+            "../tokens.pc",
+            "emoji_🚀.pc",
+        ];
+        for raw in hostile_paths {
+            let safe = sanitize_child_pc_file(Some(raw), "Hero Widget!!");
+            assert!(safe.ends_with(".pc"), "must end with .pc: {safe}");
+            assert!(
+                !safe.contains("..") && !safe.contains('/') && !safe.contains('\\') && !safe.chars().any(|c| c.is_control()),
+                "unsafe path escaped sanitizer for {raw:?}: {safe:?}"
+            );
+        }
+
+        let junk_lines = [
+            "```json",
+            "```",
+            "Sure! Here is your plan:",
+            "{broken json",
+            "{\"kind\":\"unknown\",\"x\":1}",
+            "{\"kind\":\"slice\",\"name\":\"   \"}",
+            "{\"kind\":\"slice\",\"name\":\"123-bad!!\",\"props\":{\"n\":42,\"b\":true,\"o\":{\"default\":\"hi\"}},\"variants\":{\"m\":\"a|b|c\"},\"frame\":{\"x\":10,\"y\":20,\"w\":300,\"h\":200},\"target\":\"custom/lottie\",\"file\":\"../../evil.pc\"}",
+            "{\"kind\":\"tokens\",\"summary\":\"Café 🎨\",\"themeTokens\":{\"palette.ink\":\"#111\",\"accent\":\"#d94e2a\"}}",
+            "{\"kind\":\"slice\",\"name\":\"card_α\",\"role\":\"KPI\",\"frame\":[0,0,400,250],\"brief\":\"Unicode 🚀 brief\"}",
+        ];
+
+        for trial in 0..250 {
+            let mut stream = String::new();
+            let line_count = rng.range(1, 12) as usize;
+            for _ in 0..line_count {
+                let pick = junk_lines[(rng.next_u64() as usize) % junk_lines.len()];
+                stream.push_str(pick);
+                stream.push('\n');
+            }
+            let mut sc = NdjsonPlanScanner::default();
+            let chars: Vec<char> = stream.chars().collect();
+            let mut pos = 0;
+            let mut emitted = Vec::new();
+            while pos < chars.len() {
+                let step = (rng.range(1, 19) as usize).min(chars.len() - pos);
+                let chunk: String = chars[pos..pos + step].iter().collect();
+                emitted.extend(sc.push_delta(&chunk));
+                pos += step;
+            }
+            if let Ok(rest) = sc.finish() {
+                emitted.extend(rest);
+            }
+            for ev in emitted {
+                if let PlanLine::Slice(s) = ev {
+                    assert!(
+                        s.name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()),
+                        "trial {trial} produced invalid component identifier: {:?}",
+                        s.name
+                    );
+                    let f = sanitize_child_pc_file(s.file.as_deref(), &s.name);
+                    assert!(!f.contains("..") && !f.contains('/') && f.ends_with(".pc"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dw_beyond_clarifiers_and_platforms_filter_work_cleanly() {
+        // 1. `clarifiers` with `when: "ambiguous"` requires interactive; `when: "never"` does NOT.
+        assert!(pipeline_json_requires_interactive(&json!({
+            "clarifiers": [{ "id": "style", "when": "ambiguous", "question": "Style?" }]
+        })));
+        assert!(!pipeline_json_requires_interactive(&json!({
+            "clarifiers": [{ "id": "style", "when": "never", "question": "Skip" }],
+            "stages": [{ "id": "build", "hostCapability": "ai_json" }]
+        })));
+
+        // 2. `platforms` filtering: web-only WebGL2 engine excluded from `ios` (`swiftui`),
+        //    portable-gpu (`["web","ios","android"]`) included on both `html` and `swiftui`!
+        let mut engine_files = BTreeMap::new();
+        engine_files.insert(
+            "web-glass/schema.json".into(),
+            r#"{"id":"custom/web-glass","label":"Web Glass","description":"WebGL2 glass","runtime":"web-dom","mountable":true,"pipeline":{"platforms":["web"]},"elements":[{"tag":"Glass"}]}"#.into(),
+        );
+        engine_files.insert(
+            "metal-fx/schema.json".into(),
+            r#"{"id":"custom/metal-fx","label":"Metal FX","description":"Portable GPU FX","runtime":"portable-gpu","mountable":true,"pipeline":{"platforms":["web","ios","android"]},"elements":[{"tag":"Fx"}]}"#.into(),
+        );
+        let pipe_map = BTreeMap::new();
+
+        let (web_line, web_targets) =
+            summarize_installed_mixed_media_engines(&engine_files, &pipe_map, "html", true);
+        assert!(web_targets.contains("custom/web-glass") && web_targets.contains("custom/metal-fx"), "{web_line}");
+
+        let (ios_line, ios_targets) =
+            summarize_installed_mixed_media_engines(&engine_files, &pipe_map, "swiftui", true);
+        assert!(
+            !ios_targets.contains("custom/web-glass") && ios_targets.contains("custom/metal-fx"),
+            "iOS must filter out web-only engines while keeping portable-gpu engines: {ios_line}"
         );
     }
 }
