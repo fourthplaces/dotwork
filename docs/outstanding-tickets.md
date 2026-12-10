@@ -1357,3 +1357,29 @@ Define crisp, Occam's-razor boundaries between **Paperclip (`.pc` visual templat
 
 ### Done when
 A short design homework doc (`docs/paperclip-template-boundary-homework.md`) settles the `each` vs. `slot` decision with concrete Web + SwiftUI + Compose examples and Studio canvas UX, and tracks 2–6 are prioritized into scoped implementation waves.
+
+---
+
+## T66 — Dotwork Design Kit Consolidation & Studio UI Migration `[area: designer]`
+**Priority:** High (P1) · **Size:** L · **Tags:** `area: designer` · **Tracks:** Issue #31  
+**Scope:** `libs/ui/src/design-kit.dotproj`, `libs/ui/src/studio-ui.dotproj`, `libs/ui/src/styles`, `libs/ui/src/primitives`, `libs/ui/src/views`, `designers/dotwork-desktop`, `designers/dotwork-web`
+
+### Goal
+Consolidate all fragmented Studio UI (~182 `public component`s in `studio-ui.dotproj`, ~10.9k lines of hand-written CSS in `libs/ui/src/styles/`, ~30+ ad-hoc button/pill variants, 6 separate dropdown/popover implementations, 16 raw font sizes, and 15 raw font weights) onto one shared, Paperclip-authored **Dotwork Design Kit** (`libs/ui/src/design-kit.dotproj`, clean-room foundation landed in `d012f7a` and expanded to the full 18-board 5-band Studio UI master canvas in `4e79233`) following Apple HIG + Atomic Design (Foundations → Icons → Atoms → Molecules → Organisms → Stage Compositions).
+
+### Landed Foundation & Complete Master Canvas (`libs/ui/src/design-kit.dotproj/`)
+- [x] **`00 · Foundations & Tokens` (`pc/tokens.pc`, `target any`):** Unified 4-level neutral-zinc surface elevation ladder (`L0 bgCanvas`, `L1 bgChrome` / `bgChromeGlass`, `L1.5 bgSubtle`, `L2 bgOverlay` / `bgOverlayGlass` shared identically across Modals, Menus, Popovers, Toasts, and Floating Bars, `L3 bgControl`), strict 6-step **Geist + Geist Mono** type ramp (`10 / 11 / 12 / 13 / 15 / 19px`, 3 weights `400 / 500 / 600`), complete 12-step spacing scale (`2px` → `64px`), plus `light` and `compact` variants.
+- [x] **`00b · Icons` (`pc/icons.pc` + `pc/icon-sets.pc`):** Standardized on **Lucide** (`ISC`, `1.65px` stroke, 30 canonical `Icon*` atoms in `xs | sm | md`).
+- [x] **`01 · Atoms` (`pc/atoms.pc`, 19 atoms):** `Text`, `Button`, `IconButton`, `Badge`, `Chip` (with leading + trailing slots), `Kbd`, `Input`, `Textarea`, `Tooltip`, `Spinner`, `CodeBlock`, `ResizeHandle`, `EmptyState`, `Toggle`, `Checkbox`, `Divider`, `StatusDot`, `Avatar`, and `Swatch`.
+- [x] **`02 · Molecules` (`pc/molecules.pc`, 29 molecules):** `SegmentedControl`, `TabBar`, `FieldRow`, `MenuSurface` / `MenuHeading` / `MenuRow`, unified `TreeRow`, `DropdownTrigger`, `PresenceCluster`, `ZoomControl`, `DiagnosticsPill`, `SyncHealthPopover` (zero-error AI auto-fix philosophy), `SliderField`, `ColorField`, `PairedInputs`, `SearchField`, `AngleField`, `TokenAutocomplete`, `ColorPickerPopover`, `VariantPopover`, `ShortcutRow`, `ProvenanceChip`, `PipelineStrip`, `MultiSelectBar`, `MotionControlsSection`, `MixinUsageCard`, and `Toast`.
+- [x] **`03–07 · Organisms, Desktop/Gallery, Room, HUDs & Full Specimens` (`pc/organisms.pc`, `pc/desktop-gallery.pc`, `pc/room.pc`, `pc/bar-compositions.pc`, `pc/stage-composition.pc`, `pc/kit-board.pc`):** 18 organized artboards across 5 bands covering Core System, Inspector, Popovers, Modals (`NewStudyModal`, `ColoursPaletteModal`, `RefinementsModalCard`, `Shortcuts`), Stage HUDs (`PreviewHudBar`, `HistoryReelBar`, `DoodleToolbar`, `PipelineStrip`), Desktop Shell & Gallery (`DesktopTabBar`, `ProjectCard`, `ComponentPreviewCard`, `MediaPreviewCard`, `DesktopProgressOverlay`), Stage Drawers (`ImpactGalleryDrawerCard`, `LayersStripDrawer`, `AttentionSpotlight`), Multiplayer Room & AI Chat (`CanvasPinMarker`, `CanvasPinComposer`, `CommentThreadCard`, `ChatBubble`, `RoomPromptCard`, `VariationCard`), Top/Bottom Bar Modalities, side-by-side `LightMode` parity board, and full `StudioStage`, `HomeStage`, and `EmbedSlim` specimens.
+
+### Remaining Requirements
+- [ ] **Canvas Selection Overlays Parity:** Add specimens for the newly landed `MarqueeOverlay` and `MultiSelectionGroupBox` interaction overlays from `main`.
+- [ ] **Light Mode WCAG AA Audit:** Verify WCAG AA contrast across every token pairing in both `dark` and `light` modes when toggling `t.light`.
+- [ ] **Zero-Warning Paperclip Lint Pass:** Clear all `pc.lint.*` advisories on `design-kit.dotproj` (add `:focus-visible` keyboard rings on interactive atoms, share button/dropdown base mixins, remove magic colors/z-indices/radii).
+- [ ] **Incremental Studio Migration & CSS Retirement:** Wire `design-kit.dotproj` into `dotwork.toml` / `@dotwork/ui`, migrate existing Studio chrome slice-by-slice (Top/Bottom Bars → Left Folder/Layer Trees → Menus/Popovers/Modals → Right Inspector → Desktop Tabs/Gallery), and retire legacy `.pc` duplicates and hand-written CSS in `libs/ui/src/styles/`.
+- [ ] **Architecture Wall Guard (`scripts/check-walls.mjs`):** Prevent new raw hex colors, off-ramp font sizes/weights, or duplicate button/popover definitions from creeping back into Studio UI.
+
+### Done when
+Dotwork Studio (`dotwork-web` and `dotwork-desktop`) renders end-to-end from the unified Paperclip Design Kit with zero Paperclip lint errors/warnings, consistent L0–L3 surfaces across modals/popovers/panels/bars, Lucide icons everywhere, and legacy duplicate CSS retired from `libs/ui/src/styles/`.
