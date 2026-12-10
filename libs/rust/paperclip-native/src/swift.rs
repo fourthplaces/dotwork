@@ -747,6 +747,11 @@ impl<'a> SwiftCtx<'a> {
             let Some(doc) = self.graph.documents.get(file) else {
                 continue;
             };
+            // Skip non-SwiftUI engine targets (`dotwork/skin`, `dotwork/brushwork`, `html`, `compose`):
+            // those are mounted via `DotworkView("...")` rather than lowered to SwiftUI `View` structs!
+            if !matches!(doc.effective_target(), "any" | "swiftui") {
+                continue;
+            }
             for comp in &doc.components {
                 if comp.render.is_none() || !seen_comps.insert(comp.name.clone()) {
                     continue;
@@ -2001,19 +2006,39 @@ impl<'a> SwiftCtx<'a> {
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or(&target_comp.name);
-                    let mut entries = Vec::new();
-                    for (k, v) in &el.args {
-                        let val = self.swift_expr_for_type(file, v, None);
-                        entries.push(format!("\"{}\": {val}", escape_swift_str(k)));
-                    }
                     let safe_stem = escape_swift_str(bundle_stem);
-                    if entries.is_empty() {
-                        out.push_str(&format!("{pad}DotworkView(bundle: .module(\"{safe_stem}\"))"));
-                    } else {
-                        out.push_str(&format!(
-                            "{pad}DotworkView(bundle: .module(\"{safe_stem}\"), params: [{}])",
-                            entries.join(", ")
-                        ));
+                    out.push_str(&format!("{pad}DotworkView(\"{safe_stem}\")"));
+                    for (k, v) in &el.args {
+                        let safe_k = escape_swift_str(k);
+                        match v {
+                            Expr::Bool(b) => {
+                                if k == "calm" {
+                                    out.push_str(&format!("\n{pad}.calm({b})"));
+                                } else {
+                                    out.push_str(&format!("\n{pad}.param(\"{safe_k}\", {b})"));
+                                }
+                            }
+                            Expr::Number(n) => {
+                                let num_s = if n.fract() == 0.0 {
+                                    format!("{n:.1}")
+                                } else {
+                                    format!("{n}")
+                                };
+                                out.push_str(&format!("\n{pad}.param(\"{safe_k}\", {num_s})"));
+                            }
+                            Expr::Str(s) => {
+                                let safe_v = escape_swift_str(s);
+                                if k == "scene" {
+                                    out.push_str(&format!("\n{pad}.scene(\"{safe_v}\")"));
+                                } else {
+                                    out.push_str(&format!("\n{pad}.param(\"{safe_k}\", \"{safe_v}\")"));
+                                }
+                            }
+                            other => {
+                                let val = self.swift_expr_for_type(file, other, None);
+                                out.push_str(&format!("\n{pad}.param(\"{safe_k}\", {val})"));
+                            }
+                        }
                     }
                     if let Some(field) = override_surface.element_parts.get(&el.id) {
                         out.push_str(&format!(
@@ -3296,14 +3321,15 @@ impl<'a> SwiftCtx<'a> {
             // `style extends`!) so SwiftUI reads reactive `@Environment` `_pcEnvTheme.overlay`!
             let (bg_base_raw, _) =
                 self.collect_flattened_style_layers(file, el, &["background", "backgroundColor"]);
-            let glass_fallback = bg_base_raw.and_then(|(bf, e)| {
+            let glass_fallback = bg_base_raw.as_ref().and_then(|(bf, e)| {
                 extract_glass_fallback_expr(e)
                     .map(|fb| (bf.clone(), fb))
                     .or_else(|| {
-                        let r = self.graph.resolve_expr(&bf, e);
-                        extract_glass_fallback_expr(&r).map(|fb| (bf, fb))
+                        let r = self.graph.resolve_expr(bf, e);
+                        extract_glass_fallback_expr(&r).map(|fb| (bf.clone(), fb))
                     })
             });
+            let gradient_bg = bg_base_raw.as_ref().and_then(|(_, e)| swift_linear_gradient_expr(e));
             if let Some((fb_file, fb_expr)) = glass_fallback {
                 self.uses_glass_helper.set(true);
                 let fb_color =
@@ -3312,6 +3338,8 @@ impl<'a> SwiftCtx<'a> {
                 out.push_str(&format!(
                     "\n{pad}.background(_pcGlassBackground({fb_color}, in: {shape_s}, reduceTransparency: _pcReduceTransparency))"
                 ));
+            } else if let Some(grad_s) = gradient_bg {
+                out.push_str(&format!("\n{pad}.background({grad_s})"));
             } else if let Some(bg_s) = self.swift_layered_style_expr(
                 file,
                 comp,
@@ -5617,6 +5645,77 @@ fn extract_glass_fallback_expr(expr: &Expr) -> Option<Expr> {
         return Some(first.value.clone());
     }
     Some(Expr::HexColor("#fefefd".to_string()))
+}
+
+fn swift_linear_gradient_expr(expr: &Expr) -> Option<String> {
+    let raw = paperclip::serialize::format_expr(expr);
+    if !raw.contains("linear-gradient(") && !raw.contains("radial-gradient(") {
+        return None;
+    }
+    let is_horizontal = raw.contains("90deg") || raw.contains("to right");
+    // Extract hex `#rrggbb` and `rgba(r, g, b, a)` color stops in order.
+    let mut colors: Vec<String> = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
+                end += 1;
+            }
+            let hex = &raw[start..end];
+            if hex.len() == 6 {
+                if let (Ok(r), Ok(g), Ok(b)) = (
+                    u8::from_str_radix(&hex[0..2], 16),
+                    u8::from_str_radix(&hex[2..4], 16),
+                    u8::from_str_radix(&hex[4..6], 16),
+                ) {
+                    colors.push(format!(
+                        "Color(red: {:.4}, green: {:.4}, blue: {:.4})",
+                        r as f64 / 255.0,
+                        g as f64 / 255.0,
+                        b as f64 / 255.0
+                    ));
+                }
+            }
+            i = end;
+            continue;
+        }
+        if raw[i..].starts_with("rgba(") {
+            if let Some(close_rel) = raw[i + 5..].find(')') {
+                let inner = &raw[i + 5..i + 5 + close_rel];
+                let parts: Vec<f64> = inner
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<f64>().ok())
+                    .collect();
+                if parts.len() == 4 {
+                    colors.push(format!(
+                        "Color(red: {:.4}, green: {:.4}, blue: {:.4}, opacity: {:.4})",
+                        (parts[0] / 255.0).clamp(0.0, 1.0),
+                        (parts[1] / 255.0).clamp(0.0, 1.0),
+                        (parts[2] / 255.0).clamp(0.0, 1.0),
+                        parts[3].clamp(0.0, 1.0)
+                    ));
+                }
+                i += 5 + close_rel + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if colors.len() < 2 {
+        return None;
+    }
+    let (start_pt, end_pt) = if is_horizontal {
+        (".leading", ".trailing")
+    } else {
+        (".top", ".bottom")
+    };
+    Some(format!(
+        "LinearGradient(colors: [{}], startPoint: {start_pt}, endPoint: {end_pt})",
+        colors.join(", ")
+    ))
 }
 
 fn swift_dynamic_text_style(role: &str) -> Option<&'static str> {

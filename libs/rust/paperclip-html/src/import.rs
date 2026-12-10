@@ -1550,15 +1550,34 @@ fn emit_ir_native(
         return;
     }
 
+    // Collapse raw `<svg>` subtrees into a clean SF Symbol `Image` in SwiftUI rather than 50 `EmptyView()` VStacks!
+    if target == ImportTarget::SwiftUi && node.tag == "svg" {
+        let sf_icon = infer_sf_symbol_for_svg(node);
+        let (_, text_s) = split_native_styles(&node.base_styles, "Image", target);
+        let (mut img_s, _) = split_native_styles(&node.base_styles, "Image", target);
+        for (k, v) in text_s {
+            img_s.entry(k).or_insert(v);
+        }
+        out.push_str(&format!("{pad}{prefix}Image(systemName: \"{sf_icon}\") {{\n"));
+        emit_style_blocks(&[], &img_s, &BTreeMap::new(), indent + 1, out);
+        out.push_str(&format!("{pad}}}\n"));
+        return;
+    }
+
     let is_text_only = !node.children.is_empty()
         && node
             .children
             .iter()
             .all(|c| matches!(c, IrChild::TextLiteral(_) | IrChild::TextProp(_)));
-    let is_horizontal = matches!(
+    let is_grid = matches!(
+        node.base_styles.get("display").map(String::as_str),
+        Some("grid" | "inline-grid")
+    );
+    let is_horizontal = (matches!(
         node.base_styles.get("display").map(String::as_str),
         Some("flex" | "inline-flex")
-    ) && node.base_styles.get("flexDirection").map(String::as_str) != Some("column");
+    ) && node.base_styles.get("flexDirection").map(String::as_str) != Some("column"))
+        || is_grid;
 
     let native_tag = match (target, node.tag.as_str()) {
         (ImportTarget::SwiftUi, "button") => "Button",
@@ -1574,7 +1593,16 @@ fn emit_ir_native(
     };
 
     let is_button = native_tag == "Button";
-    let (container_base, text_base) = split_native_styles(&node.base_styles, native_tag, target);
+    let (mut container_base, text_base) = split_native_styles(&node.base_styles, native_tag, target);
+    // Lower CSS `backdropFilter: blur(...)` to Paperclip's native SwiftUI Liquid Glass (`glass(fallback: ...)`)!
+    if target == ImportTarget::SwiftUi && node.base_styles.contains_key("backdropFilter") {
+        let fb = container_base
+            .get("background")
+            .filter(|bg| !bg.contains("gradient(") && !bg.contains("glass("))
+            .cloned()
+            .unwrap_or_else(|| "rgba(255, 255, 255, 0.08)".into());
+        container_base.insert("background".into(), format!("glass(fallback: {fb})"));
+    }
     let mut container_variants: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut text_variants: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (v, map) in &node.variant_styles {
@@ -1655,6 +1683,34 @@ fn emit_ir_child_native(
                 out.push_str(&format!("{pad}}}\n"));
             }
         }
+    }
+}
+
+fn infer_sf_symbol_for_svg(node: &IrNode) -> &'static str {
+    let hint = node
+        .attrs
+        .get("aria-label")
+        .or_else(|| node.attrs.get("id"))
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| node.name.to_ascii_lowercase());
+    if hint.contains("sun") || hint.contains("solar") || hint.contains("uv") {
+        "sun.max.fill"
+    } else if hint.contains("moon") || hint.contains("night") || hint.contains("twilight") {
+        "moon.stars.fill"
+    } else if hint.contains("wind") {
+        "wind"
+    } else if hint.contains("rain") || hint.contains("cloud") {
+        "cloud.rain.fill"
+    } else if hint.contains("wave") || hint.contains("audio") || hint.contains("sound") {
+        "waveform"
+    } else if hint.contains("radar") || hint.contains("map") || hint.contains("compass") {
+        "location.north.circle.fill"
+    } else if hint.contains("search") {
+        "magnifyingglass"
+    } else if hint.contains("play") {
+        "play.fill"
+    } else {
+        "sparkles"
     }
 }
 
@@ -3813,30 +3869,63 @@ fn tailwind_palette_rgb(name: &str) -> Option<[u8; 3]> {
         "slate-800" | "gray-800" | "zinc-800" | "neutral-800" => Some([30, 41, 59]),
         "slate-900" | "gray-900" | "zinc-900" | "neutral-900" => Some([15, 23, 42]),
         "slate-950" | "gray-950" | "zinc-950" | "neutral-950" => Some([2, 6, 23]),
-        // Blue / Sky / Indigo / Violet
+        // Blue / Sky / Cyan / Teal / Indigo / Violet / Purple / Pink
+        "sky-200" => Some([186, 230, 253]),
+        "sky-300" => Some([125, 211, 252]),
         "sky-400" => Some([56, 189, 248]),
         "sky-500" => Some([14, 165, 233]),
         "sky-600" => Some([2, 132, 199]),
+        "cyan-300" => Some([103, 232, 249]),
+        "cyan-400" => Some([34, 211, 238]),
+        "cyan-500" => Some([6, 182, 212]),
+        "teal-300" => Some([94, 234, 212]),
+        "teal-400" => Some([45, 212, 191]),
+        "teal-500" => Some([20, 184, 166]),
+        "blue-200" => Some([191, 219, 254]),
+        "blue-300" => Some([147, 197, 253]),
         "blue-400" => Some([96, 165, 250]),
         "blue-500" => Some([59, 130, 246]),
         "blue-600" => Some([37, 99, 235]),
+        "indigo-200" => Some([199, 210, 254]),
+        "indigo-300" => Some([165, 180, 252]),
         "indigo-400" => Some([129, 140, 248]),
         "indigo-500" => Some([99, 102, 241]),
         "indigo-600" => Some([79, 70, 229]),
         "indigo-700" => Some([67, 56, 202]),
+        "violet-300" => Some([196, 181, 253]),
+        "violet-400" => Some([167, 139, 250]),
         "violet-500" => Some([139, 92, 246]),
         "violet-600" => Some([124, 58, 237]),
-        // Red / Rose
+        "purple-300" => Some([216, 180, 254]),
+        "purple-400" => Some([192, 132, 252]),
+        "purple-500" => Some([168, 85, 247]),
+        "fuchsia-400" => Some([232, 121, 249]),
+        "pink-300" => Some([249, 168, 212]),
+        "pink-400" => Some([244, 114, 182]),
+        "pink-500" => Some([236, 72, 153]),
+        // Red / Rose / Orange
+        "red-300" | "rose-300" => Some([252, 165, 165]),
         "red-400" | "rose-400" => Some([248, 113, 113]),
         "red-500" | "rose-500" => Some([239, 68, 68]),
         "red-600" | "rose-600" => Some([220, 38, 38]),
         "red-700" | "rose-700" => Some([185, 28, 28]),
-        // Emerald / Green / Amber
+        "orange-300" => Some([253, 186, 116]),
+        "orange-400" => Some([251, 146, 60]),
+        "orange-500" => Some([249, 115, 22]),
+        "orange-600" => Some([234, 88, 12]),
+        // Emerald / Green / Amber / Yellow
+        "emerald-200" | "green-200" => Some([167, 243, 208]),
+        "emerald-300" | "green-300" => Some([110, 231, 183]),
         "emerald-400" | "green-400" => Some([52, 211, 153]),
         "emerald-500" | "green-500" => Some([16, 185, 129]),
         "emerald-600" | "green-600" => Some([5, 150, 105]),
+        "amber-100" | "yellow-100" => Some([254, 243, 199]),
+        "amber-200" | "yellow-200" => Some([253, 230, 138]),
+        "amber-300" | "yellow-300" => Some([252, 211, 77]),
         "amber-400" => Some([251, 191, 36]),
         "amber-500" => Some([245, 158, 11]),
+        "yellow-400" => Some([250, 204, 21]),
+        "yellow-500" => Some([234, 179, 8]),
         _ => None,
     }
 }
