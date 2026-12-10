@@ -171,27 +171,39 @@ pub fn merge_ui_foundation(
         .unwrap_or("any");
 
     let mut incoming_src = format!("target {target_kw}\n\n");
+    let mut emitted_any = false;
     for (name, val) in &foundation.theme_tokens {
-        let safe: String = name
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        if !safe.is_empty() && !val.trim().is_empty() {
+        // Never flatten dotted namespaced keys (e.g. `palette.parchment` -> `paletteparchment`).
+        let Some(safe) = sanitize_token_name(name) else {
+            continue;
+        };
+        if !val.trim().is_empty() {
             incoming_src.push_str(&format!("public token {safe} = {}\n", val.trim()));
+            emitted_any = true;
         }
     }
-    if !foundation.dark_overrides.is_empty() {
-        incoming_src.push_str("\npublic variant dark\ntoken variant dark {\n");
-        for (name, val) in &foundation.dark_overrides {
-            let safe: String = name
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if !safe.is_empty() && !val.trim().is_empty() {
-                incoming_src.push_str(&format!("  {safe}: {}\n", val.trim()));
+    let valid_dark: Vec<(String, &str)> = foundation
+        .dark_overrides
+        .iter()
+        .filter_map(|(name, val)| {
+            let safe = sanitize_token_name(name)?;
+            if !val.trim().is_empty() {
+                Some((safe, val.trim()))
+            } else {
+                None
             }
+        })
+        .collect();
+    if !valid_dark.is_empty() {
+        incoming_src.push_str("\npublic variant dark\ntoken variant dark {\n");
+        for (safe, val) in valid_dark {
+            incoming_src.push_str(&format!("  {safe}: {val}\n"));
+            emitted_any = true;
         }
         incoming_src.push_str("}\n");
+    }
+    if !emitted_any {
+        return Ok(None);
     }
 
     let incoming_doc = parse_document(&incoming_src, tokens_file)
@@ -216,6 +228,50 @@ pub fn merge_ui_foundation(
     }
 }
 
+fn sanitize_token_name(raw: &str) -> Option<String> {
+    if raw.contains('.') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut upper_next = false;
+    for ch in raw.chars() {
+        if ch == '-' || ch == ' ' {
+            if !out.is_empty() {
+                upper_next = true;
+            }
+        } else if ch.is_ascii_alphanumeric() || ch == '_' {
+            if upper_next {
+                out.push(ch.to_ascii_uppercase());
+                upper_next = false;
+            } else {
+                out.push(ch);
+            }
+        }
+    }
+    if out.is_empty() || !out.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn normalize_local_import_path(raw: &str) -> String {
+    let trimmed = raw.trim().replace('"', "");
+    if trimmed.is_empty() {
+        return trimmed;
+    }
+    if trimmed.ends_with(".pc")
+        && !trimmed.starts_with("./")
+        && !trimmed.starts_with("../")
+        && !trimmed.starts_with('/')
+        && !trimmed.starts_with('@')
+    {
+        format!("./{trimmed}")
+    } else {
+        trimmed
+    }
+}
+
 /// Ensure `target_file` exists with the right `target <t>` header and non-destructively merge
 /// any required cross-file/cross-target `import "<path>" as <alias>` declarations (e.g.
 /// `import "./brushwork.pc" as ocean`, `import "../engines/liquid-glass/scene.pc" as fx`).
@@ -230,12 +286,42 @@ pub fn merge_doc_imports(
         None => None,
     };
 
-    // If the file already exists and every requested import (by alias or path) is already present, no-op!
+    let norm_target = paperclip::semantic::normalize_path(target_file);
+    let mut normalized_imports: Vec<(String, String)> = Vec::new();
+    for imp in imports {
+        let alias: String = imp
+            .alias
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let path = normalize_local_import_path(&imp.path);
+        if alias.is_empty() || path.is_empty() {
+            continue;
+        }
+        let norm_imp = paperclip::semantic::normalize_path(&path);
+        // Never allow self-imports (e.g. `web.pc` importing `./web.pc`)!
+        if norm_imp == norm_target {
+            continue;
+        }
+        // Deduplicate within the incoming batch by alias OR normalized path.
+        if normalized_imports
+            .iter()
+            .any(|(a, p)| *a == alias || paperclip::semantic::normalize_path(p) == norm_imp)
+        {
+            continue;
+        }
+        normalized_imports.push((alias, path));
+    }
+
+    // If the file already exists and every valid import is already present (by alias or normalized
+    // path), no-op!
     if let Some(ref doc) = existing_doc {
-        let all_present = imports.iter().all(|imp| {
-            doc.imports
-                .iter()
-                .any(|existing| existing.namespace == imp.alias || existing.path == imp.path)
+        let all_present = normalized_imports.iter().all(|(alias, path)| {
+            let norm_imp = paperclip::semantic::normalize_path(path);
+            doc.imports.iter().any(|existing| {
+                existing.namespace == *alias
+                    || paperclip::semantic::normalize_path(&existing.path) == norm_imp
+            })
         });
         if all_present {
             return Ok(None);
@@ -252,14 +338,15 @@ pub fn merge_doc_imports(
         });
 
     let mut incoming_src = format!("target {eff_target}\n");
-    for imp in imports {
-        let alias: String = imp
-            .alias
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        let path = imp.path.trim().replace('"', "");
-        if !alias.is_empty() && !path.is_empty() {
+    for (alias, path) in &normalized_imports {
+        let already_in_existing = existing_doc.as_ref().is_some_and(|doc| {
+            let norm_imp = paperclip::semantic::normalize_path(path);
+            doc.imports.iter().any(|existing| {
+                existing.namespace == *alias
+                    || paperclip::semantic::normalize_path(&existing.path) == norm_imp
+            })
+        });
+        if !already_in_existing {
             incoming_src.push_str(&format!("import \"{path}\" as {alias}\n"));
         }
     }
@@ -578,7 +665,9 @@ fn project_html_dialect(
         frame,
         strict_tokens: false,
         auto_a11y: true,
-        auto_dedupe: true,
+        // Single-component slices serialize without file-level local `style` declarations,
+        // so keep shared workspace `style_mixins` (`styles.pc`) without emitting orphan local mixins.
+        auto_dedupe: false,
     };
 
     let cleaned = strip_code_fences(raw_html);
@@ -837,5 +926,45 @@ mod tests {
         assert_eq!(doc_pc.components.len(), 1);
         assert_eq!(doc_pc.components[0].name, "LiquidCard");
         assert!(doc_pc.imports.iter().any(|i| i.namespace == "ocean"));
+    }
+
+    #[test]
+    fn foundation_and_imports_harden_against_real_llm_slips() {
+        // 1. Dotted namespace keys are skipped (never flattened to `paletteparchment`);
+        //    kebab-case keys convert cleanly to camelCase (`color-parchment` -> `colorParchment`).
+        let mut f = UiFoundationSpec::default();
+        f.theme_tokens.insert("palette.parchment".into(), "#f6f2ea".into());
+        f.theme_tokens.insert("color-parchment".into(), "#f6f2ea".into());
+        let created = merge_ui_foundation(None, "tokens.pc", &f)
+            .unwrap()
+            .expect("created");
+        assert!(created.contains("public token colorParchment = #f6f2ea"), "{created}");
+        assert!(!created.contains("paletteparchment"), "{created}");
+
+        // 2. Self-imports (`web.pc` importing `web.pc`) and duplicate unprefixed imports
+        //    (`tokens.pc` when `./tokens.pc` already exists) are rejected/deduplicated!
+        let existing = "target html\nimport \"./tokens.pc\" as t\n";
+        let noop = merge_doc_imports(
+            Some(existing),
+            "web.pc",
+            "html",
+            &[
+                UiImportSpec { path: "tokens.pc".into(), alias: "tokens".into() },
+                UiImportSpec { path: "web.pc".into(), alias: "web".into() },
+            ],
+        )
+        .unwrap();
+        assert!(noop.is_none(), "duplicate & self-imports must be a no-op: {noop:?}");
+
+        // 3. Bare sibling `.pc` import gets normalized to `./other.pc`.
+        let added = merge_doc_imports(
+            Some(existing),
+            "web.pc",
+            "html",
+            &[UiImportSpec { path: "brushwork.pc".into(), alias: "ocean".into() }],
+        )
+        .unwrap()
+        .expect("added");
+        assert!(added.contains("import \"./brushwork.pc\" as ocean"), "{added}");
     }
 }

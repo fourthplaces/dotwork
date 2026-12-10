@@ -177,7 +177,7 @@ impl NdjsonPlanScanner {
                 out.push(ev);
             }
         }
-        if self.emitted_ndjson {
+        if self.emitted_ndjson && self.slice_counter > 0 {
             return Ok(out);
         }
         let cleaned = strip_code_fences(&self.full_raw);
@@ -188,28 +188,53 @@ impl NdjsonPlanScanner {
             .rfind('}')
             .filter(|&e| e > start)
             .ok_or_else(|| "Architect stream contained incomplete Blueprint JSON.".to_string())?;
-        let mut bp: ShotgunBlueprint = serde_json::from_str(&cleaned[start..=end])
+        let raw_val: Value = serde_json::from_str(&cleaned[start..=end])
             .map_err(|e| format!("Architect returned invalid ShotgunBlueprint JSON: {e}"))?;
-        if bp.slices.is_empty() {
+        let raw_slices = raw_val
+            .get("slices")
+            .or_else(|| raw_val.get("components"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut parsed_slices = Vec::new();
+        for (i, sv) in raw_slices.iter().enumerate() {
+            if let Some(mut sl) = parse_slice_plan(sv) {
+                normalize_slice_plan(&mut sl, i);
+                parsed_slices.push(sl);
+            }
+        }
+        if parsed_slices.is_empty() {
             return Err("Architect blueprint returned 0 component slices.".to_string());
         }
-        if !bp.summary.is_empty()
-            || !bp.theme_tokens.is_empty()
-            || !bp.dark_overrides.is_empty()
-            || !bp.imports.is_empty()
-            || !bp.contracts.is_empty()
-        {
-            out.push(PlanLine::Tokens {
-                summary: bp.summary,
-                theme_tokens: bp.theme_tokens,
-                dark_overrides: bp.dark_overrides,
-                imports: bp.imports,
-                contracts: bp.contracts,
-            });
+        if !self.emitted_ndjson {
+            let summary = raw_val
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let theme_tokens = parse_string_map(raw_val.get("themeTokens"));
+            let dark_overrides = parse_string_map(raw_val.get("darkOverrides"));
+            let imports = parse_import_specs(raw_val.get("imports"));
+            let contracts = raw_val
+                .get("contracts")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            if !summary.is_empty()
+                || !theme_tokens.is_empty()
+                || !dark_overrides.is_empty()
+                || !imports.is_empty()
+            {
+                out.push(PlanLine::Tokens {
+                    summary,
+                    theme_tokens,
+                    dark_overrides,
+                    imports,
+                    contracts,
+                });
+            }
         }
-        for (i, mut slice) in bp.slices.drain(..).enumerate() {
-            normalize_slice_plan(&mut slice, i);
-            out.push(PlanLine::Slice(slice));
+        for sl in parsed_slices {
+            out.push(PlanLine::Slice(sl));
         }
         Ok(out)
     }
@@ -222,26 +247,21 @@ impl NdjsonPlanScanner {
         let val: Value = serde_json::from_str(t).ok()?;
         match val.get("kind").and_then(Value::as_str)? {
             "tokens" | "foundation" | "plan" => Some(PlanLine::Tokens {
-                summary: val.get("summary").and_then(Value::as_str).unwrap_or_default().to_string(),
-                theme_tokens: val
-                    .get("themeTokens")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default(),
-                dark_overrides: val
-                    .get("darkOverrides")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default(),
-                imports: val
-                    .get("imports")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default(),
+                summary: val
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                theme_tokens: parse_string_map(val.get("themeTokens")),
+                dark_overrides: parse_string_map(val.get("darkOverrides")),
+                imports: parse_import_specs(val.get("imports")),
                 contracts: val
                     .get("contracts")
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default(),
             }),
             "slice" | "component" => {
-                let mut plan: ShotgunSlicePlan = serde_json::from_value(val).ok()?;
+                let mut plan = parse_slice_plan(&val)?;
                 normalize_slice_plan(&mut plan, self.slice_counter);
                 self.slice_counter += 1;
                 Some(PlanLine::Slice(plan))
@@ -249,6 +269,142 @@ impl NdjsonPlanScanner {
             _ => None,
         }
     }
+}
+
+fn json_scalar_to_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Object(obj) => obj
+            .get("default")
+            .and_then(json_scalar_to_string)
+            .or_else(|| obj.get("value").and_then(json_scalar_to_string))
+            .or_else(|| obj.get("type").and_then(json_scalar_to_string)),
+        _ => None,
+    }
+}
+
+fn parse_string_map(val: Option<&Value>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return out;
+    };
+    for (k, v) in obj {
+        if let Some(s) = json_scalar_to_string(v) {
+            out.insert(k.clone(), s);
+        }
+    }
+    out
+}
+
+fn parse_variants_map(val: Option<&Value>) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return out;
+    };
+    for (k, v) in obj {
+        let arms: Vec<String> = match v {
+            Value::Array(arr) => arr
+                .iter()
+                .filter_map(json_scalar_to_string)
+                .filter(|s| !s.trim().is_empty())
+                .collect(),
+            Value::String(s) => s
+                .split('|')
+                .map(|part| part.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+        if !arms.is_empty() {
+            out.insert(k.clone(), arms);
+        }
+    }
+    out
+}
+
+fn parse_frame_opt(val: Option<&Value>) -> Option<[f64; 4]> {
+    match val? {
+        Value::Array(arr) if arr.len() >= 4 => Some([
+            arr[0].as_f64()?,
+            arr[1].as_f64()?,
+            arr[2].as_f64()?,
+            arr[3].as_f64()?,
+        ]),
+        Value::Object(obj) => Some([
+            obj.get("x").and_then(Value::as_f64).unwrap_or(40.0),
+            obj.get("y").and_then(Value::as_f64).unwrap_or(40.0),
+            obj.get("width")
+                .or_else(|| obj.get("w"))
+                .and_then(Value::as_f64)
+                .unwrap_or(400.0),
+            obj.get("height")
+                .or_else(|| obj.get("h"))
+                .and_then(Value::as_f64)
+                .unwrap_or(300.0),
+        ]),
+        _ => None,
+    }
+}
+
+fn parse_import_specs(val: Option<&Value>) -> Vec<UiImportSpec> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let path = obj.get("path").and_then(Value::as_str)?.trim().to_string();
+            let alias = obj
+                .get("alias")
+                .or_else(|| obj.get("namespace"))
+                .and_then(Value::as_str)?
+                .trim()
+                .to_string();
+            if path.is_empty() || alias.is_empty() {
+                None
+            } else {
+                Some(UiImportSpec { path, alias })
+            }
+        })
+        .collect()
+}
+
+fn parse_slice_plan(val: &Value) -> Option<ShotgunSlicePlan> {
+    let obj = val.as_object()?;
+    let name = obj
+        .get("name")
+        .or_else(|| obj.get("component"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        return None;
+    }
+    Some(ShotgunSlicePlan {
+        name,
+        role: obj
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        implements: obj
+            .get("implements")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|s| !s.trim().is_empty()),
+        props: parse_string_map(obj.get("props")),
+        variants: parse_variants_map(obj.get("variants")),
+        frame: parse_frame_opt(obj.get("frame")),
+        imports: parse_import_specs(obj.get("imports")),
+        brief: obj
+            .get("brief")
+            .or_else(|| obj.get("description"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
 }
 
 fn normalize_slice_plan(plan: &mut ShotgunSlicePlan, idx: usize) {
@@ -270,21 +426,83 @@ fn resolve_worker_dialect(target_kw: &str, explicit: Option<&str>) -> String {
     }
 }
 
+/// Build a compact, deterministic target schema summary from registered built-in + `engines/*/schema.json`
+/// targets so fast-tier workers author valid elements & typed args on the first shot.
+fn summarize_target_schema(
+    target_kw: &str,
+    engine_files: &BTreeMap<String, String>,
+) -> String {
+    let reg = session_engine_registry(engine_files);
+    let schemas = reg.schema_registry();
+    let Some(schema) = schemas.get(target_kw) else {
+        return String::new();
+    };
+    let mut lines = Vec::new();
+    for el in schema.elements.iter().take(20) {
+        let mut arg_parts = Vec::new();
+        if !el.args.is_empty() {
+            for a in el.args.iter().take(12) {
+                if !a.enum_values.is_empty() {
+                    arg_parts.push(format!("{}: {}", a.name, a.enum_values.join("|")));
+                } else {
+                    arg_parts.push(format!("{}: {}", a.name, a.arg_type));
+                }
+            }
+        } else {
+            for a in el.allowed_args.iter().take(12) {
+                arg_parts.push(a.clone());
+            }
+        }
+        if arg_parts.is_empty() {
+            lines.push(format!("- `{}`", el.tag));
+        } else {
+            lines.push(format!("- `{}({})`", el.tag, arg_parts.join(", ")));
+        }
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Registered `{target_kw}` elements:\n{}",
+            lines.join("\n")
+        )
+    }
+}
+
 /// Byte-identical static worker system prompt shared across ALL workers in a wave so Anthropic
 /// `cache_control: ephemeral` and Gemini implicit prefix caching hit KV cache automatically.
-fn build_shared_worker_prompt(target_kw: &str, dialect: &str, token_summary: &str) -> String {
+fn build_shared_worker_prompt(
+    target_kw: &str,
+    dialect: &str,
+    token_summary: &str,
+    schema_summary: &str,
+    local_example: &str,
+) -> String {
     if dialect == "pc" {
-        format!(
+        let mut out = format!(
             "You are a Dotwork Paperclip slice author targeting `{target_kw}`.\n\
              Output ONLY a single valid Paperclip `public component <Name> {{ ... }}` block. \
-             Zero prose, zero explanations.\n\
+             Zero prose, zero markdown commentary, zero `target` or `import` headers.\n\
+             Paperclip `.pc` grammar rules:\n\
+             - Inside `public component Name {{ ... }}`, ONLY allowed declarations are `prop`, `variant`, and ONE `render RootTag rootId(arg: val) {{ ... }}`. NEVER put `token`, `style`, `const`, or `import` at component top level.\n\
+             - Element args ALWAYS use colons `(key: value)`, NEVER equals `(key=value)`. NO semicolons, NO JSX `<Tag/>`, NO CSS braces inside args; string args use double quotes.\n\
+             - Leaf text uses `text \"literal\"` inside an element block.\n\
              Available workspace tokens: [{token_summary}]."
-        )
+        );
+        if !schema_summary.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(schema_summary);
+        }
+        if !local_example.is_empty() {
+            out.push_str("\n\nExisting component example in this file:\n");
+            out.push_str(local_example);
+        }
+        out
     } else {
         format!(
             "You are a Dotwork Shotgun slice worker targeting `{target_kw}`.\n\
-             Output ONLY clean semantic HTML with Tailwind utility classes (or a single valid \
-             Paperclip `public component` block). Zero JavaScript, zero prose.\n\
+             Output ONLY a single clean semantic HTML root element with standard Tailwind CSS utility classes. \
+             NO Paperclip syntax, NO JSX expressions, NO JavaScript, NO `<style>` tags, NO markdown prose.\n\
              Interactive buttons must be >= 44px tall with clear contrast.\n\
              Available workspace tokens: [{token_summary}]."
         )
@@ -298,6 +516,8 @@ struct WaveDispatchState<'a> {
     tokens_file: &'a str,
     target_kw: &'a str,
     dialect: &'a str,
+    schema_summary: &'a str,
+    local_example: &'a str,
     plan_only: bool,
     start_rev: u64,
     semaphore: Arc<Semaphore>,
@@ -365,6 +585,8 @@ impl SessionStore {
                         st.target_kw,
                         st.dialect,
                         &token_summary,
+                        st.schema_summary,
+                        st.local_example,
                     )));
                 }
             }
@@ -401,6 +623,8 @@ impl SessionStore {
                         st.target_kw,
                         st.dialect,
                         "",
+                        st.schema_summary,
+                        st.local_example,
                     )));
                 }
                 let sys = st.shared_sys.as_ref().unwrap().clone();
@@ -509,31 +733,80 @@ impl SessionStore {
                         self.clear_streaming_preview(&sid, &stream_id);
                     }
 
-                    let source = infer_slice_source(
+                    let mut source = infer_slice_source(
                         &raw,
-                        if w_dialect == "pc" { Some("pc") } else { None },
+                        if w_dialect == "pc" { Some("pc") } else { Some("html") },
                     );
-                    let commit = self.upsert_ui_slices(
+                    let mut commit = self.upsert_ui_slices(
                         &sid,
                         UpsertUiSlicesRequest {
-                            target: Some(t_kw),
+                            target: Some(t_kw.clone()),
                             file: Some(t_file.clone()),
-                            tokens_file: Some(tok_file),
+                            tokens_file: Some(tok_file.clone()),
                             foundation: None,
                             slices: vec![UiSliceSpec {
                                 name: slice.name.clone(),
                                 target: String::new(),
-                                source,
+                                source: source.clone(),
                                 frame: slice.frame,
-                                implements: slice.implements,
-                                props: slice.props,
-                                variants: slice.variants,
-                                imports: slice.imports,
+                                implements: slice.implements.clone(),
+                                props: slice.props.clone(),
+                                variants: slice.variants.clone(),
+                                imports: slice.imports.clone(),
                             }],
                             base_rev: Some(w_rev),
                         },
                         worker_actor.clone(),
                     );
+
+                    // 1-shot compiler-guided self-repair when a fast-tier worker emits a syntax slip
+                    // (0ms overhead on clean first-shot commits).
+                    let repair_err = commit.as_ref().ok().and_then(|out| {
+                        out.slices
+                            .first()
+                            .filter(|s| s.status != "committed")
+                            .and_then(|s| s.error.clone())
+                    });
+                    if let Some(err_msg) = repair_err {
+                        let repair_prompt = format!(
+                            "Your previous output for `{}` failed to compile with:\n{err_msg}\n\n\
+                             Previous output:\n{raw}\n\n\
+                             Fix ONLY this syntax error and return the complete corrected slice with zero prose.",
+                            slice.name
+                        );
+                        let noop: TokenDeltaCallback = Arc::new(|_| {});
+                        if let Ok(fixed_raw) = self
+                            .designer
+                            .fast_text_stream(&sys, &repair_prompt, noop)
+                            .await
+                        {
+                            source = infer_slice_source(
+                                &fixed_raw,
+                                if w_dialect == "pc" { Some("pc") } else { Some("html") },
+                            );
+                            commit = self.upsert_ui_slices(
+                                &sid,
+                                UpsertUiSlicesRequest {
+                                    target: Some(t_kw),
+                                    file: Some(t_file.clone()),
+                                    tokens_file: Some(tok_file),
+                                    foundation: None,
+                                    slices: vec![UiSliceSpec {
+                                        name: slice.name.clone(),
+                                        target: String::new(),
+                                        source,
+                                        frame: slice.frame,
+                                        implements: slice.implements,
+                                        props: slice.props,
+                                        variants: slice.variants,
+                                        imports: slice.imports,
+                                    }],
+                                    base_rev: Some(w_rev),
+                                },
+                                worker_actor.clone(),
+                            );
+                        }
+                    }
 
                     let elapsed_ms = wt0.elapsed().as_millis() as u64;
                     match commit {
@@ -645,6 +918,17 @@ impl SessionStore {
             )?;
         let dialect = resolve_worker_dialect(&target_kw, req.dialect.as_deref());
         let max_workers = req.max_workers.unwrap_or(8).clamp(1, 16);
+        let engine_files = self
+            .sessions
+            .read()
+            .get(session_id)
+            .map(|s| s.workspace.text_map_under("engines/"))
+            .unwrap_or_default();
+        let schema_summary = summarize_target_schema(&target_kw, &engine_files);
+        let local_example: String = pc_files
+            .get(&target_file)
+            .map(|src| src.chars().take(700).collect())
+            .unwrap_or_default();
         let live_map = dotwork_paperclip::synthesize_live_ast_map(&pc_files);
         let map_json = serde_json::to_string(&live_map).unwrap_or_else(|_| "{}".to_string());
         let map_ms = map_t0.elapsed().as_millis() as u64;
@@ -669,14 +953,16 @@ impl SessionStore {
         // Stage 1 ⇄ Stage 2: Pipelined NDJSON Architect stream + zero-wait fast-tier workers
         let plan_t0 = Instant::now();
         let architect_sys = "You are the Dotwork Shotgun UI Architect. Given a user prompt and \
-            the workspace Zoom-0 Live AST Map, decompose the UI into clean, independent component \
-            slices for parallel workers.\n\
+            the workspace Zoom-0 Live AST Map, decompose the request into clean, independent \
+            component slices for parallel workers.\n\
             Emit STRICT NDJSON (one compact JSON object per line, NO markdown fences, NO prose):\n\
-            Line 1: {\"kind\":\"tokens\",\"summary\":string,\"themeTokens\":{name:cssValue},\"darkOverrides\":{name:cssValue},\"imports\":[{\"path\":string,\"alias\":string}],\"contracts\":[{\"name\":string,\"fields\":{k:type}}]}\n\
-            Lines 2+: {\"kind\":\"slice\",\"name\":\"PascalCase\",\"role\":string,\"implements\":string|null,\"props\":{name:defaultValue},\"variants\":{group:[arm1,arm2]},\"frame\":[x,y,width,height],\"imports\":[{\"path\":string,\"alias\":string}],\"brief\":string}";
+            Line 1: {\"kind\":\"tokens\",\"summary\":string,\"themeTokens\":{flatName:cssValue},\"darkOverrides\":{flatName:cssValue},\"imports\":[{\"path\":\"./other.pc\",\"alias\":string}],\"contracts\":[{\"name\":string,\"fields\":{k:type}}]}\n\
+            Lines 2+: {\"kind\":\"slice\",\"name\":\"PascalCase\",\"role\":string,\"implements\":string|null,\"props\":{name:\"stringDefault\"},\"variants\":{group:[\"arm1\",\"arm2\"]},\"frame\":[x,y,width,height],\"imports\":[],\"brief\":string}\n\
+            Rules: NEVER self-import the target file, NEVER re-import an already imported tokens file, \
+            use `./` for relative `.pc` imports, and NEVER put dotted namespace names (like `palette.ink`) inside `themeTokens`.";
         let architect_user = format!(
             "Target: {target_kw}\nDialect: {dialect}\nTarget file: {target_file}\nPrompt: {prompt}\n\n\
-             Workspace Live AST Map (Zoom-0):\n{map_json}"
+             {schema_summary}\n\nWorkspace Live AST Map (Zoom-0):\n{map_json}"
         );
 
         let scanner = Arc::new(Mutex::new(NdjsonPlanScanner::default()));
@@ -705,6 +991,8 @@ impl SessionStore {
             tokens_file: &tokens_file,
             target_kw: &target_kw,
             dialect: &dialect,
+            schema_summary: &schema_summary,
+            local_example: &local_example,
             plan_only: req.plan_only,
             start_rev,
             semaphore: Arc::new(Semaphore::new(max_workers)),
@@ -877,5 +1165,36 @@ mod tests {
         let evs2 = sc2.finish().unwrap();
         assert_eq!(evs2.len(), 2);
         assert!(matches!(evs2[1], PlanLine::Slice(ref s) if s.name == "HeroCard"));
+    }
+
+    #[test]
+    fn ndjson_scanner_tolerates_numeric_props_pipe_variants_and_object_frames() {
+        let stream = concat!(
+            "{\"kind\":\"tokens\",\"summary\":\"iOS Weather\",\"themeTokens\":{\"wind\":\"#7fb7d9\"}}\n",
+            "{\"kind\":\"slice\",\"name\":\"SolarGaugeCard\",\"role\":\"Gauge\",\"props\":{\"uvIndex\":6,\"active\":true,\"label\":{\"default\":\"Golden hour\"}},\"variants\":{\"level\":\"low | high\"},\"frame\":{\"x\":40,\"y\":120,\"width\":360,\"height\":180},\"brief\":\"UV card\"}\n"
+        );
+        let mut sc = NdjsonPlanScanner::default();
+        let mut evs = sc.push_delta(stream);
+        evs.extend(sc.finish().unwrap());
+        assert_eq!(evs.len(), 2);
+        match &evs[1] {
+            PlanLine::Slice(s) => {
+                assert_eq!(s.name, "SolarGaugeCard");
+                assert_eq!(s.props.get("uvIndex").map(String::as_str), Some("6"));
+                assert_eq!(s.props.get("active").map(String::as_str), Some("true"));
+                assert_eq!(s.props.get("label").map(String::as_str), Some("Golden hour"));
+                assert_eq!(
+                    s.variants.get("level"),
+                    Some(&vec!["low".to_string(), "high".to_string()])
+                );
+                assert_eq!(s.frame, Some([40.0, 120.0, 360.0, 180.0]));
+            }
+            other => panic!("expected slice, got {other:?}"),
+        }
+
+        // Schema summary includes real registered elements for built-in targets.
+        let bw_summary = summarize_target_schema("dotwork/brushwork", &BTreeMap::new());
+        assert!(bw_summary.contains("Book"), "{bw_summary}");
+        assert!(bw_summary.contains("Scene"), "{bw_summary}");
     }
 }
