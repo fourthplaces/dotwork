@@ -396,6 +396,7 @@ pub fn dotwork_mount_codegen() -> MountCodegen {
         react_component: "DotworkCanvas".to_string(),
         html_tag: "dotwork-canvas".to_string(),
         bundle_extension: Some(".dotwork".to_string()),
+        esm_module_import: None,
         role_constraint_key: Some("role".to_string()),
         per_target: BTreeMap::new(),
         mount_interfaces: BTreeMap::new(),

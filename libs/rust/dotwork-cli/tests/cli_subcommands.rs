@@ -214,107 +214,8 @@ fn render_supports_wgsl_module_multipass_skin_bundle_image_pc_and_look() {
     let glow = repo_root().join("libs/rust/dotwork-compiler/tests/fixtures/glow");
     let trails = repo_root().join("libs/rust/dotwork-compiler/tests/fixtures/trails");
 
-    // 1. Single-pass WGSL module
-    let glow_png = work.join("glow.png");
-    let (code, res, stderr) = run_json(
-        &[
-            "render",
-            glow.to_str().unwrap(),
-            "--out",
-            glow_png.to_str().unwrap(),
-            "--width",
-            "64",
-            "--height",
-            "48",
-            "--time",
-            "0.5",
-            "--set",
-            "gain=0.8",
-        ],
-        None,
-    );
-    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
-    assert_eq!(res["ok"], json!(true));
-    assert_eq!(res["kind"], json!("skin-wgsl"));
-    assert_valid_png(&glow_png, 64, 48);
-
-    // 2. Multi-pass feedback WGSL skin (`trails`)
-    let trails_png = work.join("trails.png");
-    let (code, res, stderr) = run_json(
-        &[
-            "render",
-            trails.to_str().unwrap(),
-            "--out",
-            trails_png.to_str().unwrap(),
-            "--width",
-            "64",
-            "--height",
-            "64",
-            "--scene",
-            "ember",
-            "--seed",
-            "test-seed",
-            "--frames",
-            "2",
-        ],
-        None,
-    );
-    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
-    assert_eq!(res["ok"], json!(true));
-    assert_eq!(res["details"]["passes"], json!(2));
-    assert_valid_png(&trails_png, 64, 64);
-
-    // 3. Precompiled `.dotwork` bundle
-    let compiled_bundle = work.join("glow.dotwork");
-    let (c_code, _, c_err) = run_json(
-        &[
-            "compile",
-            glow.to_str().unwrap(),
-            "--targets",
-            "web",
-            "--out",
-            compiled_bundle.to_str().unwrap(),
-        ],
-        None,
-    );
-    assert_eq!(c_code, 0, "{c_err}");
-    let bundle_png = work.join("bundle.png");
-    let (code, res, _) = run_json(
-        &[
-            "render",
-            compiled_bundle.to_str().unwrap(),
-            "--out",
-            bundle_png.to_str().unwrap(),
-            "--width",
-            "48",
-            "--height",
-            "48",
-        ],
-        None,
-    );
-    assert_eq!(code, 0, "{res}");
-    assert_valid_png(&bundle_png, 48, 48);
-
-    // 4. Raster PNG input via Brushwork GPU painter
-    let painted_png = work.join("painted.png");
-    let (code, res, stderr) = run_json(
-        &[
-            "render",
-            glow_png.to_str().unwrap(),
-            "--out",
-            painted_png.to_str().unwrap(),
-            "--frames",
-            "4",
-            "--set",
-            "grid_size=12",
-        ],
-        None,
-    );
-    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
-    assert_eq!(res["kind"], json!("brushwork-image"));
-    assert_valid_png(&painted_png, 64, 48);
-
-    // 5. Paperclip `.pc` file
+    // Always verify CPU-only render & compile targets first (work even on GPU-less Linux runners).
+    // 1. Paperclip `.pc` file
     let pc_file = work.join("card.pc");
     std::fs::write(
         &pc_file,
@@ -350,7 +251,7 @@ public component PromoCard {
     assert_eq!(res["kind"], json!("paperclip-html"));
     assert_valid_png(&pc_png, 120, 80);
 
-    // 6. Legacy `look.json` folder
+    // 2. Legacy `look.json` folder
     let look_dir = work.join("sample-look");
     std::fs::create_dir_all(&look_dir).unwrap();
     std::fs::write(
@@ -382,6 +283,121 @@ public component PromoCard {
     assert_eq!(code, 0, "{res}");
     assert_eq!(res["kind"], json!("look"));
     assert_valid_png(&look_png, 64, 64);
+
+    // 3. Compile WGSL module to `.dotwork` bundle (CPU-only)
+    let compiled_bundle = work.join("glow.dotwork");
+    let (c_code, _, c_err) = run_json(
+        &[
+            "compile",
+            glow.to_str().unwrap(),
+            "--targets",
+            "web",
+            "--out",
+            compiled_bundle.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(c_code, 0, "{c_err}");
+
+    // 4. Single-pass WGSL module (requires headless GPU or software adapter)
+    let glow_png = work.join("glow.png");
+    let glow_out = Command::new(bin())
+        .args([
+            "render",
+            glow.to_str().unwrap(),
+            "--out",
+            glow_png.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "48",
+            "--time",
+            "0.5",
+            "--set",
+            "gain=0.8",
+        ])
+        .output()
+        .expect("run dotwork render");
+    let glow_code = glow_out.status.code().expect("exit code");
+    let glow_stderr = String::from_utf8_lossy(&glow_out.stderr);
+    if glow_code != 0 && glow_stderr.contains("headless GPU unavailable") {
+        if cfg!(target_os = "macos") || std::env::var_os("DOTWORK_REQUIRE_GPU").is_some() {
+            panic!("headless GPU render failed on GPU-required host: {glow_stderr}");
+        }
+        eprintln!("skipping headless GPU render checks: {}", glow_stderr.trim());
+        return;
+    }
+    let glow_stdout = String::from_utf8_lossy(&glow_out.stdout);
+    let res: Value = serde_json::from_str(&glow_stdout).unwrap_or_else(|e| {
+        panic!("invalid JSON stdout ({e}):\nstdout: {glow_stdout}\nstderr: {glow_stderr}");
+    });
+    assert_eq!(glow_code, 0, "stderr: {glow_stderr}\nres: {res}");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["kind"], json!("skin-wgsl"));
+    assert_valid_png(&glow_png, 64, 48);
+
+    // 5. Multi-pass feedback WGSL skin (`trails`)
+    let trails_png = work.join("trails.png");
+    let (code, res, stderr) = run_json(
+        &[
+            "render",
+            trails.to_str().unwrap(),
+            "--out",
+            trails_png.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "64",
+            "--scene",
+            "ember",
+            "--seed",
+            "test-seed",
+            "--frames",
+            "2",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["details"]["passes"], json!(2));
+    assert_valid_png(&trails_png, 64, 64);
+
+    // 6. Precompiled `.dotwork` bundle render
+    let bundle_png = work.join("bundle.png");
+    let (code, res, _) = run_json(
+        &[
+            "render",
+            compiled_bundle.to_str().unwrap(),
+            "--out",
+            bundle_png.to_str().unwrap(),
+            "--width",
+            "48",
+            "--height",
+            "48",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{res}");
+    assert_valid_png(&bundle_png, 48, 48);
+
+    // 7. Raster PNG input via Brushwork GPU painter
+    let painted_png = work.join("painted.png");
+    let (code, res, stderr) = run_json(
+        &[
+            "render",
+            glow_png.to_str().unwrap(),
+            "--out",
+            painted_png.to_str().unwrap(),
+            "--frames",
+            "4",
+            "--set",
+            "grid_size=12",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
+    assert_eq!(res["kind"], json!("brushwork-image"));
+    assert_valid_png(&painted_png, 64, 48);
 }
 
 #[test]

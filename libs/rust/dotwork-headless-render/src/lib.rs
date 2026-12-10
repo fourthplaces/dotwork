@@ -373,6 +373,19 @@ pub fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface
     .ok_or(Error::NoAdapter)
 }
 
+/// Software/fallback adapter (e.g. llvmpipe/lavapipe/WARP) when no hardware GPU is present.
+pub fn request_fallback_adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, Error> {
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: surface,
+        force_fallback_adapter: true,
+    }))
+    .ok_or(Error::NoAdapter)
+}
+
 /// The high-performance adapter, asked for with no surface: no window or GUI session needed.
 pub fn headless_adapter() -> Result<wgpu::Adapter, Error> {
     request_adapter(&instance(), None)

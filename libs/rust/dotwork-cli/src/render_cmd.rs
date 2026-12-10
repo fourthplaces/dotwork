@@ -136,6 +136,7 @@ fn open_headless_gpu() -> Result<dotwork_headless_render::Gpu, String> {
                 ..Default::default()
             });
             let adapter = dotwork_headless_render::request_adapter(&instance, None)
+                .or_else(|_| dotwork_headless_render::request_fallback_adapter(&instance, None))
                 .map_err(|_| format!("headless GPU unavailable ({primary_err})"))?;
             dotwork_headless_render::Gpu::open(&adapter).map_err(|e| format!("GPU open failed: {e}"))
         }

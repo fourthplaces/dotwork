@@ -625,7 +625,8 @@ public component HeroCard {
     );
     let swift_out = compile_swiftui(&swift_graph).expect("compile swift mount");
     assert!(
-        swift_out.swift.contains(r#"DotworkView(bundle: .module("watercolor"), params: ["wetness": 0.8])"#),
+        swift_out.swift.contains(r#"DotworkView("watercolor")"#)
+            && swift_out.swift.contains(r#".param("wetness", 0.8)"#),
         "expected pure Metal DotworkView in SwiftUI:\n{}",
         swift_out.swift
     );
