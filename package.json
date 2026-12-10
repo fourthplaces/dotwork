@@ -18,6 +18,7 @@
     "check:dotwork": "node scripts/check-walls.mjs && pnpm test:walls && node scripts/generate-engine-spec.mjs --check && pnpm build:surface-runtime && pnpm pc:build && pnpm test:rust && pnpm typecheck:dotwork && pnpm test && pnpm --filter @dotwork/web-designer build && pnpm --filter @dotwork/desktop build:embed && pnpm --filter @dotwork/desktop build",
     "check:all": "pnpm check:dotwork && pnpm --filter @dotwork/player build && RUSTC_WRAPPER='' cargo check --manifest-path designers/dotwork-desktop/src-tauri/Cargo.toml && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path libs/swift",
     "test:walls": "node --test scripts/check-walls.test.mjs",
+    "test:agent-eval": "node benchmarks/agent-ui-eval/run.mjs --self-test",
     "test:rust": "RUSTC_WRAPPER= cargo test --manifest-path libs/rust/Cargo.toml --workspace",
     "pc:build": "node scripts/pc-bin.mjs pc-react",
     "pc:check": "node scripts/pc-bin.mjs pc-react --check",

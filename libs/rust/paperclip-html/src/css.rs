@@ -8362,6 +8362,358 @@ pub fn emit_html_preview_with(
     out
 }
 
+/// Render a self-contained, zero-network HTML variant-matrix contact sheet for headless Chrome
+/// visual verification (`T61`): every [`paperclip::MatrixCase`] renders inside an exact-width
+/// `<iframe srcdoc="...">` so real `@media` / `@container` queries, `[data-pc-variant~="..."]`
+/// themes, component variant classes (`v-<state>`), and `dir="rtl"` evaluate faithfully.
+///
+/// An inline measurement script audits every tile's real browser layout (`horizontalOverflow`,
+/// `clippedNodes`, `smallTouchTargets`, `zeroSize`, `contentHeight`) and writes structured JSON
+/// into `<script id="dw-matrix-report" type="application/json">`.
+pub fn emit_html_matrix_sheet(
+    output: &HtmlCssOutput,
+    cases: &[paperclip::MatrixCase],
+    title: &str,
+) -> (String, u32, u32) {
+    let mount = MountCodegen::default();
+    let cols: u32 = if cases.len() <= 1 { 1 } else { 2 };
+    let max_tile_w = cases
+        .iter()
+        .map(|c| c.viewport_width)
+        .max()
+        .unwrap_or(720)
+        .clamp(390, 760);
+    let sheet_w = (cols * (max_tile_w + 24) + 32).min(1600);
+    let rows = (cases.len() as u32).div_ceil(cols).max(1);
+    let sheet_h = (rows * 440 + 96).clamp(480, 3200);
+
+    let mut out = String::with_capacity(16_384);
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n");
+    out.push_str(&format!("  <title>{}</title>\n", escape_html(title)));
+    out.push_str(
+        r#"  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; background: #090b10; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .dw-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid #1e293b; }
+    .dw-title { font-size: 14px; font-weight: 600; letter-spacing: 0.01em; color: #f8fafc; }
+    .dw-meta { font-size: 12px; color: #94a3b8; }
+    .dw-grid { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+    .dw-tile { background: #111520; border: 1px solid #1e293b; border-radius: 10px; overflow: hidden; display: inline-flex; flex-direction: column; }
+    .dw-tile-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; background: #161b28; border-bottom: 1px solid #1e293b; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #cbd5e1; }
+    .dw-badge { padding: 2px 6px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: 0.03em; }
+    .dw-badge-ok { background: #064e3b; color: #6ee7b7; }
+    .dw-badge-warn { background: #7f1d1d; color: #fecaca; }
+    .dw-frame { border: 0; display: block; background: transparent; }
+  </style>
+</head>
+<body>
+"#,
+    );
+    out.push_str(&format!(
+        "  <header class=\"dw-header\"><span class=\"dw-title\">{}</span><span class=\"dw-meta\">{} state(s)</span></header>\n  <main class=\"dw-grid\">\n",
+        escape_html(title),
+        cases.len()
+    ));
+
+    for case in cases {
+        let Some(comp) = output
+            .components
+            .iter()
+            .find(|c| c.name == case.component)
+            .or_else(|| output.components.first())
+        else {
+            continue;
+        };
+        let is_light = case.theme_variants.iter().any(|v| v == "light");
+        let tile_bg = if is_light { "#eef2f6" } else { "#0b0f17" };
+        let tile_fg = if is_light { "#0f172a" } else { "#f8fafc" };
+        let variant_attr = if case.theme_variants.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " data-pc-variant=\"{}\"",
+                escape_html(&case.theme_variants.join(" "))
+            )
+        };
+        let dir_attr = if case.rtl { " dir=\"rtl\"" } else { "" };
+
+        let mut extra_classes: Vec<String> = case
+            .component_variants
+            .iter()
+            .map(|v| format!("v-{v}"))
+            .collect();
+        if case.high_contrast {
+            extra_classes.push("v-highContrast".to_string());
+        }
+        let force_dialog_open = case.component_variants.iter().any(|v| v == "open");
+
+        let zoom_css = if case.font_scale_percent != 100 && case.font_scale_percent > 0 {
+            format!("zoom:{:.2};", case.font_scale_percent as f64 / 100.0)
+        } else {
+            String::new()
+        };
+        let fuzz_attr = match case.text_fuzz_mode.as_deref() {
+            Some(mode) => format!(" data-fuzz=\"{}\"", escape_html(mode)),
+            None => String::new(),
+        };
+
+        let mut inner = String::with_capacity(4_096);
+        inner.push_str(&format!(
+            "<!doctype html><html lang=\"en\"{variant_attr}{dir_attr}><head><meta charset=\"utf-8\" /><style>*{{box-sizing:border-box;}}html,body{{margin:0;padding:16px;background:{tile_bg};color:{tile_fg};font-family:-apple-system,BlinkMacSystemFont,sans-serif;overflow-x:visible;{zoom_css}}}dialog[open]{{position:static;margin:0;}}</style><style>"
+        ));
+        for font in &output.fonts {
+            if let Some(ref rule) = font.css_rule {
+                if !output.css.contains(rule.as_str()) {
+                    inner.push_str(&escape_style_text(rule));
+                }
+            }
+        }
+        for gs in &output.global_styles {
+            if !is_external_or_data_url(gs) {
+                inner.push_str(&escape_style_text(gs));
+            }
+        }
+        inner.push_str(&escape_style_text(&output.css));
+        inner.push_str("</style></head><body><div id=\"dw-root\">");
+        write_html_node_with_root_overrides(
+            &mut inner,
+            &comp.root,
+            0,
+            &mount,
+            &extra_classes,
+            force_dialog_open,
+        );
+        inner.push_str("</div></body></html>");
+
+        out.push_str(&format!(
+            "    <section class=\"dw-tile\" data-case-id=\"{}\" data-component=\"{}\" data-label=\"{}\" data-width=\"{}\"{fuzz_attr}>\n",
+            escape_html(&case.id),
+            escape_html(&case.component),
+            escape_html(&case.label),
+            case.viewport_width
+        ));
+        out.push_str(&format!(
+            "      <div class=\"dw-tile-bar\"><span>{}</span><span class=\"dw-badge dw-badge-ok\" data-badge>OK</span></div>\n",
+            escape_html(&case.label)
+        ));
+        out.push_str(&format!(
+            "      <iframe class=\"dw-frame\" width=\"{}\" height=\"{}\" srcdoc=\"{}\"></iframe>\n    </section>\n",
+            case.viewport_width,
+            case.viewport_height.min(360),
+            escape_html(&inner)
+        ));
+    }
+
+    out.push_str(
+        r#"  </main>
+  <script>
+  (function() {
+    function auditAll() {
+      var tiles = Array.prototype.slice.call(document.querySelectorAll('.dw-tile'));
+      var results = [];
+      for (var i = 0; i < tiles.length; i++) {
+        var tile = tiles[i];
+        var iframe = tile.querySelector('iframe');
+        var badge = tile.querySelector('[data-badge]');
+        var id = tile.getAttribute('data-case-id') || '';
+        var comp = tile.getAttribute('data-component') || '';
+        var label = tile.getAttribute('data-label') || '';
+        var vw = parseInt(tile.getAttribute('data-width') || '720', 10);
+        var item = {
+          id: id,
+          component: comp,
+          label: label,
+          viewportWidth: vw,
+          contentHeight: 0,
+          horizontalOverflow: false,
+          overflowPx: 0,
+          zeroSize: false,
+          clippedNodes: [],
+          smallTouchTargets: [],
+          passed: true
+        };
+        try {
+          var doc = iframe && iframe.contentDocument;
+          if (doc && doc.body) {
+            var fuzzMode = tile.getAttribute('data-fuzz') || '';
+            var root = doc.getElementById('dw-root') || doc.body;
+            if (fuzzMode) {
+              var walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+              var tn;
+              var tIdx = 0;
+              var deWords = [
+                'Geschwindigkeitsbegrenzungsüberschreitung',
+                'Echtzeit-Sprachstudio-Telemetrieüberwachung',
+                'Systemkonfigurationsaktualisierung erforderlich',
+                'Verbindungswiederherstellungsmechanismus aktiv',
+                'Sitzungsprotokoll-Exportbestätigung'
+              ];
+              var arWords = [
+                'وحدة التحكم الصوتية الفورية',
+                'مراقبة زمن الاستجابة المباشر',
+                'تحديث إعدادات النظام النشط',
+                'تصدير السجل الكامل للجلسة',
+                'إيقاف الجلسة مؤقتاً'
+              ];
+              while ((tn = walker.nextNode())) {
+                var cur = (tn.nodeValue || '').trim();
+                if (!cur) continue;
+                if (fuzzMode === 'german_2x') {
+                  tn.nodeValue = cur.length > 14 ? deWords[tIdx % deWords.length] + ' · ' + cur : deWords[tIdx % deWords.length];
+                } else if (fuzzMode === 'arabic_rtl') {
+                  tn.nodeValue = arWords[tIdx % arWords.length];
+                }
+                tIdx++;
+              }
+            }
+            var first = root.firstElementChild;
+            var rootRect = root.getBoundingClientRect();
+            var h = Math.ceil(Math.max(rootRect.height + 32, 96));
+            iframe.style.height = Math.min(Math.max(h, 96), 460) + 'px';
+            item.contentHeight = h;
+
+            var sw = doc.documentElement.scrollWidth;
+            if (sw > vw + 2) {
+              item.horizontalOverflow = true;
+              item.overflowPx = sw - vw;
+            }
+            if (first) {
+              var fr = first.getBoundingClientRect();
+              if (fr.width < 1 || fr.height < 1) {
+                item.zeroSize = true;
+              }
+            } else {
+              item.zeroSize = true;
+            }
+
+            var all = root.querySelectorAll('*');
+            for (var j = 0; j < all.length; j++) {
+              var el = all[j];
+              var cs = doc.defaultView.getComputedStyle(el);
+              if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) continue;
+              var r = el.getBoundingClientRect();
+              if (r.right > vw + 2 && r.width > 0) {
+                item.horizontalOverflow = true;
+                item.overflowPx = Math.max(item.overflowPx, Math.ceil(r.right - vw));
+              }
+              if ((cs.overflowX === 'hidden' || cs.overflowX === 'clip') && el.scrollWidth > el.clientWidth + 3 && el.clientWidth > 0) {
+                if (item.clippedNodes.length < 5) {
+                  item.clippedNodes.push(el.tagName.toLowerCase() + ': "' + (el.textContent || '').trim().slice(0, 32) + '"');
+                }
+              }
+              var tag = el.tagName.toLowerCase();
+              var role = el.getAttribute('role') || '';
+              var interactive = tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' || (tag === 'a' && el.hasAttribute('href')) || role === 'button' || role === 'tab' || role === 'menuitem';
+              if (interactive && r.width > 0 && r.height > 0 && (r.width < 43.5 || r.height < 43.5)) {
+                if (item.smallTouchTargets.length < 5) {
+                  item.smallTouchTargets.push({
+                    tag: tag,
+                    text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 28),
+                    width: Math.round(r.width),
+                    height: Math.round(r.height)
+                  });
+                }
+              }
+            }
+          }
+        } catch (e) {
+          item.passed = false;
+        }
+        if (item.horizontalOverflow || item.zeroSize || item.clippedNodes.length > 0 || item.smallTouchTargets.length > 0) {
+          item.passed = false;
+          if (badge) {
+            badge.className = 'dw-badge dw-badge-warn';
+            var tags = [];
+            if (item.horizontalOverflow) tags.push('OVERFLOW +' + item.overflowPx + 'px');
+            if (item.zeroSize) tags.push('0x0');
+            if (item.clippedNodes.length) tags.push('CLIPPED');
+            if (item.smallTouchTargets.length) tags.push('<44px HIT');
+            badge.textContent = tags.join(' · ');
+          }
+        }
+        results.push(item);
+      }
+      var existing = document.getElementById('dw-matrix-report');
+      if (existing) existing.remove();
+      var script = document.createElement('script');
+      script.id = 'dw-matrix-report';
+      script.type = 'application/json';
+      script.textContent = JSON.stringify({
+        tileCount: results.length,
+        passedCount: results.filter(function(r) { return r.passed; }).length,
+        failedCount: results.filter(function(r) { return !r.passed; }).length,
+        tiles: results
+      });
+      document.body.appendChild(script);
+      document.documentElement.dataset.dwMatrixReady = 'true';
+    }
+    window.addEventListener('load', function() { setTimeout(auditAll, 60); });
+  })();
+  </script>
+</body>
+</html>
+"#,
+    );
+
+    (out, sheet_w, sheet_h)
+}
+
+fn write_html_node_with_root_overrides(
+    out: &mut String,
+    node: &HtmlNode,
+    indent_lvl: usize,
+    mount: &MountCodegen,
+    extra_root_classes: &[String],
+    force_dialog_open: bool,
+) {
+    if extra_root_classes.is_empty() && !force_dialog_open {
+        write_html_node(out, node, indent_lvl, mount);
+        return;
+    }
+    if let HtmlNode::Element {
+        tag,
+        class_name,
+        attrs,
+        children,
+        ..
+    } = node
+    {
+        if is_dangerous_html_tag(tag) || !is_safe_html_tag_name(tag) {
+            return;
+        }
+        let mut merged_class = class_name.clone();
+        for cls in extra_root_classes {
+            if !merged_class.is_empty() {
+                merged_class.push(' ');
+            }
+            merged_class.push_str(cls);
+        }
+        out.push_str(&format!("<{tag} class=\"{}\"", escape_html(&merged_class)));
+        let mut has_open = false;
+        for (k, v) in attrs {
+            if !is_safe_html_attr_name(k) || is_dangerous_html_attr(k, v) {
+                continue;
+            }
+            if k == "open" {
+                has_open = true;
+            }
+            out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+        }
+        if force_dialog_open && tag == "dialog" && !has_open {
+            out.push_str(" open=\"\"");
+        }
+        out.push('>');
+        for ch in children {
+            write_html_node(out, ch, indent_lvl + 1, mount);
+        }
+        if !(children.is_empty() && is_void_html_tag(tag)) {
+            out.push_str(&format!("</{tag}>"));
+        }
+    } else {
+        write_html_node(out, node, indent_lvl, mount);
+    }
+}
+
 fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: &MountCodegen) {
     // Whitespace between and inside elements is content in HTML (inline runs, `white-space: pre`,
     // textarea values), so nodes are written back to back: only top-level frames get a line each.

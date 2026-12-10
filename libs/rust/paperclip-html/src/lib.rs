@@ -9,12 +9,15 @@
 pub mod css;
 pub mod diff;
 pub mod engine;
+pub mod import;
+pub mod lens;
 pub mod lint;
 pub mod live;
 pub mod schema;
 
 pub use css::{
-    emit_html_preview, emit_html_preview_with, emit_react_dts, emit_react_dts_with_import_ext,
+    emit_html_matrix_sheet, emit_html_preview, emit_html_preview_with, emit_react_dts,
+    emit_react_dts_with_import_ext,
     emit_react_tsx, emit_react_tsx_with, emit_react_tsx_with_options, lower_html_css,
     lower_html_css_with_options, render_fonts_css, CompiledFont, CompiledHtmlTimeline,
     CompiledHtmlTimelineKeyframe, CompiledHtmlTimelineStop, CssRule, FrameBounds, HtmlCssOutput,
@@ -26,6 +29,14 @@ pub use diff::{
     extract_root_tokens, format_css_rule, DomParityNode, HtmlPatch, PatchedHtmlState,
 };
 pub use engine::{html_capabilities, HtmlTargetEngine};
+pub use import::{
+    import_css_tokens_to_pc, import_html_to_pc, ColorRoleHint, ImportDiagnostic, ImportOptions,
+    ImportResult, ImportTarget, ProposedToken, SnappedToken, TokenCatalog, TokenEntry, TokenKind,
+};
+pub use lens::{
+    apply_html_lens_to_pc, project_pc_to_html_lens, LensApplyResult, LensDiffSummary,
+    LensProjection,
+};
 pub use lint::HtmlLinter;
 pub use live::{sanitize_live_css, HtmlLiveTarget};
 pub use schema::html_target_schema;

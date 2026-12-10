@@ -75,15 +75,14 @@ public component ActionCard {
   prop title: string = "Ready"
   /** @group("Stroke") */
   prop border?: Border
-  variant hovered trigger { ":hover" }
   variant hasBorder trigger { border }
   variant tone = neutral | accent
 
   render article root {
     style extends cardBase { display: flex; flexDirection: column; gap: 8px }
     style variant hasBorder { borderWidth: border.width; borderColor: border.color }
-    style variant hovered { borderColor: t.accent }
-    style variant accent + hovered { background: tint(t.accent, 0.12) }
+    style variant hover { borderColor: t.accent }
+    style variant accent + hover { background: tint(t.accent, 0.12) }
     h2 heading { text title }
     slot children { p { text "Default body" } }
   }
@@ -106,6 +105,6 @@ public component Demo {
 - **Component**: Duplicate decls, type/prop/slot/variant/override errors.
 - **Style**: Undeclared variant names in `style variant ...`.
 - **Lint**: Unused imports/tokens/components, hardcoded literals matching tokens.
-- Mark cross-file decls `public`; TokenFiles allow universal queries (`viewport.*`/`system.*`), no CSS styles/triggers.
-- Quote CSS triggers (`":hover"`, `"@media ..."`); `override` needs named nodes (`h2 heading`).
-- `style global` banned at root; `slot { style }` inherited-only.
+- Cross-file decls need `public` (not `export`); element args use `k: v` (not `=`).
+- Use portable states directly (`style variant hover|focus|press|disabled|open|dark|highContrast|reducedMotion`); quote raw CSS triggers (`":focus-visible"`).
+- Styles go in `style { ... }` (camelCase keys, bare `t.accent`); `override` needs named nodes; `style global` banned at root; `slot { style }` inherited-only.

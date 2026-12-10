@@ -43,6 +43,25 @@ const LOCAL_TOOL_NAMES: &[&str] = &[
     "dotwork_export_web",
     "dotwork_render",
     "dotwork_pc_inspect",
+    "dotwork_agent_context",
+    "dotwork_kit_list",
+    "dotwork_kit_add",
+    "dotwork_test_matrix",
+    "paperclip_import",
+    "paperclip_project_html",
+    "paperclip_apply_html",
+];
+
+/// Curated remote tools exposed alongside local CLI tools under `--profile coding`
+/// (keeping coding-agent context focused instead of dumping 94 Studio/room/paint tools).
+const CODING_PROFILE_REMOTE_ALLOWLIST: &[&str] = &[
+    "paperclip_verify",
+    "dotwork_pc_find",
+    "dotwork_pc_read_component",
+    "dotwork_pc_compile",
+    "dotwork_pc_mutate",
+    "dotwork_pc_refactor",
+    "dotwork_target_schemas",
 ];
 
 static NEXT_BRIDGE_ID: AtomicU64 = AtomicU64::new(1);
@@ -67,6 +86,8 @@ pub struct McpBridgeConfig {
     pub window_id: Option<String>,
     /// Stable per-bridge `Mcp-Session-Id` sent to `dotwork-server` (updated if server issues one on `initialize`).
     pub mcp_session_id: Arc<Mutex<String>>,
+    /// Optional MCP tool profile (`"coding"` filters remote Studio bloat to a focused coding surface; `"studio"` exposes all).
+    pub profile: Option<String>,
 }
 
 impl McpBridgeConfig {
@@ -375,6 +396,122 @@ pub fn local_tools_list() -> Vec<Value> {
             },
             "annotations": { "readOnlyHint": true }
         }),
+        json!({
+            "name": "paperclip_verify",
+            "description": "Single-call Paperclip (.pc) verify loop: normalizes harmless LLM slips, parses with surgical recovery hints, validates against project dotwork.toml lint rules + HTML/SwiftUI/Compose linters + custom workspace engines, optionally applies safe auto-fixes (`autoFix: true`), lowers for target, and returns Design System Report Card + exact host call-site snippets. Works standalone without Studio and upgrades to live capture/staging when connected.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative .pc file path." },
+                    "source": { "type": "string", "description": "Optional candidate .pc source text (defaults to reading `path` from disk)." },
+                    "files": { "type": "object", "description": "Optional inline sibling .pc files map (`relPath -> source`)." },
+                    "autoFix": { "type": "boolean", "description": "Apply deterministic LLM slip normalization + safe lint fixes in one pass and return `fixedSource`." },
+                    "write": { "type": "boolean", "description": "If true with `autoFix`, persist `fixedSource` back to disk." },
+                    "captureVisual": { "type": "boolean", "description": "If true, render a real headless-browser variant-matrix contact sheet (Default | Light/Dark | Mobile 390px | Variants) + live layout audit (overflow, clipping, <44px touch targets) and attach the PNG inline as an MCP image block." },
+                    "preset": { "type": "string", "enum": ["off", "relaxed", "recommended", "strict"], "description": "Optional lint preset override." },
+                    "variants": { "type": "array", "items": { "type": "string" }, "description": "Optional variant names to statically evaluate on the primary component." }
+                }
+            }
+        }),
+        json!({
+            "name": "dotwork_agent_context",
+            "description": "Return a compact, context-budgeted Paperclip briefing for this workspace: compiler-generated language card, deduplicated semantic token summary (safe on 4,000-line theme files), existing styles/contracts/components, active targets, custom engines, and lint policy.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "dir": { "type": "string", "description": "Optional project directory (defaults to workspace cwd)." },
+                    "summaryOnly": { "type": "boolean", "description": "If true, return only structured JSON summary without Markdown." }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "dotwork_kit_list",
+            "description": "List all 11 strict-lint multi-target Paperclip starter primitives (`button`, `badge`, `card`, `input`, `select`, `tabs`, `dialog`, `popover`, `menu`, `toast`, `sheet`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "dotwork_kit_add",
+            "description": "Install strict-lint multi-target starter primitives adapted cleanly to the workspace's single canonical tokens.pc (progressive contracts for multi-target repos; zero-dep native HTML/ARIA React controllers).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "primitives": { "type": "array", "items": { "type": "string" }, "description": "Primitive ids to install (e.g. [\"button\", \"dialog\", \"input\"])." },
+                    "target": { "type": "string", "description": "Target(s): html, swiftui, compose, all (defaults to targets in dotwork.toml or html)." },
+                    "dir": { "type": "string", "description": "Optional workspace-relative output directory." },
+                    "dryRun": { "type": "boolean", "description": "Preview planned files and token bindings without writing to disk." },
+                    "overwrite": { "type": "boolean", "description": "Overwrite existing customized primitive files (default false)." }
+                },
+                "required": ["primitives"]
+            }
+        }),
+        json!({
+            "name": "dotwork_test_matrix",
+            "description": "Zero-config variant-matrix visual regression & live browser layout oracle across one `.pc` file or the whole project (overflow, clipping, <44px touch targets, PNG snapshot diff against `.dotwork/snapshots/*.png`). Returns structured JSON + optional inline contact-sheet PNG.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Optional `.pc` file or directory (defaults to whole workspace)." },
+                    "visual": { "type": "boolean", "description": "Run headless browser visual contact-sheet & layout oracle (default true)." },
+                    "update": { "type": "boolean", "description": "Create/update `.dotwork/snapshots/*.png` golden baselines (default false)." },
+                    "threshold": { "type": "number", "description": "Allowed perceptual pixel diff percent (default 0.5)." },
+                    "strict": { "type": "boolean", "description": "Run with strict lint preset." },
+                    "includeImage": { "type": "boolean", "description": "Include rendered contact-sheet PNG inline as MCP image block (default true)." }
+                }
+            }
+        }),
+        json!({
+            "name": "paperclip_import",
+            "description": "Deterministically translate familiar constrained HTML/JSX + Tailwind CSS + `<style>` (or CSS `:root` tokens) into canonical tokenized `.pc` targeting `html`, `swiftui`, or `compose`, snapping colors/spacing/radii to `tokens.pc` and optionally verifying + capturing a visual contact-sheet PNG in one call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "description": "HTML/JSX + Tailwind/CSS snippet (or CSS `:root` custom properties when from=\"tokens\")." },
+                    "outPath": { "type": "string", "description": "Optional workspace-relative `.pc` path to write (e.g. `pc/components/pricing-card.pc`)." },
+                    "name": { "type": "string", "description": "Optional PascalCase component name override." },
+                    "target": { "type": "string", "description": "Target platform: html (default), swiftui, or compose." },
+                    "from": { "type": "string", "description": "Input mode: auto (default), html, tailwind, or tokens." },
+                    "tokensPath": { "type": "string", "description": "Optional explicit path to `tokens.pc` (auto-detected if omitted)." },
+                    "strict": { "type": "boolean", "description": "Verify with strict lint preset and flag unmapped tokens." },
+                    "verify": { "type": "boolean", "description": "Run `paperclip_verify` automatically after translation (default true)." },
+                    "captureVisual": { "type": "boolean", "description": "Capture headless browser contact-sheet PNG & layout oracle (requires outPath + html target)." }
+                },
+                "required": ["source"]
+            }
+        }),
+        json!({
+            "name": "paperclip_project_html",
+            "description": "Forward Lens: project an existing `.pc` component to editable Constrained HTML + Tailwind with `data-pc-id` anchors so edits can be projected back without losing `@frame`, `style extends`, `transition`, or custom mounts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative path to `.pc` file." },
+                    "component": { "type": "string", "description": "Optional component name (defaults to first component)." }
+                },
+                "required": ["path"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "paperclip_apply_html",
+            "description": "Backward Projection: reconcile edited `data-pc-id` HTML + Tailwind back onto an existing `.pc` file (preserving `@frame`, mixins, transitions, opaque mounts), verify, and optionally capture a Chrome visual contact sheet.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative path to existing `.pc` file." },
+                    "html": { "type": "string", "description": "Edited Constrained HTML + Tailwind from `paperclip_project_html`." },
+                    "component": { "type": "string", "description": "Optional component name." },
+                    "strict": { "type": "boolean", "description": "Verify with strict lint preset." },
+                    "captureVisual": { "type": "boolean", "description": "Capture headless Chrome contact-sheet PNG & layout audit." },
+                    "dryRun": { "type": "boolean", "description": "Preview projected `.pc` and diff without writing to disk." }
+                },
+                "required": ["path", "html"]
+            }
+        }),
     ]
 }
 
@@ -429,6 +566,10 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
         "tools/list" => {
             let mut merged = Vec::new();
             let mut seen = BTreeSet::new();
+            let coding_profile = cfg
+                .profile
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case("coding"));
             if let Some(ref url) = cfg.remote_url {
                 match http_post_json(url, cfg, body) {
                     Ok(remote) => {
@@ -438,8 +579,14 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
                             .and_then(Value::as_array)
                         {
                             for t in arr {
-                                if let Some(n) = t.get("name").and_then(Value::as_str) {
-                                    seen.insert(n.to_string());
+                                let name = t.get("name").and_then(Value::as_str).unwrap_or("");
+                                if coding_profile
+                                    && !CODING_PROFILE_REMOTE_ALLOWLIST.contains(&name)
+                                {
+                                    continue;
+                                }
+                                if !name.is_empty() {
+                                    seen.insert(name.to_string());
                                 }
                                 let mut t = t.clone();
                                 if let Some(ref sid) = cfg.session_id {
@@ -470,7 +617,15 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
-            if is_local_tool(name) {
+            // `paperclip_verify` forwards to `dotwork-server` when connected AND using live session/staging,
+            // otherwise runs standalone locally with zero Studio daemon required!
+            let run_verify_locally = name == "paperclip_verify"
+                && (cfg.remote_url.is_none()
+                    || (args.get("sessionId").is_none()
+                        && cfg.session_id.is_none()
+                        && !args.get("stage").and_then(Value::as_bool).unwrap_or(false)));
+
+            if is_local_tool(name) || run_verify_locally {
                 match execute_local_tool(cfg, name, &args) {
                     Ok(content) => json!({
                         "jsonrpc": "2.0",
@@ -522,13 +677,50 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
             }
         }
         "resources/list" => {
+            let local_resources = vec![
+                json!({
+                    "uri": "dotwork://paperclip/spec",
+                    "name": "Paperclip v2 Language Card",
+                    "description": "Compiler-generated Paperclip v2 (.pc) syntax, portable states, expressions, and pitfalls.",
+                    "mimeType": "text/markdown"
+                }),
+                json!({
+                    "uri": "dotwork://paperclip/project-context",
+                    "name": "Workspace Agent Briefing",
+                    "description": "Live compressed workspace briefing: tokens, styles, contracts, components, targets, custom engines, and language card.",
+                    "mimeType": "text/markdown"
+                }),
+            ];
             if let Some(ref url) = cfg.remote_url {
-                forward_or_fallback(url, cfg, body, id, json!({ "resources": [] }))
+                let mut resp = forward_or_fallback(
+                    url,
+                    cfg,
+                    body,
+                    id,
+                    json!({ "resources": local_resources }),
+                );
+                if let Some(arr) = resp
+                    .pointer_mut("/result/resources")
+                    .and_then(Value::as_array_mut)
+                {
+                    let existing: BTreeSet<String> = arr
+                        .iter()
+                        .filter_map(|r| r.get("uri").and_then(Value::as_str).map(str::to_string))
+                        .collect();
+                    for lr in local_resources {
+                        if let Some(u) = lr.get("uri").and_then(Value::as_str) {
+                            if !existing.contains(u) {
+                                arr.push(lr);
+                            }
+                        }
+                    }
+                }
+                resp
             } else {
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": { "resources": [] }
+                    "result": { "resources": local_resources }
                 })
             }
         }
@@ -543,7 +735,57 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
                 })
             }
         }
-        "resources/read" | "prompts/get" => {
+        "resources/read" => {
+            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+            if uri == "dotwork://paperclip/spec" {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "text/markdown",
+                            "text": paperclip::spec::render_language_card()
+                        }]
+                    }
+                })
+            } else if uri == "dotwork://paperclip/project-context" {
+                let root = crate::agent_cmd::resolve_project_root(&cfg.cwd);
+                let briefing = crate::agent_cmd::build_agent_briefing_for_root(&root);
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "text/markdown",
+                            "text": briefing.markdown
+                        }]
+                    }
+                })
+            } else if let Some(ref url) = cfg.remote_url {
+                match http_post_json(url, cfg, body) {
+                    Ok(mut remote) => {
+                        if let Some(obj) = remote.as_object_mut() {
+                            obj.insert("id".to_string(), id);
+                        }
+                        remote
+                    }
+                    Err(e) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32002, "message": format!("MCP bridge error ({url}): {e}") }
+                    }),
+                }
+            } else {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32002, "message": format!("Unknown local resource \"{uri}\" (no connected dotwork-server).") }
+                })
+            }
+        }
+        "prompts/get" => {
             if let Some(ref url) = cfg.remote_url {
                 match http_post_json(url, cfg, body) {
                     Ok(mut remote) => {
@@ -822,6 +1064,242 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
                 "imports": imports,
             })))
         }
+        "paperclip_verify" => {
+            let path = args.get("path").and_then(Value::as_str);
+            let source = args.get("source").and_then(Value::as_str);
+            let auto_fix = args.get("autoFix").and_then(Value::as_bool).unwrap_or(false);
+            let write = args.get("write").and_then(Value::as_bool).unwrap_or(false);
+            let preset = args
+                .get("preset")
+                .and_then(Value::as_str)
+                .and_then(|s| match s {
+                    "off" => Some(paperclip::LintPreset::Off),
+                    "relaxed" => Some(paperclip::LintPreset::Relaxed),
+                    "recommended" => Some(paperclip::LintPreset::Recommended),
+                    "strict" => Some(paperclip::LintPreset::Strict),
+                    _ => None,
+                });
+            let variants: Vec<String> = args
+                .get("variants")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut extra_files = std::collections::BTreeMap::new();
+            if let Some(obj) = args.get("files").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    if let Some(text) = v.as_str() {
+                        extra_files.insert(k.clone(), text.to_string());
+                    }
+                }
+            }
+            let res = crate::agent_cmd::execute_verify_local(
+                &cfg.cwd,
+                path,
+                source,
+                &extra_files,
+                auto_fix,
+                write && auto_fix,
+                preset,
+                variants,
+            )?;
+            let capture_visual = args
+                .get("captureVisual")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut val = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+            let mut inline_png: Option<Vec<u8>> = None;
+            if capture_visual && res.valid {
+                let root = crate::agent_cmd::resolve_project_root_or(&cfg.cwd, &cfg.cwd);
+                let effective_src = res.fixed_source.as_deref().or(source);
+                if let Ok(vm) = crate::visual_matrix::run_visual_matrix_for_file(
+                    &root,
+                    &res.path,
+                    effective_src,
+                    &extra_files,
+                    None,
+                    None,
+                ) {
+                    inline_png = vm.png_bytes.clone();
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "visualMatrix".to_string(),
+                            serde_json::to_value(&vm).unwrap_or(Value::Null),
+                        );
+                        if !vm.layout_passed {
+                            obj.insert("ok".to_string(), json!(false));
+                        }
+                    }
+                }
+            }
+            let mut content = text_block(&val);
+            if let Some(png) = inline_png {
+                content.push(json!({
+                    "type": "image",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&png),
+                    "mimeType": "image/png"
+                }));
+            }
+            Ok(content)
+        }
+        "dotwork_agent_context" => {
+            let dir = args
+                .get("dir")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| cfg.cwd.clone());
+            let root = crate::agent_cmd::resolve_project_root(&dir);
+            let briefing = crate::agent_cmd::build_agent_briefing_for_root(&root);
+            let summary_only = args
+                .get("summaryOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if summary_only {
+                Ok(text_block(&json!({ "ok": true, "summary": briefing.summary })))
+            } else {
+                Ok(text_block(&json!({
+                    "ok": true,
+                    "summary": briefing.summary,
+                    "markdown": briefing.markdown,
+                })))
+            }
+        }
+        "dotwork_kit_list" => {
+            let items = dotwork_paperclip::kit_primitives();
+            Ok(text_block(&json!({ "ok": true, "primitives": items })))
+        }
+        "dotwork_kit_add" => {
+            let primitives: Vec<String> = args
+                .get("primitives")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let target = args.get("target").and_then(Value::as_str);
+            let dir = args.get("dir").and_then(Value::as_str);
+            let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+            let overwrite = args
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let res = crate::agent_cmd::execute_kit_add_local(
+                &cfg.cwd, primitives, target, dir, dry_run, overwrite,
+            )?;
+            Ok(text_block(&res))
+        }
+        "dotwork_test_matrix" => {
+            let path = args.get("path").and_then(Value::as_str);
+            let visual = args.get("visual").and_then(Value::as_bool).unwrap_or(true);
+            let update = args.get("update").and_then(Value::as_bool).unwrap_or(false);
+            let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
+            let threshold = args
+                .get("threshold")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.05);
+            let include_image = args
+                .get("includeImage")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let (summary, sheet_png) = crate::visual_matrix::execute_test_matrix_local(
+                &cfg.cwd, path, visual, update, threshold, strict,
+            )?;
+            let mut content = text_block(&summary);
+            if include_image {
+                if let Some(png) = sheet_png {
+                    content.push(json!({
+                        "type": "image",
+                        "data": base64::engine::general_purpose::STANDARD.encode(&png),
+                        "mimeType": "image/png"
+                    }));
+                }
+            }
+            Ok(content)
+        }
+        "paperclip_import" => {
+            let source = args
+                .get("source")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "paperclip_import requires `source`.".to_string())?;
+            let from_mode = args.get("from").and_then(Value::as_str).unwrap_or("auto");
+            let target = args.get("target").and_then(Value::as_str);
+            let name = args.get("name").and_then(Value::as_str);
+            let tokens_path = args.get("tokensPath").and_then(Value::as_str);
+            let out_path = args.get("outPath").and_then(Value::as_str);
+            let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
+            let verify = args.get("verify").and_then(Value::as_bool).unwrap_or(true);
+            let visual = args
+                .get("captureVisual")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (val, png_opt) = crate::import_cmd::execute_import_local(
+                &cfg.cwd,
+                source,
+                from_mode,
+                target,
+                name,
+                tokens_path,
+                out_path,
+                strict,
+                verify,
+                visual,
+                true,
+            )?;
+            let mut content = text_block(&val);
+            if let Some(png) = png_opt {
+                content.push(json!({
+                    "type": "image",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&png),
+                    "mimeType": "image/png"
+                }));
+            }
+            Ok(content)
+        }
+        "paperclip_project_html" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "paperclip_project_html requires `path`.".to_string())?;
+            let component = args.get("component").and_then(Value::as_str);
+            let val = crate::import_cmd::execute_project_local(&cfg.cwd, path, component, None)?;
+            Ok(text_block(&val))
+        }
+        "paperclip_apply_html" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "paperclip_apply_html requires `path`.".to_string())?;
+            let html = args
+                .get("html")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "paperclip_apply_html requires `html`.".to_string())?;
+            let component = args.get("component").and_then(Value::as_str);
+            let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
+            let visual = args
+                .get("captureVisual")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+            let (val, png_opt) = crate::import_cmd::execute_apply_local(
+                &cfg.cwd, path, html, component, None, strict, visual, dry_run,
+            )?;
+            let mut content = text_block(&val);
+            if let Some(png) = png_opt {
+                content.push(json!({
+                    "type": "image",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&png),
+                    "mimeType": "image/png"
+                }));
+            }
+            Ok(content)
+        }
         other => Err(format!("Unknown local tool \"{other}\".")),
     }
 }
@@ -1062,6 +1540,7 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
     let mut session_arg: Option<String> = None;
     let mut window_arg: Option<String> = None;
     let mut worktree_arg: Option<PathBuf> = None;
+    let mut profile_arg: Option<String> = None;
     let mut standalone = false;
 
     let mut i = 0;
@@ -1074,6 +1553,14 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
                     return 2;
                 };
                 url_arg = Some(val.clone());
+            }
+            "--profile" => {
+                i += 1;
+                let Some(val) = arguments.get(i).filter(|v| !v.trim().is_empty()) else {
+                    eprintln!("--profile requires `coding` or `studio`.");
+                    return 2;
+                };
+                profile_arg = Some(val.trim().to_string());
             }
             "--session" | "--window" | "--worktree" => {
                 let flag = arguments[i].clone();
@@ -1169,6 +1656,7 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
         session_id,
         window_id,
         mcp_session_id: Arc::new(Mutex::new(generate_bridge_mcp_session_id())),
+        profile: profile_arg,
     };
 
     let stdin = io::stdin();
@@ -1299,6 +1787,7 @@ mod session_binding_tests {
             session_id: None,
             window_id: Some("win-chat-a".to_string()),
             mcp_session_id: Arc::new(Mutex::new(generate_bridge_mcp_session_id())),
+            profile: None,
         };
         let cfg_b = McpBridgeConfig {
             remote_url: Some(url),
@@ -1307,6 +1796,7 @@ mod session_binding_tests {
             session_id: None,
             window_id: Some("win-chat-b".to_string()),
             mcp_session_id: Arc::new(Mutex::new(generate_bridge_mcp_session_id())),
+            profile: None,
         };
         assert_ne!(cfg_a.current_mcp_session_id(), cfg_b.current_mcp_session_id());
 

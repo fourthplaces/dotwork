@@ -1,0 +1,819 @@
+//! `dotwork import` CLI command and standalone MCP `paperclip_import` handler.
+//!
+//! Deterministically translates familiar constrained HTML/JSX + Tailwind + CSS (or CSS `:root`
+//! variables) into canonical tokenized `.pc` targeting `html`, `swiftui`, or `compose`, and
+//! optionally verifies + captures a headless browser visual contact sheet in a single call.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use dotwork_paperclip::detect_workspace_token_file;
+use paperclip::LintPreset;
+use paperclip_html::{
+    apply_html_lens_to_pc, import_css_tokens_to_pc, import_html_to_pc, project_pc_to_html_lens,
+    ImportOptions, ImportTarget, TokenCatalog,
+};
+use serde_json::{json, Value};
+
+use crate::agent_cmd::{collect_workspace_pc_and_schemas, execute_verify_local, resolve_project_root_or};
+use crate::exit;
+
+const IMPORT_USAGE: &str = "\
+Usage: dotwork import [<file.html|file.tsx|file.css|->] [--out <file.pc>] [--name <ComponentName>]
+                      [--target html|swiftui|compose] [--tokens <tokens.pc>]
+                      [--from auto|html|tailwind|tokens] [--strict] [--verify|--no-verify]
+                      [--visual] [--no-a11y] [--json]
+
+Deterministically translates constrained HTML/JSX + Tailwind + CSS into canonical tokenized `.pc`
+(or CSS `:root` / `@theme` custom properties into `tokens.pc`).";
+
+pub fn run_import_cli(args: &[String]) -> u8 {
+    let mut input_path: Option<String> = None;
+    let mut out_path: Option<String> = None;
+    let mut component_name: Option<String> = None;
+    let mut target_str: Option<String> = None;
+    let mut tokens_path: Option<String> = None;
+    let mut from_mode = "auto".to_string();
+    let mut strict = false;
+    let mut verify_flag: Option<bool> = None;
+    let mut visual = false;
+    let mut auto_a11y = true;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("{IMPORT_USAGE}");
+                return exit::DONE;
+            }
+            "--out" | "-o" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork import: --out requires a file path.");
+                    return exit::USAGE;
+                }
+                out_path = Some(args[i].clone());
+            }
+            "--name" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork import: --name requires a component name.");
+                    return exit::USAGE;
+                }
+                component_name = Some(args[i].clone());
+            }
+            "--target" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork import: --target requires html, swiftui, or compose.");
+                    return exit::USAGE;
+                }
+                target_str = Some(args[i].clone());
+            }
+            "--tokens" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork import: --tokens requires a tokens.pc path.");
+                    return exit::USAGE;
+                }
+                tokens_path = Some(args[i].clone());
+            }
+            "--from" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork import: --from requires auto, html, tailwind, or tokens.");
+                    return exit::USAGE;
+                }
+                from_mode = args[i].clone();
+            }
+            "--strict" => strict = true,
+            "--verify" => verify_flag = Some(true),
+            "--no-verify" => verify_flag = Some(false),
+            "--visual" => {
+                visual = true;
+                verify_flag = Some(true);
+            }
+            "--no-a11y" => auto_a11y = false,
+            "--json" => as_json = true,
+            flag if flag.starts_with('-') && flag != "-" => {
+                eprintln!("dotwork import: unknown flag `{flag}`.\n{IMPORT_USAGE}");
+                return exit::USAGE;
+            }
+            pos => {
+                if input_path.is_none() {
+                    input_path = Some(pos.to_string());
+                } else {
+                    eprintln!("dotwork import: unexpected positional argument `{pos}`.");
+                    return exit::USAGE;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let source = match input_path.as_deref() {
+        None | Some("-") => {
+            let mut buf = String::new();
+            if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+                eprintln!("dotwork import: failed to read stdin: {e}");
+                return exit::COMMAND_ERROR;
+            }
+            buf
+        }
+        Some(p) => match fs::read_to_string(p) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("dotwork import: failed to read `{p}`: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        },
+    };
+
+    if from_mode == "auto" {
+        if input_path
+            .as_deref()
+            .is_some_and(|p| p.ends_with(".css"))
+            || (source.contains(":root") && !source.contains('<'))
+        {
+            from_mode = "tokens".to_string();
+        }
+    }
+
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let do_verify = verify_flag.unwrap_or(out_path.is_some());
+
+    match execute_import_local(
+        &cwd,
+        &source,
+        &from_mode,
+        target_str.as_deref(),
+        component_name.as_deref(),
+        tokens_path.as_deref(),
+        out_path.as_deref(),
+        strict,
+        do_verify,
+        visual,
+        auto_a11y,
+    ) {
+        Ok((val, _png)) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into())
+                );
+            } else if let Some(ref out_file) = out_path {
+                let comp = val
+                    .get("componentName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Component");
+                let snapped = val
+                    .get("snappedTokens")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                println!(
+                    "{} Imported `{comp}` -> `{out_file}` ({snapped} token snap(s))",
+                    if ok { "OK" } else { "WARN" }
+                );
+                if let Some(v) = val.get("verification") {
+                    let valid = v.get("valid").and_then(Value::as_bool).unwrap_or(false);
+                    let errs = v.get("errorCount").and_then(Value::as_u64).unwrap_or(0);
+                    let warns = v.get("warningCount").and_then(Value::as_u64).unwrap_or(0);
+                    println!(
+                        "   verify: {} ({errs} error(s), {warns} warning(s))",
+                        if valid { "PASS" } else { "FAIL" }
+                    );
+                }
+                if let Some(vm) = val.get("visualMatrix") {
+                    let lp = vm.get("layoutPassed").and_then(Value::as_bool).unwrap_or(false);
+                    let cases = vm.get("caseCount").and_then(Value::as_u64).unwrap_or(0);
+                    let sheet = vm.get("contactSheetPath").and_then(Value::as_str).unwrap_or("");
+                    println!(
+                        "   visual: {} ({cases} states) -> {sheet}",
+                        if lp { "LAYOUT OK" } else { "LAYOUT DEFECTS" }
+                    );
+                }
+            } else if let Some(pc) = val.get("pcSource").and_then(Value::as_str) {
+                print!("{pc}");
+            }
+
+            if val.get("ok").and_then(Value::as_bool).unwrap_or(true) {
+                exit::DONE
+            } else {
+                exit::COMMAND_ERROR
+            }
+        }
+        Err(msg) => {
+            if as_json {
+                println!("{}", json!({ "ok": false, "error": msg }));
+            } else {
+                eprintln!("dotwork import: {msg}");
+            }
+            exit::COMMAND_ERROR
+        }
+    }
+}
+
+/// Shared execution for `dotwork import` CLI and standalone MCP `paperclip_import`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_import_local(
+    cwd: &Path,
+    source: &str,
+    from_mode: &str,
+    target_str: Option<&str>,
+    component_name: Option<&str>,
+    explicit_tokens_path: Option<&str>,
+    out_path: Option<&str>,
+    strict: bool,
+    verify: bool,
+    visual: bool,
+    auto_a11y: bool,
+) -> Result<(Value, Option<Vec<u8>>), String> {
+    let anchor = out_path
+        .map(|p| {
+            let pb = PathBuf::from(p);
+            if pb.is_absolute() { pb } else { cwd.join(pb) }
+        })
+        .unwrap_or_else(|| cwd.to_path_buf());
+    let project_root = resolve_project_root_or(&anchor, cwd);
+
+    // Mode 1: CSS `:root` / `@theme` custom properties -> `tokens.pc`.
+    if from_mode.eq_ignore_ascii_case("tokens") {
+        let pc_source = import_css_tokens_to_pc(source);
+        if let Some(out_rel) = out_path {
+            let full = resolve_out_path(cwd, out_rel);
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+            }
+            fs::write(&full, &pc_source)
+                .map_err(|e| format!("write {}: {e}", full.display()))?;
+        }
+        let val = json!({
+            "ok": true,
+            "mode": "tokens",
+            "outPath": out_path,
+            "pcSource": pc_source,
+        });
+        return Ok((val, None));
+    }
+
+    // Mode 2: HTML / JSX + Tailwind + CSS -> component `.pc`.
+    let target = match target_str {
+        Some(t) => ImportTarget::parse(t)?,
+        None => ImportTarget::Html,
+    };
+
+    let (pc_files, _schemas) = collect_workspace_pc_and_schemas(&project_root);
+    let token_file_rel = if let Some(tp) = explicit_tokens_path {
+        let full = if Path::new(tp).is_absolute() {
+            PathBuf::from(tp)
+        } else {
+            cwd.join(tp)
+        };
+        let content = fs::read_to_string(&full)
+            .map_err(|e| format!("Failed to read tokens file `{tp}`: {e}"))?;
+        let rel = full
+            .strip_prefix(&project_root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| tp.replace('\\', "/"));
+        Some((rel, content))
+    } else {
+        detect_workspace_token_file(&pc_files).map(|(p, c)| (p.to_string(), c.to_string()))
+    };
+
+    let (token_catalog, token_import_rel) = if let Some((tok_rel, tok_src)) = token_file_rel {
+        let catalog = TokenCatalog::from_tokens_pc(&tok_src);
+        let import_rel = out_path
+            .map(|out_p| compute_relative_import(&project_root, cwd, out_p, &tok_rel))
+            .unwrap_or_else(|| format!("./{tok_rel}"));
+        (catalog, Some(import_rel))
+    } else {
+        (TokenCatalog::default(), None)
+    };
+
+    let opts = ImportOptions {
+        target,
+        component_name: component_name.map(str::to_string),
+        token_import: token_import_rel,
+        token_alias: "t".to_string(),
+        tokens: token_catalog,
+        strict_tokens: strict,
+        auto_a11y,
+    };
+
+    let imported = import_html_to_pc(source, &opts);
+    let mut final_pc = imported.pc_source.clone();
+
+    if let Some(out_rel) = out_path {
+        let full = resolve_out_path(cwd, out_rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+        }
+        fs::write(&full, &final_pc).map_err(|e| format!("write {}: {e}", full.display()))?;
+    }
+
+    let mut verify_val: Option<Value> = None;
+    let mut visual_val: Option<Value> = None;
+    let mut visual_png: Option<Vec<u8>> = None;
+    let mut ok = !imported.has_errors;
+
+    if verify {
+        let verify_path = out_path.unwrap_or("__imported__.pc");
+        let source_override = if out_path.is_some() {
+            None
+        } else {
+            Some(final_pc.as_str())
+        };
+        let preset = if strict {
+            Some(LintPreset::Strict)
+        } else {
+            None
+        };
+        let extra = BTreeMap::new();
+        let vres = execute_verify_local(
+            cwd,
+            Some(verify_path),
+            source_override,
+            &extra,
+            true,               // auto_fix
+            out_path.is_some(), // persist auto-fix when written to disk
+            preset,
+            Vec::new(),
+        )?;
+        if let Some(ref patched) = vres.fixed_source {
+            final_pc = patched.clone();
+        }
+        if !vres.valid {
+            ok = false;
+        }
+        verify_val = Some(serde_json::to_value(&vres).unwrap_or_else(|_| json!({})));
+
+        if visual && target == ImportTarget::Html && vres.valid {
+            let rel_for_visual = out_path.unwrap_or("__imported__.pc");
+            let inline_for_visual = if out_path.is_some() {
+                None
+            } else {
+                Some(final_pc.as_str())
+            };
+            let outcome = crate::visual_matrix::run_visual_matrix_for_file(
+                &project_root,
+                rel_for_visual,
+                inline_for_visual,
+                &extra,
+                None,
+                None,
+            )?;
+            if !outcome.layout_passed {
+                ok = false;
+            }
+            if let Some(ref png_path) = outcome.contact_sheet_path {
+                visual_png = fs::read(png_path).ok();
+            }
+            visual_val = Some(serde_json::to_value(&outcome).unwrap_or_else(|_| json!({})));
+        }
+    }
+
+    let mut val = json!({
+        "ok": ok,
+        "componentName": imported.component_name,
+        "target": imported.target,
+        "outPath": out_path,
+        "props": imported.props,
+        "variants": imported.variants,
+        "slots": imported.slots,
+        "snappedTokens": imported.snapped_tokens,
+        "proposedTokens": imported.proposed_tokens,
+        "unmappedClasses": imported.unmapped_classes,
+        "diagnostics": imported.diagnostics,
+        "pcSource": final_pc,
+    });
+    if let Some(v) = verify_val {
+        val["verification"] = v;
+    }
+    if let Some(vm) = visual_val {
+        val["visualMatrix"] = vm;
+    }
+    Ok((val, visual_png))
+}
+
+fn resolve_out_path(cwd: &Path, out_rel: &str) -> PathBuf {
+    let p = PathBuf::from(out_rel);
+    if p.is_absolute() { p } else { cwd.join(p) }
+}
+
+fn compute_relative_import(project_root: &Path, cwd: &Path, out_path: &str, tok_rel: &str) -> String {
+    let full_out = resolve_out_path(cwd, out_path);
+    let out_rel = full_out
+        .strip_prefix(project_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| out_path.replace('\\', "/"));
+
+    let out_dir_parts: Vec<&str> = out_rel
+        .rsplit_once('/')
+        .map(|(dir, _)| dir.split('/').filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let tok_parts: Vec<&str> = tok_rel.split('/').filter(|s| !s.is_empty()).collect();
+
+    let mut common = 0usize;
+    while common < out_dir_parts.len()
+        && common < tok_parts.len().saturating_sub(1)
+        && out_dir_parts[common] == tok_parts[common]
+    {
+        common += 1;
+    }
+
+    let ups = out_dir_parts.len().saturating_sub(common);
+    let mut rel_parts: Vec<String> = Vec::new();
+    if ups == 0 {
+        rel_parts.push(".".to_string());
+    } else {
+        for _ in 0..ups {
+            rel_parts.push("..".to_string());
+        }
+    }
+    for part in &tok_parts[common..] {
+        rel_parts.push((*part).to_string());
+    }
+    rel_parts.join("/")
+}
+
+// ---------------------------------------------------------------------------
+// Bidirectional Lens CLI: `dotwork project` & `dotwork apply`
+// ---------------------------------------------------------------------------
+
+const PROJECT_USAGE: &str = "\
+Usage: dotwork project <file.pc> [--component <Name>] [--out <lens.tw.html>] [--json]
+
+Forward Lens: projects an existing `.pc` component into editable Constrained HTML + Tailwind
+with `data-pc-id` anchors so edits can be projected back via `dotwork apply` without losing
+`.pc`-only features (`@frame`, `style extends`, `transition`, `implements`, custom mounts).";
+
+const APPLY_USAGE: &str = "\
+Usage: dotwork apply <file.pc> --from <edited.tw.html|-> [--component <Name>] [--tokens <tokens.pc>]
+                     [--strict] [--visual] [--dry-run] [--json]
+
+Backward Projection: diffs edited HTML + Tailwind against `<file.pc>` by `data-pc-id`,
+projects only the changed nodes/styles/variants/props back onto the `.pc` AST (preserving
+untouched `@frame`, mixins, transitions, and opaque engine mounts), and verifies the result.";
+
+pub fn run_project_cli(args: &[String]) -> u8 {
+    let mut pc_path: Option<String> = None;
+    let mut component: Option<String> = None;
+    let mut out_path: Option<String> = None;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("{PROJECT_USAGE}");
+                return exit::DONE;
+            }
+            "--component" | "-c" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork project: --component requires a component name.");
+                    return exit::USAGE;
+                }
+                component = Some(args[i].clone());
+            }
+            "--out" | "-o" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork project: --out requires a file path.");
+                    return exit::USAGE;
+                }
+                out_path = Some(args[i].clone());
+            }
+            "--json" => as_json = true,
+            flag if flag.starts_with('-') => {
+                eprintln!("dotwork project: unknown flag `{flag}`.\n{PROJECT_USAGE}");
+                return exit::USAGE;
+            }
+            pos => {
+                if pc_path.is_none() {
+                    pc_path = Some(pos.to_string());
+                } else {
+                    eprintln!("dotwork project: unexpected positional argument `{pos}`.");
+                    return exit::USAGE;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let Some(pc_file) = pc_path else {
+        eprintln!("dotwork project: missing <file.pc>.\n{PROJECT_USAGE}");
+        return exit::USAGE;
+    };
+
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    match execute_project_local(&cwd, &pc_file, component.as_deref(), out_path.as_deref()) {
+        Ok(val) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into())
+                );
+            } else if let Some(ref out_file) = out_path {
+                let comp = val
+                    .get("componentName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Component");
+                let nodes = val.get("nodeCount").and_then(Value::as_u64).unwrap_or(0);
+                println!("OK Projected `{comp}` ({nodes} nodes) -> `{out_file}`");
+            } else if let Some(html) = val.get("html").and_then(Value::as_str) {
+                print!("{html}");
+            }
+            exit::DONE
+        }
+        Err(msg) => {
+            if as_json {
+                println!("{}", json!({ "ok": false, "error": msg }));
+            } else {
+                eprintln!("dotwork project: {msg}");
+            }
+            exit::COMMAND_ERROR
+        }
+    }
+}
+
+pub fn run_apply_cli(args: &[String]) -> u8 {
+    let mut pc_path: Option<String> = None;
+    let mut from_path: Option<String> = None;
+    let mut component: Option<String> = None;
+    let mut tokens_path: Option<String> = None;
+    let mut strict = false;
+    let mut visual = false;
+    let mut dry_run = false;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("{APPLY_USAGE}");
+                return exit::DONE;
+            }
+            "--from" | "-f" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork apply: --from requires a file path or `-` for stdin.");
+                    return exit::USAGE;
+                }
+                from_path = Some(args[i].clone());
+            }
+            "--component" | "-c" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork apply: --component requires a component name.");
+                    return exit::USAGE;
+                }
+                component = Some(args[i].clone());
+            }
+            "--tokens" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork apply: --tokens requires a tokens.pc path.");
+                    return exit::USAGE;
+                }
+                tokens_path = Some(args[i].clone());
+            }
+            "--strict" => strict = true,
+            "--visual" => visual = true,
+            "--dry-run" => dry_run = true,
+            "--json" => as_json = true,
+            flag if flag.starts_with('-') => {
+                eprintln!("dotwork apply: unknown flag `{flag}`.\n{APPLY_USAGE}");
+                return exit::USAGE;
+            }
+            pos => {
+                if pc_path.is_none() {
+                    pc_path = Some(pos.to_string());
+                } else {
+                    eprintln!("dotwork apply: unexpected positional argument `{pos}`.");
+                    return exit::USAGE;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let Some(pc_file) = pc_path else {
+        eprintln!("dotwork apply: missing <file.pc>.\n{APPLY_USAGE}");
+        return exit::USAGE;
+    };
+
+    let edited_html = match from_path.as_deref() {
+        None | Some("-") => {
+            let mut buf = String::new();
+            if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+                eprintln!("dotwork apply: failed to read stdin: {e}");
+                return exit::COMMAND_ERROR;
+            }
+            buf
+        }
+        Some(p) => match fs::read_to_string(p) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("dotwork apply: failed to read `{p}`: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        },
+    };
+
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    match execute_apply_local(
+        &cwd,
+        &pc_file,
+        &edited_html,
+        component.as_deref(),
+        tokens_path.as_deref(),
+        strict,
+        visual,
+        dry_run,
+    ) {
+        Ok((val, _png)) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into())
+                );
+            } else {
+                let comp = val
+                    .get("componentName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Component");
+                let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let diff = val.get("diff");
+                let kept = diff.and_then(|d| d.get("nodesPreserved")).and_then(Value::as_u64).unwrap_or(0);
+                let mod_n = diff.and_then(|d| d.get("nodesModified")).and_then(Value::as_u64).unwrap_or(0);
+                let add_n = diff.and_then(|d| d.get("nodesAdded")).and_then(Value::as_u64).unwrap_or(0);
+                let rem_n = diff.and_then(|d| d.get("nodesRemoved")).and_then(Value::as_u64).unwrap_or(0);
+                println!(
+                    "{} Projected edits onto `{pc_file}` (`{comp}`): {kept} preserved, {mod_n} modified, {add_n} added, {rem_n} removed",
+                    if ok { "OK" } else { "FAIL" }
+                );
+            }
+            if val.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+                exit::DONE
+            } else {
+                exit::COMMAND_ERROR
+            }
+        }
+        Err(msg) => {
+            if as_json {
+                println!("{}", json!({ "ok": false, "error": msg }));
+            } else {
+                eprintln!("dotwork apply: {msg}");
+            }
+            exit::COMMAND_ERROR
+        }
+    }
+}
+
+pub(crate) fn execute_project_local(
+    cwd: &Path,
+    pc_path: &str,
+    component: Option<&str>,
+    out_path: Option<&str>,
+) -> Result<Value, String> {
+    let full = resolve_out_path(cwd, pc_path);
+    let pc_source = fs::read_to_string(&full)
+        .map_err(|e| format!("Failed to read `{pc_path}`: {e}"))?;
+    let proj = project_pc_to_html_lens(&pc_source, component)?;
+    if let Some(out_rel) = out_path {
+        let out_full = resolve_out_path(cwd, out_rel);
+        if let Some(parent) = out_full.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+        }
+        fs::write(&out_full, &proj.html)
+            .map_err(|e| format!("write {}: {e}", out_full.display()))?;
+    }
+    Ok(json!({
+        "ok": true,
+        "path": pc_path,
+        "outPath": out_path,
+        "componentName": proj.component_name,
+        "nodeCount": proj.node_count,
+        "opaqueAnchors": proj.opaque_anchors,
+        "preservedFeatures": proj.preserved_features,
+        "html": proj.html,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_apply_local(
+    cwd: &Path,
+    pc_path: &str,
+    edited_html: &str,
+    component: Option<&str>,
+    explicit_tokens_path: Option<&str>,
+    strict: bool,
+    visual: bool,
+    dry_run: bool,
+) -> Result<(Value, Option<Vec<u8>>), String> {
+    let full_pc = resolve_out_path(cwd, pc_path);
+    let original_pc = fs::read_to_string(&full_pc)
+        .map_err(|e| format!("Failed to read `{pc_path}`: {e}"))?;
+    let project_root = resolve_project_root_or(&full_pc, cwd);
+
+    let (pc_files, _schemas) = collect_workspace_pc_and_schemas(&project_root);
+    let token_file_rel = if let Some(tp) = explicit_tokens_path {
+        let full = resolve_out_path(cwd, tp);
+        let content = fs::read_to_string(&full)
+            .map_err(|e| format!("Failed to read tokens file `{tp}`: {e}"))?;
+        let rel = full
+            .strip_prefix(&project_root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| tp.replace('\\', "/"));
+        Some((rel, content))
+    } else {
+        detect_workspace_token_file(&pc_files).map(|(p, c)| (p.to_string(), c.to_string()))
+    };
+
+    let (token_catalog, token_import_rel) = if let Some((tok_rel, tok_src)) = token_file_rel {
+        let catalog = TokenCatalog::from_tokens_pc(&tok_src);
+        let import_rel = compute_relative_import(&project_root, cwd, pc_path, &tok_rel);
+        (catalog, Some(import_rel))
+    } else {
+        (TokenCatalog::default(), None)
+    };
+
+    let opts = ImportOptions {
+        target: ImportTarget::Html,
+        component_name: component.map(str::to_string),
+        token_import: token_import_rel,
+        token_alias: "t".to_string(),
+        tokens: token_catalog,
+        strict_tokens: strict,
+        auto_a11y: true,
+    };
+
+    let applied = apply_html_lens_to_pc(&original_pc, edited_html, component, &opts)?;
+    let mut final_pc = applied.pc_source.clone();
+
+    if !dry_run {
+        fs::write(&full_pc, &final_pc).map_err(|e| format!("write {}: {e}", full_pc.display()))?;
+    }
+
+    let extra = BTreeMap::new();
+    let preset = if strict { Some(LintPreset::Strict) } else { None };
+    let vres = execute_verify_local(
+        cwd,
+        Some(pc_path),
+        if dry_run { Some(final_pc.as_str()) } else { None },
+        &extra,
+        true,
+        !dry_run,
+        preset,
+        Vec::new(),
+    )?;
+    if let Some(ref patched) = vres.fixed_source {
+        final_pc = patched.clone();
+    }
+
+    let mut ok = !applied.has_errors && vres.valid;
+    let mut visual_val: Option<Value> = None;
+    let mut visual_png: Option<Vec<u8>> = None;
+
+    if visual && vres.valid {
+        let outcome = crate::visual_matrix::run_visual_matrix_for_file(
+            &project_root,
+            pc_path,
+            if dry_run { Some(final_pc.as_str()) } else { None },
+            &extra,
+            None,
+            None,
+        )?;
+        if !outcome.layout_passed {
+            ok = false;
+        }
+        if let Some(ref png_path) = outcome.contact_sheet_path {
+            visual_png = fs::read(png_path).ok();
+        }
+        visual_val = Some(serde_json::to_value(&outcome).unwrap_or_else(|_| json!({})));
+    }
+
+    let mut val = json!({
+        "ok": ok,
+        "path": pc_path,
+        "dryRun": dry_run,
+        "componentName": applied.component_name,
+        "diff": applied.diff,
+        "snappedTokens": applied.snapped_tokens,
+        "unmappedClasses": applied.unmapped_classes,
+        "diagnostics": applied.diagnostics,
+        "pcSource": final_pc,
+        "verification": vres,
+    });
+    if let Some(vm) = visual_val {
+        val["visualMatrix"] = vm;
+    }
+    Ok((val, visual_png))
+}

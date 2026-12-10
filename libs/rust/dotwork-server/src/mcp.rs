@@ -1148,6 +1148,8 @@ pub fn tools_list() -> Value {
                     "path": { "type": "string", "description": "Relative `.pc` path (e.g. \"card.pc\" or \"theme.pc\"). Defaults to the session's active `.pc` entry or \"main.pc\"." },
                     "source": { "type": "string", "description": "Candidate `.pc` source to validate (defaults to existing file at `path` inside `sessionId` when omitted)." },
                     "files": { "type": "object", "description": "Optional map of additional virtual `.pc` files (e.g. `{ \"tokens.pc\": \"public token ink = #fff\" }`) for multi-file verification." },
+                    "autoFix": { "type": "boolean", "description": "Default false. When true, normalizes harmless LLM mechanical slips and applies deterministic safe lint fixes in one bounded pass, returning `fixedSource` and `appliedFixCount`." },
+                    "preset": { "type": "string", "enum": ["off", "relaxed", "recommended", "strict"], "description": "Optional lint preset override (defaults to project `dotwork.toml [paperclip.lint]`)." },
                     "variants": { "type": "array", "items": { "type": "string" }, "description": "Optional variant names to statically evaluate on the primary component." },
                     "times": { "type": "array", "items": { "type": "number" }, "description": "Optional timestamps in seconds to capture a labeled filmstrip via CapturePlan when a live renderer is attached." },
                     "captureVisual": { "type": "boolean", "description": "Default true. When `sessionId` is supplied, captures a live PNG or filmstrip (falling back to cached preview if headless)." },
@@ -3721,10 +3723,15 @@ async fn handle_paperclip_verify(
         .unwrap_or(true);
 
     // 1. Assemble virtual multi-file workspace (session pc/* + optional inline `files` + candidate `source`).
-    let mut loader = paperclip::MemoryFileLoader::default();
+    let mut workspace_files: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     let mut session_default_path: Option<String> = None;
     let mut session_files: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
+    let mut extra_schema_jsons: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    let mut lint_cfg = paperclip::LintConfig::default();
+
     if let Some(ref sid) = session_id {
         let (entries, pc_files) = store.list_pc_files(sid)?;
         session_default_path = entries
@@ -3733,8 +3740,40 @@ async fn handle_paperclip_verify(
             .or_else(|| entries.first())
             .map(|e| e.path.clone());
         for (rel, content) in pc_files {
-            loader = loader.with_file(rel.clone(), content.clone());
+            workspace_files.insert(rel.clone(), content.clone());
             session_files.insert(rel, content);
+        }
+        if let Ok((_, snap)) = store.snapshot(sid) {
+            if let Some(src_path) = snap.get("sourcePath").and_then(Value::as_str) {
+                let root = std::path::Path::new(src_path);
+                let anchor = if root.is_file() {
+                    root.parent().unwrap_or(root)
+                } else {
+                    root
+                };
+                lint_cfg = paperclip::DotworkProjectConfig::load(anchor).paperclip.lint;
+                let engines_dir = anchor.join("engines");
+                if let Ok(read_dir) = std::fs::read_dir(&engines_dir) {
+                    for entry in read_dir.flatten() {
+                        let schema_path = entry.path().join("schema.json");
+                        if let Ok(raw) = std::fs::read_to_string(&schema_path) {
+                            if let Ok(rel) = schema_path.strip_prefix(anchor) {
+                                extra_schema_jsons
+                                    .insert(rel.to_string_lossy().replace('\\', "/"), raw);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(preset_str) = args.get("preset").and_then(Value::as_str) {
+        match preset_str {
+            "off" => lint_cfg.preset = paperclip::LintPreset::Off,
+            "relaxed" => lint_cfg.preset = paperclip::LintPreset::Relaxed,
+            "recommended" => lint_cfg.preset = paperclip::LintPreset::Recommended,
+            "strict" => lint_cfg.preset = paperclip::LintPreset::Strict,
+            _ => {}
         }
     }
     if let Some(extra) = args.get("files").and_then(Value::as_object) {
@@ -3742,7 +3781,7 @@ async fn handle_paperclip_verify(
             if let Some(text) = v.as_str() {
                 let rel = k.trim_start_matches('/').trim_start_matches("pc/");
                 if !rel.is_empty() && !rel.contains("..") {
-                    loader = loader.with_file(rel, text);
+                    workspace_files.insert(rel.to_string(), text.to_string());
                 }
             }
         }
@@ -3760,254 +3799,7 @@ async fn handle_paperclip_verify(
             )
         })?,
     };
-    loader = loader.with_file(clean_path.clone(), candidate_source.clone());
-
-    // 2. Syntax check via real `paperclip::parse_document`.
-    let parsed_doc = match paperclip::parse_document(&candidate_source, &clean_path) {
-        Ok(doc) => doc,
-        Err(err) => {
-            let diag = paperclip::Diagnostic {
-                severity: paperclip::DiagnosticSeverity::Error,
-                altitude: paperclip::DiagnosticAltitude::Syntax,
-                file: clean_path.clone(),
-                line: err.span.line,
-                col: err.span.col,
-                code: "pc.syntax_error".to_string(),
-                message: err.message,
-                hint: Some(
-                    "Read MCP resource `dotwork://paperclip/spec` for Paperclip v2 grammar and examples."
-                        .to_string(),
-                ),
-            };
-            return Ok(ToolReply::json(&json!({
-                "ok": false,
-                "valid": false,
-                "stage": "parse",
-                "path": clean_path,
-                "errorCount": 1,
-                "warningCount": 0,
-                "staged": false,
-                "diagnostics": [diag],
-            })));
-        }
-    };
-    let target = parsed_doc.effective_target().to_string();
-
-    // 3. Multi-file dependency graph load.
-    let graph = match paperclip::PcGraph::load(&clean_path, &loader) {
-        Ok(g) => g,
-        Err(err) => {
-            let diag = paperclip::Diagnostic {
-                severity: paperclip::DiagnosticSeverity::Error,
-                altitude: paperclip::DiagnosticAltitude::Graph,
-                file: clean_path.clone(),
-                line: 1,
-                col: 1,
-                code: "pc.graph_error".to_string(),
-                message: err,
-                hint: Some(
-                    "Check relative `import` paths and ensure imported `.pc` files exist in the session or `files` map."
-                        .to_string(),
-                ),
-            };
-            return Ok(ToolReply::json(&json!({
-                "ok": false,
-                "valid": false,
-                "stage": "graph",
-                "path": clean_path,
-                "target": target,
-                "errorCount": 1,
-                "warningCount": 0,
-                "staged": false,
-                "diagnostics": [diag],
-            })));
-        }
-    };
-
-    // 4. Full multi-altitude semantic, TargetSchema, and configurable lint validation.
-    let registry = dotwork_paperclip::dotwork_schema_registry();
-    let linters = dotwork_paperclip::dotwork_linter_registry();
-    let lint_cfg = paperclip::LintConfig::default();
-    let report = paperclip::validate_graph_with_lint(&graph, &registry, &linters, &lint_cfg);
-    let diagnostics = report.all_diagnostics();
-    let error_count = report.error_count();
-    let warning_count = report.warning_count();
-
-    if error_count > 0 {
-        return Ok(ToolReply::json(&json!({
-            "ok": false,
-            "valid": false,
-            "stage": "validate",
-            "path": clean_path,
-            "target": target,
-            "errorCount": error_count,
-            "warningCount": warning_count,
-            "staged": false,
-            "diagnostics": diagnostics,
-        })));
-    }
-
-    // 5. Real target lowering verification.
-    let lower_summary = match target.as_str() {
-        "html" => match paperclip_html::lower_html_css(&graph) {
-            Ok(out) => json!({
-                "target": "html",
-                "componentCount": out.components.len(),
-                "frameCount": out.frames.len(),
-                "cssRuleCount": out.rules.len(),
-            }),
-            Err(err) => {
-                let diag = paperclip::Diagnostic {
-                    severity: paperclip::DiagnosticSeverity::Error,
-                    altitude: paperclip::DiagnosticAltitude::Target,
-                    file: clean_path.clone(),
-                    line: 1,
-                    col: 1,
-                    code: "pc.lower_error".to_string(),
-                    message: err,
-                    hint: Some("Fix the HTML/CSS lowering error and re-run `paperclip_verify`.".to_string()),
-                };
-                return Ok(ToolReply::json(&json!({
-                    "ok": false,
-                    "valid": false,
-                    "stage": "lower",
-                    "path": clean_path,
-                    "target": target,
-                    "errorCount": 1,
-                    "warningCount": warning_count,
-                    "staged": false,
-                    "diagnostics": [diag],
-                })));
-            }
-        },
-        "dotwork/skin" => match dotwork_paperclip::lower_skin(&graph, None) {
-            Ok(skin) => json!({
-                "target": "dotwork/skin",
-                "skinId": skin.id,
-            }),
-            Err(err) => {
-                let diag = paperclip::Diagnostic {
-                    severity: paperclip::DiagnosticSeverity::Error,
-                    altitude: paperclip::DiagnosticAltitude::Target,
-                    file: clean_path.clone(),
-                    line: 1,
-                    col: 1,
-                    code: "pc.lower_error".to_string(),
-                    message: err,
-                    hint: Some("Inspect `dotwork://paperclip/spec` for `target dotwork/skin` schema.".to_string()),
-                };
-                return Ok(ToolReply::json(&json!({
-                    "ok": false,
-                    "valid": false,
-                    "stage": "lower",
-                    "path": clean_path,
-                    "target": target,
-                    "errorCount": 1,
-                    "warningCount": warning_count,
-                    "staged": false,
-                    "diagnostics": [diag],
-                })));
-            }
-        },
-        "dotwork/brushwork" => match dotwork_paperclip::lower_book(&graph, None) {
-            Ok(book) => json!({
-                "target": "dotwork/brushwork",
-                "sceneCount": book.scenes.len(),
-            }),
-            Err(err) => {
-                let diag = paperclip::Diagnostic {
-                    severity: paperclip::DiagnosticSeverity::Error,
-                    altitude: paperclip::DiagnosticAltitude::Target,
-                    file: clean_path.clone(),
-                    line: 1,
-                    col: 1,
-                    code: "pc.lower_error".to_string(),
-                    message: err,
-                    hint: Some("Inspect `dotwork://paperclip/spec` for `target dotwork/brushwork` schema.".to_string()),
-                };
-                return Ok(ToolReply::json(&json!({
-                    "ok": false,
-                    "valid": false,
-                    "stage": "lower",
-                    "path": clean_path,
-                    "target": target,
-                    "errorCount": 1,
-                    "warningCount": warning_count,
-                    "staged": false,
-                    "diagnostics": [diag],
-                })));
-            }
-        },
-        "swiftui" => match dotwork_paperclip::paperclip_native::compile_swiftui(&graph) {
-            Ok(out) => json!({
-                "target": "swiftui",
-                "emittedTypes": out.emitted_types,
-                "emittedComponents": out.emitted_components,
-                "swiftBytes": out.swift.len(),
-            }),
-            Err(err) => {
-                let diag = paperclip::Diagnostic {
-                    severity: paperclip::DiagnosticSeverity::Error,
-                    altitude: paperclip::DiagnosticAltitude::Target,
-                    file: clean_path.clone(),
-                    line: 1,
-                    col: 1,
-                    code: "pc.lower_error".to_string(),
-                    message: err,
-                    hint: Some("Inspect `dotwork://paperclip/spec` for `target swiftui` schema.".to_string()),
-                };
-                return Ok(ToolReply::json(&json!({
-                    "ok": false,
-                    "valid": false,
-                    "stage": "lower",
-                    "path": clean_path,
-                    "target": target,
-                    "errorCount": 1,
-                    "warningCount": warning_count,
-                    "staged": false,
-                    "diagnostics": [diag],
-                })));
-            }
-        },
-        "compose" => match dotwork_paperclip::paperclip_native::compile_compose(&graph) {
-            Ok(out) => json!({
-                "target": "compose",
-                "emittedTypes": out.emitted_types,
-                "emittedComponents": out.emitted_components,
-                "kotlinBytes": out.kotlin.len(),
-            }),
-            Err(err) => {
-                let diag = paperclip::Diagnostic {
-                    severity: paperclip::DiagnosticSeverity::Error,
-                    altitude: paperclip::DiagnosticAltitude::Target,
-                    file: clean_path.clone(),
-                    line: 1,
-                    col: 1,
-                    code: "pc.lower_error".to_string(),
-                    message: err,
-                    hint: Some("Inspect `dotwork://paperclip/spec` for `target compose` schema.".to_string()),
-                };
-                return Ok(ToolReply::json(&json!({
-                    "ok": false,
-                    "valid": false,
-                    "stage": "lower",
-                    "path": clean_path,
-                    "target": target,
-                    "errorCount": 1,
-                    "warningCount": warning_count,
-                    "staged": false,
-                    "diagnostics": [diag],
-                })));
-            }
-        },
-        _ => json!({
-            "target": target,
-            "tokenCount": parsed_doc.tokens.len(),
-            "componentCount": parsed_doc.components.len(),
-        }),
-    };
-
-    // 6. Optional static variant evaluations on the primary component.
+    let auto_fix = args.get("autoFix").and_then(Value::as_bool).unwrap_or(false);
     let requested_variants: Vec<String> = args
         .get("variants")
         .and_then(Value::as_array)
@@ -4018,35 +3810,41 @@ async fn handle_paperclip_verify(
                 .collect()
         })
         .unwrap_or_default();
-    let mut variant_evals = Vec::new();
-    if !requested_variants.is_empty() {
-        if let Some(primary) = parsed_doc
-            .components
-            .iter()
-            .find(|c| c.is_public)
-            .or_else(|| parsed_doc.components.first())
-        {
-            for v in &requested_variants {
-                let eval_ctx = paperclip::EvalContext {
-                    active_variants: [v.clone()].into_iter().collect(),
-                    ..Default::default()
-                };
-                if let Ok(ev) = paperclip::evaluate_component(
-                    &graph,
-                    Some(&clean_path),
-                    &primary.name,
-                    &eval_ctx,
-                ) {
-                    variant_evals.push(json!({
-                        "component": primary.name,
-                        "variant": v,
-                        "styleCount": ev.styles.len(),
-                        "childCount": ev.children.len(),
-                    }));
-                }
-            }
+
+    // 2-6. Delegate parse, workspace graph, multi-target lint, bounded autoFix, lowering,
+    //      Design System Report Card, and host call-site generation to shared `dotwork_paperclip::verify`.
+    let verified = dotwork_paperclip::verify_pc_workspace(&dotwork_paperclip::VerifyRequest {
+        path: clean_path.clone(),
+        source: candidate_source.clone(),
+        files: workspace_files,
+        extra_schema_jsons,
+        lint_config: lint_cfg,
+        auto_fix,
+        variants: requested_variants,
+    });
+
+    if !verified.valid {
+        let mut err_val = serde_json::to_value(&verified).unwrap_or_else(|_| json!({ "ok": false, "valid": false }));
+        if let Some(obj) = err_val.as_object_mut() {
+            obj.insert("staged".to_string(), json!(false));
         }
+        return Ok(ToolReply::json(&err_val));
     }
+
+    let effective_source = verified
+        .fixed_source
+        .clone()
+        .unwrap_or_else(|| candidate_source.clone());
+    let target = verified.target.clone().unwrap_or_else(|| "html".to_string());
+    let lower_summary = verified.lower.clone().unwrap_or(Value::Null);
+    let variant_evals = verified.variants.clone();
+    let warning_count = verified.warning_count;
+    let diagnostics = verified.diagnostics.clone();
+    let components: Vec<String> = verified
+        .host_usage
+        .iter()
+        .map(|h| h.component.clone())
+        .collect();
 
     // 7. Optional visual capture via CapturePlan / FrameRenderer (graceful headless fallback).
     let mut captured_png: Option<Vec<u8>> = None;
@@ -4117,7 +3915,7 @@ async fn handle_paperclip_verify(
                 .to_string();
             let op_val = serde_json::to_value(crate::reconciler::StateOp::PcReplace {
                 path: clean_path.clone(),
-                content: candidate_source.clone(),
+                content: effective_source.clone(),
             })
             .map_err(|e| format!("failed to serialize PcReplace op: {e}"))?;
             let proposal = json!({
@@ -4176,18 +3974,13 @@ async fn handle_paperclip_verify(
         Some(clean_path.clone()),
         request_text,
         before_pc,
-        candidate_source,
+        effective_source,
         captured_png.as_deref(),
     )
     .ok()
     .flatten()
     .map(|p| p.to_string_lossy().to_string());
 
-    let components: Vec<String> = parsed_doc
-        .components
-        .iter()
-        .map(|c| c.name.clone())
-        .collect();
     let payload = json!({
         "ok": true,
         "valid": true,
@@ -4197,7 +3990,14 @@ async fn handle_paperclip_verify(
         "components": components,
         "errorCount": 0,
         "warningCount": warning_count,
+        "autoFixableCount": verified.auto_fixable_count,
+        "appliedFixCount": verified.applied_fix_count,
+        "normalizedSlips": verified.normalized_slips,
+        "fixedSource": verified.fixed_source,
         "diagnostics": diagnostics,
+        "lintFindings": verified.lint_findings,
+        "reportCard": verified.report_card,
+        "hostUsage": verified.host_usage,
         "lowerSummary": lower_summary,
         "variantEvaluations": variant_evals,
         "imageSource": image_source,

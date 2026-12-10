@@ -82,15 +82,14 @@ public component ActionCard {
   prop title: string = \"Ready\"
   /** @group(\"Stroke\") */
   prop border?: Border
-  variant hovered trigger { \":hover\" }
   variant hasBorder trigger { border }
   variant tone = neutral | accent
 
   render article root {
     style extends cardBase { display: flex; flexDirection: column; gap: 8px }
     style variant hasBorder { borderWidth: border.width; borderColor: border.color }
-    style variant hovered { borderColor: t.accent }
-    style variant accent + hovered { background: tint(t.accent, 0.12) }
+    style variant hover { borderColor: t.accent }
+    style variant accent + hover { background: tint(t.accent, 0.12) }
     h2 heading { text title }
     slot children { p { text \"Default body\" } }
   }
@@ -169,9 +168,9 @@ pub fn render_language_card() -> String {
     for (alt, desc) in DIAGNOSTIC_ALTITUDES {
         let _ = writeln!(out, "- **{alt:?}**: {desc}.");
     }
-    out.push_str("- Mark cross-file decls `public`; TokenFiles allow universal queries (`viewport.*`/`system.*`), no CSS styles/triggers.\n");
-    out.push_str("- Quote CSS triggers (`\":hover\"`, `\"@media ...\"`); `override` needs named nodes (`h2 heading`).\n");
-    out.push_str("- `style global` banned at root; `slot { style }` inherited-only.\n");
+    out.push_str("- Cross-file decls need `public` (not `export`); element args use `k: v` (not `=`).\n");
+    out.push_str("- Use portable states directly (`style variant hover|focus|press|disabled|open|dark|highContrast|reducedMotion`); quote raw CSS triggers (`\":focus-visible\"`).\n");
+    out.push_str("- Styles go in `style { ... }` (camelCase keys, bare `t.accent`); `override` needs named nodes; `style global` banned at root; `slot { style }` inherited-only.\n");
 
     out
 }

@@ -6,7 +6,7 @@ use paperclip::{
     TargetRuntimeKind, TargetSchema, TargetSchemaRegistry, TriggerSchema,
 };
 use paperclip_html::{html_target_schema, HtmlLinter};
-use paperclip_native::{compose_schema, swiftui_schema};
+use paperclip_native::{compose_schema, swiftui_schema, ComposeLinter, SwiftUiLinter};
 
 /// Build a [`TargetSchemaRegistry`] preloaded with `html` (`paperclip-html`),
 /// `swiftui` and `compose` (`paperclip-native`), plus Dotwork's `dotwork/skin` and
@@ -21,10 +21,13 @@ pub fn dotwork_schema_registry() -> TargetSchemaRegistry {
     reg
 }
 
-/// Build a [`LinterRegistry`] preloaded with first-party target linters (`HtmlLinter` for `target html`).
+/// Build a [`LinterRegistry`] preloaded with first-party target linters
+/// (`HtmlLinter`, `SwiftUiLinter`, and `ComposeLinter`).
 pub fn dotwork_linter_registry() -> LinterRegistry {
     let mut reg = LinterRegistry::new();
     reg.register(HtmlLinter);
+    reg.register(SwiftUiLinter);
+    reg.register(ComposeLinter);
     reg
 }
 

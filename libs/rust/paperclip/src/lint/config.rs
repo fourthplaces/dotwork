@@ -1079,6 +1079,30 @@ pub const ALL_RULES: &[RuleMeta] = &[
         strict: LintLevel::Error,
         description: "Flag stale `// pc-allow(...)` comments whose rule no longer triggers.",
     },
+    RuleMeta {
+        id: "native-target-size",
+        category: RuleCategory::Architecture,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Require interactive native controls (`Button`, `Toggle`, `Switch`, `IconButton`, `Slider`) to meet platform minimum touch targets (44pt SwiftUI / 48dp Compose).",
+    },
+    RuleMeta {
+        id: "native-a11y-label",
+        category: RuleCategory::Architecture,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Require accessible labels (`label`/`accessibilityLabel` on SwiftUI, `contentDescription` on Compose) on icon-only interactive controls and images.",
+    },
+    RuleMeta {
+        id: "native-min-font-size",
+        category: RuleCategory::Architecture,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Flag explicit native font sizes smaller than 11pt/11sp that impair legibility.",
+    },
 ];
 
 pub fn lookup_rule_meta(rule_id: &str) -> Option<&'static RuleMeta> {

@@ -12,6 +12,7 @@ pub mod cli;
 pub mod color;
 pub mod compose;
 pub mod engine;
+pub mod lint;
 pub mod schema;
 pub mod swift;
 mod typography;
@@ -23,6 +24,7 @@ pub use compose::{
 pub use engine::{
     compose_capabilities, swiftui_capabilities, ComposeTargetEngine, SwiftUiTargetEngine,
 };
+pub use lint::{ComposeLinter, SwiftUiLinter};
 pub use schema::{compose_schema, swiftui_schema};
 pub use swift::{
     compile_swiftui, compile_swiftui_app, compile_swiftui_with_options,

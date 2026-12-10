@@ -658,6 +658,7 @@ dependencies = [
  "paperclip-html",
  "paperclip-lsp",
  "paperclip-native",
+ "serde",
  "serde_json",
  "tempfile",
 ]

@@ -14,12 +14,20 @@ pub use paperclip::engine as paperclip_engine;
 pub use paperclip_html;
 pub use paperclip_native;
 
+pub mod agent_context;
 pub mod book;
 pub mod engine;
+pub mod kit;
 pub mod scaffold;
 pub mod schema;
 pub mod skin;
+pub mod verify;
 
+pub use agent_context::{
+    merge_agents_md, merge_claude_settings_hook, merge_mcp_json, render_agents_md_block,
+    render_claude_skill_md, render_cursor_rule_mdc, synthesize_agent_briefing, AgentBriefing,
+    AgentContextRequest, AgentContextSummary, AGENTS_MD_END_MARKER, AGENTS_MD_START_MARKER,
+};
 pub use book::{
     book_theme_to_pc, book_to_pc, lower_book, lower_book_with_paintings,
     lower_book_with_source_map, LoweredBook,
@@ -28,6 +36,11 @@ pub use engine::{
     brushwork_capabilities, dotwork_engine_registry, dotwork_mount_codegen,
     dotwork_mount_codegen_for_graph, dotwork_mount_codegen_for_graph_with_schemas,
     skin_capabilities, BrushworkTargetEngine, SkinTargetEngine,
+};
+pub use kit::{
+    detect_workspace_token_file, find_kit_primitive, kit_primitives, plan_kit_install,
+    relative_pc_import, KitInstallPlan, KitInstallRequest, KitPrimitiveSpec, KitTarget,
+    KitTokenBinding,
 };
 pub use scaffold::{
     app_starters, component_name_from_title, find_app_starter, sanitize_slug, scaffold_app_files,
@@ -40,3 +53,4 @@ pub use skin::{
     lower_skin, lower_skin_with_overrides, prepare_virtual_skin_entries, skin_from_module_json,
     skin_to_pc, skin_to_pc_with_theme,
 };
+pub use verify::{sanitize_rel_pc_path, verify_pc_workspace, VerifyRequest, VerifyResult};

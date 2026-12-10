@@ -1194,9 +1194,9 @@ A coding agent can run a single install/init flow in an existing Vite, Next.js, 
 
 ---
 
-## T61 — Zero-Config Variant-Matrix Catalog & Deterministic Visual Regression Suite (`dotwork test`)
+## T61 — Zero-Config Variant-Matrix Catalog & Deterministic Visual Regression Suite (`dotwork test`) *(Landed — Core)*
 **Priority:** High (P1 — 2026→2027 Agentic Coding) · **Size:** L  
-**Scope:** `libs/rust/paperclip`, `libs/rust/dotwork-cli`, `libs/rust/dotwork-headless-render`, `libs/rust/dotwork-server`, `libs/html-host`, `libs/studio`
+**Scope:** `libs/rust/paperclip/src/matrix.rs`, `libs/rust/paperclip-html/src/css.rs`, `libs/rust/dotwork-cli/src/{visual_matrix.rs,agent_cmd.rs,mcp_cmd.rs}`, `libs/studio`
 
 ### Goal
 Turn Paperclip's static knowledge of every `component`, `prop` default, `variant`, `slot`, and `token variant` into a **zero-config Component Catalog and deterministic visual regression oracle** (`dotwork test`) — replacing Storybook + manual Playwright visual boilerplate while giving autonomous coding agents an objective visual verification loop on every UI change.
@@ -1205,41 +1205,43 @@ Turn Paperclip's static knowledge of every `component`, `prop` default, `variant
 In full agentic coding (2026→2027), typechecks and unit tests cannot catch clipped mobile text, broken dark mode, unintended layout shifts, or contrast failures. Because Paperclip already knows every component's full state matrix statically, it can automatically render, inspect, and diff every visual state with zero `.stories.tsx` files.
 
 ### Requirements
-- [ ] **Static State-Matrix Enumeration (`libs/rust/paperclip`):**
-  - Enumerate every `public component` × declared `variant` states × document `token variant` themes (`light`/`dark`/modes) × viewport presets (`390px` mobile, `768px` tablet, `1440px` desktop) × accessibility modes (`highContrast`, `reducedMotion`, `rtl`), with optional `@matrix(...)` docco overrides for custom prop fixtures or state pruning.
-- [ ] **Headless Matrix Renderer & Perceptual/Structural Diff Runner (`dotwork test --visual` / `--update`):**
-  - Render the state matrix headlessly across Web (and SwiftUI/Compose runners where available), compute perceptual pixel diffs + structural layout checks (text truncation/overflow, unintended element overlap, `< 44pt` interactive hit targets), and output machine-readable JSON + side-by-side diff PNGs for CI and agents.
+- [x] **Static State-Matrix Enumeration (`libs/rust/paperclip/src/matrix.rs`):**
+  - Statically enumerates every `public component` × declared boolean/exclusive `variant` states × primary document `token variant` themes (`light`/`dark`/`block`) × desktop & mobile (`390px`) viewports across any target (`html`, `swiftui`, `compose`, `dotwork/*`).
+- [x] **Headless Chrome Matrix Renderer, Live Layout Oracle & Pure-Rust PNG Differ (`paperclip-html` + `dotwork-cli/src/visual_matrix.rs`):**
+  - Renders self-contained, labeled multi-state HTML contact sheets (`emit_html_matrix_sheet`) inside exact-width `<iframe srcdoc>` tiles via local Chrome/Chromium `--headless=new` (~0.7s, zero Playwright/Node server).
+  - Audits real browser layout per tile (`horizontalOverflow`, `overflowPx`, `clippedNodes`, `<44px` `smallTouchTargets`, `zeroSize`) and stamps crisp visual pass/warn badges directly onto the contact sheet.
+  - Pure-Rust perceptual PNG diff engine compares against `.dotwork/snapshots/*.png` baselines (`dotwork test --visual [--update] [--threshold 0.05]`) and emits 3-up `Expected | Actual | Diff Heatmap` PNGs on regressions.
 - [ ] **Zero-Config Live Component Catalog (`dotwork dev --catalog` / Studio):**
-  - Auto-generate a searchable, filterable live Component Catalog displaying every component's full variant/theme matrix directly from `.pc` files with zero `.stories.tsx` authoring.
-- [ ] **MCP Visual Oracle Tool (`dotwork_test_matrix`):**
-  - Expose matrix rendering and diffing over MCP so a coding agent receives structured pass/fail counts, failing `(component, variant, theme, viewport)` tuples, layout-overflow diagnostics, and contact-sheet/diff image paths to self-heal visual bugs before finishing a turn.
+  - *(Follow-up)* Browse, search, and filter the full variant matrix interactively inside Studio's catalog view.
+- [x] **MCP Visual Oracle & Inline Multimodal Return (`paperclip_verify(captureVisual: true)` + `dotwork_test_matrix`):**
+  - Both `dotwork verify --visual` and standalone MCP `paperclip_verify({ captureVisual: true })` / `dotwork_test_matrix` return structured per-tile layout/snapshot diagnostics **plus** an inline `image/png` contact sheet so multimodal coding agents see every rendered state directly in-turn with zero Studio daemon required.
 
 ### Done when
-Running `dotwork test --visual` (or calling `dotwork_test_matrix` over MCP) on any `.pc` project automatically renders and verifies every component across its variant, theme, and breakpoint matrix with zero story files, flags pixel or layout regressions with actionable diagnostics, and updates baselines deterministically.
+Running `dotwork test --visual` (or calling `dotwork_test_matrix` / `paperclip_verify(captureVisual: true)` over MCP) on any `.pc` project automatically renders and verifies every component across its variant, theme, and breakpoint matrix with zero story files, flags pixel or layout regressions with actionable diagnostics + 3-up diff PNGs, and updates baselines deterministically.
 
 ---
 
-## T62 — Make Paperclip the #1 Agentic UI Format (Closed Verify Loop, `dotwork add` Starter Kits & Tailwind/StyleX Benchmark)
+## T62 — Make Paperclip the #1 Agentic UI Format (Closed Verify Loop, `dotwork add` Starter Kits & Tailwind/StyleX Benchmark) *(Landed)*
 **Priority:** High (P1 — 2026→2027 Agentic Coding) · **Size:** L  
-**Scope:** `libs/rust/dotwork-server/src/mcp.rs`, `libs/rust/dotwork-cli`, `libs/rust/paperclip/src/lint/`, `docs/paperclip-llms.txt`, `examples/`
+**Scope:** `libs/rust/paperclip`, `libs/rust/paperclip-native`, `libs/rust/dotwork-paperclip`, `libs/rust/dotwork-cli`, `libs/rust/dotwork-server/src/mcp.rs`, `docs/paperclip-llms.txt`, `benchmarks/agent-ui-eval/`
 
 ### Goal
 Make Paperclip measurably the highest-taste, lowest-regression UI authoring format for frontier coding agents (Claude, Gemini, Codex) in 2026→2027 — so teams pull Paperclip into their stack specifically because autonomous agents produce dramatically better, token-faithful, cascade-free UI in `.pc` than in Tailwind or StyleX.
 
 ### Requirements
-- [ ] **Single-Call Closed Agentic UI Verify Loop (`dotwork_ui_verify` MCP tool):**
-  - Combine `parse → typecheck → whole-graph lint → compile → variant-matrix render (T61) → layout/a11y audit` into one fast MCP tool call returning exact `.pc` spans, machine-applicable lint fixes, and rendered contact-sheet thumbnails so agents converge visually in 1–2 turns instead of editing blind.
-- [ ] **Agent-Focused Design-System & Accessibility Lints (`paperclip/src/lint/`):**
-  - Add static + resolved-token guardrails catching common agent failure modes: hardcoded color/spacing/radius/font drift against `tokens.pc`, WCAG contrast ratio violations on resolved light/dark token pairs, `< 44pt` touch targets on interactive controls, unreachable/unused variants, and missing `dark` / `reducedMotion` parity — all with deterministic auto-fix suggestions.
-- [ ] **Shadcn-Style Agent Starter Kits (`dotwork add <primitive>`):**
-  - Ship accessible, tokenized `.pc` + headless-controller starter primitives (Radix / React Aria / Base UI on Web; idiomatic native primitives on SwiftUI 6 & Jetpack Compose) for core UI building blocks (`button`, `dialog`, `popover`, `menu`, `input`, `select`, `tabs`, `table`, `toast`, `sheet`) so agents compose from proven, Studio-editable `.pc` blocks rather than hallucinating raw widgets.
-- [ ] **Always-Synced Agent Spec & Skills Installer (`dotwork init --agent`):**
-  - Auto-generate and install concise agent instructions/skills (`docs/paperclip-llms.txt` + project token/component catalog summary) directly from `pc-spec` so any coding agent writes idiomatic `.pc` on the first attempt with zero stale syntax.
-- [ ] **Repeatable Head-to-Head Agent Eval Suite (Paperclip vs. Tailwind vs. StyleX):**
-  - Build an automated benchmark comparing frontier coding agents building identical multi-screen, responsive, light/dark UIs in **Paperclip (`.pc`) vs. Tailwind vs. StyleX** — measuring token adherence, visual defect rate, dark-mode/responsive breakage, accessibility score, and edit blast radius — and use benchmark failures to tighten `.pc` compiler/linter/kit ergonomics.
+- [x] **Single-Call Closed Agentic UI Verify Loop (`dotwork_paperclip::verify` + `dotwork verify` + `paperclip_verify` MCP):**
+  - Unified parse → workspace graph (including downstream callers) → schema discovery (built-ins + `engines/*/schema.json`) → project-configured lint (`dotwork.toml`) → bounded LLM slip normalizer (`paperclip::agent_assist::normalize_llm_pc_draft`) + deterministic `apply_safe_fixes()` → target lowering (`html`, `swiftui`, `compose`, `dotwork/skin`, `dotwork/brushwork`, custom engines) → Design System Report Card + exact host call-site snippets (`hostUsage`). Works identically headless via `dotwork mcp` / `dotwork verify` and live via `dotwork-server`.
+- [x] **Universal Platform Linters & Clean Idioms (`paperclip`, `paperclip-native`):**
+  - Added first-party `SwiftUiLinter` and `ComposeLinter` (`native-target-size`, `native-a11y-label`, `native-min-font-size`) registered alongside `HtmlLinter` in `dotwork_linter_registry()`, fixed `unused-import` false positives on `implements api.<Props>`, added surgical cross-language parse recovery hints (`diagnose_parse_error_hint`), and refreshed `pc-spec` / `docs/paperclip-llms.txt` to teach bare portable states (`style variant hover|focus|disabled|...`).
+- [x] **Zero-Fragmentation Multi-Target Starter Kits (`dotwork add <primitive>` + `dotwork_kit_list` / `dotwork_kit_add` MCP):**
+  - Shipped 11 strict-lint-verified primitives (`button`, `badge`, `card`, `input`, `select`, `tabs`, `dialog`, `popover`, `menu`, `toast`, `sheet`) across `html`, `swiftui`, and `compose` with zero-dep native HTML/ARIA React controllers, single-token-system binding onto any existing `tokens.pc`, and progressive `contracts.pc` (`implements api.<Name>Props`) on multi-target installs (all 33 primitive × target combinations verified at 0 errors & 0 warnings under `LintPreset::Strict`).
+- [x] **Compressed Target-Adaptive Agent Context, 15ms Post-Edit Hook & Focused Coding MCP (`dotwork init --agent` / `dotwork agent sync`):**
+  - Compresses arbitrarily large token files into a semantic role summary inside `.dotwork/AGENT.md` + non-destructively wires `.claude/skills/paperclip/SKILL.md`, `.cursor/rules/paperclip.mdc`, fenced `AGENTS.md`, `.mcp.json`, and a ~15ms Claude `PostToolUse` hook running `dotwork verify --fix --json` on edited `.pc` files; added `--profile coding` to `dotwork mcp` plus standalone `dotwork_agent_context` and `dotwork://paperclip/{spec,project-context}` resources.
+- [x] **Two-Track Head-to-Head Agent Eval Suite (`benchmarks/agent-ui-eval/` + `pnpm test:agent-eval`):**
+  - Shipped deterministic 5-axis grader + offline CI self-test (`--self-test`) + on-demand `--live --agent claude|gemini|codex` runner covering **Track 1 (Web Parity: Paperclip vs. Tailwind vs. StyleX)** and **Track 2 (Universal Multi-Target: Web + SwiftUI 6 + Jetpack Compose via real `dotwork verify --strict --json`)**.
 
 ### Done when
-An agent using `dotwork init --agent`, `dotwork add`, and `dotwork_ui_verify` reliably generates multi-screen light/dark/responsive UIs with zero lint/a11y/visual-matrix errors and outperforms Tailwind and StyleX baselines on the automated benchmark.
+An agent using `dotwork init --agent`, `dotwork add`, and `paperclip_verify` / `dotwork verify --fix` reliably generates multi-screen light/dark/responsive UIs with zero lint/a11y/visual-matrix errors and outperforms Tailwind and StyleX baselines on the automated benchmark. *(Design homework: [paperclip-agentic-ui-homework.md](./paperclip-agentic-ui-homework.md); Architecture: [paperclip-agentic-ui-architecture.md](./paperclip-agentic-ui-architecture.md).)*
 
 ---
 
@@ -1266,3 +1268,40 @@ T53 landed the three-layer fallback model and SwiftUI 6 zero-webbyness foundatio
 
 ### Done when
 A single `.pc` shared-contract kit compiles and previews cleanly across Web, real iOS Simulator (SwiftUI 6 + linked `DotworkView`), and Android Jetpack Compose with reactive multi-axis OKLCH theming, native controls/chrome, and `dotwork check --targets` enforcing zero cross-target contract drift in CI and MCP.
+
+---
+
+## T64 — Parallel "Shotgun" Multi-Agent App Synthesis (Contracts-First Fan-Out, HTML/TW Lens, `.machine` Vertical Slices & Live Conductor Studio) `[exploration]`
+**Priority:** High (P1 — 2026→2027 Agentic Coding) · **Size:** L *(Builds on `T58`, `T61`, `T62` & `exp/agentic-zero-to-one` HTML/Tailwind Lens)*  
+**Scope:** `docs/`, `libs/rust/paperclip`, `libs/rust/paperclip-html`, `libs/rust/dotwork-server`, `libs/rust/dotwork-cli`, `libs/studio`, `../tinkertank/state-machine-language/`
+
+### Goal
+Explore turning Dotwork + Paperclip (`.pc`) + Tinker Tank's `.machine` circuit board into a **parallel, "multi-threaded AI" full-app compiler** ("shotgun" synthesis) that generates coherent, visually editable, multi-target apps in ~10–20 seconds wall-clock — outclassing sequential single-LLM vibe-coding tools (Bolt.new, Lovable, v0) on speed, Day-2 maintainability, design craft, and Web + Native iOS/Android output.
+
+### Core Hypothesis & Architecture Pillars
+- **Contracts-First Skeleton → Parallel Vertical Slices (and Fractal `O(depth)` Fan-Out):**
+  - **Stage 0 (Architect — 1 strong model, ~5–8s):** Locks taste (`tokens.pc` via `dotwork explore`), shared `styles.pc`, typed `contracts.pc` (`public type ...Props` enforcing props, variants, *and* `slot`s via `paperclip::schema`), `app.pc` Skeleton Shell with 1-line layout boundary rules per slot, a ~15-line HTML+Tailwind density/craft anchor, and (for full apps) the `app.machine` circuit board (`T58`).
+  - **Stage 1 (Shotgun Fan-Out — N parallel `flash`/`flash_lite` workers):** Workers author constrained HTML+Tailwind (projected deterministically into `.pc` in `< 20ms` via `paperclip-html/src/lens.rs`) against their exact slice contract — scaling recursively (`App → Screens → Regions → ~30-line leaf widgets`) so wall-clock latency scales with tree depth rather than total app size. Only failing slices retry against the `< 20ms` contract/token gate + `0.7s` headless Chrome layout oracle (`T61`).
+  - **Stage 2 (Visual Checker & Stitch):** Assembles verified slices into `app.pc`, renders one full contact sheet, and applies surgical `data-pc-id` lens patches to smooth cross-slice density or seam mismatches.
+- **Full-Stack Parallelism via `.machine` + Dotwork/Mothership Walls (`T58`):**
+  - Promote the battle-tested Dotwork/Mothership `check-walls.mjs` invariants (single writer per state slice, zero sideways domain imports, pure reducers, truth-of-origin effect namespaces with no silent catches, event liveness, stateless containers, pure dumb UI) into a tiny declarative `.machine` circuit board compiled initially to `@fourthplaces/machine`.
+  - Every domain fans out **3 parallel workers simultaneously** — pure `.pc` UI view, pure single-slice reducer (`*.reduce.ts`/Rust→Wasm), and capability-scoped effect (`*.effect.ts`) — while **stateless containers & typed selectors/dispatchers are generated deterministically (0 LLM tokens)**.
+  - Ephemeral 60fps UI/gesture state stays strictly in Paperclip (`variant`, `transition`, `blend`, audited kit primitives); durable semantic state lives in `.machine` with deterministic `(initialState, eventLog[])` replay and click-a-state live Studio preview.
+- **Minimal, 100% UI-Native Paperclip & Hub Primitives (Zero Agent Syntax in `.pc`):**
+  - **Component-scoped raw-source mutation:** Add `UpsertComponentSource { name, source }` (or component-scoped `dotwork_pc_stream`) addressed at `FieldPath` `pc/<file>/component/<Name>` (instead of whole-file `pc/<file>`) so N parallel participants can live-stream raw `.pc` / lens-projected components into the *same* `.pc` playground file with `reconciler.rs` commutative auto-merge and per-session undo.
+  - **Canvas Sections + Auto-Flow (`@section("...")`):** Figma-style labeled canvas sections with automatic non-overlapping frame layout so parallel workers never stack artboards at `(0, 0)`.
+  - **Readiness Status & Slot Boundary Docco:** `@status("stub" | "wip" | "review" | "ready")` and optional `@accepts` / layout-intent hints on `slot` — mapping 1:1 to Studio wireframe badges, Layers filters, and smart slot drop-zones while keeping locks, leases, and review threads strictly in `dotwork-server`.
+- **Beyond 0→1 Speed — Speculative Taste, Progressive LOD & Live Conductor UX:**
+  - **Speculative 4-Way Shotgun:** Spawn 4 competing visual interpretations of the *same* `implements` contract side-by-side on one `0.7s` contact sheet (or sibling canvas artboards), with 1-click contract-safe hot-swap or `data-pc-id` subtree cross-breeding.
+  - **Progressive LOD Materialization:** `t=0.5s` clickable wireframe stubs → `t=3–6s` multi-nozzle streaming fill (`pc_stream_projector` + `lens.rs`) → `t=6–10s` concurrent specialist passes (states/a11y, motion/springs, SwiftUI/Compose native parity) preserved by `data-pc-id`.
+  - **Live Conductor & Always-On Sentinels:** Watch N colored participant cursors build live on the multiplayer Studio canvas (`multiplayer-studio-blueprint.md`), click `FieldLock` mid-flight to protect approved tokens/components, drop a Room pin/doodle to cancel & re-fire *only* one slice (`requestCancel` + `thread.claim`), and attach lightweight background sentinels (responsive overflow, WCAG contrast, DRY extraction, native parity) to `WorkspaceChannel`.
+
+### Exploration Checklist
+- [ ] **Experiment A — Timed Fractal Shotgun UI Benchmark:** Prototype an orchestrator (Architect → 8–12 parallel `flash`/`flash_lite` HTML+Tailwind lens workers → deterministic `import`/`apply` + `implements` gate → assembled Chrome contact sheet + 1 Visual Checker pass) on a realistic 4–5 screen app; measure wall-clock latency, Attempt-1 pass rate, and visual cohesion vs. single-agent generation.
+- [ ] **Experiment B — Speculative 4-Way Design Shotgun:** Generate 4 distinct layout/craft directions conforming to one locked `contracts.pc` interface in parallel, render side-by-side on one contact sheet, and validate 1-click hot-swap + `data-pc-id` subtree cross-breeding into `app.pc`.
+- [ ] **Experiment C — Full-Stack `.pc` + `.machine` Shotgun Proof:** Build a minimal `.machine` → `@fourthplaces/machine` compiler + deterministic container generator and shotgun a 3-domain interactive app (UI + reducers + effects in parallel) with deterministic `(initialState, eventLog[])` replay and Studio state-click preview.
+- [ ] **Same-Document Multi-Writer & Canvas Primitives:** Add `UpsertComponentSource` (`pc/<file>/component/<Name>` `FieldPath`) + component-scoped streaming, `@section` auto-flow layout, `@status` readiness badges, and slot boundary docco hints.
+- [ ] **Live Conductor Studio UX & Reactive Sentinels:** Prototype multi-cursor shotgun streaming on the live Studio canvas with mid-flight `FieldLock` protection, pin-to-steer single-slice cancellation, and one always-on sentinel participant (responsive overflow or WCAG contrast).
+
+### Done when
+Timed benchmarks and working prototypes prove (1) a multi-screen, token-faithful, contract-verified `.pc` app synthesized in parallel via the HTML+Tailwind lens in ~10–20s wall-clock, (2) speculative multi-direction hot-swap over one `implements` contract, and (3) a minimal `.pc` + `.machine` full-stack parallel build with compiler-generated stateless containers and deterministic replay — feeding concrete follow-up implementation tickets for Dotwork Studio.
