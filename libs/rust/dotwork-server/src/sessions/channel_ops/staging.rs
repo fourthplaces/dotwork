@@ -316,54 +316,96 @@ impl SessionStore {
         pc_path: &str,
         pc_content: &str,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(workspace_id)
-            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
         let clean = pc_path.trim().trim_start_matches('/').trim_start_matches("pc/");
         if clean.is_empty() {
             return Err("pc_path must not be empty.".to_string());
         }
+        self.dry_run_verify_pc_batch(
+            workspace_id,
+            &[(clean.to_string(), pc_content.to_string())],
+        )
+    }
+
+    /// Atomic multi-file off-screen dry-run validator: overlays ALL candidate `.pc` files into
+    /// a single in-memory `MemoryFileLoader` before graph/schema validation, so cross-file edits
+    /// (such as creating `icon_lottie.pc` and importing `./icon_lottie.pc` from `app.pc` in one
+    /// Fast Lane turn) validate together cleanly without false unresolved-import errors.
+    pub fn dry_run_verify_pc_batch(
+        &self,
+        workspace_id: &str,
+        staged_files: &[(String, String)],
+    ) -> Result<Value, String> {
+        if staged_files.is_empty() {
+            return Err("staged_files must not be empty.".to_string());
+        }
+        let guard = self.sessions.read();
+        let s = guard
+            .get(workspace_id)
+            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
         let engine_files = s.workspace.text_map_under("engines/");
         let reg = session_engine_registry(&engine_files);
         let schemas = reg.schema_registry();
 
         let mut diagnostics: Vec<Value> = Vec::new();
         let mut pc_sources = s.workspace.text_map_under("pc/");
-        let existing_target = pc_sources
-            .get(clean)
-            .and_then(|existing_src| paperclip::parse_document(existing_src, clean).ok())
-            .and_then(|existing_doc| existing_doc.target);
-        match paperclip::parse_document(pc_content, clean) {
-            Ok(doc) => {
-                if let Some(ref expected_target) = existing_target {
-                    if doc.target.as_deref() != Some(expected_target.as_str()) {
-                        diagnostics.push(json!({
-                            "severity": "error",
-                            "file": clean,
-                            "code": "pc.missing_target",
-                            "message": format!(
-                                "Line 1 of `{clean}` must start with `target {expected_target}` (found `{}`).",
-                                doc.target.as_deref().unwrap_or("none/html")
-                            ),
-                            "line": 1,
-                            "col": 1,
-                        }));
+        let mut parsed_paths: Vec<String> = Vec::new();
+
+        for (raw_path, pc_content) in staged_files {
+            let clean = raw_path
+                .trim()
+                .trim_start_matches('/')
+                .trim_start_matches("pc/");
+            if clean.is_empty() {
+                return Err("pc_path must not be empty.".to_string());
+            }
+            let existing_target = pc_sources
+                .get(clean)
+                .and_then(|existing_src| paperclip::parse_document(existing_src, clean).ok())
+                .and_then(|existing_doc| existing_doc.target);
+            match paperclip::parse_document(pc_content, clean) {
+                Ok(doc) => {
+                    if let Some(ref expected_target) = existing_target {
+                        if doc.target.as_deref() != Some(expected_target.as_str()) {
+                            diagnostics.push(json!({
+                                "severity": "error",
+                                "file": clean,
+                                "code": "pc.missing_target",
+                                "message": format!(
+                                    "Line 1 of `{clean}` must start with `target {expected_target}` (found `{}`).",
+                                    doc.target.as_deref().unwrap_or("none/html")
+                                ),
+                                "line": 1,
+                                "col": 1,
+                            }));
+                        }
                     }
+                    pc_sources.insert(clean.to_string(), paperclip::serialize_document(&doc));
+                    parsed_paths.push(clean.to_string());
                 }
-                pc_sources.insert(clean.to_string(), paperclip::serialize_document(&doc));
-                let mut loader = paperclip::MemoryFileLoader::default();
-                for (rel, src) in &pc_sources {
-                    loader = loader.with_file(rel.clone(), src.clone());
+                Err(err) => {
+                    diagnostics.push(json!({
+                        "severity": "error",
+                        "file": clean,
+                        "message": format!("Parse error: {err}"),
+                    }));
                 }
+            }
+        }
+
+        if !parsed_paths.is_empty() {
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (rel, src) in &pc_sources {
+                loader = loader.with_file(rel.clone(), src.clone());
+            }
+            let linters = dotwork_paperclip::dotwork_linter_registry();
+            let lint_cfg = s
+                .project_root
+                .as_deref()
+                .map(|r| paperclip::DotworkProjectConfig::load(r).paperclip.lint)
+                .unwrap_or_default();
+            for clean in &parsed_paths {
                 match paperclip::PcGraph::load(clean, &loader) {
                     Ok(graph) => {
-                        let linters = dotwork_paperclip::dotwork_linter_registry();
-                        let lint_cfg = s
-                            .project_root
-                            .as_deref()
-                            .map(|r| paperclip::DotworkProjectConfig::load(r).paperclip.lint)
-                            .unwrap_or_default();
                         let report =
                             paperclip::validate_graph_with_lint(&graph, &schemas, &linters, &lint_cfg);
                         push_ai_validation_diagnostics(report, clean, &mut diagnostics);
@@ -377,20 +419,19 @@ impl SessionStore {
                     }
                 }
             }
-            Err(err) => {
-                diagnostics.push(json!({
-                    "severity": "error",
-                    "file": clean,
-                    "message": format!("Parse error: {err}"),
-                }));
-            }
         }
+
         let ok = !diagnostics
             .iter()
             .any(|d| d.get("severity").and_then(Value::as_str) == Some("error"));
+        let first_path = staged_files
+            .first()
+            .map(|(p, _)| p.trim().trim_start_matches('/').trim_start_matches("pc/"))
+            .unwrap_or_default();
         Ok(json!({
             "ok": ok,
-            "path": clean,
+            "path": first_path,
+            "paths": parsed_paths,
             "diagnostics": diagnostics,
             "nextStep": if ok {
                 "Draft passed off-screen validation! Call `project_write_pc` with this exact `path` and `content` to publish live."

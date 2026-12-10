@@ -283,6 +283,11 @@ impl EngineRegistry {
                 supports_computed_props: true,
                 supports_variants: true,
                 supports_multi_surface: true,
+                composition: Some(super::EngineCompositionCapabilities {
+                    mountable: schema.mountable,
+                    accepts_child_targets: Vec::new(),
+                    intrinsic_aspect: None,
+                }),
                 ..EngineCapabilities::default()
             });
         }

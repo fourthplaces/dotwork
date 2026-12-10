@@ -1123,4 +1123,110 @@ public component StatusBadge {
 
         let _ = std::fs::remove_dir_all(&allowed_dir);
     }
+
+    #[test]
+    fn mixed_media_routing_and_lean_brief_exposes_installed_engine_schemas() {
+        use super::super::designer::{
+            build_lean_chat_brief, classify_studio_chat_route, StudioChatRoute,
+        };
+
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Mixed Media Brief & Routing Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        // Install REAL Lottie engine schema (`options` enum values) + a mountable component + HTML app
+        let lottie_schema = include_str!("../../../../../examples/paperclip/engines/lottie/schema.json");
+        store
+            .write_engine_file(&sid, "lottie/schema.json", lottie_schema)
+            .expect("install lottie schema");
+        // Write HTML entry first so the active document is `app.pc` (`target html`),
+        // then add a sibling mountable `custom/lottie` file `fx.pc`.
+        store
+            .write_pc_file(
+                &sid,
+                "app.pc",
+                "target html\npublic component HeroCard {\n  render div card {\n    span icon {\n      text \"★\"\n    }\n  }\n}\n",
+                "designer",
+            )
+            .expect("seed app.pc");
+        store
+            .write_pc_file(
+                &sid,
+                "fx.pc",
+                "target custom/lottie\npublic component PulseOrb {\n  render Lottie stage(src: \"pulse-orb\", playing: true)\n}\n",
+                "designer",
+            )
+            .expect("seed mountable fx.pc");
+
+        // 1. Verify brief_session includes custom/lottie WITH mountable=true, typed elements & enum options!
+        let (brief, _) = store.brief_session(&sid, None, None).expect("brief_session");
+        let reg_engines = brief["registeredEngines"].as_array().expect("registeredEngines");
+        let lottie_entry = reg_engines
+            .iter()
+            .find(|e| e["targetId"] == "custom/lottie")
+            .expect("custom/lottie must appear in brief registeredEngines");
+        assert_eq!(
+            lottie_entry["mountable"],
+            json!(true),
+            "custom/lottie schema.json declares mountable=true and capabilities_list must expose it"
+        );
+        let elements = lottie_entry["elements"].as_array().expect("lottie elements");
+        let lottie_root_sig = elements
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|s| s.starts_with("Lottie("))
+            .expect("Lottie(...) signature must be exposed");
+        assert!(
+            lottie_root_sig.contains("pulse-orb"),
+            "ArgSpec alias=\"options\" must populate Lottie src enum options: {lottie_root_sig}"
+        );
+
+        // 2. Verify build_lean_chat_brief preserves BOTH registeredEngines & mountableComponents
+        //    even on an HTML session with a neutral prompt ("Animate this icon")!
+        let lean = build_lean_chat_brief(&brief, "Animate this icon", false);
+        assert!(
+            lean.get("mountableComponents")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|m| m["name"] == "PulseOrb")),
+            "lean brief must keep mountableComponents on HTML session: {lean}"
+        );
+        assert!(
+            lean.get("registeredEngines")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|e| e["targetId"] == "custom/lottie")),
+            "lean brief must keep custom/lottie in registeredEngines on HTML session: {lean}"
+        );
+
+        // 3. Verify Studio Chat router:
+        //    - Pure UI icon animation -> FastEdit (~350ms TTFT)
+        //    - Mixed-media icon transform (3D / Lottie / Liquid Glass) -> FullAgent (smart tier)
+        //    - Multi-card mixed-media build -> Shotgun
+        assert_eq!(
+            classify_studio_chat_route("Animate this icon with a gentle bounce", "html", false, false, true),
+            StudioChatRoute::FastEdit
+        );
+        assert_eq!(
+            classify_studio_chat_route("Make this icon a Lottie animation", "html", false, false, true),
+            StudioChatRoute::FullAgent
+        );
+        assert_eq!(
+            classify_studio_chat_route("Turn this icon into 3D liquid glass", "html", false, false, true),
+            StudioChatRoute::FullAgent
+        );
+        assert_eq!(
+            classify_studio_chat_route(
+                "Build a 3-card showcase dashboard with a marker callout",
+                "html",
+                false,
+                false,
+                false
+            ),
+            StudioChatRoute::Shotgun
+        );
+    }
 }

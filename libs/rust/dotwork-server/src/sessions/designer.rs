@@ -238,23 +238,75 @@ impl SessionStore {
                 .get(session_id)
                 .map(|s| s.workspace.text_map_under("engines/"))
                 .unwrap_or_default();
-            session_engine_registry(&engine_files)
-                .capabilities_list()
+            let reg = session_engine_registry(&engine_files);
+            let schemas = reg.schema_registry();
+            reg.capabilities_list()
                 .into_iter()
                 .map(|cap| {
-                    json!({
+                    let is_mountable = cap.composition.as_ref().is_some_and(|c| c.mountable);
+                    let is_specialized = cap.target_id.starts_with("custom/")
+                        || cap.target_id.starts_with("dotwork/");
+                    let (description, elements) = if is_mountable || is_specialized {
+                        schemas
+                            .get(&cap.target_id)
+                            .map(|s| {
+                                let els: Vec<String> = s
+                                    .elements
+                                    .iter()
+                                    .take(10)
+                                    .map(|el| {
+                                        let args: Vec<String> = if !el.args.is_empty() {
+                                            el.args
+                                                .iter()
+                                                .take(8)
+                                                .map(|a| {
+                                                    if !a.enum_values.is_empty() {
+                                                        format!(
+                                                            "{}: {}",
+                                                            a.name,
+                                                            a.enum_values.join("|")
+                                                        )
+                                                    } else {
+                                                        a.name.clone()
+                                                    }
+                                                })
+                                                .collect()
+                                        } else {
+                                            el.allowed_args.iter().take(8).cloned().collect()
+                                        };
+                                        if args.is_empty() {
+                                            el.tag.clone()
+                                        } else {
+                                            format!("{}({})", el.tag, args.join(", "))
+                                        }
+                                    })
+                                    .collect();
+                                (s.description.clone(), els)
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        (String::new(), Vec::new())
+                    };
+                    let mut entry = json!({
                         "targetId": cap.target_id,
                         "label": cap.label,
                         "categoryLabel": cap.category_label,
                         "supportsChildMounts": cap.supports_child_mounts,
-                        "mountable": cap.composition.as_ref().is_some_and(|c| c.mountable),
+                        "mountable": is_mountable,
                         "acceptsChildTargets": cap
                             .composition
                             .as_ref()
                             .map(|c| c.accepts_child_targets.clone())
                             .unwrap_or_default(),
                         "drillIn": cap.interaction.as_ref().is_some_and(|i| i.drill_in),
-                    })
+                    });
+                    if !description.is_empty() {
+                        entry["description"] = json!(description);
+                    }
+                    if !elements.is_empty() {
+                        entry["elements"] = json!(elements);
+                    }
+                    entry
                 })
                 .collect()
         };
@@ -1303,6 +1355,34 @@ fn prompt_needs_vision(prompt: &str, target: &str, has_doodles: bool) -> bool {
     prompt_explicitly_requests_visual_inspection(prompt)
 }
 
+pub(crate) fn prompt_mentions_mixed_media(lower: &str) -> bool {
+    const MIXED_MEDIA_CUES: &[&str] = &[
+        "3d",
+        "three-d",
+        "lottie",
+        "liquid glass",
+        "liquid-glass",
+        "ferro",
+        "marker",
+        "hand-drawn",
+        "hand drawn",
+        "sketchy",
+        "brushwork",
+        "watercolor",
+        "particle",
+        "shader",
+        "webgl",
+        "metal",
+        "gpu",
+        "orb",
+        "confetti",
+        "mount",
+        "paint",
+        "illustrate",
+    ];
+    MIXED_MEDIA_CUES.iter().any(|cue| lower.contains(cue))
+}
+
 pub(crate) fn classify_studio_chat_route(
     prompt: &str,
     target: &str,
@@ -1419,9 +1499,13 @@ pub(crate) fn classify_studio_chat_route(
         }
     }
 
+    // Single-target mixed-media requests ("make this icon 3D", "make this a Lottie animation",
+    // "wrap this in liquid glass") benefit from the smart multi-step agent so it can synthesize a
+    // sibling child `.pc` file AND mount it in the parent component seamlessly!
     if !prompt_needs_vision(trimmed, target, has_doodles)
         && trimmed.len() <= 240
         && !COMPLEX_AGENT_CUES.iter().any(|c| lower.contains(c))
+        && !prompt_mentions_mixed_media(&lower)
     {
         return StudioChatRoute::FastEdit;
     }
@@ -1429,17 +1513,11 @@ pub(crate) fn classify_studio_chat_route(
     StudioChatRoute::FullAgent
 }
 
-fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bool) -> Value {
+pub(crate) fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bool) -> Value {
     let target = brief.get("target").and_then(Value::as_str).unwrap_or("html");
     let is_html = target == "html" || target == "any" || target.is_empty();
     let lower_p = prompt.to_ascii_lowercase();
-    let mentions_cross_engine = lower_p.contains("brushwork")
-        || lower_p.contains("particle")
-        || lower_p.contains("shader")
-        || lower_p.contains("watercolor")
-        || lower_p.contains("gpu")
-        || lower_p.contains("mount")
-        || lower_p.contains("paint");
+    let mentions_cross_engine = prompt_mentions_mixed_media(&lower_p);
 
     let mut out = serde_json::Map::new();
     for k in ["title", "engine", "target", "pcEntry"] {
@@ -1530,6 +1608,21 @@ fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bool) -> Valu
                 }),
             );
         }
+        // When the user asks for a mixed-media transform (e.g. "make this icon Lottie/3D"),
+        // also include the compact parent `activePc` source so the agent can add an `import`
+        // + mount in ONE turn without a round-trip `pc_read_file`.
+        if prompt_mentions_mixed_media(&prompt.to_ascii_lowercase()) {
+            if let Some(active) = brief.get("activePcSource").filter(|v| !v.is_null()) {
+                out.insert(
+                    "activePc".to_string(),
+                    json!({
+                        "file": active.get("file"),
+                        "numberedSource": active.get("numberedSource"),
+                        "complete": true,
+                    }),
+                );
+            }
+        }
     } else if let Some(active) = brief.get("activePcSource").filter(|v| !v.is_null()) {
         out.insert(
             "activePc".to_string(),
@@ -1572,8 +1665,49 @@ fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bool) -> Valu
     if let Some(next_origin) = brief.get("nextFrameOrigin").filter(|v| !v.is_null()) {
         out.insert("nextFrameOrigin".to_string(), next_origin.clone());
     }
+    let has_mountables = brief
+        .get("mountableComponents")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    let has_custom_engines = brief
+        .get("registeredEngines")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().any(|e| {
+                e.get("targetId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with("custom/"))
+            })
+        });
+
+    // Always expose existing mountable components + installed mountable/custom engine schemas
+    // whenever any exist or the prompt hints at mixed media/animation, so clicking any node and
+    // saying "animate this", "make this 3D", or "make this Lottie" sees the full mixed-media toolbox!
+    if has_mountables || has_custom_engines || mentions_cross_engine || !is_html || has_doodles {
+        if let Some(mc) = brief
+            .get("mountableComponents")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            out.insert("mountableComponents".to_string(), mc.clone());
+        }
+        if let Some(engines) = brief.get("registeredEngines").and_then(Value::as_array) {
+            let specialized: Vec<Value> = engines
+                .iter()
+                .filter(|e| {
+                    let id = e.get("targetId").and_then(Value::as_str).unwrap_or("");
+                    let mountable = e.get("mountable").and_then(Value::as_bool).unwrap_or(false);
+                    mountable || id.starts_with("custom/") || id.starts_with("dotwork/")
+                })
+                .cloned()
+                .collect();
+            if !specialized.is_empty() {
+                out.insert("registeredEngines".to_string(), Value::Array(specialized));
+            }
+        }
+    }
+
     if !is_html || has_doodles || mentions_cross_engine {
-        for k in ["pipelines", "registeredEngines", "mountableComponents", "codeFiles"] {
+        for k in ["pipelines", "codeFiles"] {
             if let Some(v) = brief.get(k) {
                 let empty_arr = v.as_array().is_some_and(|a| a.is_empty());
                 if !v.is_null() && !empty_arr {
@@ -1640,6 +1774,15 @@ Paperclip motion DSL cheat sheet (zero-JS HTML/SwiftUI motion):
 - Style each pose on the target element: `style variant wiggleLeft { transform: rotate(-7deg) scale(1.04, 0.96) }`
 - Animate with named parallel `blend time` blocks: `blend time wiggle { duration: 0.9s; loop: infinite; 0% -> *; 30% -> wiggleLeft with easeInOut; 70% -> wiggleRight with easeInOut; 100% -> * }`
 - Reuse existing tokens from `brief.tokens` (`var(tokenName)` or `motion.springBounce` / `midnight.accent`).
+
+Mixed-Media Intent Ladder (choose the BEST available medium for what the user asked — NEVER fake 3D/Lottie/GPU/Marker with a static CSS circle when a real engine is installed!):
+1) **Pure UI / icon micro-animation** (bounce, pulse, spin, wiggle, hover, entrance) -> Paperclip `variant` + `blend time` directly in the selected component (FORMAT A, instant, zero extra files).
+2) **Existing mountable component in `brief.mountableComponents`** (e.g. an existing 3D, Lottie, Brushwork, or Marker component in this project) -> add `import "<suggestedImportPath>" as <suggestedImportAlias>` at top of the parent `.pc` file and mount `<alias>.<ComponentName>(...)` in place of (or wrapping!) the selected node.
+3) **New 3D / Lottie / GPU shader / Liquid Glass / Ferrofluid / Marker / Brushwork / Watercolor element** using an engine listed in `brief.registeredEngines`:
+   - Step 1: Write a concise sibling child `.pc` file with `project_write_pc` (e.g. `icon_fx.pc`, `target <targetId>`, using the exact `elements` listed for that engine in `brief.registeredEngines`).
+   - Step 2: Import `./icon_fx.pc` as an alias in the parent `.pc` file and mount `<alias>.<ChildComponent>(...)` right at the selected node!
+4) **Hand-illustrated raster/cutout art** -> `dotwork_paint_asset`.
+
 - MULTI-EDIT SUPPORT: When editing multiple selected items/components (e.g. from `brief.selectedComponents`), emit multiple `@edit` / `@append` blocks back-to-back in ONE response, followed by a single concise reply after the final ```!
 - FAST-PATH RULE: When `brief.selectedComponent`, `brief.selectedComponents`, or `brief.activePc` (`head`/`tail` or `numberedSource`) already shows the syntax/lines you need, emit FORMAT A immediately on Step 0 — do NOT waste a turn reading!
 
@@ -1779,7 +1922,11 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         .take(4)
                         .rev()
                         .filter_map(|m| {
-                            let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
+                            let role = m
+                                .get("author")
+                                .or_else(|| m.get("role"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("user");
                             let text = m.get("text").and_then(Value::as_str)?.trim();
                             if text.is_empty() {
                                 None
@@ -2586,9 +2733,11 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 {
                     Err("One or more Fast Lane ```pc blocks were incomplete or empty.".to_string())
                 } else {
-                    // Phase 1: Apply all blocks per file and off-screen validate EVERY touched file
-                    // BEFORE committing any file (atomic all-or-nothing validation).
-                    let mut verified_files: Vec<(String, String)> = Vec::new();
+                    // Phase 1: Apply all blocks per file first, then atomically validate the
+                    // entire batch in a single overlaid `PcGraph` so cross-file mixed-media mounts
+                    // (e.g. `@edit icon_lottie.pc` + `@edit app.pc` importing `./icon_lottie.pc`)
+                    // succeed in ONE turn without false unresolved-import errors.
+                    let mut candidate_files: Vec<(String, String)> = Vec::new();
                     let mut validation_err: Option<String> = None;
 
                     for clean_rel in &file_order {
@@ -2619,28 +2768,31 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                 break;
                             }
                             Ok(Some(final_source)) => {
-                                match self.dry_run_verify_pc_text(session_id, clean_rel, &final_source)
-                                {
-                                    Err(e) => {
-                                        validation_err = Some(e);
-                                        break;
-                                    }
-                                    Ok(check)
-                                        if check.get("ok").and_then(Value::as_bool) != Some(true) =>
-                                    {
-                                        validation_err = Some(format!(
-                                            "Off-screen schema check failed for `{clean_rel}`: {}",
-                                            check.get("diagnostics").cloned().unwrap_or(Value::Null)
-                                        ));
-                                        break;
-                                    }
-                                    Ok(_) => {
-                                        verified_files.push((clean_rel.clone(), final_source));
-                                    }
-                                }
+                                candidate_files.push((clean_rel.clone(), final_source));
                             }
                         }
                     }
+
+                    let verified_files = if validation_err.is_none() && !candidate_files.is_empty() {
+                        match self.dry_run_verify_pc_batch(session_id, &candidate_files) {
+                            Err(e) => {
+                                validation_err = Some(e);
+                                Vec::new()
+                            }
+                            Ok(check)
+                                if check.get("ok").and_then(Value::as_bool) != Some(true) =>
+                            {
+                                validation_err = Some(format!(
+                                    "Off-screen schema check failed: {}",
+                                    check.get("diagnostics").cloned().unwrap_or(Value::Null)
+                                ));
+                                Vec::new()
+                            }
+                            Ok(_) => candidate_files,
+                        }
+                    } else {
+                        Vec::new()
+                    };
 
                     if let Some(err) = validation_err {
                         Err(err)

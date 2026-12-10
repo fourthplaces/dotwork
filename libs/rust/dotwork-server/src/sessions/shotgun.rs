@@ -474,6 +474,25 @@ fn summarize_target_schema(
     }
 }
 
+/// Compact one-line summary of installed mixed-media (`custom/*`, `dotwork/*`) engines so the
+/// Shotgun Architect knows what rich engines exist in this workspace.
+fn summarize_installed_mixed_media_engines(
+    engine_files: &BTreeMap<String, String>,
+) -> String {
+    let reg = session_engine_registry(engine_files);
+    let mut parts = Vec::new();
+    for cap in reg.capabilities_list() {
+        if cap.target_id.starts_with("custom/") || cap.target_id.starts_with("dotwork/") {
+            parts.push(format!("{} ({})", cap.target_id, cap.label));
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("Installed mixed-media engines: {}", parts.join(", "))
+    }
+}
+
 fn format_token_expr(expr: &paperclip::Expr) -> String {
     match expr {
         paperclip::Expr::HexColor(c) => c.clone(),
@@ -1222,6 +1241,7 @@ impl SessionStore {
             .map(|s| s.workspace.text_map_under("engines/"))
             .unwrap_or_default();
         let schema_summary = summarize_target_schema(&target_kw, &engine_files);
+        let installed_engines_line = summarize_installed_mixed_media_engines(&engine_files);
         let local_example: String = pc_files
             .get(&target_file)
             .map(|src| src.chars().take(600).collect())
@@ -1270,8 +1290,13 @@ impl SessionStore {
         } else {
             format!("\n\nRecent conversation & canvas context:\n{conversation_context}")
         };
+        let engines_block = if installed_engines_line.is_empty() {
+            String::new()
+        } else {
+            format!("\n{installed_engines_line}")
+        };
         let architect_user = format!(
-            "Target: {target_kw}\nDialect: {dialect}\nTarget file: {target_file}\nPrompt: {prompt}{context_block}\n\n\
+            "Target: {target_kw}\nDialect: {dialect}\nTarget file: {target_file}\nPrompt: {prompt}{context_block}{engines_block}\n\n\
              {schema_summary}\n\nWorkspace Live AST Map (Zoom-0):\n{map_json}"
         );
 
