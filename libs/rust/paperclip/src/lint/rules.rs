@@ -2077,6 +2077,11 @@ fn run_dead_code_rules(ctx: &LintContext<'_>, out: &mut Vec<RawLintFinding>) {
             collect_style_usage(graph, file, st, &mut used_tokens, &mut used_mixins, file_imports);
         }
         for comp in &doc.components {
+            if let Some(ref imp_ref) = comp.implements {
+                if imp_ref.segments.len() > 1 {
+                    file_imports.insert(imp_ref.segments[0].clone());
+                }
+            }
             for prop in &comp.props {
                 if let Some(ref d) = prop.default {
                     collect_expr_usage(graph, file, d, &mut used_tokens, file_imports);

@@ -1,0 +1,878 @@
+//! Agentic UI CLI commands & shared workspace helpers:
+//! - `dotwork verify [<file.pc>] [--fix] [--strict|--relaxed] [--variants a,b] [--json]`
+//! - `dotwork add <primitive...> [--target html|swiftui|compose|all] [--dir <dir>] [--list] [--dry-run] [--overwrite] [--json]`
+//! - `dotwork agent sync [<dir>] [--no-hook] [--json]` (also invoked by `dotwork init --agent`)
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dotwork_paperclip::{
+    detect_workspace_token_file, kit_primitives, merge_agents_md, merge_claude_settings_hook,
+    merge_mcp_json, plan_kit_install, render_claude_skill_md, render_cursor_rule_mdc,
+    sanitize_rel_pc_path, synthesize_agent_briefing, verify_pc_workspace, AgentContextRequest,
+    KitInstallRequest, KitTarget, VerifyRequest, VerifyResult,
+};
+use paperclip::{DotworkProjectConfig, LintPreset};
+use serde_json::{json, Value};
+
+use crate::exit;
+
+/// Recursively collect workspace `.pc` files and custom `engines/*/schema.json` schemas under `root`.
+pub(crate) fn collect_workspace_pc_and_schemas(
+    root: &Path,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let mut pc_files = BTreeMap::new();
+    let mut schemas = BTreeMap::new();
+
+    fn walk_pc(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            if path.is_dir() {
+                if matches!(
+                    name_s.as_ref(),
+                    "node_modules" | "target" | ".git" | "dist" | ".build" | ".next" | ".turbo"
+                ) || name_s.starts_with('.')
+                {
+                    continue;
+                }
+                walk_pc(root, &path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("pc") {
+                if let (Ok(rel), Ok(content)) = (path.strip_prefix(root), fs::read_to_string(&path))
+                {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    out.insert(rel_str, content);
+                }
+            }
+        }
+    }
+
+    walk_pc(root, root, &mut pc_files);
+
+    let engines_dir = root.join("engines");
+    if let Ok(entries) = fs::read_dir(&engines_dir) {
+        for entry in entries.flatten() {
+            let schema_path = entry.path().join("schema.json");
+            if let Ok(raw) = fs::read_to_string(&schema_path) {
+                if let Ok(rel) = schema_path.strip_prefix(root) {
+                    schemas.insert(rel.to_string_lossy().replace('\\', "/"), raw);
+                }
+            }
+        }
+    }
+
+    (pc_files, schemas)
+}
+
+/// Resolve the project root for a target file or directory (preferring the nearest `dotwork.toml`,
+/// otherwise falling back to `fallback` when no `dotwork.toml` exists).
+pub(crate) fn resolve_project_root_or(anchor: &Path, fallback: &Path) -> PathBuf {
+    let start = if anchor.is_file() {
+        anchor.parent().unwrap_or(anchor)
+    } else {
+        anchor
+    };
+    let mut cur = Some(start);
+    while let Some(dir) = cur {
+        if dir.join("dotwork.toml").is_file() {
+            return dir.to_path_buf();
+        }
+        cur = dir.parent();
+    }
+    fallback.to_path_buf()
+}
+
+pub(crate) fn resolve_project_root(anchor: &Path) -> PathBuf {
+    let fallback = if anchor.is_file() {
+        anchor.parent().unwrap_or(anchor)
+    } else {
+        anchor
+    };
+    resolve_project_root_or(anchor, fallback)
+}
+
+/// Shared local verification execution used by `dotwork verify` CLI and standalone `dotwork mcp`.
+pub(crate) fn execute_verify_local(
+    cwd: &Path,
+    rel_or_abs_path: Option<&str>,
+    inline_source: Option<&str>,
+    extra_files: &BTreeMap<String, String>,
+    auto_fix: bool,
+    write_fixes_to_disk: bool,
+    preset_override: Option<LintPreset>,
+    variants: Vec<String>,
+) -> Result<VerifyResult, String> {
+    // Resolve target path and project root safely inside workspace.
+    let (root, rel_path, disk_target_path) = if let Some(raw_p) = rel_or_abs_path {
+        let p = PathBuf::from(raw_p);
+        if p.is_absolute() {
+            let root = resolve_project_root(&p);
+            let rel = p
+                .strip_prefix(&root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "main.pc".to_string())
+                });
+            (root, rel, Some(p))
+        } else {
+            let clean = sanitize_rel_pc_path(raw_p)?;
+            let candidate = cwd.join(&clean);
+            let root = resolve_project_root_or(if candidate.exists() { &candidate } else { cwd }, cwd);
+            let rel = candidate
+                .strip_prefix(&root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or(clean);
+            (root, rel, Some(candidate))
+        }
+    } else {
+        let root = resolve_project_root(cwd);
+        let (pc_files, _) = collect_workspace_pc_and_schemas(&root);
+        let default_rel = pc_files
+            .keys()
+            .find(|k| !k.ends_with("tokens.pc"))
+            .or_else(|| pc_files.keys().next())
+            .cloned()
+            .unwrap_or_else(|| "main.pc".to_string());
+        let disk_p = root.join(&default_rel);
+        (root, default_rel, Some(disk_p))
+    };
+
+    let (mut files, extra_schema_jsons) = collect_workspace_pc_and_schemas(&root);
+    for (k, v) in extra_files {
+        if let Ok(clean) = sanitize_rel_pc_path(k) {
+            files.insert(clean, v.clone());
+        }
+    }
+
+    let source = if let Some(src) = inline_source {
+        src.to_string()
+    } else if let Some(existing) = files.get(&rel_path) {
+        existing.clone()
+    } else if let Some(ref p) = disk_target_path {
+        fs::read_to_string(p).map_err(|e| format!("Failed to read {}: {e}", p.display()))?
+    } else {
+        return Err(format!("Could not find `.pc` source for `{rel_path}`."));
+    };
+
+    let mut cfg = DotworkProjectConfig::load(&root);
+    if let Some(p) = preset_override {
+        cfg.paperclip.lint.preset = p;
+    }
+
+    let res = verify_pc_workspace(&VerifyRequest {
+        path: rel_path.clone(),
+        source,
+        files,
+        extra_schema_jsons,
+        lint_config: cfg.paperclip.lint,
+        auto_fix,
+        variants,
+    });
+
+    if write_fixes_to_disk {
+        if let (Some(ref fixed), Some(ref disk_p)) = (&res.fixed_source, &disk_target_path) {
+            if disk_p.is_file() {
+                fs::write(disk_p, fixed)
+                    .map_err(|e| format!("Failed to write auto-fixed {}: {e}", disk_p.display()))?;
+            }
+        }
+    }
+
+    Ok(res)
+}
+
+pub(crate) fn run_verify_cli(args: &[String]) -> u8 {
+    let mut path_arg: Option<String> = None;
+    let mut auto_fix = false;
+    let mut visual = false;
+    let mut visual_out: Option<PathBuf> = None;
+    let mut json_output = false;
+    let mut preset_override: Option<LintPreset> = None;
+    let mut variants: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "Usage: dotwork verify [<file.pc>] [--fix] [--visual] [--out <sheet.png>] [--strict|--relaxed] [--variants a,b] [--json]"
+                );
+                return exit::DONE;
+            }
+            "--fix" => auto_fix = true,
+            "--visual" => visual = true,
+            "--out" | "-o" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    visual_out = Some(PathBuf::from(v));
+                    visual = true;
+                }
+            }
+            "--json" => json_output = true,
+            "--strict" => preset_override = Some(LintPreset::Strict),
+            "--relaxed" => preset_override = Some(LintPreset::Relaxed),
+            "--variants" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    variants.extend(
+                        v.split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                    );
+                }
+            }
+            other if !other.starts_with('-') && path_arg.is_none() => {
+                path_arg = Some(other.to_string());
+            }
+            other => {
+                eprintln!("dotwork verify: unknown argument `{other}`");
+                return exit::USAGE;
+            }
+        }
+        i += 1;
+    }
+
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let res = match execute_verify_local(
+        &cwd,
+        path_arg.as_deref(),
+        None,
+        &BTreeMap::new(),
+        auto_fix,
+        auto_fix,
+        preset_override,
+        variants,
+    ) {
+        Ok(r) => r,
+        Err(msg) => {
+            if json_output {
+                println!("{}", json!({ "ok": false, "valid": false, "error": msg }));
+            } else {
+                eprintln!("dotwork verify: {msg}");
+            }
+            return exit::COMMAND_ERROR;
+        }
+    };
+
+    let visual_outcome = if visual && res.valid {
+        let anchor = path_arg
+            .as_deref()
+            .map(|p| {
+                let pb = PathBuf::from(p);
+                if pb.is_absolute() { pb } else { cwd.join(pb) }
+            })
+            .unwrap_or_else(|| cwd.clone());
+        let root = resolve_project_root_or(&anchor, &cwd);
+        match crate::visual_matrix::run_visual_matrix_for_file(
+            &root,
+            &res.path,
+            None,
+            &BTreeMap::new(),
+            visual_out.as_deref(),
+            None,
+        ) {
+            Ok(vm) => Some(vm),
+            Err(msg) => {
+                if !json_output {
+                    eprintln!("dotwork verify --visual warning: {msg}");
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let layout_ok = visual_outcome
+        .as_ref()
+        .map(|v| v.layout_passed)
+        .unwrap_or(true);
+    let overall_ok = res.valid && layout_ok;
+
+    if json_output {
+        let mut val = serde_json::to_value(&res).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = val.as_object_mut() {
+            if let Some(ref vm) = visual_outcome {
+                obj.insert(
+                    "visualMatrix".to_string(),
+                    serde_json::to_value(vm).unwrap_or(Value::Null),
+                );
+                if !layout_ok {
+                    obj.insert("ok".to_string(), json!(false));
+                }
+            }
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        println!(
+            "dotwork verify `{}` [{}]: {} ({} error(s), {} warning(s), {} auto-fixed)",
+            res.path,
+            res.target.as_deref().unwrap_or("unknown"),
+            if overall_ok { "VALID" } else { "FAILED" },
+            res.error_count,
+            res.warning_count,
+            res.applied_fix_count
+        );
+        for d in &res.diagnostics {
+            println!("  {}:{}:{}: [{}] {}", d.file, d.line, d.col, d.code, d.message);
+            if let Some(ref hint) = d.hint {
+                println!("    hint: {hint}");
+            }
+        }
+        if res.omitted_warning_count > 0 {
+            println!(
+                "  ... (+{} external dependency warning(s) omitted; run `dotwork lint` on that file to view all)",
+                res.omitted_warning_count
+            );
+        }
+        if let Some(ref rc) = res.report_card {
+            println!(
+                "  Tokens: {:.1}% tokenized ({} files, {} components)",
+                rc.token_adoption_percent, rc.files_analyzed, rc.components_analyzed
+            );
+        }
+        if let Some(ref vm) = visual_outcome {
+            if let Some(ref sheet) = vm.contact_sheet_path {
+                let layout_summary = vm
+                    .layout_report
+                    .as_ref()
+                    .map(|r| format!("{}/{} tiles layout-clean", r.passed_count, r.tile_count))
+                    .unwrap_or_else(|| "rendered".to_string());
+                println!(
+                    "  Visual ({}): {} -> {}",
+                    vm.backend, layout_summary, sheet
+                );
+                if let Some(ref lr) = vm.layout_report {
+                    for tile in &lr.tiles {
+                        if !tile.passed {
+                            println!(
+                                "    ! {} — overflow={} (+{}px) clipped={:?} smallTargets={}",
+                                tile.label,
+                                tile.horizontal_overflow,
+                                tile.overflow_px,
+                                tile.clipped_nodes,
+                                serde_json::to_string(&tile.small_touch_targets).unwrap_or_default()
+                            );
+                        }
+                    }
+                }
+            } else if let Some(ref note) = vm.note {
+                println!("  Visual: {note}");
+            }
+        }
+        for site in &res.host_usage {
+            println!("  Host ({}): {}  |  {}", site.target, site.import_hint, site.usage);
+        }
+    }
+
+    if overall_ok {
+        exit::DONE
+    } else {
+        exit::COMMAND_ERROR
+    }
+}
+
+/// Shared kit installer used by `dotwork add` CLI and MCP `dotwork_kit_add`.
+pub(crate) fn execute_kit_add_local(
+    cwd: &Path,
+    primitives: Vec<String>,
+    target_arg: Option<&str>,
+    dir_arg: Option<&str>,
+    dry_run: bool,
+    overwrite: bool,
+) -> Result<Value, String> {
+    let root = resolve_project_root(cwd);
+    let (pc_files, _) = collect_workspace_pc_and_schemas(&root);
+    let existing_token_file = detect_workspace_token_file(&pc_files);
+
+    // Infer targets from `dotwork.toml` when `--target` is omitted so native/multi-target repos work automatically.
+    let targets = if let Some(raw_t) = target_arg {
+        KitTarget::parse_list(raw_t)?
+    } else {
+        let cfg = DotworkProjectConfig::load(&root);
+        let mut inferred = Vec::new();
+        for t in &cfg.paperclip.targets {
+            if let Some(ref name) = t.name {
+                if let Ok(parsed) = KitTarget::parse_list(name) {
+                    for kt in parsed {
+                        if !inferred.contains(&kt) {
+                            inferred.push(kt);
+                        }
+                    }
+                }
+            }
+        }
+        if inferred.is_empty() {
+            vec![KitTarget::Html]
+        } else {
+            inferred
+        }
+    };
+
+    let out_dir = if let Some(d) = dir_arg {
+        sanitize_rel_pc_path(d)?
+    } else if root.join("pc").is_dir() || existing_token_file.as_ref().is_some_and(|(p, _)| p.starts_with("pc/")) {
+        "pc/primitives".to_string()
+    } else {
+        "primitives".to_string()
+    };
+
+    let plan = plan_kit_install(&KitInstallRequest {
+        primitives,
+        targets,
+        out_dir,
+        existing_token_file,
+    })?;
+
+    let mut written: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+
+    if !dry_run {
+        if let Some(ref tok_content) = plan.token_file_content {
+            let tok_dest = root.join(&plan.token_file_path);
+            if let Some(parent) = tok_dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+            }
+            fs::write(&tok_dest, tok_content)
+                .map_err(|e| format!("Failed to write {}: {e}", tok_dest.display()))?;
+            written.push(plan.token_file_path.clone());
+        }
+        for f in &plan.files {
+            let dest = root.join(&f.path);
+            if dest.exists() && !overwrite {
+                skipped.push(f.path.clone());
+                continue;
+            }
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+            }
+            fs::write(&dest, &f.content)
+                .map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
+            written.push(f.path.clone());
+        }
+    }
+
+    // Auto-refresh `.dotwork/AGENT.md` when the repo already has agent context wired so agents
+    // immediately see newly installed primitives, targets, and appended tokens without hunting.
+    let mut synced_agent_doc = false;
+    if !dry_run && root.join(".dotwork/AGENT.md").is_file() {
+        let briefing = build_agent_briefing_for_root(&root);
+        if fs::write(root.join(".dotwork/AGENT.md"), &briefing.markdown).is_ok() {
+            synced_agent_doc = true;
+        }
+    }
+
+    let component_names: Vec<String> = plan
+        .primitives
+        .iter()
+        .filter_map(|id| dotwork_paperclip::find_kit_primitive(id).map(|p| p.component_name.to_string()))
+        .collect();
+
+    Ok(json!({
+        "ok": true,
+        "dryRun": dry_run,
+        "root": root.display().to_string(),
+        "primitives": plan.primitives,
+        "components": component_names,
+        "targets": plan.targets,
+        "tokenFile": plan.token_file_path,
+        "createdTokenFile": plan.created_token_file,
+        "appendedTokens": plan.appended_tokens,
+        "tokenBinding": plan.token_binding,
+        "written": written,
+        "skipped": skipped,
+        "syncedAgentDoc": synced_agent_doc,
+        "plannedFiles": plan.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+    }))
+}
+
+pub(crate) fn run_add_cli(args: &[String]) -> u8 {
+    let mut primitives: Vec<String> = Vec::new();
+    let mut target_arg: Option<String> = None;
+    let mut dir_arg: Option<String> = None;
+    let mut list_only = false;
+    let mut dry_run = false;
+    let mut overwrite = false;
+    let mut json_output = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "Usage: dotwork add <primitive...> [--target html,swiftui,compose|all] [--dir <dir>] [--list] [--dry-run] [--overwrite] [--json]"
+                );
+                return exit::DONE;
+            }
+            "--list" => list_only = true,
+            "--dry-run" => dry_run = true,
+            "--overwrite" => overwrite = true,
+            "--json" => json_output = true,
+            "--target" | "-t" => {
+                i += 1;
+                target_arg = args.get(i).cloned();
+            }
+            "--dir" | "-d" => {
+                i += 1;
+                dir_arg = args.get(i).cloned();
+            }
+            other if other.starts_with('-') => {
+                eprintln!("dotwork add: unknown flag `{other}`");
+                return exit::USAGE;
+            }
+            pos => primitives.push(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    if list_only || primitives.is_empty() {
+        let items = kit_primitives();
+        if json_output {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({ "primitives": items }))
+                    .unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            println!("Available Paperclip starter primitives ({} total):", items.len());
+            for p in items {
+                println!(
+                    "  {:<10} {:<12} [{}] — {}",
+                    p.id,
+                    p.component_name,
+                    p.targets.join(","),
+                    p.description
+                );
+            }
+            println!("\nInstall with: dotwork add button dialog input [--target html|swiftui|compose|all]");
+        }
+        return exit::DONE;
+    }
+
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    match execute_kit_add_local(
+        &cwd,
+        primitives,
+        target_arg.as_deref(),
+        dir_arg.as_deref(),
+        dry_run,
+        overwrite,
+    ) {
+        Ok(val) => {
+            if json_output {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                let written = val["written"].as_array().cloned().unwrap_or_default();
+                let skipped = val["skipped"].as_array().map(|a| a.len()).unwrap_or(0);
+                let components: Vec<&str> = val["components"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let appended: Vec<&str> = val["appendedTokens"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                println!(
+                    "dotwork add: {} file(s) {}, {} skipped (tokens: `{}`{}; components: {}).",
+                    if dry_run {
+                        val["plannedFiles"].as_array().map(|a| a.len()).unwrap_or(0)
+                    } else {
+                        written.len()
+                    },
+                    if dry_run { "planned" } else { "written" },
+                    skipped,
+                    val["tokenFile"].as_str().unwrap_or("tokens.pc"),
+                    if appended.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", +{} tokens appended", appended.len())
+                    },
+                    components.join(", ")
+                );
+                for f in &written {
+                    if let Some(p) = f.as_str() {
+                        println!("  + {p}");
+                    }
+                }
+                if val["syncedAgentDoc"].as_bool().unwrap_or(false) {
+                    println!("  ↻ refreshed `.dotwork/AGENT.md`");
+                }
+                if skipped > 0 {
+                    println!("  Pass --overwrite to replace existing customized primitives.");
+                }
+            }
+            exit::DONE
+        }
+        Err(msg) => {
+            if json_output {
+                println!("{}", json!({ "ok": false, "error": msg }));
+            } else {
+                eprintln!("dotwork add: {msg}");
+            }
+            exit::COMMAND_ERROR
+        }
+    }
+}
+
+/// Synthesize live workspace agent context (used by `dotwork agent sync`, `dotwork init --agent`, and MCP).
+pub(crate) fn build_agent_briefing_for_root(root: &Path) -> dotwork_paperclip::AgentBriefing {
+    let (files, extra_schema_jsons) = collect_workspace_pc_and_schemas(root);
+    let cfg = DotworkProjectConfig::load(root);
+    let configured_targets: Vec<String> = cfg
+        .paperclip
+        .targets
+        .iter()
+        .filter_map(|t| t.name.clone())
+        .collect();
+    let project_name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty());
+
+    synthesize_agent_briefing(&AgentContextRequest {
+        project_name,
+        files,
+        extra_schema_jsons,
+        configured_targets,
+        lint_config: cfg.paperclip.lint,
+    })
+}
+
+/// Write `.dotwork/AGENT.md` and non-destructively wire Claude/Cursor/AGENTS.md/.mcp.json + 15ms hook.
+pub(crate) fn sync_agent_files(root: &Path, include_hook: bool) -> Result<Value, String> {
+    let briefing = build_agent_briefing_for_root(root);
+    let mut updated: Vec<String> = Vec::new();
+
+    let write_if_changed = |rel: &str, content: &str, updated: &mut Vec<String>| -> Result<(), String> {
+        let dest = root.join(rel);
+        if let Ok(existing) = fs::read_to_string(&dest) {
+            if existing == content {
+                return Ok(());
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+        }
+        fs::write(&dest, content)
+            .map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
+        updated.push(rel.to_string());
+        Ok(())
+    };
+
+    // 1. Canonical briefing handbook.
+    write_if_changed(".dotwork/AGENT.md", &briefing.markdown, &mut updated)?;
+
+    // 2. Thin pointers for Claude Code & Cursor.
+    write_if_changed(
+        ".claude/skills/paperclip/SKILL.md",
+        &render_claude_skill_md(),
+        &mut updated,
+    )?;
+    write_if_changed(
+        ".cursor/rules/paperclip.mdc",
+        &render_cursor_rule_mdc(),
+        &mut updated,
+    )?;
+
+    // 3. Fenced non-destructive block in AGENTS.md.
+    let existing_agents = fs::read_to_string(root.join("AGENTS.md")).ok();
+    let merged_agents = merge_agents_md(existing_agents.as_deref());
+    write_if_changed("AGENTS.md", &merged_agents, &mut updated)?;
+
+    // 4. Non-destructive `.mcp.json` server merge.
+    let existing_mcp = fs::read_to_string(root.join(".mcp.json")).ok();
+    let merged_mcp = merge_mcp_json(existing_mcp.as_deref())?;
+    write_if_changed(".mcp.json", &merged_mcp, &mut updated)?;
+
+    // 5. Optional non-destructive 15ms PostToolUse `.pc` verify hook in `.claude/settings.json`.
+    if include_hook {
+        let existing_settings = fs::read_to_string(root.join(".claude/settings.json")).ok();
+        let merged_settings = merge_claude_settings_hook(existing_settings.as_deref())?;
+        write_if_changed(".claude/settings.json", &merged_settings, &mut updated)?;
+    }
+
+    Ok(json!({
+        "ok": true,
+        "root": root.display().to_string(),
+        "updated": updated,
+        "hookInstalled": include_hook,
+        "summary": briefing.summary,
+    }))
+}
+
+pub(crate) fn run_agent_cli(args: &[String]) -> u8 {
+    let mut subcmd = "sync";
+    let mut dir: Option<PathBuf> = None;
+    let mut include_hook = true;
+    let mut json_output = false;
+
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("Usage: dotwork agent sync [<dir>] [--no-hook] [--json]");
+                return exit::DONE;
+            }
+            "sync" => subcmd = "sync",
+            "--no-hook" => include_hook = false,
+            "--json" => json_output = true,
+            other if !other.starts_with('-') && dir.is_none() => {
+                dir = Some(PathBuf::from(other));
+            }
+            other => {
+                eprintln!("dotwork agent: unknown argument `{other}`");
+                return exit::USAGE;
+            }
+        }
+    }
+
+    let _ = subcmd;
+    let root = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    match sync_agent_files(&root, include_hook) {
+        Ok(val) => {
+            if json_output {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                let updated = val["updated"].as_array().map(|a| a.len()).unwrap_or(0);
+                println!(
+                    "Synced Paperclip agent context in {} ({updated} file(s) updated; canonical handbook: `.dotwork/AGENT.md`).",
+                    root.display()
+                );
+            }
+            exit::DONE
+        }
+        Err(msg) => {
+            if json_output {
+                println!("{}", json!({ "ok": false, "error": msg }));
+            } else {
+                eprintln!("dotwork agent sync: {msg}");
+            }
+            exit::COMMAND_ERROR
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_cmd::{generate_bridge_mcp_session_id, handle_rpc, McpBridgeConfig};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn end_to_end_agent_sync_kit_add_verify_and_standalone_mcp() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+
+        // 1. Install starter primitives in a fresh repo (`button`, `dialog`).
+        let added = execute_kit_add_local(
+            root,
+            vec!["button".to_string(), "dialog".to_string()],
+            Some("html"),
+            None,
+            false,
+            false,
+        )
+        .expect("kit add");
+        assert_eq!(added["ok"], json!(true));
+        assert!(root.join("tokens.pc").is_file());
+        assert!(root.join("primitives/button.pc").is_file());
+        assert!(root.join("primitives/dialog.pc").is_file());
+        assert!(root.join("primitives/dialog.controller.tsx").is_file());
+
+        // 2. Sync agent context + hooks non-destructively (twice to prove idempotency).
+        let sync1 = sync_agent_files(root, true).expect("sync 1");
+        assert_eq!(sync1["ok"], json!(true));
+        assert!(root.join(".dotwork/AGENT.md").is_file());
+        assert!(root.join(".claude/skills/paperclip/SKILL.md").is_file());
+        assert!(root.join(".claude/settings.json").is_file());
+        assert!(root.join(".cursor/rules/paperclip.mdc").is_file());
+        assert!(root.join("AGENTS.md").is_file());
+        assert!(root.join(".mcp.json").is_file());
+
+        let sync2 = sync_agent_files(root, true).expect("sync 2");
+        assert_eq!(sync2["updated"].as_array().unwrap().len(), 0, "second sync must be idempotent");
+
+        // 3. Standalone MCP serves paperclip_verify, dotwork_agent_context, dotwork_kit_list, and spec resource!
+        let cfg = McpBridgeConfig {
+            remote_url: None,
+            bearer_token: None,
+            cwd: root.to_path_buf(),
+            session_id: None,
+            window_id: None,
+            mcp_session_id: Arc::new(Mutex::new(generate_bridge_mcp_session_id())),
+            profile: Some("coding".to_string()),
+        };
+
+        let tools_reply = handle_rpc(
+            &cfg,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+        )
+        .unwrap();
+        let tool_names: Vec<&str> = tools_reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"paperclip_verify"));
+        assert!(tool_names.contains(&"dotwork_agent_context"));
+        assert!(tool_names.contains(&"dotwork_kit_add"));
+
+        let verify_reply = handle_rpc(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "paperclip_verify",
+                    "arguments": { "path": "primitives/button.pc", "preset": "strict" }
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(verify_reply["result"]["isError"], json!(false));
+        let verify_json: Value =
+            serde_json::from_str(verify_reply["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(
+            verify_json["valid"],
+            json!(true),
+            "verify_json was: {}",
+            serde_json::to_string_pretty(&verify_json).unwrap()
+        );
+        assert!(verify_json["hostUsage"].as_array().unwrap().len() == 1);
+
+        let spec_reply = handle_rpc(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "resources/read",
+                "params": { "uri": "dotwork://paperclip/spec" }
+            }),
+        )
+        .unwrap();
+        let spec_text = spec_reply["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(spec_text.contains("Paperclip v2"));
+    }
+}

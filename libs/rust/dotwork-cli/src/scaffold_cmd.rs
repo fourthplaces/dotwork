@@ -24,7 +24,7 @@ Usage:
   dotwork new engine <name> [--dir <project-root>] [--label <Label>] [--json]";
 
 const INIT_USAGE: &str = "\
-Usage: dotwork init [<dir>] [--json]";
+Usage: dotwork init [<dir>] [--agent] [--no-hook] [--json]";
 
 fn run_new_app_cli(default_target: Option<&str>, arguments: &[String]) -> u8 {
     let mut name: Option<String> = None;
@@ -369,10 +369,14 @@ export default plugin;
 pub(crate) fn run_init_cli(arguments: &[String]) -> u8 {
     let mut dir: Option<PathBuf> = None;
     let mut json_output = false;
+    let mut setup_agent = false;
+    let mut include_hook = true;
 
     for arg in arguments {
         match arg.as_str() {
             "--json" => json_output = true,
+            "--agent" => setup_agent = true,
+            "--no-hook" => include_hook = false,
             "-h" | "--help" => {
                 println!("{INIT_USAGE}");
                 return exit::DONE;
@@ -414,14 +418,13 @@ emit = ["react.tsx", "css", "react.d.ts"]
 "#;
     let tokens_content = r#"target any
 
-public token {
-  bg: #0a0a0d
-  surface: #121216
-  ink: #f3f2ed
-  accent: #818cf8
-  spaceMd: 16px
-  radiusMd: 10px
-}
+public token bg = #0a0a0d
+public token surface = #181c26
+public token ink = #f3f2ed
+public token accent = #818cf8
+public token spaceSm = 8px
+public token spaceMd = 16px
+public token radiusMd = 10px
 "#;
     let app_content = r#"target html
 
@@ -433,12 +436,12 @@ public component AppCard {
   render div root {
     style {
       display: flex
-      flex-direction: column
-      gap: 8px
+      flexDirection: column
+      gap: theme.spaceSm
       padding: theme.spaceMd
       background: theme.surface
       color: theme.ink
-      border-radius: theme.radiusMd
+      borderRadius: theme.radiusMd
     }
     span heading {
       text title
@@ -461,6 +464,18 @@ public component AppCard {
         }
     }
 
+    let agent_sync = if setup_agent {
+        match crate::agent_cmd::sync_agent_files(&root, include_hook) {
+            Ok(val) => Some(val),
+            Err(msg) => {
+                eprintln!("dotwork init --agent: {msg}");
+                return exit::COMMAND_ERROR;
+            }
+        }
+    } else {
+        None
+    };
+
     if json_output {
         println!(
             "{}",
@@ -468,14 +483,20 @@ public component AppCard {
                 "ok": true,
                 "root": root.display().to_string(),
                 "created": created,
+                "agent": agent_sync,
             }))
             .unwrap()
         );
     } else {
         println!(
-            "Initialized Dotwork project in {} ({} file(s) created). Run `dotwork dev` to watch & build.",
+            "Initialized Dotwork project in {} ({} file(s) created).{}",
             root.display(),
-            created.len()
+            created.len(),
+            if setup_agent {
+                " Agent context synced to `.dotwork/AGENT.md`."
+            } else {
+                " Run `dotwork dev` to watch & build (or `dotwork init --agent` to wire coding agents)."
+            }
         );
     }
     exit::DONE

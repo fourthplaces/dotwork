@@ -1,0 +1,601 @@
+//! Target- and engine-adaptive agent briefing synthesizer and non-destructive repo setup
+//! helpers (`dotwork init --agent`, `dotwork agent sync`, `dotwork_agent_context` MCP).
+//!
+//! Pure and zero-I/O:
+//! - Compresses arbitrarily large token files (even 3,798-line multi-axis OKLCH themes) into a
+//!   compact semantic role summary + variant list so coding agents never blow their context window.
+//! - Adapts to the repo's actual configured targets (`html`, `swiftui`, `compose`, `dotwork/*`)
+//!   and workspace custom engines (`engines/*/schema.json`).
+//! - Provides byte-idempotent, non-destructive mergers for `AGENTS.md`, `.mcp.json`,
+//!   `.claude/skills/paperclip/SKILL.md`, `.claude/settings.json` (15ms `.pc` PostToolUse hook),
+//!   and `.cursor/rules/paperclip.mdc`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use paperclip::{
+    infer_type_from_expr, parse_document, render_language_card, Expr, InferredType, LintConfig,
+    LintPreset, PcFileKind, TargetSchema, VariantKind,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+pub const AGENTS_MD_START_MARKER: &str = "<!-- dotwork:agent:start -->";
+pub const AGENTS_MD_END_MARKER: &str = "<!-- dotwork:agent:end -->";
+const MAX_TOKENS_PER_CATEGORY: usize = 24;
+const MAX_COMPONENTS_LISTED: usize = 40;
+const MAX_STYLES_LISTED: usize = 30;
+
+/// Input for synthesizing a workspace's agent briefing.
+#[derive(Debug, Clone, Default)]
+pub struct AgentContextRequest {
+    pub project_name: Option<String>,
+    /// Workspace `.pc` files (`rel_path -> source`).
+    pub files: BTreeMap<String, String>,
+    /// Discovered custom workspace engine schemas (`engines/<name>/schema.json -> raw JSON`).
+    pub extra_schema_jsons: BTreeMap<String, String>,
+    /// Targets explicitly configured in `dotwork.toml` (`[[paperclip.targets]]`).
+    pub configured_targets: Vec<String>,
+    /// Active lint configuration from `dotwork.toml`.
+    pub lint_config: LintConfig,
+}
+
+/// Compact summary of the workspace returned alongside the rendered Markdown handbook.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentContextSummary {
+    pub targets: Vec<String>,
+    pub custom_engines: Vec<String>,
+    pub token_files: Vec<String>,
+    pub total_public_tokens: usize,
+    pub theme_variants: Vec<String>,
+    pub public_styles: Vec<String>,
+    pub public_types: Vec<String>,
+    pub public_components: Vec<String>,
+    pub lint_preset: String,
+    pub locked_rules: Vec<String>,
+}
+
+/// Complete synthesized agent briefing (Markdown + structured JSON summary).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBriefing {
+    pub markdown: String,
+    pub summary: AgentContextSummary,
+}
+
+/// Synthesize `.dotwork/AGENT.md` (compiler language card + compressed live workspace inventory).
+pub fn synthesize_agent_briefing(req: &AgentContextRequest) -> AgentBriefing {
+    let mut targets: BTreeSet<String> = req
+        .configured_targets
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut custom_schemas: Vec<TargetSchema> = Vec::new();
+    for raw in req.extra_schema_jsons.values() {
+        if let Ok(schema) = serde_json::from_str::<TargetSchema>(raw) {
+            targets.insert(schema.id.clone());
+            custom_schemas.push(schema);
+        }
+    }
+    custom_schemas.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let mut token_files: Vec<String> = Vec::new();
+    let mut tokens_by_cat: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let mut total_public_tokens = 0usize;
+    let mut theme_variants: BTreeSet<String> = BTreeSet::new();
+    let mut public_styles: Vec<(String, String)> = Vec::new();
+    let mut public_types: Vec<(String, String)> = Vec::new();
+    let mut public_components: Vec<String> = Vec::new();
+    let mut component_lines: Vec<String> = Vec::new();
+
+    for (path, content) in &req.files {
+        let Ok(doc) = parse_document(content, path) else {
+            continue;
+        };
+        let eff_target = doc.effective_target();
+        if eff_target != "any" {
+            targets.insert(eff_target.to_string());
+        }
+        if doc.classify_kind() == PcFileKind::TokenFile && !doc.tokens.is_empty() {
+            token_files.push(path.clone());
+        }
+        for tok in doc.tokens.iter().filter(|t| t.is_public) {
+            total_public_tokens += 1;
+            let cat = classify_token_bucket(&tok.name, &tok.value);
+            tokens_by_cat
+                .entry(cat)
+                .or_default()
+                .push(format!("`{}`", tok.name));
+        }
+        for v in doc.variants.iter().filter(|v| v.is_public) {
+            theme_variants.insert(v.name.clone());
+        }
+        for st in doc.styles.iter().filter(|s| s.is_public) {
+            if let Some(ref name) = st.name {
+                public_styles.push((name.clone(), path.clone()));
+            }
+        }
+        for ty in doc.types.iter().filter(|t| t.is_public) {
+            public_types.push((ty.name.clone(), path.clone()));
+        }
+        for comp in doc.components.iter().filter(|c| c.is_public) {
+            public_components.push(comp.name.clone());
+            let mut parts: Vec<String> = Vec::new();
+            if !comp.props.is_empty() {
+                let ps: Vec<&str> = comp.props.iter().map(|p| p.name.as_str()).collect();
+                parts.push(format!("props: {}", ps.join(", ")));
+            }
+            if !comp.variants.is_empty() {
+                let vs: Vec<String> = comp
+                    .variants
+                    .iter()
+                    .map(|v| match &v.kind {
+                        VariantKind::Boolean { name, .. } => name.clone(),
+                        VariantKind::Exclusive { group, states, .. } => {
+                            format!("{group}={}", states.join("|"))
+                        }
+                    })
+                    .collect();
+                parts.push(format!("variants: {}", vs.join(", ")));
+            }
+            let impl_part = comp
+                .implements
+                .as_ref()
+                .map(|r| format!(" implements `{}`", r.segments.join(".")))
+                .unwrap_or_default();
+            let detail = if parts.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", parts.join("; "))
+            };
+            component_lines.push(format!(
+                "- `{}` (`target {eff_target}` in `{path}`){impl_part}{detail}",
+                comp.name
+            ));
+        }
+    }
+
+    let targets_vec: Vec<String> = targets.into_iter().collect();
+    let custom_engine_ids: Vec<String> = custom_schemas.iter().map(|s| s.id.clone()).collect();
+    let theme_variants_vec: Vec<String> = theme_variants.into_iter().collect();
+
+    let mut md = String::with_capacity(8_192);
+    let title = req.project_name.as_deref().unwrap_or("Dotwork / Paperclip Workspace");
+    let _ = writeln!(md, "# Agent Guide — {title}\n");
+    md.push_str(
+        "> Auto-generated by `dotwork init --agent` / `dotwork agent sync`. Do not hand-edit; re-run `dotwork agent sync` after adding tokens or components.\n\n",
+    );
+
+    // 1. Golden Agent Workflow (always first so coding agents follow it immediately).
+    md.push_str("## Quick Agent Workflow\n");
+    md.push_str("1. **Use existing tokens & components below** — never hardcode hex colors, raw spacing, or duplicate existing primitives. Instantiate imported components as `alias.ComponentName instanceName(prop: val)` and toggle visibility via `style variant` (no inline JSX ternary).\n");
+    md.push_str("2. **Need a standard UI primitive?** Run `dotwork add button dialog input tabs card badge select popover menu toast sheet [--target html,swiftui,compose|all]` (or MCP `dotwork_kit_add`) — adapts to your single `tokens.pc` and auto-syncs `.dotwork/AGENT.md`.\n");
+    md.push_str("3. **Verify every `.pc` edit in one call:** run `dotwork verify --fix --visual --json <file.pc>` (or MCP `paperclip_verify` with `autoFix: true, captureVisual: true`) — normalizes mechanical slips, applies safe lint fixes, renders a headless multi-state contact sheet (`Default | Light/Dark | Mobile 390px | Variants`), audits real browser overflow/clipping/<44px hit targets, and prints exact host call-site snippets. Use `dotwork test --visual` (or MCP `dotwork_test_matrix`) for workspace visual regression snapshots.\n\n");
+
+    // 2. Live Compressed Workspace Inventory.
+    md.push_str("## Live Workspace Inventory\n");
+    if !targets_vec.is_empty() {
+        let _ = writeln!(md, "- **Active targets:** `{}`", targets_vec.join("`, `"));
+    }
+    let preset_str = lint_preset_label(req.lint_config.preset);
+    let _ = writeln!(
+        md,
+        "- **Lint preset:** `{}`{}",
+        preset_str,
+        if req.lint_config.locked_rules.is_empty() {
+            String::new()
+        } else {
+            format!(" (locked: `{}`)", req.lint_config.locked_rules.join("`, `"))
+        }
+    );
+    if !token_files.is_empty() {
+        let _ = writeln!(
+            md,
+            "- **Token file(s):** `{}` ({total_public_tokens} public tokens)",
+            token_files.join("`, `")
+        );
+    }
+    if !theme_variants_vec.is_empty() {
+        let shown: Vec<&str> = theme_variants_vec.iter().take(16).map(String::as_str).collect();
+        let more = if theme_variants_vec.len() > 16 {
+            format!(" (+{} more)", theme_variants_vec.len() - 16)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            md,
+            "- **Theme / mode variants ({}):** `{}`{more}",
+            theme_variants_vec.len(),
+            shown.join("`, `")
+        );
+    }
+    md.push('\n');
+
+    if !tokens_by_cat.is_empty() {
+        md.push_str("### Semantic Tokens (Deduplicated — Do Not Read Raw Variant Tables)\n");
+        for (cat, mut names) in tokens_by_cat {
+            names.sort();
+            names.dedup();
+            let extra = if names.len() > MAX_TOKENS_PER_CATEGORY {
+                format!(" *(+{} more)*", names.len() - MAX_TOKENS_PER_CATEGORY)
+            } else {
+                String::new()
+            };
+            let slice: Vec<&str> = names
+                .iter()
+                .take(MAX_TOKENS_PER_CATEGORY)
+                .map(String::as_str)
+                .collect();
+            let _ = writeln!(md, "- **{cat}:** {}{extra}", slice.join(", "));
+        }
+        md.push('\n');
+    }
+
+    if !public_styles.is_empty() {
+        md.push_str("### Reusable Shared Styles (`style extends ...`)\n");
+        for (name, path) in public_styles.iter().take(MAX_STYLES_LISTED) {
+            let _ = writeln!(md, "- `{name}` (`{path}`)");
+        }
+        if public_styles.len() > MAX_STYLES_LISTED {
+            let _ = writeln!(md, "- *(+{} more styles)*", public_styles.len() - MAX_STYLES_LISTED);
+        }
+        md.push('\n');
+    }
+
+    if !public_types.is_empty() {
+        md.push_str("### Shared Types & Contracts (`implements ...`)\n");
+        for (name, path) in public_types.iter().take(MAX_STYLES_LISTED) {
+            let _ = writeln!(md, "- `{name}` (`{path}`)");
+        }
+        md.push('\n');
+    }
+
+    if !component_lines.is_empty() {
+        md.push_str("### Existing Public Components\n");
+        for line in component_lines.iter().take(MAX_COMPONENTS_LISTED) {
+            let _ = writeln!(md, "{line}");
+        }
+        if component_lines.len() > MAX_COMPONENTS_LISTED {
+            let _ = writeln!(
+                md,
+                "- *(+{} more components)*",
+                component_lines.len() - MAX_COMPONENTS_LISTED
+            );
+        }
+        md.push('\n');
+    }
+
+    if !custom_schemas.is_empty() {
+        md.push_str("### Custom Workspace Engines (`engines/*/schema.json`)\n");
+        for s in &custom_schemas {
+            let elems: Vec<&str> = s.elements.iter().take(10).map(|e| e.tag.as_str()).collect();
+            let _ = writeln!(md, "- **`target {}`** ({}): {}", s.id, s.label, s.description);
+            if !elems.is_empty() {
+                let _ = writeln!(md, "  - Elements: `{}`", elems.join("`, `"));
+            }
+        }
+        md.push('\n');
+    }
+
+    // 3. Target-specific micro-idioms only for active targets in this repo.
+    if targets_vec.iter().any(|t| t == "html" || t == "web") {
+        md.push_str("### Fast Path: Constrained HTML + Tailwind Lens (0->1 & Round-Trip Edits)\n");
+        md.push_str("You can author or edit components in familiar HTML + Tailwind and project deterministically to canonical `.pc`:\n");
+        md.push_str("- **Create new `.pc` (Web / SwiftUI / Compose):** `dotwork import <file.tw.html> --out pc/components/foo.pc --target html|swiftui|compose --strict --visual --json` (or MCP `paperclip_import`)\n");
+        md.push_str("- **Edit existing `.pc` (preserves `@frame`, `style extends`, `transition`, child mounts):** `dotwork project <file.pc> --out foo.tw.html` -> edit HTML+Tailwind keeping `data-pc-id` & `<pc-node>` intact -> `dotwork apply <file.pc> --from foo.tw.html --strict --visual --json` (or MCP `paperclip_project_html` / `paperclip_apply_html`)\n");
+        md.push_str("- **6 Lens Rules:** (1) Root `data-component=\"Name\"` + `data-variant-<group>=\"a | b\"`; (2) Variant prefixes `<group>-<arm>:` + `hover:`/`focus:`/`disabled:`/`dark:`; (3) Props `{prop ?? \"Default\"}`; (4) Slots `<slot name=\"x\">...</slot>`; (5) Use semantic token classes below (`bg-<color>`, `text-<color>`, `border-<color>`, `p-<space>`, `gap-<space>`, `rounded-<radius>`, `text-<font>`); (6) Pure declarative UI only (no `<script>`, `useState`, or `onClick`).\n");
+        md.push_str("- **Theme Explorer:** `dotwork explore --visual` renders side-by-side design directions; `dotwork explore --apply obsidian|editorial|swiss|aurora|forest|latte` locks `tokens.pc` in one command.\n\n");
+        md.push_str("### Web Target Notes (`target html`)\n");
+        md.push_str("- Pass HTML/ARIA attrs as element args (`button closeBtn(type: \"button\", aria-label: \"Close\")`); always include `type: \"button\"`, `minHeight: 44px`, and `style variant focus { ... }` on interactive controls.\n\n");
+    }
+    if targets_vec.iter().any(|t| t == "swiftui") {
+        md.push_str("### SwiftUI Target Notes (`target swiftui`)\n");
+        md.push_str("- Use native tags (`VStack`, `HStack`, `ZStack`, `Text`, `Button`, `Image`, `TextField`, `ScrollView`, `List`, `Spacer`), `minHeight: 44px` on interactive controls, `cornerShape: squircle`, `accessibilityLabel` on icon-only controls, and `textStyle` tokens.\n");
+        md.push_str("- **Reserved prop names (do not use on `target swiftui` components):** `body`, `id`, `self`, `Self`, `Type`, `Protocol` (use `message`, `content`, or `itemId` instead).\n\n");
+    }
+    if targets_vec.iter().any(|t| t == "compose") {
+        md.push_str("### Jetpack Compose Target Notes (`target compose`)\n");
+        md.push_str("- Use native tags (`Column`, `Row`, `Box`, `Text`, `Button`, `TextField`, `Spacer`), `minHeight: 48px` on interactive controls, and `contentDescription` on icon controls.\n\n");
+    }
+
+    // 4. Compiler-generated Paperclip v2 Language Card (single source of truth).
+    md.push_str("---\n\n");
+    md.push_str(&render_language_card());
+
+    let summary = AgentContextSummary {
+        targets: targets_vec,
+        custom_engines: custom_engine_ids,
+        token_files,
+        total_public_tokens,
+        theme_variants: theme_variants_vec,
+        public_styles: public_styles.into_iter().map(|(n, _)| n).collect(),
+        public_types: public_types.into_iter().map(|(n, _)| n).collect(),
+        public_components,
+        lint_preset: preset_str.to_string(),
+        locked_rules: req.lint_config.locked_rules.clone(),
+    };
+
+    AgentBriefing {
+        markdown: md,
+        summary,
+    }
+}
+
+fn lint_preset_label(preset: LintPreset) -> &'static str {
+    match preset {
+        LintPreset::Off => "off",
+        LintPreset::Relaxed => "relaxed",
+        LintPreset::Recommended => "recommended",
+        LintPreset::Strict => "strict",
+    }
+}
+
+fn classify_token_bucket(name: &str, value: &Expr) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("radius") || lower.contains("corner") {
+        return "radius";
+    }
+    if lower.contains("font")
+        || lower.contains("textsize")
+        || lower.contains("titlesize")
+        || lower.contains("bodysize")
+        || lower.contains("lineheight")
+        || lower.contains("leading")
+    {
+        return "typography";
+    }
+    if lower.contains("space")
+        || lower.contains("gap")
+        || lower.contains("pad")
+        || (lower.starts_with('s') && lower.len() <= 3 && lower[1..].chars().all(|c| c.is_ascii_digit()))
+    {
+        return "spacing";
+    }
+    if lower.contains("shadow") || lower.contains("elev") {
+        return "shadow";
+    }
+    if lower.contains("duration") || lower.contains("ease") || lower.contains("spring") || lower.contains("motion") {
+        return "motion";
+    }
+    if matches!(infer_type_from_expr(value), InferredType::Color) {
+        return "color";
+    }
+    match value {
+        Expr::Measurement { .. } => "spacing",
+        _ => "other",
+    }
+}
+
+/// Thin Claude Code skill pointing at `.dotwork/AGENT.md`.
+pub fn render_claude_skill_md() -> String {
+    r#"---
+name: paperclip
+description: Author, scaffold, and verify Paperclip (`.pc`) multi-target UI files with zero cascade bugs and 100% token adherence. Activate whenever reading, creating, or editing `.pc` files or UI components in this repo.
+---
+
+# Paperclip UI Authoring
+
+Read `.dotwork/AGENT.md` first for this workspace's live tokens, shared styles, components, active targets, and Paperclip v2 syntax card.
+
+## Required Loop
+1. Reuse existing tokens and components listed in `.dotwork/AGENT.md` (run `dotwork add <primitive>` for standard accessible primitives).
+2. After every `.pc` edit, run `dotwork verify --fix --json <file.pc>` (or call MCP `paperclip_verify` with `autoFix: true`) until `valid: true`.
+3. Re-run `dotwork agent sync` after adding new public tokens or components so `.dotwork/AGENT.md` stays fresh.
+"#
+    .to_string()
+}
+
+/// Thin Cursor rule scoped strictly to `**/*.pc` files.
+pub fn render_cursor_rule_mdc() -> String {
+    r#"---
+description: Paperclip (.pc) UI authoring rules, live workspace tokens, and instant verification loop
+globs: ["**/*.pc"]
+alwaysApply: false
+---
+
+Read `.dotwork/AGENT.md` before creating or editing `.pc` files.
+- Reuse workspace tokens and components listed in `.dotwork/AGENT.md` (or scaffold primitives via `dotwork add <primitive>`).
+- Use bare portable states (`style variant hover|focus|press|disabled|open|dark|highContrast|reducedMotion`) and camelCase style keys inside `style { ... }`.
+- Run `dotwork verify --fix --json <file.pc>` (or MCP `paperclip_verify` with `autoFix: true`) after every `.pc` edit until `valid: true`.
+"#
+    .to_string()
+}
+
+/// Fenced pointer block inserted non-destructively into `AGENTS.md`.
+pub fn render_agents_md_block() -> String {
+    format!(
+        "{AGENTS_MD_START_MARKER}\n\
+## Paperclip (`.pc`) UI Authoring\n\
+- Read [`.dotwork/AGENT.md`](./.dotwork/AGENT.md) for the compiler-synced Paperclip v2 syntax card and this repo's live tokens, styles, components, and targets.\n\
+- Scaffold strict-lint multi-target UI primitives with `dotwork add <primitive>` (`--list` to inspect).\n\
+- Verify & auto-fix every `.pc` edit with `dotwork verify --fix --json <file.pc>` (or MCP `paperclip_verify` with `autoFix: true`).\n\
+- Refresh `.dotwork/AGENT.md` after design-system changes with `dotwork agent sync`.\n\
+{AGENTS_MD_END_MARKER}\n"
+    )
+}
+
+/// Non-destructively merge the Paperclip pointer block into an existing `AGENTS.md` (byte-idempotent).
+pub fn merge_agents_md(existing: Option<&str>) -> String {
+    let block = render_agents_md_block();
+    let Some(content) = existing else {
+        return format!("# Agent Instructions\n\n{block}");
+    };
+    if let (Some(start), Some(end)) = (
+        content.find(AGENTS_MD_START_MARKER),
+        content.find(AGENTS_MD_END_MARKER),
+    ) {
+        if end >= start {
+            let after_end = end + AGENTS_MD_END_MARKER.len();
+            let after_nl = if content[after_end..].starts_with('\n') {
+                after_end + 1
+            } else {
+                after_end
+            };
+            let mut out = String::with_capacity(content.len() + block.len());
+            out.push_str(&content[..start]);
+            out.push_str(&block);
+            out.push_str(&content[after_nl..]);
+            return out;
+        }
+    }
+    let mut out = content.trim_end().to_string();
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str(&block);
+    out
+}
+
+/// Non-destructively merge `"dotwork"` MCP server configuration into `.mcp.json`.
+/// Fails cleanly if existing `.mcp.json` is malformed JSON (never truncating user config).
+pub fn merge_mcp_json(existing: Option<&str>) -> Result<String, String> {
+    let mut root: Value = match existing {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
+            .map_err(|e| format!("Refusing to overwrite malformed `.mcp.json`: {e}"))?,
+        _ => json!({}),
+    };
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| "Refusing to overwrite `.mcp.json`: top-level JSON must be an object.".to_string())?;
+    let servers = obj
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "Refusing to overwrite `.mcp.json`: `mcpServers` must be an object.".to_string())?;
+    servers.insert(
+        "dotwork".to_string(),
+        json!({
+            "command": "dotwork",
+            "args": ["mcp", "--profile", "coding"]
+        }),
+    );
+    let mut formatted = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    formatted.push('\n');
+    Ok(formatted)
+}
+
+const POST_EDIT_HOOK_MARKER: &str = "dotwork verify --fix --json";
+
+/// Non-destructively merge a fast (~15ms) Claude Code `PostToolUse` hook into `.claude/settings.json`
+/// that automatically verifies & auto-fixes any edited `.pc` file.
+pub fn merge_claude_settings_hook(existing: Option<&str>) -> Result<String, String> {
+    let mut root: Value = match existing {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
+            .map_err(|e| format!("Refusing to overwrite malformed `.claude/settings.json`: {e}"))?,
+        _ => json!({}),
+    };
+    let obj = root.as_object_mut().ok_or_else(|| {
+        "Refusing to overwrite `.claude/settings.json`: top-level JSON must be an object."
+            .to_string()
+    })?;
+    let hooks = obj
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| {
+            "Refusing to overwrite `.claude/settings.json`: `hooks` must be an object.".to_string()
+        })?;
+    let post_tool = hooks
+        .entry("PostToolUse")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| {
+            "Refusing to overwrite `.claude/settings.json`: `hooks.PostToolUse` must be an array."
+                .to_string()
+        })?;
+
+    let already_installed = post_tool.iter().any(|entry| {
+        entry
+            .get("hooks")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().any(|h| {
+                    h.get("command")
+                        .and_then(Value::as_str)
+                        .is_some_and(|cmd| cmd.contains(POST_EDIT_HOOK_MARKER))
+                })
+            })
+    });
+
+    if !already_installed {
+        post_tool.push(json!({
+            "matcher": "Edit|Write",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "sh -c 'file=$(printf \"%s\" \"$CLAUDE_TOOL_INPUT\" | sed -n \"s/.*\\\"file_path\\\"[[:space:]]*:[[:space:]]*\\\"\\([^\\\"]*\\)\\\".*/\\1/p\"); case \"$file\" in *.pc) dotwork verify --fix --json \"$file\" ;; esac'"
+                }
+            ]
+        }));
+    }
+
+    let mut formatted = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    formatted.push('\n');
+    Ok(formatted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compresses_large_token_files_and_adapts_to_native_targets() {
+        let mut big_tokens = String::from(
+            "public token ground = #0b1020\npublic token text = #f8fafc\npublic token accent = #38bdf8\npublic token s4 = 16px\npublic variant dark\n",
+        );
+        for i in 0..200 {
+            big_tokens.push_str(&format!(
+                "token variant dark {{ ground: #{:06x} }}\n",
+                i + 0x101010
+            ));
+        }
+
+        let mut files = BTreeMap::new();
+        files.insert("pc/tokens.pc".to_string(), big_tokens);
+        files.insert(
+            "pc/ios/app.pc".to_string(),
+            "target swiftui\nimport \"../tokens.pc\" as t\npublic component Feed {\n  prop title: string = \"Hi\"\n  render VStack root { Text { text title } }\n}\n"
+                .to_string(),
+        );
+
+        let briefing = synthesize_agent_briefing(&AgentContextRequest {
+            project_name: Some("NativeDemo".to_string()),
+            files,
+            extra_schema_jsons: BTreeMap::new(),
+            configured_targets: vec!["swiftui".to_string()],
+            lint_config: LintConfig::default(),
+        });
+
+        assert_eq!(briefing.summary.total_public_tokens, 4);
+        assert!(briefing.markdown.contains("SwiftUI Target Notes"));
+        assert!(!briefing.markdown.contains("Jetpack Compose Target Notes"));
+        // Compact even though input had 200 variant override blocks!
+        assert!(briefing.markdown.len() < 9_500);
+    }
+
+    #[test]
+    fn agents_md_mcp_json_and_claude_hook_mergers_are_non_destructive_and_idempotent() {
+        let user_agents = "# Team Rules\n- Always run tests.\n";
+        let once = merge_agents_md(Some(user_agents));
+        let twice = merge_agents_md(Some(&once));
+        assert_eq!(once, twice);
+        assert!(once.contains("Always run tests."));
+        assert!(once.contains(".dotwork/AGENT.md"));
+
+        let existing_mcp = r#"{"mcpServers":{"other":{"command":"other-mcp"}}}"#;
+        let mcp_once = merge_mcp_json(Some(existing_mcp)).expect("merge mcp");
+        let mcp_twice = merge_mcp_json(Some(&mcp_once)).expect("merge mcp twice");
+        assert_eq!(mcp_once, mcp_twice);
+        assert!(mcp_once.contains("\"other\""));
+        assert!(mcp_once.contains("\"dotwork\""));
+        assert!(merge_mcp_json(Some("{broken json")).is_err());
+
+        let hook_once = merge_claude_settings_hook(Some(r#"{"permissions":{"allow":[]}}"#)).unwrap();
+        let hook_twice = merge_claude_settings_hook(Some(&hook_once)).unwrap();
+        assert_eq!(hook_once, hook_twice);
+        assert!(hook_once.contains("dotwork verify --fix --json"));
+    }
+}

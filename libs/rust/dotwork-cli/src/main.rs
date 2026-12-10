@@ -4,15 +4,19 @@
 
 #![forbid(unsafe_code)]
 
+mod agent_cmd;
 mod build_cmd;
 mod catalog;
 mod config;
+mod explore_cmd;
 mod export_cmd;
+mod import_cmd;
 mod lint_cmd;
 mod mcp_cmd;
 mod preview_cmd;
 mod render_cmd;
 mod scaffold_cmd;
+mod visual_matrix;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -36,7 +40,24 @@ dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip proj
                                          Build all configured [[paperclip.targets]], consumer `--lib` (ESM+d.ts+atomic CSS + SwiftPM + A2UI), or `--a2ui` catalog.json
   dotwork dev [--target <name>] [--json] [<dir>]
                                          Incremental watch mode (`dotwork build --watch`)
-  dotwork init [<dir>] [--json]          Initialize a new Dotwork project (`dotwork.toml`, `pc/tokens.pc`, `pc/app.pc`)
+  dotwork init [<dir>] [--agent] [--no-hook] [--json]
+                                         Initialize a new Dotwork project (`--agent` also writes `.dotwork/AGENT.md`, IDE rules, `.mcp.json`, and 15ms `.pc` verify hook)
+  dotwork agent sync [<dir>] [--no-hook] [--json]
+                                         Refresh `.dotwork/AGENT.md` and non-destructive agent pointers/hooks from live workspace tokens & components
+  dotwork verify [<file.pc>] [--fix] [--visual] [--out <sheet.png>] [--strict|--relaxed] [--variants a,b] [--json]
+                                         Single-call Paperclip verify loop (LLM slip normalizer, project lint, auto-fix, lowering, host call-sites, optional headless visual matrix)
+  dotwork test [<file.pc | dir>] [--visual | --no-visual] [--update] [--threshold <pct>] [--strict] [--json]
+                                         Zero-config variant-matrix visual regression & browser layout oracle (overflow, clipping, <44px touch targets, PNG snapshot diff)
+  dotwork import [<file.html|tsx|css|->] [--out <file.pc>] [--target html|swiftui|compose] [--tokens <tokens.pc>] [--strict] [--visual] [--json]
+                                         Deterministically translate constrained HTML/JSX + Tailwind + CSS (or CSS `:root` tokens) into canonical tokenized `.pc`
+  dotwork project <file.pc> [--component <Name>] [--out <lens.tw.html>] [--json]
+                                         Forward Lens: project an existing `.pc` component to editable `data-pc-id` HTML + Tailwind
+  dotwork apply <file.pc> --from <edited.tw.html|-> [--component <Name>] [--strict] [--visual] [--dry-run] [--json]
+                                         Backward Projection: diff-patch HTML + Tailwind edits back onto `<file.pc>` preserving `@frame`, mixins, transitions, and mounts
+  dotwork explore [--presets obsidian,editorial,swiss] [--visual] [--apply <preset>] [--list] [--json]
+                                         0->1 multi-direction taste explorer: render side-by-side design directions & lock `tokens.pc` in one command
+  dotwork add <primitive...> [--target html|swiftui|compose|all] [--dir <dir>] [--list] [--dry-run] [--overwrite] [--json]
+                                         Install strict-lint multi-target starter primitives adapted to your single canonical `tokens.pc`
   dotwork new app <name> [--target swiftui|compose|html] [--dir <root>] [--json]
   dotwork new ios|android|web <name> [--dir <root>] [--json]
                                          Scaffold a native SwiftUI/Compose or Web Paperclip app
@@ -78,6 +99,14 @@ fn main() -> ExitCode {
         Some("build") => build_cmd::run_build_cli(rest),
         Some("dev") => scaffold_cmd::run_dev_cli(rest),
         Some("init") => scaffold_cmd::run_init_cli(rest),
+        Some("agent") => agent_cmd::run_agent_cli(rest),
+        Some("verify") => agent_cmd::run_verify_cli(rest),
+        Some("test") => visual_matrix::run_test_cli(rest),
+        Some("import") => import_cmd::run_import_cli(rest),
+        Some("project") => import_cmd::run_project_cli(rest),
+        Some("apply") => import_cmd::run_apply_cli(rest),
+        Some("explore") => explore_cmd::run_explore_cli(rest),
+        Some("add") => agent_cmd::run_add_cli(rest),
         Some("new") => scaffold_cmd::run_new_cli(rest),
         Some("compile") => run_compile(rest),
         Some("commands") => list_commands(rest),

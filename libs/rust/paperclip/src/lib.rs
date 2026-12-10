@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod a2ui;
+pub mod agent_assist;
 pub mod assets;
 pub mod ast;
 pub mod config;
@@ -25,6 +26,7 @@ pub mod inspect;
 pub mod lint;
 pub mod live;
 pub mod lower;
+pub mod matrix;
 pub mod mutate;
 pub mod outline;
 pub mod overrides;
@@ -41,6 +43,13 @@ pub mod tree;
 pub mod typecheck;
 
 pub use a2ui::{export_a2ui_catalog, export_a2ui_catalog_json, A2uiCatalogOptions};
+pub use matrix::{
+    enumerate_document_matrix, MatrixCase, MatrixOptions, DEFAULT_MAX_CASES_PER_COMPONENT,
+};
+pub use agent_assist::{
+    diagnose_parse_error_hint, host_call_sites_for_document, normalize_llm_pc_draft, HostCallSite,
+    NormalizedDraft, NormalizedSlip,
+};
 pub use assets::{
     css_font_format, encode_base64, is_external_or_data_url, mime_for_path, short_asset_hash,
     AssetResolver, FsAssetResolver, HttpUrlAssetResolver, MemoryAssetResolver, NoopAssetResolver,

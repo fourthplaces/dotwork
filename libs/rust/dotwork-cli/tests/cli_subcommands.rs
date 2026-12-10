@@ -991,7 +991,7 @@ fn wave25_init_new_engine_and_oxc_bundle_watercolor_sim() {
     assert_eq!(code, 0, "stderr: {stderr}\nres: {build_res}");
     assert_eq!(build_res["ok"], json!(true));
     let tokens_css = std::fs::read_to_string(work.join("pc/tokens.pc.css")).unwrap();
-    assert!(tokens_css.contains("--dw-surface: #121216;"), "{tokens_css}");
+    assert!(tokens_css.contains("--dw-surface: #181c26;"), "{tokens_css}");
 
     // 4. In-process `oxc` bundler compiles BOTH scaffolded `aurora-field/engine.ts` AND real
     //    `examples/paperclip/engines/watercolor-sim/engine.ts` with zero Node/esbuild!

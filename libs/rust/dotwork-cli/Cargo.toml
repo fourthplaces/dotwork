@@ -25,6 +25,7 @@ paperclip.workspace = true
 paperclip-html.workspace = true
 paperclip-lsp.workspace = true
 paperclip-native.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 
