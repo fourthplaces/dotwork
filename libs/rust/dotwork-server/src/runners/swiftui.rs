@@ -523,6 +523,16 @@ fn build_swiftui_stream_harness(
                 ""
             },
         )
+        .replace(
+            "/*__DW_THEME_MOD__*/",
+            if body_swift.contains("struct ThemeValues")
+                && body_swift.contains("var themeValues: ThemeValues")
+            {
+                ".environment(\\.themeValues, ThemeValues.resolve(colorScheme: model.darkMode ? .dark : .light, variants: model.activeVariants, viewport: CGSize(width: model.logicalWidth, height: model.logicalHeight)))"
+            } else {
+                ""
+            },
+        )
         .replace("/*__DW_COMPANION_SWIFT__*/", &companion_joined)
         .replace("/*__DW_SWITCH_CASES__*/", &switch_cases)
         .replace("/*__DW_COMPONENT_LIST__*/", &comp_list_swift)
@@ -579,6 +589,18 @@ mod tests {
         assert!(harness.contains("_dwReadStdinAuthToken"));
         assert!(harness.contains("_dwStartParentDeathWatchdog"));
         assert!(harness.contains("wsMeta.opcode == .close"));
+        assert!(harness.contains("case \"variants\":"));
+        assert!(harness.contains("DotworkStreamVariantsDidChange"));
+        assert!(harness.contains("\\.layoutDirection"));
+        assert!(!harness.contains("/*__DW_THEME_MOD__*/"));
+
+        let themed_harness = build_swiftui_stream_harness(
+            "import SwiftUI\npublic struct ThemeValues: Equatable, Sendable { public static func resolve(colorScheme: ColorScheme = .light, variants: Set<String> = [], viewport: CGSize? = nil) -> ThemeValues { ThemeValues() } }\nextension EnvironmentValues { var themeValues: ThemeValues { get { ThemeValues() } set {} } }\npublic struct PulseCard: View { public var body: some View { Text(\"Card\") } }",
+            &[],
+            &["PulseCard".to_string()],
+            "PulseCard",
+        );
+        assert!(themed_harness.contains("ThemeValues.resolve(colorScheme: model.darkMode ? .dark : .light, variants: model.activeVariants"));
     }
 
     #[test]

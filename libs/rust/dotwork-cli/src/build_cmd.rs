@@ -461,6 +461,13 @@ fn run_build_once(
         None
     };
 
+    let has_explicit_swiftui_files = graphs
+        .iter()
+        .any(|(_, g)| g.entry_doc().ok().and_then(|d| d.target.as_deref()) == Some("swiftui"));
+    let has_explicit_compose_files = graphs
+        .iter()
+        .any(|(_, g)| g.entry_doc().ok().and_then(|d| d.target.as_deref()) == Some("compose"));
+
     for target_cfg in &active_targets {
         let target_name = target_cfg
             .name
@@ -770,9 +777,15 @@ fn run_build_once(
                 || entry_doc.namespaces.iter().any(|ns| !ns.types.is_empty());
 
             // 3. Apple SwiftUI (Swift 6)
-            // In `--lib` mode, strictly compile `target swiftui` files (zero fake-native HTML fallback!).
+            // When the project defines explicit `target swiftui` specializations, do not let
+            // explicit `target html` files compile over them unless `"html"` is listed in `fallback`.
+            let explicit_html = entry_doc.target.as_deref() == Some("html");
+            let allows_html_fallback =
+                !lib_mode && target_cfg.fallback.iter().any(|f| f == "html");
             let swift_target_ok = if lib_mode {
                 entry_target == "swiftui"
+            } else if explicit_html && has_explicit_swiftui_files {
+                allows_html_fallback
             } else {
                 matches!(entry_target, "swiftui" | "any" | "html")
             };
@@ -805,7 +818,14 @@ fn run_build_once(
             }
 
             // 4. Android Jetpack Compose (Kotlin)
-            if want_compose && has_code_decls && matches!(entry_target, "compose" | "any" | "html") {
+            let compose_target_ok = if lib_mode {
+                entry_target == "compose"
+            } else if explicit_html && has_explicit_compose_files {
+                allows_html_fallback
+            } else {
+                matches!(entry_target, "compose" | "any" | "html")
+            };
+            if want_compose && has_code_decls && compose_target_ok {
                 let mut compose_target_chain = vec![target_name.clone()];
                 compose_target_chain.extend(target_cfg.fallback.iter().cloned());
                 let opts = ComposeOptions {

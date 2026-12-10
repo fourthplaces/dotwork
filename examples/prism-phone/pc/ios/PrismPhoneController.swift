@@ -63,9 +63,15 @@ public struct PrismStoryItem: Identifiable, Hashable, Sendable {
     public var saved: Bool
 }
 
+private struct PrismTextEntry: Identifiable, Sendable {
+    let id: UUID = UUID()
+    let text: String
+}
+
 public struct DotworkPreviewRoot: View {
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var systemLayoutDirection
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -75,18 +81,19 @@ public struct DotworkPreviewRoot: View {
     @State private var forcedDark: Bool? = nil
     @State private var pageColor: PrismPageColor = .coconut
     @State private var accentColor: PrismAccentColor = .coconut
+    @State private var studioExtraVariants: Set<String> = []
     @State private var showFiltersSheet: Bool = false
     @State private var savedOnly: Bool = false
     @State private var sortMode: String = "Recent"
     @State private var minClaims: Double = 1
     @State private var selectedCategory: String = "All"
     @State private var askDraft: String = ""
-    @State private var askHistory: [String] = [
-        "Transit priority and municipal fiber threads both show sub-peak variance improvements verified by primary telemetry logs."
+    @State private var askHistory: [PrismTextEntry] = [
+        PrismTextEntry(text: "Transit priority and municipal fiber threads both show sub-peak variance improvements verified by primary telemetry logs.")
     ]
     @State private var isThinking: Bool = true
     @State private var noteDraft: String = ""
-    @State private var savedNotesByStory: [String: [String]] = [:]
+    @State private var savedNotesByStory: [String: [PrismTextEntry]] = [:]
     @State private var hapticCount: Int = 0
 
     @State private var stories: [PrismStoryItem] = [
@@ -141,10 +148,28 @@ public struct DotworkPreviewRoot: View {
 
     private func resolveTheme(viewport: CGSize) -> ThemeValues {
         var variants: Set<String> = [pageColor.rawValue, accentColor.rawValue]
+        variants.formUnion(studioExtraVariants)
         if effectiveScheme == .dark {
             variants.insert("dark")
         }
         return ThemeValues.resolve(colorScheme: effectiveScheme, variants: variants, viewport: viewport)
+    }
+
+    private func applyStudioVariants(_ list: [String]) {
+        if let matchedPage = list.compactMap(PrismPageColor.init(rawValue:)).last {
+            pageColor = matchedPage
+        } else {
+            pageColor = .coconut
+        }
+        if let matchedAccent = list.compactMap(PrismAccentColor.init(rawValue:)).last {
+            accentColor = matchedAccent
+        } else {
+            accentColor = .coconut
+        }
+        forcedDark = list.contains("dark")
+        studioExtraVariants = Set(list.filter {
+            $0 == "highContrast" || $0 == "reducedTransparency" || $0 == "reducedMotion" || $0 == "rtl"
+        })
     }
 
     private var filteredStories: [PrismStoryItem] {
@@ -187,6 +212,7 @@ public struct DotworkPreviewRoot: View {
             }
             .tint(theme.accent)
             .environment(\.themeValues, theme)
+            .environment(\.layoutDirection, studioExtraVariants.contains("rtl") ? .rightToLeft : systemLayoutDirection)
             .preferredColorScheme(forcedDark.map { $0 ? .dark : .light })
             .sheet(isPresented: $showFiltersSheet) {
                 filtersSheet(theme: theme, viewport: geo.size)
@@ -196,6 +222,10 @@ public struct DotworkPreviewRoot: View {
                     .presentationDragIndicator(.visible)
             }
             .sensoryFeedback(.selection, trigger: hapticCount)
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("DotworkStreamVariantsDidChange"))) { note in
+                let list = (note.userInfo?["variants"] as? [String]) ?? []
+                applyStudioVariants(list)
+            }
         }
     }
 
@@ -390,8 +420,8 @@ public struct DotworkPreviewRoot: View {
                         Text("Saved field notes")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(theme.accentInk)
-                        ForEach(notes, id: \.self) { note in
-                            Text(note)
+                        ForEach(notes) { note in
+                            Text(note.text)
                                 .font(.subheadline)
                                 .foregroundStyle(theme.text)
                         }
@@ -606,12 +636,12 @@ public struct DotworkPreviewRoot: View {
                         active: isThinking
                     )
 
-                    ForEach(askHistory, id: \.self) { entry in
+                    ForEach(askHistory) { entry in
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Synthesis")
                                 .font(.headline)
                                 .foregroundStyle(theme.text)
-                            Text(entry)
+                            Text(entry.text)
                                 .font(.body)
                                 .foregroundStyle(theme.textSecondary)
                         }
@@ -681,7 +711,7 @@ public struct DotworkPreviewRoot: View {
         let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         withAnimation(.spring(duration: 0.28, bounce: 0.16)) {
-            savedNotesByStory[storyId, default: []].append(trimmed)
+            savedNotesByStory[storyId, default: []].append(PrismTextEntry(text: trimmed))
             noteDraft = ""
             hapticCount += 1
         }
@@ -691,7 +721,7 @@ public struct DotworkPreviewRoot: View {
         let trimmed = askDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         withAnimation(.spring(duration: 0.3, bounce: 0.15)) {
-            askHistory.insert(trimmed, at: 0)
+            askHistory.insert(PrismTextEntry(text: trimmed), at: 0)
             askDraft = ""
             isThinking = true
             hapticCount += 1

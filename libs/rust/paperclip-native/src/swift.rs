@@ -335,8 +335,10 @@ struct SwiftInteractionSurface {
     params: Vec<SwiftInteractionParam>,
     /// Element `id` -> primary binding (`Binding<T>?`) or action (`(@MainActor () -> Void)?`) ident.
     element_primary: BTreeMap<String, String>,
-    /// Element `id` -> secondary submit action (`(@MainActor () -> Void)?`) ident (for `TextField`).
+    /// Element `id` -> secondary submit action (`(@MainActor () -> Void)?`) ident (for `TextField` / `SecureField`).
     element_submit: BTreeMap<String, String>,
+    /// Named child component call `el.id` -> ordered `(child_param_ident, parent_param_ident)` pairs to forward.
+    forwarded_calls: BTreeMap<String, Vec<(String, String)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1411,8 +1413,13 @@ impl<'a> SwiftCtx<'a> {
                 }
             }
         }
-        let interaction_surface =
-            self.build_swift_interaction_surface(file, render, &prop_types, &mut used_init_idents);
+        let interaction_surface = self.build_swift_interaction_surface(
+            file,
+            &comp.name,
+            render,
+            &prop_types,
+            &mut used_init_idents,
+        );
         for param in &interaction_surface.params {
             out.push_str(&format!(
                 "    {vis}var {}: {}\n",
@@ -2054,6 +2061,17 @@ impl<'a> SwiftCtx<'a> {
                     }
                 }
             }
+            if let Some(fwds) = self
+                .current_interactions
+                .borrow()
+                .forwarded_calls
+                .get(&el.id)
+                .cloned()
+            {
+                for (child_param, parent_param) in fwds {
+                    call_args.push(format!("{child_param}: {parent_param}"));
+                }
+            }
             let target_surface = self.build_override_surface(&target_file, target_comp);
             if !target_surface.is_empty() {
                 let resolved_ov = paperclip::resolve_instance_overrides(
@@ -2287,13 +2305,15 @@ impl<'a> SwiftCtx<'a> {
                 out.push('\n');
                 return;
             }
-            "TextField" => {
+            "TextField" | "SecureField" => {
+                let is_secure = el.tag == "SecureField";
+                let ctor = if is_secure { "SecureField" } else { "TextField" };
                 let placeholder = el
                     .args
                     .iter()
                     .find(|(k, _)| k == "placeholder" || k == "prompt" || k == "label")
                     .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
-                    .unwrap_or_else(|| "\"Search\"".to_string());
+                    .unwrap_or_else(|| if is_secure { "\"Password\"" } else { "\"Search\"" }.to_string());
                 let text_val = el
                     .args
                     .iter()
@@ -2309,10 +2329,10 @@ impl<'a> SwiftCtx<'a> {
                 };
                 if let Some(bind) = binding_param {
                     out.push_str(&format!(
-                        "{pad}TextField({placeholder}, text: {bind} ?? .constant({text_val}))"
+                        "{pad}{ctor}({placeholder}, text: {bind} ?? .constant({text_val}))"
                     ));
                 } else {
-                    out.push_str(&format!("{pad}TextField({placeholder}, text: .constant({text_val}))"));
+                    out.push_str(&format!("{pad}{ctor}({placeholder}, text: .constant({text_val}))"));
                 }
                 if let Some((_, submit)) = el.args.iter().find(|(k, _)| k == "submitLabel") {
                     if let Some(s) = submit.as_str_like() {
@@ -2321,6 +2341,99 @@ impl<'a> SwiftCtx<'a> {
                 }
                 if let Some(on_sub) = submit_param {
                     out.push_str(&format!("\n{pad}.onSubmit {{ {on_sub}?() }}"));
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                self.emit_node_tracking(file, &el.id, false, indent, out);
+                out.push('\n');
+                return;
+            }
+            "TextEditor" => {
+                let text_val = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "text" || k == "value")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"\"".to_string());
+                let binding_param = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .cloned();
+                if let Some(bind) = binding_param {
+                    out.push_str(&format!(
+                        "{pad}TextEditor(text: {bind} ?? .constant({text_val}))"
+                    ));
+                } else {
+                    out.push_str(&format!("{pad}TextEditor(text: .constant({text_val}))"));
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                self.emit_node_tracking(file, &el.id, false, indent, out);
+                out.push('\n');
+                return;
+            }
+            "Stepper" => {
+                let label = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "label" || k == "title")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"Count\"".to_string());
+                let val = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "value")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "0".to_string());
+                let binding_param = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .cloned();
+                let value_binding = if let Some(bind) = binding_param {
+                    format!("{bind} ?? .constant(Int({val}))")
+                } else {
+                    format!(".constant(Int({val}))")
+                };
+                let min_v = el.args.iter().find(|(k, _)| k == "min").and_then(|(_, v)| v.as_f64());
+                let max_v = el.args.iter().find(|(k, _)| k == "max").and_then(|(_, v)| v.as_f64());
+                let step_v = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "step")
+                    .and_then(|(_, v)| v.as_f64())
+                    .map(|s| s.round() as i64)
+                    .filter(|s| *s > 0);
+                match (min_v, max_v, step_v) {
+                    (Some(lo), Some(hi), Some(st)) => {
+                        out.push_str(&format!(
+                            "{pad}Stepper({label}, value: {value_binding}, in: {}...{}, step: {st})",
+                            lo.round() as i64,
+                            hi.round() as i64
+                        ));
+                    }
+                    (Some(lo), Some(hi), None) => {
+                        out.push_str(&format!(
+                            "{pad}Stepper({label}, value: {value_binding}, in: {}...{})",
+                            lo.round() as i64,
+                            hi.round() as i64
+                        ));
+                    }
+                    (_, _, Some(st)) => {
+                        out.push_str(&format!(
+                            "{pad}Stepper({label}, value: {value_binding}, step: {st})"
+                        ));
+                    }
+                    _ => {
+                        out.push_str(&format!("{pad}Stepper({label}, value: {value_binding})"));
+                    }
                 }
                 self.emit_style_modifiers(
                     StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
@@ -3603,9 +3716,29 @@ impl<'a> SwiftCtx<'a> {
     fn build_swift_interaction_surface(
         &self,
         file: &str,
+        comp_name: &str,
         render: &ElementNode,
         prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
         used_idents: &mut BTreeSet<String>,
+    ) -> SwiftInteractionSurface {
+        let mut visited = BTreeSet::new();
+        visited.insert((file.to_string(), comp_name.to_string()));
+        self.build_swift_interaction_surface_inner(
+            file,
+            render,
+            prop_types,
+            used_idents,
+            &mut visited,
+        )
+    }
+
+    fn build_swift_interaction_surface_inner(
+        &self,
+        file: &str,
+        render: &ElementNode,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        used_idents: &mut BTreeSet<String>,
+        visited: &mut BTreeSet<(String, String)>,
     ) -> SwiftInteractionSurface {
         fn reserve_ident(preferred: String, fallback: String, used: &mut BTreeSet<String>) -> String {
             let p = escape_swift_ident(&preferred);
@@ -3637,6 +3770,20 @@ impl<'a> SwiftCtx<'a> {
                 camel
             } else {
                 format!("on{}", sanitize_swift_type_name(raw_name))
+            }
+        }
+
+        fn compose_forwarded_ident(instance_name: &str, child_param: &str) -> String {
+            let clean_child = child_param.trim_matches('`');
+            let bytes = clean_child.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0] == b'o'
+                && bytes[1] == b'n'
+                && bytes[2].is_ascii_uppercase()
+            {
+                format!("on{}{}", sanitize_swift_type_name(instance_name), &clean_child[2..])
+            } else {
+                format!("{}{}", swift_camel_ident(instance_name), sanitize_swift_type_name(clean_child))
             }
         }
 
@@ -3678,92 +3825,179 @@ impl<'a> SwiftCtx<'a> {
             root_id: &str,
             prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
             used: &mut BTreeSet<String>,
+            visited: &mut BTreeSet<(String, String)>,
             out: &mut SwiftInteractionSurface,
         ) {
-            let is_component_call = ctx
-                .graph
-                .resolve_component(file, el.namespace.as_deref(), &el.tag)
-                .is_some();
-            if !is_component_call {
-                if let Some(ref raw_name) = el.name {
-                    match el.tag.as_str() {
-                        "Button" => {
-                            let (pref, fb) = if el.id == root_id && raw_name == "root" {
-                                ("onTap".to_string(), "onRootTap".to_string())
-                            } else {
-                                let act = action_ident(raw_name);
-                                (act.clone(), format!("{act}Tap"))
-                            };
-                            let ident = reserve_ident(pref, fb, used);
-                            out.params.push(SwiftInteractionParam {
-                                ident: ident.clone(),
-                                swift_type: "(@MainActor () -> Void)?".to_string(),
-                            });
-                            out.element_primary.insert(el.id.clone(), ident);
+            if let Some((target_file, target_comp)) =
+                ctx.graph
+                    .resolve_component(file, el.namespace.as_deref(), &el.tag)
+            {
+                // Forward named child component's interaction hooks onto the parent component!
+                if let Some(ref inst_name) = el.name {
+                    let key = (target_file.clone(), target_comp.name.clone());
+                    let is_native_ui_child = ctx
+                        .graph
+                        .documents
+                        .get(&target_file)
+                        .is_none_or(|d| matches!(d.effective_target(), "any" | "swiftui" | "html" | "compose"));
+                    if is_native_ui_child && !visited.contains(&key) {
+                        if let Some(ref child_render) = target_comp.render {
+                            visited.insert(key.clone());
+                            let mut child_prop_types: BTreeMap<String, (Option<TypeExpr>, String)> =
+                                BTreeMap::new();
+                            let mut child_used: BTreeSet<String> = [
+                                "overrides".to_string(),
+                                "content".to_string(),
+                                "body".to_string(),
+                                "id".to_string(),
+                            ]
+                            .into_iter()
+                            .collect();
+                            for (_, p) in target_comp.all_props() {
+                                let base_ty = match &p.type_expr {
+                                    Some(te) => ctx.swift_type_for_expr(te),
+                                    None => infer_swift_type_from_default(p.default.as_ref()),
+                                };
+                                let full_ty = if p.optional && !base_ty.ends_with('?') {
+                                    format!("{base_ty}?")
+                                } else {
+                                    base_ty
+                                };
+                                child_prop_types.insert(p.name.clone(), (p.type_expr.clone(), full_ty));
+                                child_used.insert(escape_swift_ident(&p.name));
+                            }
+                            for v in &target_comp.variants {
+                                if !is_swift_derived_variant(target_comp, v)
+                                    && !is_blend_driven_variant(target_comp, v)
+                                {
+                                    match &v.kind {
+                                        VariantKind::Boolean { name, .. } => {
+                                            child_used.insert(escape_swift_ident(name));
+                                        }
+                                        VariantKind::Exclusive { group, .. } => {
+                                            child_used.insert(escape_swift_ident(group));
+                                        }
+                                    }
+                                }
+                            }
+                            let child_surface = ctx.build_swift_interaction_surface_inner(
+                                &target_file,
+                                child_render,
+                                &child_prop_types,
+                                &mut child_used,
+                                visited,
+                            );
+                            visited.remove(&key);
+                            if !child_surface.params.is_empty() {
+                                let mut pairs = Vec::with_capacity(child_surface.params.len());
+                                for cp in child_surface.params {
+                                    let pref = compose_forwarded_ident(inst_name, &cp.ident);
+                                    let fb = format!("{pref}Hook");
+                                    let parent_ident = reserve_ident(pref, fb, used);
+                                    out.params.push(SwiftInteractionParam {
+                                        ident: parent_ident.clone(),
+                                        swift_type: cp.swift_type,
+                                    });
+                                    pairs.push((cp.ident, parent_ident));
+                                }
+                                out.forwarded_calls.insert(el.id.clone(), pairs);
+                            }
                         }
-                        "TextField" => {
-                            let base = swift_camel_ident(raw_name);
-                            let bind_ident =
-                                reserve_ident(base.clone(), format!("{base}Binding"), used);
-                            out.params.push(SwiftInteractionParam {
-                                ident: bind_ident.clone(),
-                                swift_type: "Binding<String>?".to_string(),
-                            });
-                            out.element_primary.insert(el.id.clone(), bind_ident);
-
-                            let sub_pref = format!("on{}Submit", sanitize_swift_type_name(raw_name));
-                            let sub_ident =
-                                reserve_ident(sub_pref.clone(), format!("{sub_pref}Action"), used);
-                            out.params.push(SwiftInteractionParam {
-                                ident: sub_ident.clone(),
-                                swift_type: "(@MainActor () -> Void)?".to_string(),
-                            });
-                            out.element_submit.insert(el.id.clone(), sub_ident);
-                        }
-                        "Toggle" => {
-                            let base = swift_camel_ident(raw_name);
-                            let ident =
-                                reserve_ident(base.clone(), format!("{base}Binding"), used);
-                            out.params.push(SwiftInteractionParam {
-                                ident: ident.clone(),
-                                swift_type: "Binding<Bool>?".to_string(),
-                            });
-                            out.element_primary.insert(el.id.clone(), ident);
-                        }
-                        "Slider" => {
-                            let base = swift_camel_ident(raw_name);
-                            let ident =
-                                reserve_ident(base.clone(), format!("{base}Binding"), used);
-                            out.params.push(SwiftInteractionParam {
-                                ident: ident.clone(),
-                                swift_type: "Binding<Double>?".to_string(),
-                            });
-                            out.element_primary.insert(el.id.clone(), ident);
-                        }
-                        "Picker" => {
-                            let base = swift_camel_ident(raw_name);
-                            let ident =
-                                reserve_ident(base.clone(), format!("{base}Binding"), used);
-                            let sel_ty = infer_picker_selection_type(el, prop_types);
-                            out.params.push(SwiftInteractionParam {
-                                ident: ident.clone(),
-                                swift_type: format!("Binding<{sel_ty}>?"),
-                            });
-                            out.element_primary.insert(el.id.clone(), ident);
-                        }
-                        _ => {}
                     }
+                }
+            } else if let Some(ref raw_name) = el.name {
+                match el.tag.as_str() {
+                    "Button" => {
+                        let (pref, fb) = if el.id == root_id && raw_name == "root" {
+                            ("onTap".to_string(), "onRootTap".to_string())
+                        } else {
+                            let act = action_ident(raw_name);
+                            (act.clone(), format!("{act}Tap"))
+                        };
+                        let ident = reserve_ident(pref, fb, used);
+                        out.params.push(SwiftInteractionParam {
+                            ident: ident.clone(),
+                            swift_type: "(@MainActor () -> Void)?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), ident);
+                    }
+                    "TextField" | "SecureField" => {
+                        let base = swift_camel_ident(raw_name);
+                        let bind_ident =
+                            reserve_ident(base.clone(), format!("{base}Binding"), used);
+                        out.params.push(SwiftInteractionParam {
+                            ident: bind_ident.clone(),
+                            swift_type: "Binding<String>?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), bind_ident);
+
+                        let sub_pref = format!("on{}Submit", sanitize_swift_type_name(raw_name));
+                        let sub_ident =
+                            reserve_ident(sub_pref.clone(), format!("{sub_pref}Action"), used);
+                        out.params.push(SwiftInteractionParam {
+                            ident: sub_ident.clone(),
+                            swift_type: "(@MainActor () -> Void)?".to_string(),
+                        });
+                        out.element_submit.insert(el.id.clone(), sub_ident);
+                    }
+                    "TextEditor" => {
+                        let base = swift_camel_ident(raw_name);
+                        let ident = reserve_ident(base.clone(), format!("{base}Binding"), used);
+                        out.params.push(SwiftInteractionParam {
+                            ident: ident.clone(),
+                            swift_type: "Binding<String>?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), ident);
+                    }
+                    "Toggle" => {
+                        let base = swift_camel_ident(raw_name);
+                        let ident = reserve_ident(base.clone(), format!("{base}Binding"), used);
+                        out.params.push(SwiftInteractionParam {
+                            ident: ident.clone(),
+                            swift_type: "Binding<Bool>?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), ident);
+                    }
+                    "Slider" => {
+                        let base = swift_camel_ident(raw_name);
+                        let ident = reserve_ident(base.clone(), format!("{base}Binding"), used);
+                        out.params.push(SwiftInteractionParam {
+                            ident: ident.clone(),
+                            swift_type: "Binding<Double>?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), ident);
+                    }
+                    "Stepper" => {
+                        let base = swift_camel_ident(raw_name);
+                        let ident = reserve_ident(base.clone(), format!("{base}Binding"), used);
+                        out.params.push(SwiftInteractionParam {
+                            ident: ident.clone(),
+                            swift_type: "Binding<Int>?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), ident);
+                    }
+                    "Picker" => {
+                        let base = swift_camel_ident(raw_name);
+                        let ident = reserve_ident(base.clone(), format!("{base}Binding"), used);
+                        let sel_ty = infer_picker_selection_type(el, prop_types);
+                        out.params.push(SwiftInteractionParam {
+                            ident: ident.clone(),
+                            swift_type: format!("Binding<{sel_ty}>?"),
+                        });
+                        out.element_primary.insert(el.id.clone(), ident);
+                    }
+                    _ => {}
                 }
             }
             for child in &el.children {
                 match child {
                     ChildNode::Element(cel) => {
-                        walk(ctx, file, cel, root_id, prop_types, used, out);
+                        walk(ctx, file, cel, root_id, prop_types, used, visited, out);
                     }
                     ChildNode::Slot { children, .. } => {
                         for fb in children {
                             if let ChildNode::Element(fel) = fb {
-                                walk(ctx, file, fel, root_id, prop_types, used, out);
+                                walk(ctx, file, fel, root_id, prop_types, used, visited, out);
                             }
                         }
                     }
@@ -3780,6 +4014,7 @@ impl<'a> SwiftCtx<'a> {
             &render.id,
             prop_types,
             used_idents,
+            visited,
             &mut surface,
         );
         surface

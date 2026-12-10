@@ -211,6 +211,8 @@ struct ComposeInteractionSurface {
     element_primary: BTreeMap<String, String>,
     /// Element `id` -> secondary submit callback ident (for `TextField`).
     element_submit: BTreeMap<String, String>,
+    /// Named child component call `el.id` -> ordered `(child_param_ident, parent_param_ident)` pairs to forward.
+    forwarded_calls: BTreeMap<String, Vec<(String, String)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -904,8 +906,12 @@ impl<'a> ComposeCtx<'a> {
                 }
             }
         }
-        let interaction_surface =
-            self.build_compose_interaction_surface(file, render, &mut used_param_idents);
+        let interaction_surface = self.build_compose_interaction_surface(
+            file,
+            &comp.name,
+            render,
+            &mut used_param_idents,
+        );
         for param in &interaction_surface.params {
             params.push(format!("    {}: {} = null", param.ident, param.kotlin_type));
         }
@@ -1260,6 +1266,17 @@ impl<'a> ComposeCtx<'a> {
                     }
                 }
             }
+            if let Some(fwds) = self
+                .current_interactions
+                .borrow()
+                .forwarded_calls
+                .get(&el.id)
+                .cloned()
+            {
+                for (child_param, parent_param) in fwds {
+                    call_args.push(format!("{child_param} = {parent_param}"));
+                }
+            }
             let target_surface = self.build_override_surface(&target_file, target_comp);
             if !target_surface.is_empty() {
                 let resolved_ov = paperclip::resolve_instance_overrides(
@@ -1401,16 +1418,88 @@ impl<'a> ComposeCtx<'a> {
                 skip_args.push("skipHeight = true");
             }
         }
+        let is_m3_control = matches!(el.tag.as_str(), "Button" | "TextField" | "Switch" | "Slider");
+        let resolved_radius = self.kotlin_animated_style_expr(
+            file,
+            comp,
+            el,
+            &["borderRadius", "border-radius"],
+            PrimitiveType::Length,
+            "0.dp",
+            motion_plan,
+            "cornerRadius",
+            ov_patch.as_deref().map(|o| format!("{o}.cornerRadius")),
+        );
+        let resolved_bg = self.kotlin_animated_style_expr(
+            file,
+            comp,
+            el,
+            &["background", "backgroundColor"],
+            PrimitiveType::Color,
+            "Color.Transparent",
+            motion_plan,
+            "background",
+            ov_patch.as_deref().map(|o| format!("{o}.background")),
+        );
+        let resolved_fg = if is_m3_control {
+            self.kotlin_layered_style_expr(
+                file,
+                comp,
+                el,
+                &["color"],
+                PrimitiveType::Color,
+                "Color.Unspecified",
+            )
+        } else {
+            None
+        };
+        let resolved_tint = if is_m3_control {
+            el.args
+                .iter()
+                .find(|(k, _)| k == "tint")
+                .map(|(_, v)| {
+                    self.kotlin_prop_or_expr(
+                        file,
+                        comp,
+                        v,
+                        Some(&TypeExpr::Primitive {
+                            primitive: PrimitiveType::Color,
+                        }),
+                    )
+                })
+        } else {
+            None
+        };
+        let resolved_padding = self.kotlin_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["padding"],
+            PrimitiveType::Insets,
+            "PaddingValues(0.dp)",
+        );
+
         // In Jetpack Compose, modifier order is outer-to-inner: clip -> background -> border -> padding -> alpha.
-        if let Some(r) = self.kotlin_animated_style_expr(file, comp, el, &["borderRadius", "border-radius"], PrimitiveType::Length, "0.dp", motion_plan, "cornerRadius", ov_patch.as_deref().map(|o| format!("{o}.cornerRadius"))) {
-            mod_chain.push_str(&format!(".clip(RoundedCornerShape({r}))"));
-            if ov_patch.is_some() {
+        // For Material 3 interactive controls (`Button`, `TextField`, `Switch`, `Slider`), shape/colors/contentPadding
+        // are routed into the native Material 3 defaults so default Material containers never paint over `.pc` styles.
+        if !is_m3_control {
+            if let Some(ref r) = resolved_radius {
+                mod_chain.push_str(&format!(".clip(RoundedCornerShape({r}))"));
+                if ov_patch.is_some() {
+                    skip_args.push("skipCornerRadius = true");
+                }
+            }
+            if let Some(ref bg) = resolved_bg {
+                mod_chain.push_str(&format!(".background({bg})"));
+                if ov_patch.is_some() {
+                    skip_args.push("skipBackground = true");
+                }
+            }
+        } else {
+            if resolved_radius.is_some() && ov_patch.is_some() {
                 skip_args.push("skipCornerRadius = true");
             }
-        }
-        if let Some(bg) = self.kotlin_animated_style_expr(file, comp, el, &["background", "backgroundColor"], PrimitiveType::Color, "Color.Transparent", motion_plan, "background", ov_patch.as_deref().map(|o| format!("{o}.background"))) {
-            mod_chain.push_str(&format!(".background({bg})"));
-            if ov_patch.is_some() {
+            if resolved_bg.is_some() && ov_patch.is_some() {
                 skip_args.push("skipBackground = true");
             }
         }
@@ -1420,8 +1509,12 @@ impl<'a> ComposeCtx<'a> {
         if has_border && comp.all_props().iter().any(|(_, p)| p.name == "border") {
             mod_chain.push_str(".let { m -> border?.let { b -> m.border(b.width, b.color) } ?: m }");
         }
-        if let Some(p) = self.kotlin_layered_style_expr(file, comp, el, &["padding"], PrimitiveType::Insets, "PaddingValues(0.dp)") {
-            if let Some(ref ovp) = ov_patch {
+        if let Some(ref p) = resolved_padding {
+            if el.tag == "Button" {
+                if ov_patch.is_some() {
+                    skip_args.push("skipPadding = true");
+                }
+            } else if let Some(ref ovp) = ov_patch {
                 mod_chain.push_str(&format!(".padding({ovp}.resolvedPadding({p}))"));
                 skip_args.push("skipPadding = true");
             } else {
@@ -1453,7 +1546,7 @@ impl<'a> ComposeCtx<'a> {
             mod_chain.push_str(&prov);
         }
 
-        // Native Material 3 interactive controls wired directly to named-layer callbacks
+        // Native Material 3 interactive controls wired directly to named-layer callbacks & native M3 styling
         match el.tag.as_str() {
             "Button" => {
                 self.require_import("androidx.compose.material3.Button");
@@ -1464,9 +1557,36 @@ impl<'a> ComposeCtx<'a> {
                     .get(&el.id)
                     .map(|cb| format!("{{ {cb}?.invoke() }}"))
                     .unwrap_or_else(|| "{}".to_string());
-                out.push_str(&format!(
-                    "{pad}Button(onClick = {on_click}, modifier = {mod_chain}) {{\n"
-                ));
+                let mut btn_args = vec![
+                    format!("onClick = {on_click}"),
+                    format!("modifier = {mod_chain}"),
+                ];
+                if let Some(ref r) = resolved_radius {
+                    btn_args.push(format!("shape = RoundedCornerShape({r})"));
+                }
+                let container_color = resolved_bg.as_deref().or(resolved_tint.as_deref());
+                if container_color.is_some() || resolved_fg.is_some() {
+                    self.require_import("androidx.compose.material3.ButtonDefaults");
+                    let mut color_args = Vec::new();
+                    if let Some(bg) = container_color {
+                        color_args.push(format!("containerColor = {bg}"));
+                    }
+                    if let Some(ref fg) = resolved_fg {
+                        color_args.push(format!("contentColor = {fg}"));
+                    }
+                    btn_args.push(format!(
+                        "colors = ButtonDefaults.buttonColors({})",
+                        color_args.join(", ")
+                    ));
+                }
+                if let Some(ref p) = resolved_padding {
+                    if let Some(ref ovp) = ov_patch {
+                        btn_args.push(format!("contentPadding = {ovp}.resolvedPadding({p})"));
+                    } else {
+                        btn_args.push(format!("contentPadding = {p}"));
+                    }
+                }
+                out.push_str(&format!("{pad}Button({}) {{\n", btn_args.join(", ")));
                 if el.children.is_empty() {
                     let lbl = el
                         .args
@@ -1525,6 +1645,29 @@ impl<'a> ComposeCtx<'a> {
                 if let Some(ph) = placeholder_opt {
                     tf_args.push(format!("placeholder = {{ Text(text = {ph}) }}"));
                 }
+                if let Some(ref r) = resolved_radius {
+                    tf_args.push(format!("shape = RoundedCornerShape({r})"));
+                }
+                if resolved_bg.is_some() || resolved_fg.is_some() || resolved_tint.is_some() {
+                    self.require_import("androidx.compose.material3.OutlinedTextFieldDefaults");
+                    let mut c_args = Vec::new();
+                    if let Some(ref bg) = resolved_bg {
+                        c_args.push(format!("focusedContainerColor = {bg}"));
+                        c_args.push(format!("unfocusedContainerColor = {bg}"));
+                    }
+                    if let Some(ref fg) = resolved_fg {
+                        c_args.push(format!("focusedTextColor = {fg}"));
+                        c_args.push(format!("unfocusedTextColor = {fg}"));
+                    }
+                    if let Some(ref tint) = resolved_tint {
+                        c_args.push(format!("focusedBorderColor = {tint}"));
+                        c_args.push(format!("cursorColor = {tint}"));
+                    }
+                    tf_args.push(format!(
+                        "colors = OutlinedTextFieldDefaults.colors({})",
+                        c_args.join(", ")
+                    ));
+                }
                 if let Some((_, submit)) = el.args.iter().find(|(k, _)| k == "submitLabel") {
                     if let Some(s) = submit.as_str_like() {
                         self.require_import("androidx.compose.foundation.text.KeyboardOptions");
@@ -1572,9 +1715,22 @@ impl<'a> ComposeCtx<'a> {
                     .get(&el.id)
                     .map(|cb| format!("{{ {cb}?.invoke(it) }}"))
                     .unwrap_or_else(|| "{}".to_string());
-                out.push_str(&format!(
-                    "{pad}Switch(checked = {checked_expr}, onCheckedChange = {on_checked}, modifier = {mod_chain})\n"
-                ));
+                let mut sw_args = vec![
+                    format!("checked = {checked_expr}"),
+                    format!("onCheckedChange = {on_checked}"),
+                    format!("modifier = {mod_chain}"),
+                ];
+                if let Some(accent) = resolved_tint
+                    .as_deref()
+                    .or(resolved_bg.as_deref())
+                    .or(resolved_fg.as_deref())
+                {
+                    self.require_import("androidx.compose.material3.SwitchDefaults");
+                    sw_args.push(format!(
+                        "colors = SwitchDefaults.colors(checkedTrackColor = {accent})"
+                    ));
+                }
+                out.push_str(&format!("{pad}Switch({})\n", sw_args.join(", ")));
                 return;
             }
             "Slider" => {
@@ -1619,6 +1775,16 @@ impl<'a> ComposeCtx<'a> {
                 {
                     let steps = (((max_v - min_v) / step).round() as i64).saturating_sub(1).max(0);
                     sl_args.push(format!("steps = {steps}"));
+                }
+                if let Some(accent) = resolved_tint
+                    .as_deref()
+                    .or(resolved_bg.as_deref())
+                    .or(resolved_fg.as_deref())
+                {
+                    self.require_import("androidx.compose.material3.SliderDefaults");
+                    sl_args.push(format!(
+                        "colors = SliderDefaults.colors(thumbColor = {accent}, activeTrackColor = {accent})"
+                    ));
                 }
                 out.push_str(&format!("{pad}Slider({})\n", sl_args.join(", ")));
                 return;
@@ -2994,8 +3160,21 @@ impl<'a> ComposeCtx<'a> {
     fn build_compose_interaction_surface(
         &self,
         file: &str,
+        comp_name: &str,
         render: &ElementNode,
         used_idents: &mut BTreeSet<String>,
+    ) -> ComposeInteractionSurface {
+        let mut visited = BTreeSet::new();
+        visited.insert((file.to_string(), comp_name.to_string()));
+        self.build_compose_interaction_surface_inner(file, render, used_idents, &mut visited)
+    }
+
+    fn build_compose_interaction_surface_inner(
+        &self,
+        file: &str,
+        render: &ElementNode,
+        used_idents: &mut BTreeSet<String>,
+        visited: &mut BTreeSet<(String, String)>,
     ) -> ComposeInteractionSurface {
         fn reserve_ident(preferred: String, fallback: String, used: &mut BTreeSet<String>) -> String {
             if used.insert(preferred.clone()) {
@@ -3014,96 +3193,163 @@ impl<'a> ComposeCtx<'a> {
             }
         }
 
+        fn compose_forwarded_ident(instance_name: &str, child_param: &str) -> String {
+            let bytes = child_param.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0] == b'o'
+                && bytes[1] == b'n'
+                && bytes[2].is_ascii_uppercase()
+            {
+                format!("on{}{}", pascal_case(instance_name), &child_param[2..])
+            } else {
+                format!("{}{}", instance_name, pascal_case(child_param))
+            }
+        }
+
         fn walk(
             ctx: &ComposeCtx<'_>,
             file: &str,
             el: &ElementNode,
             root_id: &str,
             used: &mut BTreeSet<String>,
+            visited: &mut BTreeSet<(String, String)>,
             out: &mut ComposeInteractionSurface,
         ) {
-            let is_component_call = ctx
-                .graph
-                .resolve_component(file, el.namespace.as_deref(), &el.tag)
-                .is_some();
-            if !is_component_call {
-                if let Some(ref raw_name) = el.name {
-                    let pascal = pascal_case(raw_name);
-                    match el.tag.as_str() {
-                        "Button" => {
-                            let (pref, fb) = if el.id == root_id && raw_name == "root" {
-                                ("onClick".to_string(), "onRootClick".to_string())
-                            } else {
-                                (
-                                    format!("on{pascal}Click"),
-                                    format!("on{pascal}Action"),
-                                )
-                            };
-                            let ident = reserve_ident(pref, fb, used);
-                            out.params.push(ComposeInteractionParam {
-                                ident: ident.clone(),
-                                kotlin_type: "(() -> Unit)?".to_string(),
-                            });
-                            out.element_primary.insert(el.id.clone(), ident);
-                        }
-                        "TextField" => {
-                            let change_ident = reserve_ident(
-                                format!("on{pascal}Change"),
-                                format!("on{pascal}ValueChange"),
-                                used,
+            if let Some((target_file, target_comp)) =
+                ctx.graph
+                    .resolve_component(file, el.namespace.as_deref(), &el.tag)
+            {
+                if let Some(ref inst_name) = el.name {
+                    let key = (target_file.clone(), target_comp.name.clone());
+                    let is_native_ui_child = ctx
+                        .graph
+                        .documents
+                        .get(&target_file)
+                        .is_none_or(|d| matches!(d.effective_target(), "any" | "compose" | "html" | "swiftui"));
+                    if is_native_ui_child && !visited.contains(&key) {
+                        if let Some(ref child_render) = target_comp.render {
+                            visited.insert(key.clone());
+                            let mut child_used: BTreeSet<String> = [
+                                "overrides".to_string(),
+                                "modifier".to_string(),
+                                "content".to_string(),
+                            ]
+                            .into_iter()
+                            .collect();
+                            for (_, p) in target_comp.all_props() {
+                                child_used.insert(p.name.clone());
+                            }
+                            for v in &target_comp.variants {
+                                if !is_compose_derived_variant(target_comp, v)
+                                    && !is_compose_blend_driven_variant(target_comp, v)
+                                {
+                                    match &v.kind {
+                                        VariantKind::Boolean { name: vname, .. } => {
+                                            child_used.insert(vname.clone());
+                                        }
+                                        VariantKind::Exclusive { group, .. } => {
+                                            child_used.insert(group.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            let child_surface = ctx.build_compose_interaction_surface_inner(
+                                &target_file,
+                                child_render,
+                                &mut child_used,
+                                visited,
                             );
-                            out.params.push(ComposeInteractionParam {
-                                ident: change_ident.clone(),
-                                kotlin_type: "((String) -> Unit)?".to_string(),
-                            });
-                            out.element_primary.insert(el.id.clone(), change_ident);
-
-                            let sub_ident = reserve_ident(
-                                format!("on{pascal}Submit"),
-                                format!("on{pascal}SubmitAction"),
-                                used,
-                            );
-                            out.params.push(ComposeInteractionParam {
-                                ident: sub_ident.clone(),
-                                kotlin_type: "(() -> Unit)?".to_string(),
-                            });
-                            out.element_submit.insert(el.id.clone(), sub_ident);
+                            visited.remove(&key);
+                            if !child_surface.params.is_empty() {
+                                let mut pairs = Vec::with_capacity(child_surface.params.len());
+                                for cp in child_surface.params {
+                                    let pref = compose_forwarded_ident(inst_name, &cp.ident);
+                                    let fb = format!("{pref}Hook");
+                                    let parent_ident = reserve_ident(pref, fb, used);
+                                    out.params.push(ComposeInteractionParam {
+                                        ident: parent_ident.clone(),
+                                        kotlin_type: cp.kotlin_type,
+                                    });
+                                    pairs.push((cp.ident, parent_ident));
+                                }
+                                out.forwarded_calls.insert(el.id.clone(), pairs);
+                            }
                         }
-                        "Switch" => {
-                            let change_ident = reserve_ident(
-                                format!("on{pascal}Change"),
-                                format!("on{pascal}CheckedChange"),
-                                used,
-                            );
-                            out.params.push(ComposeInteractionParam {
-                                ident: change_ident.clone(),
-                                kotlin_type: "((Boolean) -> Unit)?".to_string(),
-                            });
-                            out.element_primary.insert(el.id.clone(), change_ident);
-                        }
-                        "Slider" => {
-                            let change_ident = reserve_ident(
-                                format!("on{pascal}Change"),
-                                format!("on{pascal}ValueChange"),
-                                used,
-                            );
-                            out.params.push(ComposeInteractionParam {
-                                ident: change_ident.clone(),
-                                kotlin_type: "((Float) -> Unit)?".to_string(),
-                            });
-                            out.element_primary.insert(el.id.clone(), change_ident);
-                        }
-                        _ => {}
                     }
+                }
+            } else if let Some(ref raw_name) = el.name {
+                let pascal = pascal_case(raw_name);
+                match el.tag.as_str() {
+                    "Button" => {
+                        let (pref, fb) = if el.id == root_id && raw_name == "root" {
+                            ("onClick".to_string(), "onRootClick".to_string())
+                        } else {
+                            (format!("on{pascal}Click"), format!("on{pascal}Action"))
+                        };
+                        let ident = reserve_ident(pref, fb, used);
+                        out.params.push(ComposeInteractionParam {
+                            ident: ident.clone(),
+                            kotlin_type: "(() -> Unit)?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), ident);
+                    }
+                    "TextField" => {
+                        let change_ident = reserve_ident(
+                            format!("on{pascal}Change"),
+                            format!("on{pascal}ValueChange"),
+                            used,
+                        );
+                        out.params.push(ComposeInteractionParam {
+                            ident: change_ident.clone(),
+                            kotlin_type: "((String) -> Unit)?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), change_ident);
+
+                        let sub_ident = reserve_ident(
+                            format!("on{pascal}Submit"),
+                            format!("on{pascal}SubmitAction"),
+                            used,
+                        );
+                        out.params.push(ComposeInteractionParam {
+                            ident: sub_ident.clone(),
+                            kotlin_type: "(() -> Unit)?".to_string(),
+                        });
+                        out.element_submit.insert(el.id.clone(), sub_ident);
+                    }
+                    "Switch" => {
+                        let change_ident = reserve_ident(
+                            format!("on{pascal}Change"),
+                            format!("on{pascal}CheckedChange"),
+                            used,
+                        );
+                        out.params.push(ComposeInteractionParam {
+                            ident: change_ident.clone(),
+                            kotlin_type: "((Boolean) -> Unit)?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), change_ident);
+                    }
+                    "Slider" => {
+                        let change_ident = reserve_ident(
+                            format!("on{pascal}Change"),
+                            format!("on{pascal}ValueChange"),
+                            used,
+                        );
+                        out.params.push(ComposeInteractionParam {
+                            ident: change_ident.clone(),
+                            kotlin_type: "((Float) -> Unit)?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), change_ident);
+                    }
+                    _ => {}
                 }
             }
             for child in &el.children {
                 match child {
-                    ChildNode::Element(cel) => walk(ctx, file, cel, root_id, used, out),
+                    ChildNode::Element(cel) => walk(ctx, file, cel, root_id, used, visited, out),
                     ChildNode::Slot { children, .. } => {
                         for fb in children {
                             if let ChildNode::Element(fel) = fb {
-                                walk(ctx, file, fel, root_id, used, out);
+                                walk(ctx, file, fel, root_id, used, visited, out);
                             }
                         }
                     }
@@ -3113,7 +3359,7 @@ impl<'a> ComposeCtx<'a> {
         }
 
         let mut surface = ComposeInteractionSurface::default();
-        walk(self, file, render, &render.id, used_idents, &mut surface);
+        walk(self, file, render, &render.id, used_idents, visited, &mut surface);
         surface
     }
 
@@ -3311,6 +3557,21 @@ impl<'a> ComposeCtx<'a> {
         let len_ty = Some(TypeExpr::Primitive {
             primitive: PrimitiveType::Length,
         });
+        let parse_shorthand_dp = |tok: &str| -> Option<String> {
+            let t = tok.trim();
+            if t == "0" {
+                return Some("0.dp".to_string());
+            }
+            if let Some(num_s) = t.strip_suffix("px").or_else(|| t.strip_suffix("dp")).or_else(|| t.strip_suffix("pt")) {
+                if let Ok(v) = num_s.parse::<f64>() {
+                    return Some(format!("{}.dp", format_num(v)));
+                }
+            }
+            if let Ok(v) = t.parse::<f64>() {
+                return Some(format!("{}.dp", format_num(v)));
+            }
+            None
+        };
         match expr {
             Expr::Map(entries) => {
                 let map: BTreeMap<&str, &Expr> =
@@ -3327,6 +3588,31 @@ impl<'a> ComposeCtx<'a> {
                     side("right"),
                     side("bottom")
                 )
+            }
+            Expr::List(items) | Expr::Spaced(items) if !items.is_empty() => {
+                let vals: Vec<String> = items
+                    .iter()
+                    .map(|e| self.kotlin_expr(file, e, len_ty.as_ref()))
+                    .collect();
+                match vals.as_slice() {
+                    [a] => format!("PaddingValues({a})"),
+                    [v, h] => format!("PaddingValues(horizontal = {h}, vertical = {v})"),
+                    [t, h, b] => format!("PaddingValues(start = {h}, top = {t}, end = {h}, bottom = {b})"),
+                    [t, r, b, l, ..] => format!("PaddingValues(start = {l}, top = {t}, end = {r}, bottom = {b})"),
+                    _ => "PaddingValues(0.dp)".to_string(),
+                }
+            }
+            Expr::Raw(s) | Expr::Str(s) if s.split_whitespace().count() >= 2 => {
+                let parts: Vec<String> = s
+                    .split_whitespace()
+                    .filter_map(parse_shorthand_dp)
+                    .collect();
+                match parts.as_slice() {
+                    [v, h] => format!("PaddingValues(horizontal = {h}, vertical = {v})"),
+                    [t, h, b] => format!("PaddingValues(start = {h}, top = {t}, end = {h}, bottom = {b})"),
+                    [t, r, b, l, ..] => format!("PaddingValues(start = {l}, top = {t}, end = {r}, bottom = {b})"),
+                    _ => format!("PaddingValues({})", self.kotlin_expr(file, expr, len_ty.as_ref())),
+                }
             }
             other => format!(
                 "PaddingValues({})",

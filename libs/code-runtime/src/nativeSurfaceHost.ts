@@ -391,6 +391,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let ws: WebSocket | null = null;
   let wsConnected = false;
   let streamActiveMode = false;
+  let activeDocVariants: string[] = [];
   let hasReceivedStreamFrame = false;
   let hasEverPaintedCanvas = false;
   let consecutiveH264Errors = 0;
@@ -1278,6 +1279,10 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         }
         if (lastClientState) {
           sendStreamJson({ type: 'restoreState', state: lastClientState });
+        }
+        if (activeDocVariants.length > 0) {
+          sendStreamJson({ type: 'colorScheme', value: colorScheme });
+          sendStreamJson({ type: 'variants', value: activeDocVariants });
         }
       };
 
@@ -2665,6 +2670,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
               typeof command.value === 'string'
                 ? command.value.split(/\s+/).filter(Boolean)
                 : [];
+            activeDocVariants = list;
             const nextScheme: 'dark' | 'light' = list.includes('dark') ? 'dark' : 'light';
             if (nextScheme !== colorScheme) {
               colorScheme = nextScheme;

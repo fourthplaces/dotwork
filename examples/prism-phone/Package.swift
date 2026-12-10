@@ -19,7 +19,22 @@ let package = Package(
             dependencies: [
                 .product(name: "DotworkPlayer", package: "swift"),
             ],
-            path: "Sources/PrismPhoneLib",
+            path: ".",
+            exclude: [
+                "README.md",
+                "dotwork.toml",
+                "ios-app",
+                "pc/tokens.pc",
+                "pc/props.pc",
+                "pc/ios/app.pc",
+                "pc/web",
+                "Sources/PrismPhoneApp/Generated/Props.swift",
+            ],
+            sources: [
+                "Sources/PrismPhoneApp/Generated/App.swift",
+                "pc/ios/PrismPhoneController.swift",
+                "pc/ios/PrismMarkerView.swift",
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]
