@@ -181,8 +181,21 @@ impl TokenCatalog {
                 continue;
             };
             let mut dist = perceptual_color_distance(rgb, er);
-            // Tiny role bias so e.g. text-white prefers `ink` over `surface` if close in shade.
+            // Never cross-wire physical backgrounds onto adaptive foreground `ink`/`text` tokens
+            // (which would flip a pitch-black OLED or dark panel to white in dark theme!),
+            // and never snap text onto `canvas`/`surface` background tokens.
             let lower = entry.name.to_ascii_lowercase();
+            if role_hint == ColorRoleHint::Background
+                && (lower == "ink" || lower.starts_with("ink") || lower.starts_with("text"))
+            {
+                continue;
+            }
+            if role_hint == ColorRoleHint::Text
+                && (lower == "bg" || lower == "canvas" || lower == "surface" || lower == "surfacealt")
+            {
+                continue;
+            }
+            // Tiny role bias so e.g. text-white prefers `ink` over `surface` if close in shade.
             let role_bonus = match role_hint {
                 ColorRoleHint::Text => {
                     if lower.contains("ink") || lower.contains("text") {
@@ -200,8 +213,6 @@ impl TokenCatalog {
                         || lower.contains("danger")
                     {
                         -2.0
-                    } else if lower.contains("ink") || lower.contains("text") {
-                        4.0
                     } else {
                         0.0
                     }
@@ -533,9 +544,10 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
                 .collect();
             if arms.len() >= 2 {
                 let initial_arm = &arms[0];
-                variant_arm_lookup.insert(format!("{group}-{initial_arm}"), String::new());
-                variant_arm_lookup.insert(format!("{raw_group}-{initial_arm}"), String::new());
-                variant_arm_lookup.insert(initial_arm.clone(), String::new());
+                let default_key = format!("__default__{group}");
+                variant_arm_lookup.insert(format!("{group}-{initial_arm}"), default_key.clone());
+                variant_arm_lookup.insert(format!("{raw_group}-{initial_arm}"), default_key.clone());
+                variant_arm_lookup.insert(initial_arm.clone(), default_key);
                 for arm in &arms[1..] {
                     variant_arm_lookup.insert(format!("{group}-{arm}"), arm.clone());
                     variant_arm_lookup.insert(format!("{raw_group}-{arm}"), arm.clone());
@@ -563,11 +575,13 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
                 .filter(|s| !s.is_empty() && s != "bool" && s != "boolean" && s != "true")
                 .collect();
             if arms.len() >= 2 {
-                // First arm is the initial/default state: fold `<group>-<initial>:` into base styles (`""`).
+                // First arm is the initial/default state: tagged `__default__<group>` so it wins over
+                // base utility defaults AND cleanly resets in non-default exclusive arms!
                 let initial_arm = &arms[0];
-                variant_arm_lookup.insert(format!("{group}-{initial_arm}"), String::new());
-                variant_arm_lookup.insert(format!("{rest}-{initial_arm}"), String::new());
-                variant_arm_lookup.insert(initial_arm.clone(), String::new());
+                let default_key = format!("__default__{group}");
+                variant_arm_lookup.insert(format!("{group}-{initial_arm}"), default_key.clone());
+                variant_arm_lookup.insert(format!("{rest}-{initial_arm}"), default_key.clone());
+                variant_arm_lookup.insert(initial_arm.clone(), default_key);
                 for arm in &arms[1..] {
                     variant_arm_lookup.insert(format!("{group}-{arm}"), arm.clone());
                     variant_arm_lookup.insert(format!("{rest}-{arm}"), arm.clone());
@@ -596,6 +610,7 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
     let mut ctx = LowerCtx {
         options,
         css_rules: &css_rules,
+        variant_decls: &variant_decls,
         variant_arm_lookup: &variant_arm_lookup,
         props: &mut props,
         slots: BTreeSet::new(),
@@ -867,6 +882,7 @@ enum IrChild {
 struct LowerCtx<'a> {
     options: &'a ImportOptions,
     css_rules: &'a [CssRuleBlock],
+    variant_decls: &'a [VariantDecl],
     variant_arm_lookup: &'a BTreeMap<String, String>,
     props: &'a mut BTreeMap<String, String>,
     slots: BTreeSet<String>,
@@ -1032,7 +1048,7 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
     for rule in ctx.css_rules {
         if let Some(matched_variant) = match_css_rule(rule, &tag_lower, id_attr, &class_list, ctx.variant_arm_lookup) {
             for (prop, val) in &rule.decls {
-                if prop.starts_with("--") {
+                if prop.starts_with("--") || prop.starts_with("-webkit-") || prop.starts_with("-moz-") {
                     continue;
                 }
                 let pc_prop = to_camel_case(prop);
@@ -1057,9 +1073,78 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
     // Apply inline `style="..."` (highest precedence).
     if let Some(inline_style) = el.attr("style") {
         for (prop, val) in parse_css_declarations(inline_style) {
+            if prop.starts_with("--") || prop.starts_with("-webkit-") || prop.starts_with("-moz-") {
+                continue;
+            }
             let pc_prop = to_camel_case(&prop);
             let snapped = snap_css_value(&pc_prop, &val, &prop, ctx);
             base_styles.insert(pc_prop, snapped);
+        }
+    }
+
+    // Resolve default exclusive variant arm overrides (`__default__<group>`):
+    // Apply them on top of `base_styles` (so e.g. `mode-synth:text-orange` wins over base `text-gray`)
+    // AND restore the non-default base value in every sibling arm (`drum`, `tape`) so the default arm
+    // cleanly deactivates when switching variants!
+    let default_keys: Vec<String> = variant_styles
+        .keys()
+        .filter(|k| k.starts_with("__default__"))
+        .cloned()
+        .collect();
+    for dk in default_keys {
+        if let Some(decls) = variant_styles.remove(&dk) {
+            let group_name = dk.strip_prefix("__default__").unwrap_or("");
+            let sibling_arms: Vec<String> = ctx
+                .variant_decls
+                .iter()
+                .find_map(|vd| match vd {
+                    VariantDecl::Exclusive { group, arms } if group == group_name => {
+                        Some(arms.iter().skip(1).cloned().collect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            for (k, v) in decls {
+                let prev_base = base_styles.insert(k.clone(), v);
+                for sib in &sibling_arms {
+                    let sib_map = variant_styles.entry(sib.clone()).or_default();
+                    if !sib_map.contains_key(&k) {
+                        let fallback = prev_base
+                            .clone()
+                            .or_else(|| css_initial_reset(&k).map(str::to_string))
+                            .unwrap_or_else(|| "transparent".into());
+                        sib_map.insert(k.clone(), fallback);
+                    }
+                }
+            }
+        }
+    }
+
+    // Tailwind Preflight-equivalent `box-sizing: border-box` whenever width/height + padding/border coexist
+    // so `w-[390px] p-4` never silently overflows by +32px!
+    if (base_styles.contains_key("width") || base_styles.contains_key("height") || is_root)
+        && (base_styles.contains_key("padding")
+            || base_styles.contains_key("paddingInline")
+            || base_styles.contains_key("paddingBlock")
+            || base_styles.contains_key("paddingLeft")
+            || base_styles.contains_key("paddingRight")
+            || base_styles.contains_key("borderWidth"))
+        && !base_styles.contains_key("boxSizing")
+    {
+        base_styles.insert("boxSizing".into(), "border-box".into());
+    }
+
+    // Tailwind Preflight-equivalent `<button>` UA reset so unstyled dark-mode buttons
+    // never render with Chrome's white `#efefef` UA ButtonFace background!
+    if tag_lower == "button" {
+        if !base_styles.contains_key("background") && !base_styles.contains_key("backgroundColor") {
+            base_styles.insert("background".into(), "transparent".into());
+        }
+        if !base_styles.contains_key("borderWidth") && !base_styles.contains_key("border") {
+            base_styles.insert("borderWidth".into(), "0px".into());
+        }
+        if !base_styles.contains_key("color") {
+            base_styles.insert("color".into(), "inherit".into());
         }
     }
 
@@ -1067,14 +1152,21 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
     if ctx.options.auto_a11y {
         if tag_lower == "button" {
             attrs.entry("type".into()).or_insert_with(|| "button".into());
-            if !base_styles.contains_key("borderWidth") && !base_styles.contains_key("border") {
-                base_styles.insert("borderWidth".into(), "0px".into());
-            }
-            if !base_styles.contains_key("minHeight") && !base_styles.contains_key("height") {
+            // Respect explicit compact desktop controls (`h-6`, `h-7`, `py-1`, `p-1`) rather than
+            // blowing up dense IDE toolbars & hardware switches to 44px!
+            let is_compact_button = base_styles.contains_key("height")
+                || base_styles.contains_key("minHeight")
+                || class_list.iter().any(|c| {
+                    matches!(
+                        c.as_str(),
+                        "py-0" | "py-0.5" | "py-1" | "py-1.5" | "p-0" | "p-0.5" | "p-1" | "p-1.5"
+                    )
+                });
+            if !is_compact_button {
                 base_styles.insert("minHeight".into(), "44px".into());
-            }
-            if !base_styles.contains_key("minWidth") && !base_styles.contains_key("width") {
-                base_styles.insert("minWidth".into(), "44px".into());
+                if !base_styles.contains_key("minWidth") && !base_styles.contains_key("width") {
+                    base_styles.insert("minWidth".into(), "44px".into());
+                }
             }
             if !variant_styles.contains_key("focus") {
                 let focus_w = ctx
@@ -1188,18 +1280,57 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
     }
 }
 
+fn decode_html_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", "\u{00a0}")
+        .replace("&middot;", "·")
+        .replace("&times;", "×")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace("&deg;", "°")
+}
+
 fn lower_text_segments(text: &str, out: &mut Vec<IrChild>, ctx: &mut LowerCtx<'_>) {
     // Handle `{children}` as a slot, `{propName}` or `{propName ?? "Default"}` as a prop.
-    let mut rest = text;
+    // Decode HTML entities (`&amp;` -> `&`) and preserve single boundary spaces around `{prop}`!
+    let decoded = decode_html_entities(text);
+    let mut rest = decoded.as_str();
+    let mut is_first = true;
     while !rest.is_empty() {
         if let Some(open) = rest.find('{') {
-            let before = rest[..open].trim();
-            if !before.is_empty() {
-                out.push(IrChild::TextLiteral(before.to_string()));
+            let raw_before = &rest[..open];
+            let before = if is_first {
+                raw_before.trim_start()
+            } else {
+                raw_before
+            };
+            // Collapse internal runs of whitespace while keeping a trailing space before `{prop}`!
+            if !before.trim().is_empty() {
+                let trailing_ws = before.ends_with(char::is_whitespace);
+                let leading_ws = !is_first && before.starts_with(char::is_whitespace);
+                let mut lit = before.trim().to_string();
+                if leading_ws {
+                    lit.insert(0, ' ');
+                }
+                if trailing_ws {
+                    lit.push(' ');
+                }
+                out.push(IrChild::TextLiteral(lit));
+            } else if !is_first && !before.is_empty() {
+                out.push(IrChild::TextLiteral(" ".into()));
             }
             if let Some(close_rel) = rest[open + 1..].find('}') {
                 let expr = rest[open + 1..open + 1 + close_rel].trim();
                 rest = &rest[open + 1 + close_rel + 1..];
+                is_first = false;
                 if expr == "children" {
                     ctx.slots.insert("children".into());
                     out.push(IrChild::Slot {
@@ -1217,9 +1348,18 @@ fn lower_text_segments(text: &str, out: &mut Vec<IrChild>, ctx: &mut LowerCtx<'_
                 continue;
             }
         }
-        let tail = rest.trim();
-        if !tail.is_empty() {
-            out.push(IrChild::TextLiteral(tail.to_string()));
+        let tail = if is_first {
+            rest.trim()
+        } else {
+            rest.trim_end()
+        };
+        if !tail.trim().is_empty() {
+            let leading_ws = !is_first && tail.starts_with(char::is_whitespace);
+            let mut lit = tail.trim().to_string();
+            if leading_ws {
+                lit.insert(0, ' ');
+            }
+            out.push(IrChild::TextLiteral(lit));
         }
         break;
     }
@@ -1285,13 +1425,20 @@ fn emit_ir_html(
 ) {
     let pad = "  ".repeat(indent);
     let prefix = if is_root { "render " } else { "" };
+    let is_component = node.component_ref.is_some();
     let attrs_str = if node.attrs.is_empty() {
         String::new()
     } else {
         let joined: Vec<String> = node
             .attrs
             .iter()
-            .map(|(k, v)| format!("{k}: \"{}\"", escape_pc_string(v)))
+            .map(|(k, v)| {
+                if is_component && (v == "true" || v == "false") {
+                    format!("{k}: {v}")
+                } else {
+                    format!("{k}: \"{}\"", escape_pc_string(&decode_html_entities(v)))
+                }
+            })
             .collect();
         format!("({})", joined.join(", "))
     };
@@ -1318,7 +1465,13 @@ fn emit_ir_html(
         out.push_str(&format!("{pad}}}\n"));
         return;
     }
-    out.push_str(&format!("{pad}{prefix}{} {}{attrs_str} {{\n", node.tag, node.name));
+    // SVG `<text>` must omit `node.name` so Paperclip's `peek_is_text_element()` sees `text(` or `text {`
+    // rather than mistaking the node name for a Paperclip `ChildNode::Text` identifier!
+    if node.tag == "text" {
+        out.push_str(&format!("{pad}{prefix}text{attrs_str} {{\n"));
+    } else {
+        out.push_str(&format!("{pad}{prefix}{} {}{attrs_str} {{\n", node.tag, node.name));
+    }
     emit_style_blocks(
         &node.extends_styles,
         &node.base_styles,
@@ -1693,7 +1846,9 @@ fn apply_external_style_mixins(
                         node.base_styles.remove(k);
                     } else if !node.base_styles.contains_key(k) {
                         if let Some(reset) = css_initial_reset(k) {
-                            node.base_styles.insert(k.clone(), reset.to_string());
+                            if reset != v.as_str() {
+                                node.base_styles.insert(k.clone(), reset.to_string());
+                            }
                         }
                     }
                 }
@@ -1764,7 +1919,9 @@ fn apply_local_mixin_to_tree(
                     node.base_styles.remove(k);
                 } else if !node.base_styles.contains_key(k) {
                     if let Some(reset) = css_initial_reset(k) {
-                        node.base_styles.insert(k.clone(), reset.to_string());
+                        if reset != v.as_str() {
+                            node.base_styles.insert(k.clone(), reset.to_string());
+                        }
                     }
                 }
             }
@@ -1856,7 +2013,15 @@ fn apply_tailwind_class(
     for prefix in parts {
         match prefix {
             "hover" => variant_key = Some("hover".into()),
-            "active" => variant_key = Some("press".into()),
+            "active" => {
+                if let Some(arm) = ctx.variant_arm_lookup.get("active") {
+                    if !arm.is_empty() {
+                        variant_key = Some(arm.clone());
+                    }
+                } else {
+                    variant_key = Some("press".into());
+                }
+            }
             "focus" | "focus-visible" => variant_key = Some("focus".into()),
             "focus-within" => variant_key = Some("focusWithin".into()),
             "disabled" => variant_key = Some("disabled".into()),
@@ -1872,7 +2037,6 @@ fn apply_tailwind_class(
             }
             other => {
                 if let Some(arm) = ctx.variant_arm_lookup.get(other) {
-                    // Empty string signals the initial/default exclusive arm -> fold into base styles!
                     if !arm.is_empty() {
                         variant_key = Some(arm.clone());
                     }
@@ -1884,7 +2048,32 @@ fn apply_tailwind_class(
         }
     }
 
-    let decls = decode_tailwind_utility(utility, raw, ctx);
+    let mut decls = decode_tailwind_utility(utility, raw, ctx);
+    // Support custom `<style>` class selectors (both plain `.op-oled` and variant-prefixed `mode-drum:op-led-glow-cobalt`)!
+    if decls.is_empty() {
+        let dot_sel = format!(".{utility}");
+        let mut matched_custom_css = false;
+        for rule in ctx.css_rules {
+            let sel = rule.selector.trim();
+            if sel == dot_sel || sel.split(',').any(|s| s.trim() == dot_sel) {
+                matched_custom_css = true;
+                if variant_key.is_some() {
+                    for (prop, val) in &rule.decls {
+                        if prop.starts_with("--") || prop.starts_with("-webkit-") || prop.starts_with("-moz-") {
+                            continue;
+                        }
+                        let pc_prop = to_camel_case(prop);
+                        let snapped = snap_css_value(&pc_prop, val, prop, ctx);
+                        decls.push((pc_prop, snapped));
+                    }
+                }
+            }
+        }
+        if matched_custom_css && decls.is_empty() {
+            // Plain `.op-*` already applied during `<style>` pass — don't falsely report as unmapped!
+            return;
+        }
+    }
     if decls.is_empty() {
         ctx.unmapped_classes.insert(raw.to_string());
         return;
@@ -1896,6 +2085,16 @@ fn apply_tailwind_class(
         base
     };
     for (k, v) in decls {
+        // Compose multiple Tailwind transform utilities (`-translate-x-1/2 rotate-45`) instead of clobbering!
+        if k == "transform" {
+            if let Some(existing) = target_map.get_mut("transform") {
+                if !existing.contains(&v) {
+                    existing.push(' ');
+                    existing.push_str(&v);
+                }
+                continue;
+            }
+        }
         target_map.insert(k, v);
     }
 }
@@ -2119,6 +2318,9 @@ fn decode_tailwind_utility(
             return vec![("transitionDuration".into(), "150ms".into())];
         }
         "shadow-none" => return vec![("boxShadow".into(), "none".into())],
+        "shadow-inner" => {
+            return vec![("boxShadow".into(), "inset 0px 2px 4px rgba(0, 0, 0, 0.24)".into())];
+        }
         "shadow-sm" => return vec![("boxShadow".into(), "0px 1px 2px rgba(0, 0, 0, 0.12)".into())],
         "shadow" | "shadow-md" => {
             return vec![("boxShadow".into(), "0px 4px 12px rgba(0, 0, 0, 0.18)".into())];
@@ -2126,28 +2328,183 @@ fn decode_tailwind_utility(
         "shadow-lg" | "shadow-xl" => {
             return vec![("boxShadow".into(), "0px 10px 24px rgba(0, 0, 0, 0.24)".into())];
         }
+        "shadow-2xl" => {
+            return vec![("boxShadow".into(), "0px 24px 48px rgba(0, 0, 0, 0.42)".into())];
+        }
+        "backdrop-blur-none" => return vec![("backdropFilter".into(), "none".into())],
+        "backdrop-blur-sm" => return vec![("backdropFilter".into(), "blur(4px)".into())],
+        "backdrop-blur" => return vec![("backdropFilter".into(), "blur(8px)".into())],
+        "backdrop-blur-md" => return vec![("backdropFilter".into(), "blur(12px)".into())],
+        "backdrop-blur-lg" => return vec![("backdropFilter".into(), "blur(16px)".into())],
+        "backdrop-blur-xl" => return vec![("backdropFilter".into(), "blur(24px)".into())],
+        "backdrop-blur-2xl" => return vec![("backdropFilter".into(), "blur(40px)".into())],
+        "backdrop-blur-3xl" => return vec![("backdropFilter".into(), "blur(64px)".into())],
+        "my-auto" => return vec![("marginBlock".into(), "auto".into())],
+        "ml-auto" => return vec![("marginLeft".into(), "auto".into())],
+        "mr-auto" => return vec![("marginRight".into(), "auto".into())],
+        "mt-auto" => return vec![("marginTop".into(), "auto".into())],
+        "mb-auto" => return vec![("marginBottom".into(), "auto".into())],
         _ => {}
     }
 
-    // Grid columns & col-span: `grid-cols-1..12`, `col-span-1..12`
+    // Arbitrary shadow (`shadow-[0_0_8px_rgba(255,59,31,0.7)]`) and backdrop-blur (`backdrop-blur-[20px]`)
+    if let Some(arg) = util.strip_prefix("shadow-") {
+        if let Some(inner) = arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return vec![("boxShadow".into(), inner.replace('_', " "))];
+        }
+    }
+    if let Some(arg) = util.strip_prefix("backdrop-blur-") {
+        if let Some(inner) = arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return vec![("backdropFilter".into(), format!("blur({inner})"))];
+        }
+    }
+
+    // Arbitrary tracking & leading (`tracking-[0.18em]`, `leading-[1.05]`)
+    if let Some(arg) = util.strip_prefix("tracking-") {
+        if let Some(inner) = arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return vec![("letterSpacing".into(), inner.replace('_', " "))];
+        }
+    }
+    if let Some(arg) = util.strip_prefix("leading-") {
+        if let Some(inner) = arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return vec![("lineHeight".into(), inner.replace('_', " "))];
+        }
+    }
+
+    // Transforms (`rotate-*`, `-rotate-*`, `translate-x-*`, `-translate-x-*`, `translate-y-*`, `-translate-y-*`, `scale-*`)
+    let (neg_util, unsigned_util) = match util.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, util),
+    };
+    if let Some(arg) = unsigned_util.strip_prefix("rotate-") {
+        let deg_val = if let Some(inner) = arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            Some(if neg_util && !inner.starts_with('-') { format!("-{inner}") } else { inner.to_string() })
+        } else if let Ok(n) = arg.parse::<f64>() {
+            let signed = if neg_util { -n } else { n };
+            Some(format!("{}deg", format_num(signed)))
+        } else {
+            None
+        };
+        if let Some(v) = deg_val {
+            return vec![("transform".into(), format!("rotate({v})"))];
+        }
+    }
+    if let Some(arg) = unsigned_util.strip_prefix("translate-x-") {
+        if let Some(v) = parse_tailwind_length(arg, neg_util) {
+            return vec![("transform".into(), format!("translateX({v})"))];
+        }
+    }
+    if let Some(arg) = unsigned_util.strip_prefix("translate-y-") {
+        if let Some(v) = parse_tailwind_length(arg, neg_util) {
+            return vec![("transform".into(), format!("translateY({v})"))];
+        }
+    }
+    if let Some(arg) = unsigned_util.strip_prefix("scale-") {
+        if let Ok(n) = arg.parse::<f64>() {
+            return vec![("transform".into(), format!("scale({})", format_num(n / 100.0)))];
+        }
+    }
+    if let Some(arg) = util.strip_prefix("brightness-") {
+        if let Ok(n) = arg.parse::<f64>() {
+            return vec![("filter".into(), format!("brightness({})", format_num(n / 100.0)))];
+        }
+    }
+
+    // SVG fill & stroke utilities (`fill-[#1c1917]`, `stroke-white/40`)
+    if let Some(arg) = util.strip_prefix("fill-") {
+        if let Some(col) = resolve_tailwind_color(arg, "fill", full_class, ColorRoleHint::Text, ctx) {
+            return vec![("fill".into(), col)];
+        }
+    }
+    if let Some(arg) = util.strip_prefix("stroke-") {
+        if let Some(col) = resolve_tailwind_color(arg, "stroke", full_class, ColorRoleHint::Border, ctx) {
+            return vec![("stroke".into(), col)];
+        }
+    }
+
+    // Grid columns/rows & spans: `grid-cols-1..12`, `grid-cols-[240px_1fr_280px]`, `grid-rows-*`, `col-span-*`, `row-span-*`
     if let Some(cols) = util.strip_prefix("grid-cols-") {
+        if let Some(inner) = cols.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return vec![("gridTemplateColumns".into(), inner.replace('_', " "))];
+        }
         if let Ok(n) = cols.parse::<u32>() {
             if (1..=12).contains(&n) {
                 return vec![("gridTemplateColumns".into(), format!("repeat({n}, minmax(0, 1fr))"))];
             }
         }
     }
+    if let Some(rows) = util.strip_prefix("grid-rows-") {
+        if let Some(inner) = rows.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return vec![("gridTemplateRows".into(), inner.replace('_', " "))];
+        }
+        if let Ok(n) = rows.parse::<u32>() {
+            if (1..=12).contains(&n) {
+                return vec![("gridTemplateRows".into(), format!("repeat({n}, minmax(0, 1fr))"))];
+            }
+        }
+    }
     if let Some(span) = util.strip_prefix("col-span-") {
+        if span == "full" {
+            return vec![("gridColumn".into(), "1 / -1".into())];
+        }
         if let Ok(n) = span.parse::<u32>() {
             if (1..=12).contains(&n) {
                 return vec![("gridColumn".into(), format!("span {n} / span {n}"))];
             }
         }
     }
-    for (pref, prop) in [("top-", "top"), ("right-", "right"), ("bottom-", "bottom"), ("left-", "left")] {
-        if let Some(arg) = util.strip_prefix(pref) {
-            if let Some(n) = parse_arbitrary_or_scale_px(arg) {
-                return vec![(prop.to_string(), format_px(n))];
+    if let Some(span) = util.strip_prefix("row-span-") {
+        if span == "full" {
+            return vec![("gridRow".into(), "1 / -1".into())];
+        }
+        if let Ok(n) = span.parse::<u32>() {
+            if (1..=12).contains(&n) {
+                return vec![("gridRow".into(), format!("span {n} / span {n}"))];
+            }
+        }
+    }
+    if let Some(arg) = util.strip_prefix("z-") {
+        if let Some(inner) = arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return vec![("zIndex".into(), inner.to_string())];
+        }
+        if let Ok(n) = arg.parse::<i32>() {
+            return vec![("zIndex".into(), n.to_string())];
+        }
+    }
+    for (pref, prop) in [
+        ("inset-", "inset"),
+        ("top-", "top"),
+        ("right-", "right"),
+        ("bottom-", "bottom"),
+        ("left-", "left"),
+    ] {
+        if let Some(arg) = unsigned_util.strip_prefix(pref) {
+            if let Some(v) = parse_tailwind_length(arg, neg_util) {
+                return vec![(prop.to_string(), v)];
+            }
+        }
+    }
+
+    // Negative margin & spacing (`-mt-2`, `-mx-4`, `-space-x-1.5`)
+    if neg_util {
+        for (pref, prop) in [
+            ("m-", "margin"),
+            ("mx-", "marginInline"),
+            ("my-", "marginBlock"),
+            ("mt-", "marginTop"),
+            ("mr-", "marginRight"),
+            ("mb-", "marginBottom"),
+            ("ml-", "marginLeft"),
+        ] {
+            if let Some(arg) = unsigned_util.strip_prefix(pref) {
+                if let Some(v) = parse_tailwind_length(arg, true) {
+                    return vec![(prop.to_string(), v)];
+                }
+            }
+        }
+        if let Some(arg) = unsigned_util.strip_prefix("space-x-") {
+            if parse_tailwind_length(arg, false).is_some() {
+                return vec![("gap".into(), "0px".into())];
             }
         }
     }
@@ -2182,7 +2539,7 @@ fn decode_tailwind_utility(
         }
     }
 
-    // Sizing (`w-*`, `h-*`, `min-w-*`, `min-h-*`, `max-w-*`, `size-*`)
+    // Sizing (`w-*`, `h-*`, `min-w-*`, `min-h-*`, `max-w-*`, `max-h-*`, `size-*`)
     if let Some(arg) = util.strip_prefix("max-w-") {
         let px = match arg {
             "xs" => Some("320px".to_string()),
@@ -2194,7 +2551,7 @@ fn decode_tailwind_utility(
             "3xl" => Some("768px".to_string()),
             "full" => Some("100%".to_string()),
             "none" => Some("none".to_string()),
-            _ => parse_arbitrary_or_scale_px(arg).map(|n| format_px(n)),
+            _ => parse_tailwind_length(arg, false),
         };
         if let Some(v) = px {
             return vec![("maxWidth".into(), v)];
@@ -2203,18 +2560,18 @@ fn decode_tailwind_utility(
     for (pref, prop) in [
         ("min-w-", "minWidth"),
         ("min-h-", "minHeight"),
+        ("max-h-", "maxHeight"),
         ("w-", "width"),
         ("h-", "height"),
     ] {
         if let Some(arg) = util.strip_prefix(pref) {
-            if let Some(n) = parse_arbitrary_or_scale_px(arg) {
-                return vec![(prop.to_string(), format_px(n))];
+            if let Some(v) = parse_tailwind_length(arg, false) {
+                return vec![(prop.to_string(), v)];
             }
         }
     }
     if let Some(arg) = util.strip_prefix("size-") {
-        if let Some(n) = parse_arbitrary_or_scale_px(arg) {
-            let v = format_px(n);
+        if let Some(v) = parse_tailwind_length(arg, false) {
             return vec![("width".into(), v.clone()), ("height".into(), v)];
         }
     }
@@ -2423,13 +2780,29 @@ fn snap_radius_px(px: f64, source: &str, ctx: &mut LowerCtx<'_>) -> String {
 
 fn snap_font_size_px(px: f64, source: &str, ctx: &mut LowerCtx<'_>) -> String {
     if let Some((tok, diff)) = ctx.options.tokens.snap_px(px, TokenKind::FontSize) {
-        if diff <= 4.0 {
+        if diff <= 2.0 {
             ctx.used_tokens = true;
             record_snap(ctx, source, "fontSize", &tok.name, "font-size-snap");
             return format!("{}.{}", ctx.options.token_alias, tok.name);
         }
     }
     format_px(px)
+}
+
+fn parse_tailwind_alpha(alpha_str: &str) -> Option<f64> {
+    let s = alpha_str.trim();
+    if let Some(inner) = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+        let inner = inner.trim();
+        if let Some(pct) = inner.strip_suffix('%') {
+            return pct.trim().parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0));
+        }
+        return inner.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.0));
+    }
+    s.parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0))
+}
+
+fn format_rgba(rgb: [u8; 3], alpha: f64) -> String {
+    format!("rgba({}, {}, {}, {})", rgb[0], rgb[1], rgb[2], format_num(alpha))
 }
 
 fn resolve_tailwind_color(
@@ -2439,13 +2812,31 @@ fn resolve_tailwind_color(
     role: ColorRoleHint,
     ctx: &mut LowerCtx<'_>,
 ) -> Option<String> {
-    // Strip alpha modifier like `bg-slate-900/80` for base lookup.
-    let base_arg = arg.split('/').next().unwrap_or(arg);
+    let (base_arg, alpha_opt) = match arg.split_once('/') {
+        Some((b, a)) => (b, parse_tailwind_alpha(a)),
+        None => (arg, None),
+    };
     if base_arg == "transparent" {
         return Some("transparent".into());
     }
     if base_arg == "current" {
         return Some("currentColor".into());
+    }
+    // Translucent alpha modifier (e.g. `bg-white/15`, `text-white/60`, `bg-[#121520]/90`):
+    // NEVER strip alpha and snap to an opaque token (which turns Liquid Glass into solid blobs!).
+    if let Some(alpha) = alpha_opt {
+        if alpha < 0.999 {
+            let rgb = if let Some(tok) = ctx.options.tokens.find_by_name(base_arg) {
+                tok.rgb
+            } else if let Some(inner) = base_arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                parse_color_rgb(inner)
+            } else {
+                tailwind_palette_rgb(base_arg)
+            };
+            if let Some(rgb) = rgb {
+                return Some(format_rgba(rgb, alpha));
+            }
+        }
     }
     // 1. Direct semantic token name in `tokens.pc` (`bg-surface`, `text-ink-muted`, `bg-accent`).
     if let Some(tok) = ctx.options.tokens.find_by_name(base_arg) {
@@ -2457,33 +2848,34 @@ fn resolve_tailwind_color(
     if let Some(inner) = base_arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         return Some(snap_css_color(inner, prop, full_class, role, ctx));
     }
-    // 3. Standard Tailwind color palette -> RGB -> snap to nearest token in `tokens.pc`
-    //    (guarding against silent far-color distortion like amber-400 collapsing into danger).
+    // 3. Standard Tailwind color palette -> RGB -> snap ONLY when perceptually close (ΔE <= 22.0)
+    //    so distinct hues (cobalt, emerald, amber, OLED black) are NEVER silently corrupted!
     if let Some(rgb) = tailwind_palette_rgb(base_arg) {
         let hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
         if let Some((tok, dist)) = ctx.options.tokens.snap_color(rgb, role) {
-            if dist <= 22.0 || !ctx.options.strict_tokens {
+            if dist <= 22.0 {
                 ctx.used_tokens = true;
                 let strat = if dist <= 18.0 { "exact-color-snap" } else { "perceptual-color-snap" };
                 record_snap(ctx, full_class, prop, &tok.name, strat);
                 return Some(format!("{}.{}", ctx.options.token_alias, tok.name));
             }
-            // Far color under strict mode: do not silently corrupt into an unrelated semantic role!
-            let suggested = suggest_semantic_token_name(base_arg);
-            ctx.proposed_tokens.push(ProposedToken {
-                suggested_name: suggested.clone(),
-                value: hex.clone(),
-                source_class: full_class.to_string(),
-                nearest_existing: format!("{}.{}", ctx.options.token_alias, tok.name),
-            });
-            ctx.diagnostics.push(ImportDiagnostic {
-                severity: "warning".into(),
-                code: "no-close-color-token".into(),
-                message: format!(
-                    "Class `{full_class}` ({hex}) has no close semantic token in tokens.pc (nearest: `{}.{}`, ΔE={dist:.1}). Add `public token {suggested} = {hex}` to tokens.pc or use a semantic class like `bg-surface` / `bg-accent` / `bg-danger`.",
-                    ctx.options.token_alias, tok.name
-                ),
-            });
+            if ctx.options.strict_tokens {
+                let suggested = suggest_semantic_token_name(base_arg);
+                ctx.proposed_tokens.push(ProposedToken {
+                    suggested_name: suggested.clone(),
+                    value: hex.clone(),
+                    source_class: full_class.to_string(),
+                    nearest_existing: format!("{}.{}", ctx.options.token_alias, tok.name),
+                });
+                ctx.diagnostics.push(ImportDiagnostic {
+                    severity: "warning".into(),
+                    code: "no-close-color-token".into(),
+                    message: format!(
+                        "Class `{full_class}` ({hex}) has no close semantic token in tokens.pc (nearest: `{}.{}`, ΔE={dist:.1}). Add `public token {suggested} = {hex}` to tokens.pc or use a semantic class like `bg-surface` / `bg-accent` / `bg-danger`.",
+                        ctx.options.token_alias, tok.name
+                    ),
+                });
+            }
         }
         return Some(hex);
     }
@@ -2571,15 +2963,50 @@ fn snap_css_color(
     if val == "transparent" || val == "currentColor" || val == "inherit" {
         return val.to_string();
     }
+    // Preserve translucent `rgba(...)` / 8-digit hex with alpha < 1.0 intact (never flatten glass to opaque tokens!).
+    if is_translucent_color(val) {
+        return val.to_string();
+    }
     if let Some(rgb) = parse_color_rgb(val) {
         if let Some((tok, dist)) = ctx.options.tokens.snap_color(rgb, role) {
-            ctx.used_tokens = true;
-            let strat = if dist <= 18.0 { "exact-color-snap" } else { "perceptual-color-snap" };
-            record_snap(ctx, source, prop, &tok.name, strat);
-            return format!("{}.{}", ctx.options.token_alias, tok.name);
+            if dist <= 22.0 {
+                ctx.used_tokens = true;
+                let strat = if dist <= 18.0 { "exact-color-snap" } else { "perceptual-color-snap" };
+                record_snap(ctx, source, prop, &tok.name, strat);
+                return format!("{}.{}", ctx.options.token_alias, tok.name);
+            }
         }
     }
     val.to_string()
+}
+
+fn is_translucent_color(raw: &str) -> bool {
+    let s = raw.trim();
+    if let Some(hex) = s.strip_prefix('#') {
+        if hex.len() == 8 {
+            if let Ok(a) = u8::from_str_radix(&hex[6..8], 16) {
+                return a < 255;
+            }
+        }
+        if hex.len() == 4 {
+            if let Ok(a) = u8::from_str_radix(&hex[3..4], 16) {
+                return a < 15;
+            }
+        }
+    }
+    if let Some(inner) = s.strip_prefix("rgba(").and_then(|x| x.strip_suffix(')')) {
+        let parts: Vec<&str> = inner
+            .split(|c: char| c == ',' || c == '/')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if let Some(last) = parts.get(3) {
+            if let Ok(a) = last.parse::<f64>() {
+                return a < 0.999;
+            }
+        }
+    }
+    false
 }
 
 fn record_snap(ctx: &mut LowerCtx<'_>, source: &str, prop: &str, token: &str, strategy: &str) {
@@ -2688,6 +3115,7 @@ pub(crate) fn decode_element_styles_for_lens(
     let mut ctx = LowerCtx {
         options,
         css_rules: &empty_rules,
+        variant_decls: &[],
         variant_arm_lookup,
         props: &mut dummy_props,
         slots: BTreeSet::new(),
@@ -3413,6 +3841,36 @@ fn tailwind_palette_rgb(name: &str) -> Option<[u8; 3]> {
     }
 }
 
+fn parse_tailwind_length(arg: &str, neg: bool) -> Option<String> {
+    if let Some(inner) = arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let clean = inner.trim().replace('_', " ");
+        if clean.is_empty() {
+            return None;
+        }
+        if neg && !clean.starts_with('-') {
+            return Some(format!("-{clean}"));
+        }
+        return Some(clean);
+    }
+    let sign = if neg { "-" } else { "" };
+    match arg {
+        "auto" => return Some("auto".into()),
+        "full" => return Some(format!("{sign}100%")),
+        "fit" => return Some("fit-content".into()),
+        "min" => return Some("min-content".into()),
+        "max" => return Some("max-content".into()),
+        "1/2" => return Some(format!("{sign}50%")),
+        "1/3" => return Some(format!("{sign}33.333%")),
+        "2/3" => return Some(format!("{sign}66.667%")),
+        "1/4" => return Some(format!("{sign}25%")),
+        "3/4" => return Some(format!("{sign}75%")),
+        _ => {}
+    }
+    let px = parse_arbitrary_or_scale_px(arg)?;
+    let signed = if neg { -px } else { px };
+    Some(format_px(signed))
+}
+
 fn parse_arbitrary_or_scale_px(arg: &str) -> Option<f64> {
     if let Some(px) = parse_arbitrary_px(arg) {
         return Some(px);
@@ -3696,6 +4154,48 @@ public style borderedCard {
         assert!(res.pc_source.contains("s.rowBar"), "{}", res.pc_source);
         assert!(
             parse_document(&res.pc_source, "invoice-panel.pc").is_ok(),
+            "generated .pc failed to parse:\n{}",
+            res.pc_source
+        );
+    }
+
+    #[test]
+    fn preserves_art_grade_glass_arbitrary_grid_svg_text_entities_and_variants() {
+        let html = r#"
+        <section
+          data-component="StudioDeck"
+          data-variant-mode="synth | drum"
+          class="grid grid-cols-[240px_1fr_280px] bg-black text-ink p-4">
+          <div class="bg-white/15 backdrop-blur-xl shadow-2xl relative">
+            <span class="tracking-[0.18em] text-[10px]">{bpm ?? "124.0"} BPM &amp; Sync</span>
+            <button class="py-1 px-2 text-ink mode-synth:bg-[#090a0d] mode-synth:text-[#ff5500] mode-drum:bg-[#2563eb]">SYNTH</button>
+            <span class="absolute -bottom-6 left-1/2 -translate-x-1/2 w-[92%] rotate-45">Badge</span>
+            <svg viewBox="0 0 100 40">
+              <text x="10" y="20">SUNRISE</text>
+            </svg>
+          </div>
+        </section>
+        "#;
+        let opts = ImportOptions {
+            target: ImportTarget::Html,
+            token_import: Some("./tokens.pc".into()),
+            tokens: TokenCatalog::from_tokens_pc(SAMPLE_TOKENS),
+            ..Default::default()
+        };
+        let res = import_html_to_pc(html, &opts);
+        assert!(!res.has_errors, "diagnostics: {:?}", res.diagnostics);
+        assert!(res.unmapped_classes.is_empty(), "unmapped: {:?}", res.unmapped_classes);
+        assert!(res.pc_source.contains("gridTemplateColumns: 240px 1fr 280px"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("background: rgba(255, 255, 255, 0.15)"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("backdropFilter: blur(24px)"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("letterSpacing: 0.18em"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("fontSize: 10px"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("text \" BPM & Sync\""), "{}", res.pc_source);
+        assert!(res.pc_source.contains("transform: translateX(-50%) rotate(45deg)"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("width: 92%"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("text(x: \"10\", y: \"20\")"), "{}", res.pc_source);
+        assert!(
+            parse_document(&res.pc_source, "studio-deck.pc").is_ok(),
             "generated .pc failed to parse:\n{}",
             res.pc_source
         );
