@@ -299,6 +299,9 @@ export function createStageGeometryChannel(
       matches.sort((a, b) => {
         if (a.prio !== b.prio) return a.prio - b.prio;
         if (Math.abs(a.area - b.area) > 1) return b.area - a.area;
+        const aDepth = a.node.instancePath?.length ?? 0;
+        const bDepth = b.node.instancePath?.length ?? 0;
+        if (aDepth !== bDepth) return aDepth - bDepth;
         if (a.z !== b.z) return a.z - b.z;
         return a.node.nodeId.localeCompare(b.node.nodeId);
       });
@@ -316,6 +319,9 @@ export function createStageGeometryChannel(
             runtimeId: node.nodeId,
             virtId: node.nodeId,
             sourceId: node.sourceId,
+            ...(node.instancePath && node.instancePath.length > 0
+              ? { instancePath: [...node.instancePath] }
+              : {}),
           },
           label: node.label ?? node.sourceId,
           role: toHitRole(role),
@@ -332,7 +338,68 @@ export function createStageGeometryChannel(
         };
       });
 
-      const target = path.length > 0 ? path[path.length - 1]! : null;
+      // Universal Figma / Paperclip instance-boundary selection contract (mirrors `html-host`):
+      //  - `deep-select` (Cmd-click): always pick deepest leaf candidate.
+      //  - `drill-in` (double-click): step one level deeper from `currentSelection` in `path`.
+      //  - `hover` / `select` (1-click): hitting internal shadow chrome of a component instance
+      //    selects the outermost owning call-site instance unless `currentSelection` is already
+      //    drilled inside that instance (in which case selection stays inside at `curDepth`).
+      let target = path.length > 0 ? path[path.length - 1]! : null;
+      let steppedDrillIn = false;
+      if (request.intent === 'drill-in' && request.currentSelection && path.length > 0) {
+        const curVirt = request.currentSelection.virtId;
+        const curRuntime = request.currentSelection.runtimeId;
+        const curIdx = path.findIndex(
+          (c) =>
+            (curVirt && c.ref.virtId === curVirt) ||
+            c.ref.runtimeId === curRuntime ||
+            (c.ref.virtId && c.ref.virtId === curRuntime),
+        );
+        if (curIdx >= 0 && curIdx < path.length - 1) {
+          target = path[curIdx + 1]!;
+          steppedDrillIn = true;
+        }
+      }
+      if (
+        !steppedDrillIn &&
+        request.intent !== 'deep-select' &&
+        target &&
+        target.ref.instancePath &&
+        target.ref.instancePath.length > 0
+      ) {
+        const deepestInstPath = target.ref.instancePath;
+        const outerId = deepestInstPath[0]!;
+        const scopeIdx = target.ref.runtimeId.indexOf('::');
+        const scopePrefix = scopeIdx >= 0 ? target.ref.runtimeId.slice(0, scopeIdx + 2) : '';
+        const outerInstance = path.find(
+          (c) =>
+            (!c.ref.instancePath || c.ref.instancePath.length === 0) &&
+            (scopePrefix
+              ? c.ref.runtimeId === `${scopePrefix}${outerId}`
+              : c.ref.runtimeId === outerId || c.ref.sourceId === outerId),
+        );
+        if (outerInstance) {
+          const curInstPath = request.currentSelection?.instancePath;
+          const alreadyInsideOuter = Boolean(
+            curInstPath && curInstPath.length > 0 && curInstPath[0] === outerId,
+          );
+          if (alreadyInsideOuter) {
+            const curDepth = curInstPath!.length;
+            if (deepestInstPath.length > curDepth) {
+              const subCumPath = deepestInstPath.slice(0, curDepth + 1).join('/');
+              const subId = deepestInstPath[curDepth]!;
+              const subInstCand = path.find(
+                (c) =>
+                  c.ref.runtimeId === `${scopePrefix}${subCumPath}` ||
+                  (c.ref.sourceId === subId && (c.ref.instancePath?.length ?? 0) === curDepth),
+              );
+              if (subInstCand) target = subInstCand;
+            }
+          } else {
+            target = outerInstance;
+          }
+        }
+      }
       if (
         (request.intent === 'select' || request.intent === 'deep-select') &&
         target?.ref.sourceId &&

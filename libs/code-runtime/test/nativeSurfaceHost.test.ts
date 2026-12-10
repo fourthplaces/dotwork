@@ -1238,3 +1238,80 @@ test('Native direct manipulation: Frames-mode child resize, sibling drag-to-reor
 
   host.dispose();
 });
+
+test('NativeSurfaceHost maps hierarchical dwInstancePath rects to atomic instance 1-click and Cmd deep-select', async () => {
+  const fakeFetch: typeof fetch = (async () =>
+    ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        components: ['PulseIosHomeScreen'],
+        preview: {
+          pngBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+          width: 393,
+          height: 852,
+          scale: 2,
+          rects: {
+            '61c99246-0': { x: 20, y: 460, width: 353, height: 66, sourceId: '61c99246-0' },
+            '61c99246-0/2fa824ee-1': { x: 76, y: 496, width: 170, height: 15, sourceId: '2fa824ee-1' },
+            '61c99246-1': { x: 20, y: 540, width: 353, height: 66, sourceId: '61c99246-1' },
+            '61c99246-1/2fa824ee-1': { x: 76, y: 576, width: 170, height: 15, sourceId: '2fa824ee-1' },
+          },
+        },
+      }),
+    }) as Response) as typeof fetch;
+
+  const plugin = defineStreamSurfacePlugin({
+    targetId: 'swiftui',
+    label: 'SwiftUI Native',
+    resolvePreview: () => ({
+      buildPreviewUrl: () => '/api/dotwork/sessions/s1/native-preview/app.pc',
+      fetchImpl: fakeFetch,
+    }),
+  });
+  const host = plugin.createHost({ registry: new RenderEngineRegistry(), initialPayload: {} });
+  const facts: Array<{ kind: string; [k: string]: unknown }> = [];
+  host.subscribe((fact) => facts.push(fact as { kind: string; [k: string]: unknown }));
+  const container = new MockEl('div');
+  container.rect = { left: 0, top: 0, width: 800, height: 900 };
+  host.authoring?.attachSurfaceElement?.('root', container as unknown as HTMLElement);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const latestNodeRects = [...facts].reverse().find((f) => f.kind === 'nodeRectsUpdated') as
+    | { kind: 'nodeRectsUpdated'; rects: Record<string, { bounds: Box; instancePath?: string[] }> }
+    | undefined;
+  const subNode = latestNodeRects?.rects['61c99246-1/2fa824ee-1'];
+  assert.ok(subNode, 'shadow subtitle rect projected with hierarchical key');
+  assert.deepEqual(subNode!.instancePath, ['61c99246-1']);
+  const subCenter = {
+    x: subNode!.bounds.x + subNode!.bounds.width / 2,
+    y: subNode!.bounds.y + subNode!.bounds.height / 2,
+  };
+
+  // 1-clicking Row 2's nested `{subtitle}` selects Row 2's atomic instance `61c99246-1` (NOT Row 1, NOT leaf!)
+  const hitRow2 = await host.interaction!.hitTest({
+    requestId: 1,
+    surfaceId: 'main',
+    point: subCenter,
+    intent: 'select',
+    currentSelection: null,
+  });
+  assert.equal(hitRow2.target?.ref.runtimeId, '61c99246-1');
+  assert.equal(hitRow2.target?.ref.virtId, '61c99246-1');
+  assert.equal(hitRow2.target?.ref.instancePath, undefined);
+
+  // Cmd-clicking (`deep-select`) reaches the exact shadow leaf with deterministic `instancePath`
+  const deepRow2Sub = await host.interaction!.hitTest({
+    requestId: 2,
+    surfaceId: 'main',
+    point: subCenter,
+    intent: 'deep-select',
+    currentSelection: null,
+  });
+  assert.equal(deepRow2Sub.target?.ref.runtimeId, '61c99246-1/2fa824ee-1');
+  assert.equal(deepRow2Sub.target?.ref.virtId, '61c99246-1/2fa824ee-1');
+  assert.deepEqual(deepRow2Sub.target?.ref.instancePath, ['61c99246-1']);
+
+  host.dispose();
+});

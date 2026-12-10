@@ -127,7 +127,15 @@ export function useHistoryReel(deps: {
   getActiveCanvasPath: () => string | null;
   onSnapshotApplied?: (snapshot: StudioSessionSnapshot) => void;
   onNotice?: (kind: 'info' | 'error', text: string) => void;
+  onElementScopeActivated?: (target: {
+    file: string;
+    elementId: string;
+    rectKey?: string;
+    label: string;
+  }) => void;
 }): UseHistoryReelResult {
+  const onElementScopeActivatedRef = useRef(deps.onElementScopeActivated);
+  onElementScopeActivatedRef.current = deps.onElementScopeActivated;
   const [state, setState] = useState<HistoryReelState>(INITIAL_STATE);
   const [activeTakes, setActiveTakes] = useState<ActiveHistoryTakeSummary[]>([]);
   const stateRef = useRef<HistoryReelState>(INITIAL_STATE);
@@ -318,10 +326,11 @@ export function useHistoryReel(deps: {
       beatId: string,
       scope: { file: string; elementId: string; rectKey?: string },
       canvasPath: string | null,
+      expectedGen?: number,
     ) => {
       const client = deps.sessionClient;
       if (!client) return;
-      const gen = ++opGenRef.current;
+      const gen = expectedGen ?? ++opGenRef.current;
       try {
         const preview = await client.getHistoryElementPreview(
           beatId,
@@ -420,7 +429,8 @@ export function useHistoryReel(deps: {
                 blinkCommitted: false,
                 changedVirtIds: [],
               }));
-              await applyElementPreviewAt(beatIds[startIdx]!, target, canvasPath);
+              onElementScopeActivatedRef.current?.(target);
+              await applyElementPreviewAt(beatIds[startIdx]!, target, canvasPath, gen);
             }
           } catch {
             // Non-fatal: fall back cleanly to full-screen History Mode if element has no beats
@@ -699,7 +709,8 @@ export function useHistoryReel(deps: {
           blinkCommitted: false,
           changedVirtIds: [],
         }));
-        await applyElementPreviewAt(beatIds[startIdx]!, target, cur.canvasPath);
+        onElementScopeActivatedRef.current?.(target);
+        await applyElementPreviewAt(beatIds[startIdx]!, target, cur.canvasPath, gen);
       } catch (err) {
         if (opGenRef.current !== gen) return;
         setState((prev) => ({

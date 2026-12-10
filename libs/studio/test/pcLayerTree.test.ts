@@ -7,6 +7,7 @@ import {
   isTargetCompatible,
   listAvailableComponents,
   resolveComponentInsertPlan,
+  resolveHistoryElementTarget,
   resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
@@ -565,5 +566,57 @@ describe('Paperclip Figma-style Layers AST projection', () => {
 
     const resolvedComp = resolvePcNodeByRuntimeId(brushworkTree, 'TheBoat', 0);
     assert.equal(resolvedComp?.virtId, 'comp-boat');
+  });
+
+  it('resolveHistoryElementTarget maps both native `/` and HTML `.` deep-selected instance leaves to their owning instance', () => {
+    const iosTree: PcLayerTree = {
+      entry: 'app.pc',
+      target: 'swiftui',
+      nodes: [
+        {
+          virtId: 'c30b8413-0',
+          sourceId: 'comp:PulseIosHomeScreen',
+          kind: 'component',
+          label: 'PulseIosHomeScreen',
+          tagType: 'VStack',
+          isPublic: true,
+          children: [
+            {
+              virtId: '61c99246-0',
+              sourceId: '61c99246-0',
+              kind: 'instance',
+              label: 'PulseActivityRow',
+              componentRef: 'PulseActivityRow',
+            },
+            {
+              virtId: '61c99246-1',
+              sourceId: '61c99246-1',
+              kind: 'instance',
+              label: 'PulseActivityRow',
+              componentRef: 'PulseActivityRow',
+            },
+          ],
+        },
+      ],
+    };
+
+    assert.deepEqual(resolveHistoryElementTarget(iosTree, '61c99246-1/2fa824ee-1'), {
+      file: 'app.pc',
+      elementId: '61c99246-1',
+      rectKey: '61c99246-1',
+      label: 'PulseActivityRow',
+    });
+    assert.deepEqual(resolveHistoryElementTarget(iosTree, '61c99246-1.2fa824ee-1'), {
+      file: 'app.pc',
+      elementId: '61c99246-1',
+      rectKey: '61c99246-1',
+      label: 'PulseActivityRow',
+    });
+    assert.deepEqual(resolveHistoryElementTarget(iosTree, 'PulseIosHomeScreen'), {
+      file: 'app.pc',
+      elementId: 'c30b8413-0',
+      rectKey: 'c30b8413-0',
+      label: 'PulseIosHomeScreen',
+    });
   });
 });

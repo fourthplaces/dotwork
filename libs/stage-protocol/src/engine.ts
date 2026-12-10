@@ -39,6 +39,8 @@ export type NodeRect = {
   bounds: Box;
   /** Optional owning artboard/screen/surface identifier in multi-frame views. */
   frameId?: string;
+  /** Ancestor component-instance IDs (outermost -> innermost) when this rect is shadow chrome inside an instance. */
+  instancePath?: readonly string[];
   /** Optional human-readable label for hover/selection overlays. */
   label?: string;
   /** Semantic role used for deterministic hit-test priority (`object`/`text`/`slot` over `frame`/`surface`). */

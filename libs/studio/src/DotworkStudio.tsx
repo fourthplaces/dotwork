@@ -1339,6 +1339,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [machine],
     );
 
+    const syncingScopeRectKeyRef = useRef<string | null>(null);
     const historyReel = useHistoryReel({
       sessionClient: sessionClient ?? null,
       getHost: () => hostRef.current,
@@ -1348,6 +1349,24 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       },
       onSnapshotApplied: (snap) => syncSnapshotRef.current?.(snap),
       onNotice: (kind, text) => machine.dispatch({ type: 'store/noticeShown', kind, text }),
+      onElementScopeActivated: (target) => {
+        // 1:1 Selection <-> History Invariant: if History resolved a deep-selected shadow child
+        // (e.g. Cmd-clicked `instId/leafId` or `instId.leafId`) or bare text leaf to its owning
+        // spliceable AST instance/element, snap Stage selection to `target.rectKey` so the blue
+        // selection box and isolated History scope can never disagree.
+        if (target.rectKey && machine.getState().selection.entityId !== target.rectKey) {
+          syncingScopeRectKeyRef.current = target.rectKey;
+          try {
+            machine.dispatch({
+              type: 'ui/entitySelected',
+              entityId: target.rectKey,
+              mode: 'replace',
+            });
+          } finally {
+            syncingScopeRectKeyRef.current = null;
+          }
+        }
+      },
     });
     const historyReelRef = useRef(historyReel);
     historyReelRef.current = historyReel;
@@ -1362,6 +1381,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const selectedId = st.selection.entityId;
         if (selectedId === prevSelectedId) return;
         prevSelectedId = selectedId;
+        if (syncingScopeRectKeyRef.current && selectedId === syncingScopeRectKeyRef.current) {
+          return;
+        }
 
         const reel = historyReelRef.current;
         if (!reel.state.active || st.canvas.placingComment) return;

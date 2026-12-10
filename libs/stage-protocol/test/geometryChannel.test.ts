@@ -157,3 +157,133 @@ test('StageGeometryChannel: epoch purge, stale revision guard, clipping, instanc
   unsub();
   channel.dispose();
 });
+
+test('StageGeometryChannel enforces Figma/Paperclip component-instance boundary on 1-click, drill-in, and deep-select', () => {
+  const channel = createStageGeometryChannel({
+    targetId: 'swiftui',
+    space: 'world-px',
+    emit: () => {},
+  });
+
+  channel.commit({
+    revision: 1,
+    epoch: channel.getEpoch(),
+    viewport: { x: 0, y: 0, width: 393, height: 852 },
+    nodes: [
+      {
+        nodeId: 'screen-root',
+        sourceId: 'screen-root',
+        role: 'object',
+        label: 'VStack',
+        bounds: { x: 0, y: 0, width: 393, height: 852 },
+      },
+      {
+        nodeId: 'title-text',
+        sourceId: 'title-text',
+        role: 'text',
+        label: 'Pulse iOS',
+        bounds: { x: 20, y: 40, width: 200, height: 28 },
+      },
+      // Row 2 instance + equal-area inner root + nested shadow subtitle leaf
+      {
+        nodeId: '61c99246-1',
+        sourceId: '61c99246-1',
+        role: 'object',
+        label: 'PulseActivityRow',
+        bounds: { x: 20, y: 540, width: 353, height: 66 },
+      },
+      {
+        nodeId: '61c99246-1/hstack-0',
+        sourceId: 'hstack-0',
+        instancePath: ['61c99246-1'],
+        role: 'object',
+        label: 'HStack',
+        bounds: { x: 20, y: 540, width: 353, height: 66 },
+      },
+      {
+        nodeId: '61c99246-1/2fa824ee-1',
+        sourceId: '2fa824ee-1',
+        instancePath: ['61c99246-1'],
+        role: 'object',
+        label: 'subtitle',
+        bounds: { x: 76, y: 576, width: 160, height: 15 },
+      },
+      {
+        nodeId: '61c99246-1/title-1',
+        sourceId: 'title-1',
+        instancePath: ['61c99246-1'],
+        role: 'object',
+        label: 'title',
+        bounds: { x: 76, y: 552, width: 160, height: 18 },
+      },
+    ],
+  });
+
+  // 1. Normal 1-click & hover on shadow subtitle select the atomic call-site instance (`61c99246-1`)!
+  const hoverSub = channel.hitTest({
+    requestId: 1,
+    surfaceId: 'main',
+    point: { x: 110, y: 582 },
+    intent: 'hover',
+    currentSelection: null,
+  });
+  assert.equal(hoverSub.target?.ref.runtimeId, '61c99246-1');
+  assert.equal(hoverSub.target?.ref.virtId, '61c99246-1');
+  assert.equal(hoverSub.target?.ref.instancePath, undefined);
+
+  const clickSub = channel.hitTest({
+    requestId: 2,
+    surfaceId: 'main',
+    point: { x: 110, y: 582 },
+    intent: 'select',
+    currentSelection: null,
+  });
+  assert.equal(clickSub.target?.ref.runtimeId, '61c99246-1');
+  // Outermost -> innermost path places outer instance strictly before equal-area inner root
+  const pathIds = clickSub.path.map((c) => c.ref.runtimeId);
+  assert.deepEqual(pathIds, ['screen-root', '61c99246-1', '61c99246-1/hstack-0', '61c99246-1/2fa824ee-1']);
+
+  // 2. Caller-authored top-level Text still selects directly on 1-click
+  const clickTitle = channel.hitTest({
+    requestId: 3,
+    surfaceId: 'main',
+    point: { x: 80, y: 52 },
+    intent: 'select',
+    currentSelection: null,
+  });
+  assert.equal(clickTitle.target?.ref.runtimeId, 'title-text');
+
+  // 3. Cmd-click (`deep-select`) reaches straight inside the shadow subtree with `instancePath`
+  const deepSub = channel.hitTest({
+    requestId: 4,
+    surfaceId: 'main',
+    point: { x: 110, y: 582 },
+    intent: 'deep-select',
+    currentSelection: null,
+  });
+  assert.equal(deepSub.target?.ref.runtimeId, '61c99246-1/2fa824ee-1');
+  assert.deepEqual(deepSub.target?.ref.instancePath, ['61c99246-1']);
+
+  // 4. Once deep-selected inside `61c99246-1`, normal 1-click on a sibling shadow child stays inside
+  const clickSiblingInside = channel.hitTest({
+    requestId: 5,
+    surfaceId: 'main',
+    point: { x: 110, y: 560 },
+    intent: 'select',
+    currentSelection: deepSub.target!.ref,
+  });
+  assert.equal(clickSiblingInside.target?.ref.runtimeId, '61c99246-1/title-1');
+
+  // 5. Double-click (`drill-in`) from `61c99246-1` steps cleanly forward one level into `61c99246-1/hstack-0`
+  const drillIntoRow = channel.hitTest({
+    requestId: 6,
+    surfaceId: 'main',
+    point: { x: 110, y: 582 },
+    intent: 'drill-in',
+    currentSelection: clickSub.target!.ref,
+  });
+  assert.equal(drillIntoRow.target?.ref.runtimeId, '61c99246-1/hstack-0');
+  assert.deepEqual(drillIntoRow.target?.ref.instancePath, ['61c99246-1']);
+
+  channel.dispose();
+});

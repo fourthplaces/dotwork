@@ -1166,16 +1166,27 @@ export function resolveHistoryElementTarget(
   const file = tree.entry ?? fallbackFile ?? null;
   if (!file) return null;
 
-  // Deterministic hierarchical instance provenance (`instanceId/leafId` or `Frame::instanceId/leafId`):
-  // When clicking any nested text/icon/child rendered inside a component instance, map concretely to
-  // the owning call-site instance in the active screen — zero positional `@0/@1` guessing or template bleed!
+  // Deterministic hierarchical instance provenance (`instanceId/leafId`, `Frame::instanceId/leafId`,
+  // or HTML deep-selected `instanceId.leafId`): when a deep-selected shadow child inside a component
+  // instance enters History Mode, map concretely to the owning call-site instance in the active screen
+  // — zero positional `@0/@1` guessing or template bleed across sibling instances!
   const scopeIdx = selectedEntityId.indexOf('::');
   const scopePrefix = scopeIdx >= 0 ? selectedEntityId.slice(0, scopeIdx + 2) : '';
   const unscopedId = scopeIdx >= 0 ? selectedEntityId.slice(scopeIdx + 2) : selectedEntityId;
-  if (unscopedId.includes('/')) {
-    const owningInstanceId = unscopedId.slice(0, unscopedId.indexOf('/'));
+  const shadowSepIdx = unscopedId.includes('/')
+    ? unscopedId.indexOf('/')
+    : unscopedId.includes('.')
+      ? unscopedId.indexOf('.')
+      : -1;
+  if (shadowSepIdx > 0) {
+    const owningInstanceId = unscopedId.slice(0, shadowSepIdx);
     const owningNode = resolvePcNodeByRuntimeId(tree, owningInstanceId, activeSceneIndex);
-    if (owningNode?.sourceId && !owningNode.sourceId.startsWith('comp:')) {
+    if (
+      owningNode &&
+      owningNode.kind === 'instance' &&
+      owningNode.sourceId &&
+      !owningNode.sourceId.startsWith('comp:')
+    ) {
       return {
         file,
         elementId: owningNode.sourceId,

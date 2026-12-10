@@ -472,21 +472,28 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         containerRect,
       );
     }
+    const parseNativeInstancePath = (rawKey: string): string[] | undefined => {
+      if (!rawKey.includes('/')) return undefined;
+      const parts = rawKey.split('/').filter(Boolean);
+      return parts.length > 1 ? parts.slice(0, -1) : undefined;
+    };
     const nodes: NodeRect[] = [];
-    // Order template-internal (`/` instance-path or `@N`) rects before outer call-site instances
-    // so equal-bounds hits deterministically select the component instance rather than inner roots.
+    // Order legacy positional `@N` template rects before call-site instances; hierarchical `/`
+    // provenance paths carry explicit `instancePath` so `StageGeometryChannel` ranks them structurally.
     const sortedEntries = Object.entries(projected).sort(([a], [b]) => {
-      const aInst = a.includes('/') || a.includes('@') ? 0 : 1;
-      const bInst = b.includes('/') || b.includes('@') ? 0 : 1;
-      return aInst - bInst;
+      const aLegacy = a.includes('@') ? 0 : 1;
+      const bLegacy = b.includes('@') ? 0 : 1;
+      return aLegacy - bLegacy;
     });
     let z = 0;
     for (const [runtimeId, box] of sortedEntries) {
       const srcId = latestRectSourceIds[runtimeId] ?? runtimeId;
       const baseSrcId = srcId.replace(/@\d+$/, '');
+      const instancePath = parseNativeInstancePath(runtimeId);
       nodes.push({
         nodeId: runtimeId,
         sourceId: srcId,
+        ...(instancePath ? { instancePath } : {}),
         label: srcId,
         role: literalTextNodeIds.has(baseSrcId) ? 'text' : 'object',
         bounds: box,
@@ -632,10 +639,13 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           const clipped = clipBoxToViewport(projected, frameBox);
           if (!clipped) continue;
           const baseSrcId = srcId.replace(/@\d+$/, '');
+          const rawSegments = rawKey.includes('/') ? rawKey.split('/').filter(Boolean) : [];
+          const instancePath = rawSegments.length > 1 ? rawSegments.slice(0, -1) : undefined;
           nodes.push({
             nodeId: `${f.component}::${rawKey}`,
             sourceId: srcId,
             frameId: f.id,
+            ...(instancePath ? { instancePath } : {}),
             label: srcId,
             role: literalTextNodeIds.has(baseSrcId) ? 'text' : 'object',
             bounds: clipped,
