@@ -115,6 +115,22 @@ pub trait DesignerProvider: Send + Sync {
         })
     }
 
+    /// Low-latency fast-tier text stream for parallel worker fan-out (e.g. `gemini-2.5-flash-lite`
+    /// or `claude-haiku-4-5`), falling back to `vision_text_stream` for mock/custom providers.
+    fn fast_text_stream<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        on_delta: TokenDeltaCallback,
+    ) -> VisionTextFuture<'a> {
+        self.vision_text_stream(system_prompt, user_prompt, &[], on_delta)
+    }
+
+    /// Name of the fast-tier model used by [`Self::fast_text_stream`] (for telemetry/receipts).
+    fn fast_model(&self) -> String {
+        self.capabilities().model
+    }
+
     /// Generic image-conditioned illustration generator (e.g. turning rough doodles/sketches into
     /// full-color painted illustrations while preserving silhouette and layout).
     fn generate_image<'a>(
@@ -130,6 +146,7 @@ pub trait DesignerProvider: Send + Sync {
 struct ResolvedLlmConfig {
     provider: String,
     model: String,
+    fast_model: String,
     api_key: String,
     gemini_key: Option<String>,
     anthropic_key: Option<String>,
@@ -347,12 +364,19 @@ impl ResolvedLlmConfig {
             "apple-foundation" => "apple-on-device".to_string(),
             _ => String::new(),
         });
+        let fast_model = read_env_or_dotenv("DOTWORK_FAST_MODEL").unwrap_or_else(|| match provider.as_str() {
+            "gemini" => "gemini-2.5-flash-lite".to_string(),
+            "anthropic" => "claude-haiku-4-5".to_string(),
+            "claude-cli" => "haiku".to_string(),
+            _ => model.clone(),
+        });
         let image_model = read_env_or_dotenv("DOTWORK_IMAGE_MODEL")
             .unwrap_or_else(|| "gemini-2.5-flash-image".to_string());
 
         Self {
             provider,
             model,
+            fast_model,
             api_key,
             gemini_key,
             anthropic_key,
@@ -569,6 +593,29 @@ impl DesignerProvider for LlmDesignerProvider {
             self.call_text_provider_stream(&cfg, system_prompt, user_prompt, images, on_delta, false)
                 .await
         })
+    }
+
+    fn fast_text_stream<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        on_delta: TokenDeltaCallback,
+    ) -> VisionTextFuture<'a> {
+        Box::pin(async move {
+            let mut cfg = self.resolve();
+            if !cfg.is_ready() {
+                return Err("No AI agent or API key available.".to_string());
+            }
+            if !cfg.fast_model.is_empty() {
+                cfg.model = cfg.fast_model.clone();
+            }
+            self.call_text_provider_stream(&cfg, system_prompt, user_prompt, &[], on_delta, false)
+                .await
+        })
+    }
+
+    fn fast_model(&self) -> String {
+        self.resolve().fast_model
     }
 
     fn generate_image<'a>(

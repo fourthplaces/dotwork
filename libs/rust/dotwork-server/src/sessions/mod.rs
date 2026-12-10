@@ -75,11 +75,13 @@ mod presence;
 mod room_commands;
 mod shotgun;
 mod sources;
+mod ui_slices;
 
 pub use shotgun::{
     ShotgunBlueprint, ShotgunContract, ShotgunOutcome, ShotgunRequest, ShotgunSliceOutcome,
-    ShotgunSliceSpec,
+    ShotgunSlicePlan,
 };
+pub use ui_slices::{UiSliceCommitResult, UpsertUiSlicesOutcome, UpsertUiSlicesRequest};
 #[cfg(test)]
 mod tests;
 

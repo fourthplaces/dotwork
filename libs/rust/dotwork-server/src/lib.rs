@@ -92,8 +92,8 @@ pub use room::{
 pub use sessions::{
     ChannelBatchOutcome, DiskIngestOutcome, ExportedDotwork, OpenSessionInput, ReconcileOutcome,
     ReconcileStatus, ServerCapabilities, SessionEvent, SessionStore, ShotgunBlueprint,
-    ShotgunContract, ShotgunOutcome, ShotgunRequest, ShotgunSliceOutcome, ShotgunSliceSpec,
-    TriggerInfo,
+    ShotgunContract, ShotgunOutcome, ShotgunRequest, ShotgunSliceOutcome, ShotgunSlicePlan,
+    TriggerInfo, UiSliceCommitResult, UpsertUiSlicesOutcome, UpsertUiSlicesRequest,
 };
 pub use vision::{AutoVisionProvider, VisionCapabilities, VisionOp, VisionProvider, VisionResult};
 

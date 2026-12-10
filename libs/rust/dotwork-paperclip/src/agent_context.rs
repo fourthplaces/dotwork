@@ -643,6 +643,54 @@ pub fn synthesize_live_ast_map(files: &BTreeMap<String, String>) -> LiveAstMap {
                 theme_variants.insert(v.name.clone());
             }
         }
+        fn collect_namespace_exports(
+            path: &str,
+            prefix: &str,
+            ns: &paperclip::NamespaceDecl,
+            theme_variants: &mut BTreeSet<String>,
+            tokens_by_role: &mut BTreeMap<String, BTreeSet<String>>,
+            public_styles: &mut Vec<String>,
+            public_contracts: &mut Vec<String>,
+        ) {
+            if !ns.is_public {
+                return;
+            }
+            let qual = if prefix.is_empty() {
+                ns.name.clone()
+            } else {
+                format!("{prefix}.{}", ns.name)
+            };
+            for v in &ns.variants {
+                theme_variants.insert(format!("{qual}.{}", v.name));
+            }
+            for tok in &ns.tokens {
+                let role = classify_token_bucket(&tok.name, &tok.value);
+                tokens_by_role
+                    .entry(role.to_string())
+                    .or_default()
+                    .insert(format!("{qual}.{}", tok.name));
+            }
+            for st in &ns.styles {
+                if let Some(ref name) = st.name {
+                    public_styles.push(format!("{path}::{qual}.{name}"));
+                }
+            }
+            for td in &ns.types {
+                public_contracts.push(format!("{path}::{qual}.{}", td.name));
+            }
+            for child in &ns.namespaces {
+                collect_namespace_exports(
+                    path,
+                    &qual,
+                    child,
+                    theme_variants,
+                    tokens_by_role,
+                    public_styles,
+                    public_contracts,
+                );
+            }
+        }
+
         for tok in &doc.tokens {
             if tok.is_public {
                 let role = classify_token_bucket(&tok.name, &tok.value);
@@ -651,6 +699,17 @@ pub fn synthesize_live_ast_map(files: &BTreeMap<String, String>) -> LiveAstMap {
                     .or_default()
                     .insert(tok.name.clone());
             }
+        }
+        for ns in &doc.namespaces {
+            collect_namespace_exports(
+                path,
+                "",
+                ns,
+                &mut theme_variants,
+                &mut tokens_by_role,
+                &mut public_styles,
+                &mut public_contracts,
+            );
         }
         for st in &doc.styles {
             if st.is_public {
