@@ -1429,3 +1429,50 @@ test('HtmlPatchSurface replays bidirectional History PatchTape forward and backw
 
   surface.dispose();
 });
+
+test('HtmlPatchSurface honors autoHeight frame bounds without locking wrapper height', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div');
+  const surface = new HtmlPatchSurface(container as unknown as HTMLElement, {
+    registry: new RenderEngineRegistry(),
+    doc: doc as unknown as Document,
+    useShadowDom: false,
+  });
+
+  const initial: HtmlCssOutput = {
+    components: [
+      {
+        name: 'AutoBoard',
+        isPublic: true,
+        variants: [],
+        frame: { x: 40, y: 40, width: 1280, height: 0, autoHeight: true },
+        rootClass: '_pc_AutoBoard',
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'div',
+          className: '_pc_AutoBoard',
+          children: [{ kind: 'text', sourceId: 'txt', value: 'Auto height content' }],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  surface.renderInitial(initial);
+  const stageRoot = container.childNodes.find(
+    (n): n is MockElement => n instanceof MockElement && n.getAttribute('data-pc-stage-root') !== null,
+  );
+  assert.ok(stageRoot, 'expected stage root');
+  const frameWrapper = stageRoot.childNodes[0] as MockElement;
+  assert.equal(frameWrapper.style.left, '40px');
+  assert.equal(frameWrapper.style.top, '40px');
+  assert.equal(frameWrapper.style.width, '1280px');
+  assert.equal(frameWrapper.style.height, 'auto');
+  assert.equal(frameWrapper.style.minHeight, '');
+
+  surface.dispose();
+});

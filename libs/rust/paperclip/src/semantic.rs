@@ -771,6 +771,40 @@ impl PcGraph {
         out
     }
 
+    /// Collect all document-level variants across the entire loaded graph (local + direct
+    /// imports via [`Self::collect_visible_doc_variants`], followed by public variants declared
+    /// in transitively imported documents such as `tokens.pc`).
+    ///
+    /// Use this for Studio theme switchers, inspector mode lists, and token variant matrices so
+    /// composite files (e.g. a multi-board wall importing category files that import `tokens.pc`)
+    /// expose theme controls without requiring an unused direct import of `tokens.pc`.
+    pub fn collect_graph_doc_variants(
+        &self,
+        from_file: &str,
+    ) -> Vec<(String, String, &DocVariantDecl)> {
+        let mut out = self.collect_visible_doc_variants(from_file);
+        let mut seen: BTreeSet<(String, String)> = out
+            .iter()
+            .map(|(_, owner_file, dv)| (owner_file.clone(), dv.name.clone()))
+            .collect();
+        for (file, doc) in &self.documents {
+            if file == from_file {
+                continue;
+            }
+            for dv in &doc.variants {
+                if dv.is_public && seen.insert((file.clone(), dv.name.clone())) {
+                    out.push((dv.name.clone(), file.clone(), dv));
+                }
+            }
+            for ns in &doc.namespaces {
+                if ns.is_public {
+                    collect_ns_doc_variants(file, ns, &ns.name, true, &mut seen, &mut out);
+                }
+            }
+        }
+        out
+    }
+
     /// Collect all declared tokens across the loaded graph with their canonical file-owned CSS
     /// variable names `(owner_file, canonical_var_name, resolved_expr)` in deterministic order
     /// (imported dependencies first, entry document last).

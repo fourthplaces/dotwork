@@ -217,11 +217,22 @@ fn build_token_matrix(graph: &PcGraph) -> BTreeMap<String, BTreeMap<String, Valu
     if !base.is_empty() {
         matrix.insert(String::new(), base);
     }
-    for (display_name, owner_file, dv) in graph.collect_visible_doc_variants(&graph.entry) {
+    let entry_import_aliases: BTreeSet<&str> = graph
+        .documents
+        .get(&graph.entry)
+        .map(|d| d.imports.iter().map(|i| i.namespace.as_str()).collect())
+        .unwrap_or_default();
+    for (display_name, owner_file, dv) in graph.collect_graph_doc_variants(&graph.entry) {
         let segs: Vec<String> = display_name.split('.').map(ToOwned::to_owned).collect();
         let ns_prefix = if segs.len() > 1 {
-            // Strip import alias when owner_file != entry
-            let start = if owner_file != graph.entry { 1 } else { 0 };
+            // Strip direct import alias prefix when owner_file != entry and segs[0] is an import alias
+            let start = if owner_file != graph.entry
+                && entry_import_aliases.contains(segs[0].as_str())
+            {
+                1
+            } else {
+                0
+            };
             if segs.len() > start + 1 {
                 &segs[start..segs.len() - 1]
             } else {

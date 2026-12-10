@@ -2550,14 +2550,60 @@ impl<'a> Parser<'a> {
     }
 
     /// Returns `true` when `text` at the cursor starts an element (such as SVG `<text>`)
-    /// rather than a Paperclip `ChildNode::Text`: `text(x: "4", y: "8") { ... }` or `text { ... }`.
+    /// rather than a Paperclip `ChildNode::Text`:
+    /// - `text(x: "4", y: "8") { ... }` or `text { ... }`
+    /// - `text label(x: "4", y: "8") { ... }` or `text label() { ... }` (named SVG `<text>` element;
+    ///   disambiguated from `text fnCall(arg)` by requiring `)` or `<key>:` inside `(...)`).
     fn peek_is_text_element(&self) -> bool {
         if !self.peek_keyword("text") {
             return false;
         }
         let rest = &self.src[self.pos + "text".len()..];
         let trimmed = rest.trim_start_matches([' ', '\t', '\r', '\n']);
-        trimmed.starts_with('(') || trimmed.starts_with('{')
+        if trimmed.starts_with('(') || trimmed.starts_with('{') {
+            return true;
+        }
+        // Check same-line named element form: `text <ident>(<key>: ...)` or `text <ident>()`
+        let same_line = rest.trim_start_matches([' ', '\t']);
+        let mut chars = same_line.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !is_ident_start(first) {
+            return false;
+        }
+        let ident_len = first.len_utf8()
+            + chars
+                .take_while(|c| is_ident_continue(*c))
+                .map(char::len_utf8)
+                .sum::<usize>();
+        let ident = &same_line[..ident_len];
+        if ident == "as" || ident == "extends" {
+            return false;
+        }
+        let after_ident = same_line[ident_len..].trim_start_matches([' ', '\t']);
+        if !after_ident.starts_with('(') {
+            return false;
+        }
+        let inside = after_ident[1..].trim_start_matches([' ', '\t', '\r', '\n']);
+        if inside.starts_with(')') {
+            return true;
+        }
+        // Check for named argument `<key>:` (element attrs always use `k: v`)
+        let mut kchars = inside.chars();
+        let Some(kfirst) = kchars.next() else {
+            return false;
+        };
+        if !is_ident_start(kfirst) {
+            return false;
+        }
+        let klen = kfirst.len_utf8()
+            + kchars
+                .take_while(|c| is_ident_continue(*c) || *c == '-' || *c == '.')
+                .map(char::len_utf8)
+                .sum::<usize>();
+        let after_key = inside[klen..].trim_start_matches([' ', '\t']);
+        after_key.starts_with(':')
     }
 
     fn parse_text(&mut self, start: Span) -> Result<ChildNode, ParseError> {

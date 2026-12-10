@@ -533,6 +533,22 @@ fn run_token_file_and_architecture_rules(
             if covered_colors < 2 {
                 continue;
             }
+            // Allow orthogonal facet variants (e.g. `accentAlmond`, `pageSand`, `brandBlue`)
+            // that intentionally override a narrow subset (< 50%) of color tokens rather than
+            // replacing the entire palette. Full polarity themes (`dark`, `light`, `highContrast`,
+            // etc.) and any variant covering >= 50% of color tokens are still audited in full.
+            let vname_lower = vname
+                .rsplit('.')
+                .next()
+                .unwrap_or(&vname)
+                .to_ascii_lowercase();
+            let is_full_polarity_theme = matches!(
+                vname_lower.as_str(),
+                "dark" | "light" | "dim" | "amoled" | "highcontrast" | "high_contrast" | "high-contrast"
+            );
+            if !is_full_polarity_theme && covered_colors * 2 < color_tokens.len() {
+                continue;
+            }
             metrics
                 .theme_coverage
                 .insert(vname.clone(), (covered_colors, color_tokens.len()));
@@ -2640,14 +2656,17 @@ fn validate_frame_annotation(
     let line = span.line.max(1);
     let col = span.col.max(1);
 
-    if let Some((x, y, width, height)) = ann.frame_bounds() {
-        if width <= 0.0 || height <= 0.0 {
-            let bad_dim = if width <= 0.0 && height <= 0.0 {
-                format!("width `{}` and height `{}`", format_number(width), format_number(height))
-            } else if width <= 0.0 {
+    if let Some((x, y, width, opt_height)) = ann.frame_spec() {
+        let bad_w = width <= 0.0;
+        let bad_h = opt_height.is_some_and(|h| h <= 0.0);
+        if bad_w || bad_h {
+            let h_val = opt_height.unwrap_or(0.0);
+            let bad_dim = if bad_w && bad_h {
+                format!("width `{}` and height `{}`", format_number(width), format_number(h_val))
+            } else if bad_w {
                 format!("width `{}`", format_number(width))
             } else {
-                format!("height `{}`", format_number(height))
+                format!("height `{}`", format_number(h_val))
             };
             out.push(RawLintFinding {
                 rule_id: "invalid-frame-bounds",
@@ -2659,7 +2678,7 @@ fn validate_frame_annotation(
                     "Canvas frame `{owner_name}` has non-positive `@frame` dimension: {bad_dim}."
                 ),
                 hint: Some(
-                    "Set positive `width` and `height` values in `@frame(x: ..., y: ..., width: ..., height: ...)`."
+                    "Set positive `width` (and positive `height` or `height: auto`) in `@frame(x: ..., y: ..., width: ..., height: ...)`."
                         .to_string(),
                 ),
                 related: Vec::new(),
@@ -2669,11 +2688,13 @@ fn validate_frame_annotation(
                     "x": x,
                     "y": y,
                     "width": width,
-                    "height": height,
+                    "height": opt_height,
                 })),
             });
             return None;
         }
+        // Auto-height frames are valid; skip static overlap math when height is dynamic.
+        let height = opt_height?;
         return Some(CanvasFrameRect {
             name: owner_name.to_string(),
             x,

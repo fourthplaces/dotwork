@@ -439,7 +439,7 @@ fn collect_available_modes(graph: &PcGraph, file: &str) -> Vec<AvailableModeOpti
         }
     }
     let mut out = Vec::new();
-    for (ref_path, owner_file, dv) in graph.collect_visible_doc_variants(file) {
+    for (ref_path, owner_file, dv) in graph.collect_graph_doc_variants(file) {
         if !dv.triggers.is_empty() {
             continue;
         }

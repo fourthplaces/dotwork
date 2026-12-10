@@ -671,7 +671,7 @@ pub const ALL_RULES: &[RuleMeta] = &[
         id: "css-sticky-trap",
         category: RuleCategory::Css,
         relaxed: LintLevel::Warn,
-        recommended: LintLevel::Error,
+        recommended: LintLevel::Warn,
         strict: LintLevel::Error,
         description: "Catch `position: sticky` missing inset or trapped inside an `overflow: hidden` ancestor.",
     },

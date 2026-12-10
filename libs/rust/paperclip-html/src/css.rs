@@ -34,6 +34,11 @@ pub struct FrameBounds {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// When `true`, Studio sizes the frame wrapper vertically to its rendered content
+    /// (`height: auto`) rather than clipping/fixing it to `height` (`@frame(..., height: auto)`
+    /// or omitted `height`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_height: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1020,6 +1025,7 @@ pub fn lower_html_css_with_options(
                 y: 32.0,
                 width: 820.0,
                 height: 480.0,
+                auto_height: false,
             }),
             board_node,
         ));
@@ -5312,23 +5318,54 @@ pub fn extract_frame_bounds(doc: Option<&DocComment>) -> Option<FrameBounds> {
     let mut x = 0.0;
     let mut y = 0.0;
     let mut width = 320.0;
-    let mut height = 240.0;
-    for arg in &ann.args {
+    let mut height = 0.0;
+    let mut has_numeric_height = false;
+    let mut explicit_auto = false;
+    for (idx, arg) in ann.args.iter().enumerate() {
+        let is_height_slot =
+            matches!(arg.name.as_deref(), Some("height")) || (arg.name.is_none() && idx == 3);
+        if is_height_slot
+            && arg
+                .value
+                .as_str_like()
+                .is_some_and(|s| s.eq_ignore_ascii_case("auto"))
+        {
+            explicit_auto = true;
+            has_numeric_height = false;
+            continue;
+        }
         if let Some(v) = arg.value.as_f64() {
             match arg.name.as_deref() {
                 Some("x") => x = v,
                 Some("y") => y = v,
                 Some("width") => width = v,
-                Some("height") => height = v,
+                Some("height") => {
+                    height = v;
+                    has_numeric_height = true;
+                    explicit_auto = false;
+                }
+                None => match idx {
+                    0 => x = v,
+                    1 => y = v,
+                    2 => width = v,
+                    3 => {
+                        height = v;
+                        has_numeric_height = true;
+                        explicit_auto = false;
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
     }
+    let auto_height = explicit_auto || !has_numeric_height;
     Some(FrameBounds {
         x,
         y,
         width,
         height,
+        auto_height,
     })
 }
 
@@ -8108,7 +8145,7 @@ fn write_jsx_node(
                     )
                 }
             } else {
-                escape_jsx_text(value)
+                format_jsx_text(value)
             };
             if let Some(cls) = class_name {
                 out.push_str(&format!("{pad}<span className=\"{cls}\">{content}</span>\n"));
@@ -8494,6 +8531,24 @@ fn escape_jsx_text(s: &str) -> String {
     escape_html(s)
         .replace('{', "&#123;")
         .replace('}', "&#125;")
+}
+
+/// Format a literal text node for JSX emission. Preserves whitespace-only nodes (e.g. `" "`)
+/// and leading/trailing spaces (e.g. `" The leaves..."`) via a JSX string expression `{" "}`
+/// so React's JSX whitespace trimming never drops spaces between adjacent inline elements.
+fn format_jsx_text(s: &str) -> String {
+    if !s.is_empty()
+        && (s.trim().is_empty()
+            || s.starts_with(char::is_whitespace)
+            || s.ends_with(char::is_whitespace))
+    {
+        format!(
+            "{{{}}}",
+            serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+        )
+    } else {
+        escape_jsx_text(s)
+    }
 }
 
 fn is_safe_js_ident(s: &str) -> bool {

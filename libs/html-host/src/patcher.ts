@@ -2000,9 +2000,14 @@ export class HtmlPatchSurface {
         wrapper.style.left = `${bounds.x}px`;
         wrapper.style.top = `${bounds.y}px`;
         wrapper.style.width = `${bounds.width}px`;
-        wrapper.style.height = `${bounds.height}px`;
+        if (bounds.autoHeight) {
+          wrapper.style.height = 'auto';
+          wrapper.style.minHeight = bounds.height > 0 ? `${bounds.height}px` : '';
+        } else {
+          wrapper.style.height = `${bounds.height}px`;
+          wrapper.style.minHeight = `${bounds.height}px`;
+        }
         wrapper.style.minWidth = '';
-        wrapper.style.minHeight = `${bounds.height}px`;
       } else {
         wrapper.style.left = `${unframedCursorX}px`;
         wrapper.style.top = `${baseTop}px`;

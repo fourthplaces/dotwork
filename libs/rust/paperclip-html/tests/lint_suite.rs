@@ -255,3 +255,77 @@ public component BadPage {
         prim.diagnostic.hint
     );
 }
+
+#[test]
+fn preserves_jsx_inline_whitespace_allows_list_style_and_auto_height_frames() {
+    let src = r#"target html
+
+/** @frame(x: 40, y: 40, width: 640) */
+public component InlineParagraph {
+  render p body {
+    style {
+      listStyle: none
+    }
+    span lead {
+      text "Walking time alone."
+    }
+    text " "
+    span tail {
+      text "At Fifth and Example."
+    }
+    text " Leading space."
+  }
+}
+
+/** @frame(x: 720, y: 40, width: 640, height: auto) */
+public component StickyCheck {
+  render div clipBox {
+    style {
+      overflow: hidden
+    }
+    div bar {
+      style {
+        position: sticky
+        top: 0px
+      }
+      text "Sticky"
+    }
+  }
+}
+"#;
+    let mut mem = MemoryFileLoader::default();
+    mem.files.insert("inline.pc".to_string(), src.to_string());
+    let graph = PcGraph::load("inline.pc", &mem).expect("load inline.pc");
+    let lowered = paperclip_html::lower_html_css(&graph).expect("lower html");
+
+    // Auto-height frames propagate `auto_height: true` to HtmlCssOutput
+    assert_eq!(lowered.components.len(), 2);
+    assert!(lowered.components[0].frame.as_ref().unwrap().auto_height);
+    assert!(lowered.components[1].frame.as_ref().unwrap().auto_height);
+
+    // `emit_react_tsx` preserves standalone space `" "` and leading/trailing spaces via JSX expressions
+    let tsx = paperclip_html::emit_react_tsx(&lowered, "./inline.pc.css");
+    assert!(tsx.contains("{\" \"}"), "expected preserved JSX space:\n{tsx}");
+    assert!(
+        tsx.contains("{\" Leading space.\"}"),
+        "expected preserved leading space:\n{tsx}"
+    );
+
+    // `listStyle` is allowed (zero `css-unknown-property`)
+    let rec = lint_html(&[("inline.pc", src)], "inline.pc", &LintConfig::default());
+    assert!(
+        !rec.findings.iter().any(|f| f.rule_id == "css-unknown-property"),
+        "listStyle must be recognized: {:?}",
+        rec.findings
+    );
+    // `css-sticky-trap` is a warning (not error) in recommended/default mode
+    let sticky = rec
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "css-sticky-trap")
+        .expect("expected css-sticky-trap warning");
+    assert_eq!(
+        sticky.diagnostic.severity,
+        paperclip::DiagnosticSeverity::Warning
+    );
+}

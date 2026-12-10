@@ -8,6 +8,7 @@ export type HtmlFrameBounds = {
   y: number;
   width: number;
   height: number;
+  autoHeight?: boolean;
 };
 
 export type HtmlCssRule = {

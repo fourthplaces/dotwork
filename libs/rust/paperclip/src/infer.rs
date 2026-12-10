@@ -849,11 +849,11 @@ fn infer_graph_interface_inner(
         }
     }
 
-    // 4. Collect visible document-level variants (`light`, `compact`, `mobile`) + override counts
+    // 4. Collect document-level variants across the graph (local + direct + transitive imports)
     let all_tv = active_graph.collect_all_token_variants();
     let mut doc_variants = Vec::new();
     for (qualified_name, owner_file, dv) in
-        active_graph.collect_visible_doc_variants(&active_graph.entry)
+        active_graph.collect_graph_doc_variants(&active_graph.entry)
     {
         let mut override_count = 0usize;
         for (tv_file, block) in &all_tv {

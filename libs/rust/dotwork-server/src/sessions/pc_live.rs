@@ -484,6 +484,94 @@ impl SessionStore {
         self.ingest_external_pc_path_with_targets(abs_path, &targets)
     }
 
+    /// Synchronize all disk-backed `.pc` files (including transitive imports) owned by `session_id`
+    /// through [`Self::ingest_external_pc_change`]. Unchanged files are skipped cheaply via SHA-256;
+    /// modified or newly imported `.pc` files immediately update the live workspace and `html_cache`.
+    pub fn sync_session_pc_files_from_disk(&self, session_id: &str) -> usize {
+        let Some(target) = self
+            .watched_pc_targets()
+            .into_iter()
+            .find(|t| t.session_id == session_id)
+        else {
+            return 0;
+        };
+        let mut queue: Vec<String> = match target.only_rel_paths {
+            Some(rels) => rels,
+            None => {
+                let mut out = Vec::new();
+                let mut stack = vec![(target.root_dir.clone(), String::new(), 0usize)];
+                while let Some((dir, prefix, depth)) = stack.pop() {
+                    if out.len() >= 5_000 {
+                        break;
+                    }
+                    let Ok(entries) = std::fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let name_os = entry.file_name();
+                        let name = name_os.to_string_lossy();
+                        if name.starts_with('.')
+                            || matches!(
+                                name.as_ref(),
+                                "node_modules" | "target" | "dist" | "dist-embed" | "build"
+                            )
+                        {
+                            continue;
+                        }
+                        let path = entry.path();
+                        let Ok(ft) = entry.file_type() else {
+                            continue;
+                        };
+                        let rel = if prefix.is_empty() {
+                            name.into_owned()
+                        } else {
+                            format!("{prefix}/{name}")
+                        };
+                        if ft.is_dir() && depth < 6 {
+                            stack.push((path, rel, depth + 1));
+                        } else if ft.is_file()
+                            && path.extension().and_then(OsStr::to_str) == Some("pc")
+                        {
+                            out.push(rel);
+                        }
+                    }
+                }
+                out
+            }
+        };
+        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut updated = 0usize;
+        while let Some(rel) = queue.pop() {
+            let norm_rel = paperclip::semantic::normalize_path(&rel);
+            if !visited.insert(norm_rel.clone()) {
+                continue;
+            }
+            let full = target.root_dir.join(&norm_rel);
+            let Ok(content) = std::fs::read_to_string(&full) else {
+                continue;
+            };
+            // Discover any newly added relative `.pc` imports so single-file sessions hot-load them too.
+            if let Ok(doc) = paperclip::parse_document(&content, &norm_rel) {
+                for imp in &doc.imports {
+                    if imp.path.starts_with('.') {
+                        let resolved =
+                            paperclip::semantic::resolve_relative_path(&norm_rel, &imp.path);
+                        if !has_parent_dir_component(Path::new(&resolved))
+                            && !visited.contains(&resolved)
+                            && target.root_dir.join(&resolved).is_file()
+                        {
+                            queue.push(resolved);
+                        }
+                    }
+                }
+            }
+            if let Ok(Some(_)) = self.ingest_external_pc_change(session_id, &norm_rel, &content) {
+                updated += 1;
+            }
+        }
+        updated
+    }
+
     /// Ingest an external disk edit to `pc/<rel_path>` (VS Code save, `git checkout`, etc.)
     /// into the authoritative Studio session with ordered SHA-256 self-echo and stale-disk ABA
     /// suppression:

@@ -1021,3 +1021,126 @@ public component FrameC {
         "expected ZERO overlaps after single-pass --fix:\n{fixed}"
     );
 }
+
+#[test]
+fn named_svg_text_elements_orthogonal_variants_transitive_modes_and_auto_height_frames() {
+    // 1. Named SVG `<text>` elements (`text axisLabel(x: "4", y: "8")`) parse as ElementNode,
+    //    while `text format(count)` remains a ChildNode::Text expression.
+    let svg_src = r#"target html
+
+/** @frame(x: 40, y: 40, width: 640) */
+public component Chart {
+  render svg root(viewBox: "0 0 200 100") {
+    text axisLabel(x: "10", y: "20") {
+      text "2025"
+    }
+    text(x: "50", y: "20") {
+      text "2026"
+    }
+  }
+}
+
+/** @frame(x: 720, y: 40, width: 640, height: auto) */
+public component AutoHeightCard {
+  render div root {
+    text "Auto-sized frame"
+  }
+}
+"#;
+    let doc = paperclip::parse_document(svg_src, "chart.pc").expect("parse named svg text + auto frame");
+    let chart_root = doc.components[0].render.as_ref().unwrap();
+    assert_eq!(chart_root.children.len(), 2);
+    match &chart_root.children[0] {
+        paperclip::ast::ChildNode::Element(el) => {
+            assert_eq!(el.tag, "text");
+            assert_eq!(el.name.as_deref(), Some("axisLabel"));
+            assert_eq!(el.args.len(), 2);
+        }
+        other => panic!("expected ElementNode for named SVG <text>, got {other:?}"),
+    }
+    // Auto-height frames (both omitted height and `height: auto`) must pass `invalid-frame-bounds`!
+    let frame_report = lint_mem(&[("chart.pc", svg_src)], "chart.pc", &LintConfig::strict());
+    assert!(
+        !frame_report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "invalid-frame-bounds"),
+        "auto-height @frame should not fail invalid-frame-bounds: {:?}",
+        frame_report.findings
+    );
+
+    // 2. Orthogonal facet token variant (`accentAlmond` overriding 2/6 colors) must NOT trigger
+    //    `incomplete-theme-variant`, while full polarity `dark` missing a token MUST trigger it.
+    let tokens_pc = r#"public variant dark
+public variant accentAlmond
+
+public token ground: color = #faf9f7
+public token raised: color = #ffffff
+public token text: color = #1b1917
+public token muted: color = #66615b
+public token accent: color = #8b4513
+public token accentTint: color = #f6ebe4
+
+token variant accentAlmond {
+  accent: #6d4c41
+  accentTint: #efe5de
+}
+
+token variant dark {
+  ground: #141312
+  raised: #1c1a18
+  text: #f5f2ed
+  accent: #d99b66
+  accentTint: #2a211b
+}
+"#;
+    let tok_report = lint_mem(&[("tokens.pc", tokens_pc)], "tokens.pc", &LintConfig::strict());
+    let inc: Vec<_> = tok_report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "incomplete-theme-variant")
+        .collect();
+    assert!(
+        !inc.iter().any(|f| f.diagnostic.message.contains("accentAlmond")),
+        "orthogonal accent facet must not trigger incomplete-theme-variant: {inc:?}"
+    );
+    assert!(
+        inc.iter().any(|f| {
+            f.diagnostic.message.contains("dark") && f.diagnostic.message.contains("muted")
+        }),
+        "dark polarity theme missing `muted` must still trigger incomplete-theme-variant: {inc:?}"
+    );
+
+    // 3. Transitive `doc_variants`: `wall.pc` -> `cat.pc` -> `tokens.pc` surfaces `dark` and
+    //    `accentAlmond` in `GraphInterface.doc_variants` WITHOUT an unused direct import in `wall.pc`!
+    let cat_pc = r#"target html
+import "./tokens.pc" as t
+
+public component Card {
+  render div root {
+    style { background: t.ground }
+    text "Hello"
+  }
+}
+"#;
+    let wall_pc = r#"target html
+import "./cat.pc" as cat
+
+public component Wall {
+  render div root {
+    cat.Card
+  }
+}
+"#;
+    let mut mem = paperclip::MemoryFileLoader::default();
+    mem.files.insert("tokens.pc".to_string(), tokens_pc.to_string());
+    mem.files.insert("cat.pc".to_string(), cat_pc.to_string());
+    mem.files.insert("wall.pc".to_string(), wall_pc.to_string());
+    let graph = paperclip::PcGraph::load("wall.pc", &mem).expect("load transitive graph");
+    let iface = paperclip::infer::infer_graph_interface(&graph).expect("infer graph interface");
+    let vnames: Vec<&str> = iface.doc_variants.iter().map(|v| v.name.as_str()).collect();
+    assert!(
+        vnames.contains(&"dark") && vnames.contains(&"accentAlmond"),
+        "expected transitive doc_variants to include dark + accentAlmond: {vnames:?}"
+    );
+}
