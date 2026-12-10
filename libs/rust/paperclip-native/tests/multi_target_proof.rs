@@ -1529,3 +1529,78 @@ public component Label {
         compose_out.kotlin
     );
 }
+
+#[test]
+fn t63_compose_native_m3_chrome_semantic_icons_and_reduced_motion_query_parity() {
+    let tokens = r#"
+public token surface = oklch(0.18 0.02 260)
+public token accent = oklch(0.66 0.21 265)
+public token ink = #f8fafc
+public token starIcon = icon(sf: "star.fill", material: "star")
+public token radius = continuous(16px)
+"#;
+    let screen = r#"
+target compose
+import "./tokens.pc" as t
+
+public component ExploreScreen {
+  prop sheetOpen: boolean = false
+  variant calm trigger { system.reducedMotion == true }
+
+  render Column root {
+    style {
+      background: t.surface
+    }
+    TopAppBar header(title: "Explore") {
+      style {
+        background: t.surface
+        color: t.ink
+      }
+    }
+    LazyColumn feed {
+      Row itemRow {
+        Icon star(name: t.starIcon, contentDescription: "Featured") {
+          style {
+            color: t.accent
+          }
+        }
+        Text {
+          text "Featured"
+        }
+      }
+    }
+    NavigationBar tabs {
+      NavigationBarItem homeTab(selected: true, icon: icon(sf: "house.fill", material: "home"), label: "Home")
+    }
+    ModalBottomSheet details {
+      style {
+        background: t.surface
+      }
+      Text {
+        text "Details"
+      }
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("screen.pc", screen);
+    let graph = PcGraph::load("screen.pc", &loader).expect("load compose screen");
+    let mut reg = TargetSchemaRegistry::default();
+    reg.register(compose_schema());
+    let diags = validate_graph(&graph, &reg);
+    assert!(
+        diags.iter().all(|d| d.severity != DiagnosticSeverity::Error),
+        "unexpected compose diagnostics: {diags:#?}"
+    );
+    let out = compile_compose(&graph).expect("compile compose");
+    let kt = &out.kotlin;
+    assert!(kt.contains("@OptIn(ExperimentalMaterial3Api::class)"), "{kt}");
+    assert!(kt.contains("TopAppBar(") && kt.contains("TopAppBarDefaults.topAppBarColors("), "{kt}");
+    assert!(kt.contains("LazyColumn(") && kt.contains("item {"), "{kt}");
+    assert!(kt.contains("Icons.Rounded.Star") && kt.contains("androidx.compose.material.icons.rounded.Star"), "{kt}");
+    assert!(kt.contains("NavigationBar(") && kt.contains("NavigationBarItem(") && kt.contains("Icons.Rounded.Home"), "{kt}");
+    assert!(kt.contains("ModalBottomSheet("), "{kt}");
+    assert!(kt.contains("Settings.Global.ANIMATOR_DURATION_SCALE") && kt.contains("val calm = _pcReduceMotion"), "{kt}");
+}

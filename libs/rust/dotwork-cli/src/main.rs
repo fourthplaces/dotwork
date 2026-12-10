@@ -79,7 +79,7 @@ dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip proj
                        [--kotlin <Art.kt>] [--kotlin-package <pkg>] [--name <Name>] [--receipt]
                                          Compile a skin or remix a .dotwork bundle
   dotwork commands [--json]              List the commands (--json: the full catalog with params)
-  dotwork check [<skin, look, .dotwork, or .pc>]
+  dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]
                                          Check a skin, look, .dotwork bundle, .pc file, or dotwork.toml project
   dotwork config                         Print resolved dotwork.toml project configuration as JSON
   dotwork export <in>... --target web --to <folder> [--title <Title>] [--name <stem>]
@@ -689,16 +689,80 @@ fn list_commands(arguments: &[String]) -> u8 {
 }
 
 fn check(arguments: &[String]) -> u8 {
-    let result = match arguments {
-        [] => {
-            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            check_project_paperclip(&cwd)
+    let mut check_targets = false;
+    let mut explicit_targets: Vec<String> = Vec::new();
+    let mut target_path: Option<String> = None;
+
+    let mut i = 0;
+    while i < arguments.len() {
+        match arguments[i].as_str() {
+            "--targets" => {
+                check_targets = true;
+                if let Some(next_arg) = arguments.get(i + 1) {
+                    if !next_arg.starts_with('-')
+                        && !Path::new(next_arg).exists()
+                        && (next_arg.contains(',')
+                            || matches!(
+                                next_arg.to_ascii_lowercase().as_str(),
+                                "html" | "web" | "react" | "swiftui" | "ios" | "compose" | "android"
+                            ))
+                    {
+                        i += 1;
+                        explicit_targets.extend(
+                            next_arg
+                                .split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                        );
+                    }
+                }
+            }
+            arg if arg.starts_with("--targets=") => {
+                check_targets = true;
+                let rest = &arg["--targets=".len()..];
+                explicit_targets.extend(
+                    rest.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                );
+            }
+            "-h" | "--help" => {
+                println!(
+                    "Usage: dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]"
+                );
+                return exit::DONE;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!(
+                    "dotwork check: unknown flag `{flag}`.\nUsage: dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]"
+                );
+                return exit::USAGE;
+            }
+            pos => {
+                if target_path.is_none() {
+                    target_path = Some(pos.to_string());
+                } else {
+                    eprintln!(
+                        "Usage: dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]"
+                    );
+                    return exit::USAGE;
+                }
+            }
         }
-        [folder] => check_path_value(Path::new(folder)),
-        _ => {
-            eprintln!("Usage: dotwork check [<skin, look, .dotwork, or .pc>]");
-            return exit::USAGE;
-        }
+        i += 1;
+    }
+
+    let result = if check_targets {
+        let start = target_path
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        check_project_targets(&start, &explicit_targets)
+    } else if let Some(ref folder) = target_path {
+        check_path_value(Path::new(folder))
+    } else {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        check_project_paperclip(&cwd)
     };
     match serde_json::to_string_pretty(&result) {
         Ok(text) => println!("{text}"),
@@ -712,6 +776,89 @@ fn check(arguments: &[String]) -> u8 {
     } else {
         exit::COMMAND_ERROR
     }
+}
+
+pub(crate) fn check_project_targets(start_dir: &Path, explicit_targets: &[String]) -> Value {
+    let cfg = DotworkConfig::load(start_dir);
+    let Some(ref cfg_path) = cfg.config_path else {
+        return json!({
+            "kind": "targets",
+            "ok": false,
+            "problems": ["No dotwork.toml found in current directory or any parent."],
+            "warnings": [],
+        });
+    };
+    let files = match cfg.collect_pc_files() {
+        Ok(f) => f,
+        Err(e) => {
+            return json!({
+                "kind": "targets",
+                "config": cfg_path.display().to_string(),
+                "ok": false,
+                "problems": [e],
+                "warnings": [],
+            });
+        }
+    };
+    let project_root = cfg_path.parent().unwrap_or(start_dir);
+    let mut problems = Vec::new();
+    let mut warnings = Vec::new();
+    let mut docs = std::collections::BTreeMap::new();
+    let mut checked = Vec::new();
+
+    for f in &files {
+        let rel = f
+            .strip_prefix(project_root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| f.display().to_string());
+        let res = pc_check(f);
+        if res["ok"] != true {
+            if let Some(arr) = res["problems"].as_array() {
+                for p in arr {
+                    if let Some(s) = p.as_str() {
+                        problems.push(format!("{rel}: {s}"));
+                    }
+                }
+            }
+        }
+        if let Ok(src) = std::fs::read_to_string(f) {
+            if let Ok(doc) = paperclip::parse_document(&src, &rel) {
+                docs.insert(rel.clone(), doc);
+            }
+        }
+        checked.push(rel);
+    }
+
+    let (configured_targets, fallbacks) =
+        paperclip::resolve_configured_targets(&cfg.paperclip.targets, explicit_targets);
+    let parity = paperclip::check_multi_target_parity(&docs, &configured_targets, &fallbacks);
+    for finding in &parity.findings {
+        let loc = finding
+            .file
+            .as_deref()
+            .map(|f| format!("{f}: "))
+            .unwrap_or_default();
+        let line = format!("[{}] {loc}{}", finding.code, finding.message);
+        match finding.severity {
+            paperclip::TargetParitySeverity::Error => problems.push(line),
+            paperclip::TargetParitySeverity::Warning => warnings.push(line),
+        }
+    }
+
+    json!({
+        "kind": "targets",
+        "config": cfg_path.display().to_string(),
+        "ok": problems.is_empty() && parity.ok,
+        "checkedCount": checked.len(),
+        "files": checked,
+        "configuredTargets": parity.configured_targets,
+        "contracts": parity.contracts,
+        "findings": parity.findings,
+        "errorCount": parity.error_count,
+        "warningCount": parity.warning_count,
+        "problems": problems,
+        "warnings": warnings,
+    })
 }
 
 pub(crate) fn check_project_paperclip(start_dir: &Path) -> Value {

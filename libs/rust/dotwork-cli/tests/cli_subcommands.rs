@@ -1400,3 +1400,87 @@ public component HeroCard {
 
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn dotwork_check_targets_detects_contract_drift_and_passes_complete_multi_target_kit() {
+    let work = scratch("check-targets-gate");
+    std::fs::create_dir_all(work.join("pc/web")).unwrap();
+    std::fs::create_dir_all(work.join("pc/ios")).unwrap();
+    std::fs::create_dir_all(work.join("pc/android")).unwrap();
+
+    std::fs::write(
+        work.join("dotwork.toml"),
+        r#"
+[paperclip]
+dirs = ["pc"]
+
+[[paperclip.targets]]
+name = "html"
+emit = ["react.tsx", "css"]
+
+[[paperclip.targets]]
+name = "swiftui"
+emit = ["swiftui"]
+
+[[paperclip.targets]]
+name = "compose"
+emit = ["compose"]
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        work.join("pc/contracts.pc"),
+        "public type PillProps = {\n  label: string\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("pc/tokens.pc"),
+        "public token star = icon(sf: \"star.fill\")\n",
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("pc/web/pill.pc"),
+        "target html\nimport \"../contracts.pc\" as api\npublic component Pill implements api.PillProps {\n  prop label: string = \"New\"\n  variant tone = neutral | accent\n  render span root { text label }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("pc/ios/pill.pc"),
+        "target swiftui\nimport \"../contracts.pc\" as api\npublic component Pill implements api.PillProps {\n  prop label: string = \"New\"\n  variant tone = neutral | accent\n  render Text root { text label }\n}\n",
+    )
+    .unwrap();
+
+    // 1. Missing `compose` implementation + missing `material:` icon key -> MUST fail non-zero!
+    let (code_bad, res_bad, err_bad) = run_json(&["check", "--targets"], Some(&work));
+    assert_ne!(code_bad, 0, "expected drift failure, stderr: {err_bad}\nres: {res_bad}");
+    assert_eq!(res_bad["ok"], json!(false));
+    let findings = res_bad["findings"].as_array().expect("findings array");
+    assert!(
+        findings.iter().any(|f| f["code"] == "pc.target.missing_implementation" && f["target"] == "compose"),
+        "expected missing compose impl finding: {res_bad}"
+    );
+    assert!(
+        findings.iter().any(|f| f["code"] == "pc.target.missing_material_icon"),
+        "expected missing material icon finding: {res_bad}"
+    );
+
+    // 2. Add `material:` icon key + Compose implementation -> MUST pass with exit 0!
+    std::fs::write(
+        work.join("pc/tokens.pc"),
+        "public token star = icon(sf: \"star.fill\", material: \"star\", lucide: \"star\")\n",
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("pc/android/pill.pc"),
+        "target compose\nimport \"../contracts.pc\" as api\npublic component Pill implements api.PillProps {\n  prop label: string = \"New\"\n  variant tone = neutral | accent\n  render Text root { text label }\n}\n",
+    )
+    .unwrap();
+
+    let (code_ok, res_ok, err_ok) = run_json(&["check", "--targets"], Some(&work));
+    assert_eq!(code_ok, 0, "stderr: {err_ok}\nres: {res_ok}");
+    assert_eq!(res_ok["ok"], json!(true));
+    assert_eq!(res_ok["errorCount"], json!(0));
+    assert_eq!(res_ok["contracts"][0]["missingTargets"], json!([]));
+
+    let _ = std::fs::remove_dir_all(&work);
+}
