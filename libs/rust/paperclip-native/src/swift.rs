@@ -393,7 +393,12 @@ impl<'a> SwiftCtx<'a> {
         }
         let pad = "    ".repeat(indent);
         if self.options.instrument_bounds {
-            out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(id)));
+            let modifier = if is_instance {
+                "dwTrackInstance"
+            } else {
+                "dwTrackRect"
+            };
+            out.push_str(&format!("\n{pad}.{modifier}(\"{}\")", escape_swift_str(id)));
         }
         if let Some(ref prov_file) = self.options.dev_provenance_file {
             let effective_file = if file == self.graph.entry {

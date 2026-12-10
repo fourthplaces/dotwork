@@ -23,8 +23,9 @@ public enum DotworkStreamHost {
     }
 }
 
-// MARK: - Per-Instance Bounds Collector (supports repeated component instances cleanly!)
+// MARK: - Per-Instance Bounds Collector (deterministic hierarchical instance_path provenance!)
 private struct _DWRectItem: Equatable {
+    let key: String
     let sourceId: String
     let rect: CGRect
 }
@@ -36,16 +37,59 @@ private struct _DWBoundsKey: PreferenceKey {
     }
 }
 
-extension View {
-    func dwTrackRect(_ id: String) -> some View {
-        background(
+private struct _DWInstancePathKey: EnvironmentKey {
+    static let defaultValue: [String] = []
+}
+
+extension EnvironmentValues {
+    fileprivate var dwInstancePath: [String] {
+        get { self[_DWInstancePathKey.self] }
+        set { self[_DWInstancePathKey.self] = newValue }
+    }
+}
+
+private struct _DWTrackRectMod: ViewModifier {
+    @Environment(\.dwInstancePath) private var path
+    let id: String
+    func body(content: Content) -> some View {
+        let fullKey = path.isEmpty ? id : (path + [id]).joined(separator: "/")
+        content.background(
             GeometryReader { geo in
                 Color.clear.preference(
                     key: _DWBoundsKey.self,
-                    value: [_DWRectItem(sourceId: id, rect: geo.frame(in: .named("_dw_root")))]
+                    value: [_DWRectItem(key: fullKey, sourceId: id, rect: geo.frame(in: .named("_dw_root")))]
                 )
             }
         )
+    }
+}
+
+private struct _DWTrackInstanceMod: ViewModifier {
+    @Environment(\.dwInstancePath) private var path
+    let id: String
+    func body(content: Content) -> some View {
+        let nextPath = path + [id]
+        let fullKey = nextPath.joined(separator: "/")
+        content
+            .environment(\.dwInstancePath, nextPath)
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: _DWBoundsKey.self,
+                        value: [_DWRectItem(key: fullKey, sourceId: id, rect: geo.frame(in: .named("_dw_root")))]
+                    )
+                }
+            )
+    }
+}
+
+extension View {
+    func dwTrackRect(_ id: String) -> some View {
+        modifier(_DWTrackRectMod(id: id))
+    }
+
+    func dwTrackInstance(_ id: String) -> some View {
+        modifier(_DWTrackInstanceMod(id: id))
     }
 }
 
@@ -381,15 +425,15 @@ private final class _DWStreamRunnerServer {
     private func rectsPayload() -> [String: Any] {
         var counts: [String: Int] = [:]
         for item in model.rects {
-            counts[item.sourceId, default: 0] += 1
+            counts[item.key, default: 0] += 1
         }
         var seen: [String: Int] = [:]
         var mapped: [String: [String: Any]] = [:]
         for item in model.rects {
-            let total = counts[item.sourceId] ?? 1
-            let idx = seen[item.sourceId, default: 0]
-            seen[item.sourceId] = idx + 1
-            let key = total > 1 ? "\(item.sourceId)@\(idx)" : item.sourceId
+            let total = counts[item.key] ?? 1
+            let idx = seen[item.key, default: 0]
+            seen[item.key] = idx + 1
+            let key = total > 1 ? "\(item.key)@\(idx)" : item.key
             mapped[key] = [
                 "x": Double(item.rect.origin.x),
                 "y": Double(item.rect.origin.y),

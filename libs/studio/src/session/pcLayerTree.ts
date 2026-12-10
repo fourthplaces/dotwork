@@ -576,10 +576,14 @@ export function resolvePcNodeByRuntimeId(
   }
 
   // 3. Fallback: exact non-slot, non-fallback `sourceId` (also stripping multi-screen `Frame::`
-  //    prefix and duplicate-instance `@N` suffix emitted by StageGeometryChannel)
-  const strippedRuntimeId = (
-    runtimeId.includes('::') ? runtimeId.slice(runtimeId.indexOf('::') + 2) : runtimeId
-  ).replace(/@\d+$/, '');
+  //    prefix, hierarchical `instanceId/.../leafId` provenance paths, and `@N` suffixes)
+  const afterScope = runtimeId.includes('::')
+    ? runtimeId.slice(runtimeId.indexOf('::') + 2)
+    : runtimeId;
+  const leafRuntimeId = afterScope.includes('/')
+    ? afterScope.slice(afterScope.lastIndexOf('/') + 1)
+    : afterScope;
+  const strippedRuntimeId = leafRuntimeId.replace(/@\d+$/, '');
   const findBySource = (nodes: PcLayerNode[]): PcLayerNode | null => {
     for (const n of nodes) {
       if (
@@ -1159,10 +1163,30 @@ export function resolveHistoryElementTarget(
   activeSceneIndex?: number | null,
 ): HistoryElementTarget | null {
   if (!tree || !selectedEntityId) return null;
-  const resolved = resolvePcNodeByRuntimeId(tree, selectedEntityId, activeSceneIndex);
-  if (!resolved) return null;
   const file = tree.entry ?? fallbackFile ?? null;
   if (!file) return null;
+
+  // Deterministic hierarchical instance provenance (`instanceId/leafId` or `Frame::instanceId/leafId`):
+  // When clicking any nested text/icon/child rendered inside a component instance, map concretely to
+  // the owning call-site instance in the active screen — zero positional `@0/@1` guessing or template bleed!
+  const scopeIdx = selectedEntityId.indexOf('::');
+  const scopePrefix = scopeIdx >= 0 ? selectedEntityId.slice(0, scopeIdx + 2) : '';
+  const unscopedId = scopeIdx >= 0 ? selectedEntityId.slice(scopeIdx + 2) : selectedEntityId;
+  if (unscopedId.includes('/')) {
+    const owningInstanceId = unscopedId.slice(0, unscopedId.indexOf('/'));
+    const owningNode = resolvePcNodeByRuntimeId(tree, owningInstanceId, activeSceneIndex);
+    if (owningNode?.sourceId && !owningNode.sourceId.startsWith('comp:')) {
+      return {
+        file,
+        elementId: owningNode.sourceId,
+        rectKey: `${scopePrefix}${owningInstanceId}`,
+        label: owningNode.label || owningNode.componentRef || owningNode.tagType || 'Instance',
+      };
+    }
+  }
+
+  const resolved = resolvePcNodeByRuntimeId(tree, selectedEntityId, activeSceneIndex);
+  if (!resolved) return null;
 
   const findPath = (
     nodes: PcLayerNode[],
@@ -1211,10 +1235,14 @@ export function resolveHistoryElementTarget(
   }
 
   if (!targetNode?.sourceId || targetNode.sourceId.startsWith('comp:')) return null;
+  // Preserve any legacy `@N` disambiguator when walking up from a non-element leaf (e.g. text -> Text)
+  const atSuffixMatch = /(@\d+)$/.exec(unscopedId);
+  const atSuffix = atSuffixMatch ? atSuffixMatch[1] : '';
+  const baseKey = targetNode.virtId ?? targetNode.sourceId;
   const rectKey =
     targetNode === resolved
-      ? selectedEntityId ?? targetNode.virtId ?? targetNode.sourceId
-      : targetNode.virtId ?? targetNode.sourceId;
+      ? selectedEntityId ?? baseKey
+      : `${scopePrefix}${baseKey}${atSuffix}`;
   return {
     file,
     elementId: targetNode.sourceId,

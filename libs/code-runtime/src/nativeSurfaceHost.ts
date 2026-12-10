@@ -473,11 +473,11 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       );
     }
     const nodes: NodeRect[] = [];
-    // Order template-internal `@N` rects before outer call-site instances so equal-bounds hits
-    // deterministically select the component instance rather than depending on hex hash order.
+    // Order template-internal (`/` instance-path or `@N`) rects before outer call-site instances
+    // so equal-bounds hits deterministically select the component instance rather than inner roots.
     const sortedEntries = Object.entries(projected).sort(([a], [b]) => {
-      const aInst = a.includes('@') ? 0 : 1;
-      const bInst = b.includes('@') ? 0 : 1;
+      const aInst = a.includes('/') || a.includes('@') ? 0 : 1;
+      const bInst = b.includes('/') || b.includes('@') ? 0 : 1;
       return aInst - bInst;
     });
     let z = 0;
@@ -2717,7 +2717,8 @@ export interface NativeSurfacePluginSpec {
 
 function stripNativeInstanceSuffix(id: string): string {
   const afterScope = id.includes('::') ? id.slice(id.indexOf('::') + 2) : id;
-  return afterScope.replace(/@\d+$/, '');
+  const leaf = afterScope.includes('/') ? afterScope.slice(afterScope.lastIndexOf('/') + 1) : afterScope;
+  return leaf.replace(/@\d+$/, '');
 }
 
 interface EditableNativeNodeContext {

@@ -331,6 +331,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 private struct _DWRectEntry: Equatable, Sendable {{
+    let key: String
     let id: String
     let x: Double
     let y: Double
@@ -342,6 +343,66 @@ private struct _DWRectPrefKey: PreferenceKey {{
     static let defaultValue: [_DWRectEntry] = []
     static func reduce(value: inout [_DWRectEntry], nextValue: () -> [_DWRectEntry]) {{
         value.append(contentsOf: nextValue())
+    }}
+}}
+
+private struct _DWInstancePathKey: EnvironmentKey {{
+    static let defaultValue: [String] = []
+}}
+
+extension EnvironmentValues {{
+    fileprivate var dwInstancePath: [String] {{
+        get {{ self[_DWInstancePathKey.self] }}
+        set {{ self[_DWInstancePathKey.self] = newValue }}
+    }}
+}}
+
+private struct _DWTrackRectMod: ViewModifier {{
+    @Environment(\.dwInstancePath) private var path
+    let id: String
+    func body(content: Content) -> some View {{
+        let fullKey = path.isEmpty ? id : (path + [id]).joined(separator: "/")
+        content.background(
+            GeometryReader {{ geo in
+                let f = geo.frame(in: .named("dw-stage"))
+                Color.clear.preference(key: _DWRectPrefKey.self, value: [
+                    _DWRectEntry(
+                        key: fullKey,
+                        id: id,
+                        x: f.origin.x,
+                        y: f.origin.y,
+                        width: f.size.width,
+                        height: f.size.height
+                    )
+                ])
+            }}
+        )
+    }}
+}}
+
+private struct _DWTrackInstanceMod: ViewModifier {{
+    @Environment(\.dwInstancePath) private var path
+    let id: String
+    func body(content: Content) -> some View {{
+        let nextPath = path + [id]
+        let fullKey = nextPath.joined(separator: "/")
+        content
+            .environment(\.dwInstancePath, nextPath)
+            .background(
+                GeometryReader {{ geo in
+                    let f = geo.frame(in: .named("dw-stage"))
+                    Color.clear.preference(key: _DWRectPrefKey.self, value: [
+                        _DWRectEntry(
+                            key: fullKey,
+                            id: id,
+                            x: f.origin.x,
+                            y: f.origin.y,
+                            width: f.size.width,
+                            height: f.size.height
+                        )
+                    ])
+                }}
+            )
     }}
 }}
 
@@ -363,20 +424,11 @@ private struct _DWLinearProgressStyle: ProgressViewStyle {{
 
 extension View {{
     func dwTrackRect(_ id: String) -> some View {{
-        self.background(
-            GeometryReader {{ geo in
-                let f = geo.frame(in: .named("dw-stage"))
-                Color.clear.preference(key: _DWRectPrefKey.self, value: [
-                    _DWRectEntry(
-                        id: id,
-                        x: f.origin.x,
-                        y: f.origin.y,
-                        width: f.size.width,
-                        height: f.size.height
-                    )
-                ])
-            }}
-        )
+        modifier(_DWTrackRectMod(id: id))
+    }}
+
+    func dwTrackInstance(_ id: String) -> some View {{
+        modifier(_DWTrackInstanceMod(id: id))
     }}
 }}
 
@@ -458,17 +510,17 @@ private func _dwRenderNativePreview() throws {{
     var counts: [String: Int] = [:]
     for entry in collector.entries {{
         if entry.width > 0 || entry.height > 0 {{
-            counts[entry.id, default: 0] += 1
+            counts[entry.key, default: 0] += 1
         }}
     }}
     var seen: [String: Int] = [:]
     var rectDict: [String: [String: Any]] = [:]
     for entry in collector.entries {{
         if entry.width > 0 || entry.height > 0 {{
-            let total = counts[entry.id] ?? 1
-            let idx = seen[entry.id, default: 0]
-            seen[entry.id] = idx + 1
-            let key = total > 1 ? "\(entry.id)@\(idx)" : entry.id
+            let total = counts[entry.key] ?? 1
+            let idx = seen[entry.key, default: 0]
+            seen[entry.key] = idx + 1
+            let key = total > 1 ? "\(entry.key)@\(idx)" : entry.key
             rectDict[key] = [
                 "x": (entry.x * 100.0).rounded() / 100.0,
                 "y": (entry.y * 100.0).rounded() / 100.0,

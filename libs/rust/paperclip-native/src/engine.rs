@@ -413,8 +413,36 @@ public component PulseCard {
         assert!(swift.contains("Spacer()"));
         assert!(swift.contains("ProgressView(value: Double(0.72), total: Double(1))"));
         assert!(!swift.contains(".dwTrackRect("), "production swift must stay uninstrumented");
+        assert!(!swift.contains(".dwTrackInstance("), "production swift must stay uninstrumented");
         assert!(inst.contains(".dwTrackRect("), "instrumented swift must include bounds tracking");
         assert_eq!(out.payload["defaultComponent"].as_str(), Some("PulseCard"));
+
+        // Component call sites emit `.dwTrackInstance("<callSiteId>")` so repeated instances
+        // get deterministic hierarchical `instanceId/leafId` provenance (zero positional `@0/@1` drift).
+        let inst_src = r#"
+target swiftui
+public component Row {
+  prop title = "Row"
+  render HStack { Text { text title } }
+}
+public component Screen {
+  render VStack {
+    Row first(title: "Today")
+    Row second(title: "Yesterday")
+  }
+}
+"#;
+        let inst_loader = MemoryFileLoader::default().with_file("screen.pc", inst_src);
+        let inst_graph = PcGraph::load("screen.pc", &inst_loader).expect("parse screen.pc");
+        let inst_out = engine.compile(&inst_graph).expect("compile screen.pc");
+        let prod_swift = inst_out.payload["swift"].as_str().unwrap_or("");
+        let dev_swift = inst_out.payload["instrumentedSwift"].as_str().unwrap_or("");
+        assert!(!prod_swift.contains(".dwTrackInstance("));
+        assert_eq!(
+            dev_swift.matches(".dwTrackInstance(").count(),
+            2,
+            "each component call site must emit .dwTrackInstance(<id>): {dev_swift}"
+        );
     }
 
     #[test]
