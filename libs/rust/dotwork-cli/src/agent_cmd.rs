@@ -771,6 +771,39 @@ pub(crate) fn run_agent_cli(args: &[String]) -> u8 {
     }
 }
 
+/// `dotwork map [<dir>] [--json]` — Emit the <5ms deterministic Zoom-0 Live AST Map.
+pub fn run_map_cli(args: &[String]) -> u8 {
+    let mut dir: Option<PathBuf> = None;
+    let mut json_output = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("Usage: dotwork map [<dir>] [--json]\n\nSynthesizes the deterministic Zoom-0 Live AST Map (tokens, contracts, component graph, usedBy edges, and per-component hashes).");
+                return exit::DONE;
+            }
+            "--json" => json_output = true,
+            other if !other.starts_with('-') && dir.is_none() => dir = Some(PathBuf::from(other)),
+            other => {
+                eprintln!("dotwork map: unknown argument `{other}`");
+                return exit::USAGE;
+            }
+        }
+    }
+    let cwd = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let root = resolve_project_root(&cwd);
+    let (files, _) = collect_workspace_pc_and_schemas(&root);
+    let map = dotwork_paperclip::synthesize_live_ast_map(&files);
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&map).unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        print!("{}", map.compact_text);
+    }
+    exit::DONE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -706,8 +706,10 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
         }
     }
     if let Some(ref cb) = options.contract {
-        out.push_str(&format!("import \"{}\" as {}\n", cb.import_path, cb.namespace));
-        emitted_imports = true;
+        if !cb.import_path.is_empty() && !cb.contract_name.is_empty() {
+            out.push_str(&format!("import \"{}\" as {}\n", cb.import_path, cb.namespace));
+            emitted_imports = true;
+        }
     }
     for (ns, path) in &used_style_imports {
         out.push_str(&format!("import \"{path}\" as {ns}\n"));
@@ -749,6 +751,7 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
     let implements_clause = options
         .contract
         .as_ref()
+        .filter(|cb| !cb.contract_name.is_empty())
         .map(|cb| format!(" implements {}.{}", cb.namespace, cb.contract_name))
         .unwrap_or_default();
     out.push_str(&format!("public component {component_name}{implements_clause} {{\n"));
@@ -1232,6 +1235,47 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
                             .or_else(|| css_initial_reset(&k).map(str::to_string))
                             .unwrap_or_else(|| "transparent".into());
                         sib_map.insert(k.clone(), fallback);
+                    }
+                }
+            }
+        }
+    }
+
+    // Normalize fast/lite model CSS slips deterministically:
+    // 1. Sized inline tags (`span`/`a`/`label` with `width`/`height` and no explicit `display`) get `inline-block`.
+    if matches!(tag_lower.as_str(), "span" | "a" | "label")
+        && !base_styles.contains_key("display")
+        && (base_styles.contains_key("width") || base_styles.contains_key("height"))
+    {
+        base_styles.insert("display".into(), "inline-block".into());
+    }
+    // 2. Hoist flex/grid container props off `display: none` base into variant arms that activate `flex`/`grid`.
+    if base_styles.get("display").map(String::as_str) == Some("none") {
+        let mut hoisted: Vec<(String, String)> = Vec::new();
+        for prop in [
+            "flexDirection",
+            "alignItems",
+            "justifyContent",
+            "gap",
+            "rowGap",
+            "columnGap",
+            "flexWrap",
+            "gridTemplateColumns",
+            "gridTemplateRows",
+        ] {
+            if let Some(val) = base_styles.remove(prop) {
+                hoisted.push((prop.to_string(), val));
+            }
+        }
+        if !hoisted.is_empty() {
+            for v_decls in variant_styles.values_mut() {
+                let activates_layout = matches!(
+                    v_decls.get("display").map(String::as_str),
+                    Some("flex" | "inline-flex" | "grid" | "inline-grid")
+                );
+                if activates_layout {
+                    for (k, v) in &hoisted {
+                        v_decls.entry(k.clone()).or_insert_with(|| v.clone());
                     }
                 }
             }

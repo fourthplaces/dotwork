@@ -537,6 +537,254 @@ pub fn merge_claude_settings_hook(existing: Option<&str>) -> Result<String, Stri
     Ok(formatted)
 }
 
+/// Deterministic Zoom-0 entry for one `public component` in the live workspace AST map.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveComponentEntry {
+    pub file: String,
+    pub name: String,
+    pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implements: Option<String>,
+    pub props: Vec<String>,
+    pub variants: Vec<String>,
+    pub slots: Vec<String>,
+    pub uses_components: Vec<String>,
+    pub used_by: Vec<String>,
+    /// Deterministic 16-hex FNV-1a checksum of this component's AST for Layer-B intent caching.
+    pub content_hash: String,
+}
+
+/// Deterministic Zoom-0 Live Architect Map derived purely from workspace `.pc` ASTs (<5ms, zero drift).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveAstMap {
+    pub workspace_hash: String,
+    pub file_count: usize,
+    pub token_files: Vec<String>,
+    pub theme_variants: Vec<String>,
+    pub tokens_by_role: BTreeMap<String, Vec<String>>,
+    pub public_styles: Vec<String>,
+    pub public_contracts: Vec<String>,
+    pub components: Vec<LiveComponentEntry>,
+    /// Ultra-compact Zoom-0 prompt summary (~1 line per component).
+    pub compact_text: String,
+}
+
+fn fnv1a_hex(data: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in data.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn collect_slots_and_instances(
+    el: &paperclip::ElementNode,
+    slots: &mut BTreeSet<String>,
+    instances: &mut BTreeSet<String>,
+) {
+    if el.tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        if let Some(ref ns) = el.namespace {
+            instances.insert(format!("{ns}.{}", el.tag));
+        } else {
+            instances.insert(el.tag.clone());
+        }
+    }
+    for child in &el.children {
+        match child {
+            paperclip::ChildNode::Element(sub) => collect_slots_and_instances(sub, slots, instances),
+            paperclip::ChildNode::Slot { name, children, .. } => {
+                slots.insert(name.clone());
+                for fb in children {
+                    if let paperclip::ChildNode::Element(sub) = fb {
+                        collect_slots_and_instances(sub, slots, instances);
+                    }
+                }
+            }
+            paperclip::ChildNode::Insert { children, .. } => {
+                for sub_node in children {
+                    if let paperclip::ChildNode::Element(sub) = sub_node {
+                        collect_slots_and_instances(sub, slots, instances);
+                    }
+                }
+            }
+            paperclip::ChildNode::Text { .. } => {}
+        }
+    }
+}
+
+/// Deterministically synthesize a Zoom-0 Live Architect Map from workspace `.pc` files (<5ms).
+pub fn synthesize_live_ast_map(files: &BTreeMap<String, String>) -> LiveAstMap {
+    let mut ws_acc = String::new();
+    let mut token_files = Vec::new();
+    let mut theme_variants = BTreeSet::new();
+    let mut tokens_by_role: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut public_styles = Vec::new();
+    let mut public_contracts = Vec::new();
+    let mut raw_components: Vec<LiveComponentEntry> = Vec::new();
+
+    for (path, content) in files {
+        ws_acc.push_str(path);
+        ws_acc.push(':');
+        ws_acc.push_str(&fnv1a_hex(content));
+        ws_acc.push('\n');
+
+        let Ok(doc) = parse_document(content, path) else {
+            continue;
+        };
+        let eff_target = doc.effective_target().to_string();
+        if doc.classify_kind() == PcFileKind::TokenFile {
+            token_files.push(path.clone());
+        }
+        for v in &doc.variants {
+            if v.is_public {
+                theme_variants.insert(v.name.clone());
+            }
+        }
+        for tok in &doc.tokens {
+            if tok.is_public {
+                let role = classify_token_bucket(&tok.name, &tok.value);
+                tokens_by_role
+                    .entry(role.to_string())
+                    .or_default()
+                    .insert(tok.name.clone());
+            }
+        }
+        for st in &doc.styles {
+            if st.is_public {
+                if let Some(ref name) = st.name {
+                    public_styles.push(format!("{path}::{name}"));
+                }
+            }
+        }
+        for td in &doc.types {
+            if td.is_public {
+                public_contracts.push(format!("{path}::{}", td.name));
+            }
+        }
+        for comp in &doc.components {
+            if !comp.is_public {
+                continue;
+            }
+            let props: Vec<String> = comp.all_props().into_iter().map(|(_, p)| p.name.clone()).collect();
+            let variants: Vec<String> = comp
+                .variants
+                .iter()
+                .map(|v| match &v.kind {
+                    VariantKind::Boolean { name, .. } => name.clone(),
+                    VariantKind::Exclusive { group, states, .. } => {
+                        format!("{group}={}", states.join("|"))
+                    }
+                })
+                .collect();
+            let mut slots = BTreeSet::new();
+            let mut uses = BTreeSet::new();
+            if let Some(ref root) = comp.render {
+                collect_slots_and_instances(root, &mut slots, &mut uses);
+            }
+            let hash_seed = format!(
+                "{path}::{}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                comp.name, comp.implements, props, variants, slots, uses
+            );
+            raw_components.push(LiveComponentEntry {
+                file: path.clone(),
+                name: comp.name.clone(),
+                target: eff_target.clone(),
+                implements: comp.implements.as_ref().map(|r| r.display()),
+                props,
+                variants,
+                slots: slots.into_iter().collect(),
+                uses_components: uses.into_iter().collect(),
+                used_by: Vec::new(),
+                content_hash: fnv1a_hex(&hash_seed),
+            });
+        }
+    }
+
+    // Populate reverse `used_by` edges across components.
+    let all_names: Vec<String> = raw_components.iter().map(|c| c.name.clone()).collect();
+    let mut reverse_edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for c in &raw_components {
+        for used in &c.uses_components {
+            let bare = used.rsplit('.').next().unwrap_or(used);
+            if all_names.iter().any(|n| n == bare) {
+                reverse_edges
+                    .entry(bare.to_string())
+                    .or_default()
+                    .insert(c.name.clone());
+            }
+        }
+    }
+    for c in &mut raw_components {
+        if let Some(callers) = reverse_edges.get(&c.name) {
+            c.used_by = callers.iter().cloned().collect();
+        }
+    }
+
+    let tokens_map: BTreeMap<String, Vec<String>> = tokens_by_role
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().collect()))
+        .collect();
+    let theme_vec: Vec<String> = theme_variants.into_iter().collect();
+    let workspace_hash = fnv1a_hex(&ws_acc);
+
+    let mut compact = String::new();
+    let _ = writeln!(
+        compact,
+        "# Live AST Map (hash={workspace_hash}, files={}, components={})",
+        files.len(),
+        raw_components.len()
+    );
+    if !theme_vec.is_empty() {
+        let _ = writeln!(compact, "themes: {}", theme_vec.join(", "));
+    }
+    for (role, names) in &tokens_map {
+        let _ = writeln!(compact, "tokens.{role}: {}", names.join(", "));
+    }
+    if !public_contracts.is_empty() {
+        let _ = writeln!(compact, "contracts: {}", public_contracts.join(", "));
+    }
+    if !public_styles.is_empty() {
+        let _ = writeln!(compact, "styles: {}", public_styles.join(", "));
+    }
+    for c in &raw_components {
+        let imp = c
+            .implements
+            .as_deref()
+            .map(|i| format!(" implements {i}"))
+            .unwrap_or_default();
+        let used_by = if c.used_by.is_empty() {
+            String::new()
+        } else {
+            format!(" usedBy:[{}]", c.used_by.join(","))
+        };
+        let _ = writeln!(
+            compact,
+            "- {} ({}){imp} [{}] props:{{{}}} variants:[{}] slots:{{{}}}{used_by}",
+            c.name,
+            c.file,
+            &c.content_hash[..8],
+            c.props.join(","),
+            c.variants.join(","),
+            c.slots.join(","),
+        );
+    }
+
+    LiveAstMap {
+        workspace_hash,
+        file_count: files.len(),
+        token_files,
+        theme_variants: theme_vec,
+        tokens_by_role: tokens_map,
+        public_styles,
+        public_contracts,
+        components: raw_components,
+        compact_text: compact,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

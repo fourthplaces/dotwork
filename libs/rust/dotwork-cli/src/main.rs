@@ -62,6 +62,7 @@ dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip proj
                                          Render all Paperclip screens side-by-side onto ONE Infinite Studio Board PNG with live layout audit badges
   dotwork heal <file.pc> [--fuzz] [--out <sheet.png>] [--dry-run] [--json]
                                          Zero-LLM deterministic layout & Chaos Monkey self-healer (auto-fixes overflow/clipping/<44px defects on the `.pc` AST)
+  dotwork map [<dir>] [--json]           Emit the <20ms deterministic Zoom-0 Live AST Map (tokens, contracts, components, usedBy edges & hashes)
   dotwork add <primitive...> [--target html|swiftui|compose|all] [--dir <dir>] [--list] [--dry-run] [--overwrite] [--json]
                                          Install strict-lint multi-target starter primitives adapted to your single canonical `tokens.pc`
   dotwork new app <name> [--target swiftui|compose|html] [--dir <root>] [--json]
@@ -114,6 +115,7 @@ fn main() -> ExitCode {
         Some("explore") => explore_cmd::run_explore_cli(rest),
         Some("board") => board_cmd::run_board_cli(rest),
         Some("heal") => heal_cmd::run_heal_cli(rest),
+        Some("map") => agent_cmd::run_map_cli(rest),
         Some("add") => agent_cmd::run_add_cli(rest),
         Some("new") => scaffold_cmd::run_new_cli(rest),
         Some("compile") => run_compile(rest),

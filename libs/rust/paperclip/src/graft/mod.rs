@@ -136,7 +136,7 @@ mod reconcile;
 
 pub use blast_radius::{analyze_blast_radius, diff_graphs, GraphDiffReport};
 pub use lineage::{collect_element_dependency_cone, find_element_across_graphs};
-pub use merge::{merge_pc_documents, DocumentMergeConflict, DocumentMergeResult};
+pub use merge::{merge_component_3way, merge_pc_documents, DocumentMergeConflict, DocumentMergeResult};
 
 use lineage::{find_element_with_context, replace_element_in_doc};
 use reconcile::{

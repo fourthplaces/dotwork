@@ -25,8 +25,9 @@ pub mod verify;
 
 pub use agent_context::{
     merge_agents_md, merge_claude_settings_hook, merge_mcp_json, render_agents_md_block,
-    render_claude_skill_md, render_cursor_rule_mdc, synthesize_agent_briefing, AgentBriefing,
-    AgentContextRequest, AgentContextSummary, AGENTS_MD_END_MARKER, AGENTS_MD_START_MARKER,
+    render_claude_skill_md, render_cursor_rule_mdc, synthesize_agent_briefing,
+    synthesize_live_ast_map, AgentBriefing, AgentContextRequest, AgentContextSummary, LiveAstMap,
+    LiveComponentEntry, AGENTS_MD_END_MARKER, AGENTS_MD_START_MARKER,
 };
 pub use book::{
     book_theme_to_pc, book_to_pc, lower_book, lower_book_with_paintings,

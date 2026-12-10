@@ -3215,6 +3215,26 @@ impl<'a> SwiftCtx<'a> {
                 out.push_str(&format!("\n{pad}.padding({expr_s})"));
             }
         }
+        for (props, edge) in [
+            (&["paddingInline", "padding-inline", "paddingHorizontal", "padding-horizontal"][..], ".horizontal"),
+            (&["paddingBlock", "padding-block", "paddingVertical", "padding-vertical"][..], ".vertical"),
+            (&["paddingTop", "padding-top"][..], ".top"),
+            (&["paddingBottom", "padding-bottom"][..], ".bottom"),
+            (&["paddingLeft", "padding-left", "paddingLeading", "padding-leading"][..], ".leading"),
+            (&["paddingRight", "padding-right", "paddingTrailing", "padding-trailing"][..], ".trailing"),
+        ] {
+            if let Some(expr_s) = self.swift_layered_style_expr(
+                file,
+                comp,
+                el,
+                props,
+                PrimitiveType::Length,
+                "0",
+                prop_types,
+            ) {
+                out.push_str(&format!("\n{pad}.padding({edge}, {expr_s})"));
+            }
+        }
 
         let width_is_full_pct = matches!(
             self.collect_flattened_style_layers(file, el, &["width"]).0.as_ref().map(|(_, e)| *e),
@@ -7178,5 +7198,39 @@ public component PingPongBadge {
                 }
             }
         }
+    }
+
+    #[test]
+    fn swiftui_lowers_directional_padding_edges_cleanly() {
+        let src = r#"
+target swiftui
+
+public component PillTag {
+  render HStack root {
+    style {
+      paddingInline: 16px
+      paddingBlock: 8px
+      paddingTop: 4px
+    }
+    Text label {
+      text "Lumen"
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("pill.pc", src);
+        let graph = PcGraph::load("pill.pc", &loader).expect("load pill.pc");
+        let out = compile_swiftui_with_options(
+            &graph,
+            &SwiftUiOptions {
+                emit_previews: false,
+                ..Default::default()
+            },
+        )
+        .expect("compile swiftui");
+        let swift = &out.swift;
+        assert!(swift.contains(".padding(.horizontal, CGFloat(16))"), "{swift}");
+        assert!(swift.contains(".padding(.vertical, CGFloat(8))"), "{swift}");
+        assert!(swift.contains(".padding(.top, CGFloat(4))"), "{swift}");
     }
 }
