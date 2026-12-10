@@ -123,6 +123,64 @@ fn lower_variation_to_state_ops(
     Ok((ops, touched))
 }
 
+/// Collect compiler + lint diagnostics from a `ValidationReport` for AI off-screen verification.
+///
+/// Escalates overlapping/invalid `@frame` bounds on `touched_file` to blocking errors so both the
+/// built-in Studio agent (`dry_run_verify_pc_text`) and `/channel` agents (`verify_channel_draft`)
+/// automatically separate colliding artboards before publishing live — while keeping them as
+/// non-blocking warnings for human WIP edits in CLI/LSP `Recommended` mode.
+fn push_ai_validation_diagnostics(
+    report: paperclip::ValidationReport,
+    touched_file: &str,
+    out: &mut Vec<Value>,
+) {
+    for d in report.compiler_diagnostics {
+        if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
+            out.push(json!({
+                "severity": "error",
+                "file": d.file,
+                "code": d.code,
+                "message": d.message,
+                "hint": d.hint,
+                "line": d.line,
+                "col": d.col,
+            }));
+        }
+    }
+    for f in report.lint.findings {
+        let d = f.diagnostic;
+        let is_ai_blocking_frame_lint =
+            f.rule_id == "no-overlapping-frames" || f.rule_id == "invalid-frame-bounds";
+        let effective_severity = if is_ai_blocking_frame_lint
+            && d.file == touched_file
+            && matches!(
+                d.severity,
+                paperclip::DiagnosticSeverity::Warning | paperclip::DiagnosticSeverity::Error
+            ) {
+            paperclip::DiagnosticSeverity::Error
+        } else {
+            d.severity
+        };
+        if matches!(
+            effective_severity,
+            paperclip::DiagnosticSeverity::Error | paperclip::DiagnosticSeverity::Warning
+        ) {
+            out.push(json!({
+                "severity": effective_severity,
+                "file": d.file,
+                "code": d.code,
+                "ruleId": f.rule_id,
+                "message": d.message,
+                "hint": d.hint,
+                "related": f.related,
+                "fixContext": f.fix_context,
+                "line": d.line,
+                "col": d.col,
+            }));
+        }
+    }
+}
+
 impl SessionStore {
     /// List visible staged variations for a channel session:
     /// - Always includes public (`private == false`) proposals.
@@ -308,57 +366,7 @@ impl SessionStore {
                             .unwrap_or_default();
                         let report =
                             paperclip::validate_graph_with_lint(&graph, &schemas, &linters, &lint_cfg);
-                        for d in report.compiler_diagnostics {
-                            if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
-                                diagnostics.push(json!({
-                                    "severity": "error",
-                                    "file": d.file,
-                                    "code": d.code,
-                                    "message": d.message,
-                                    "hint": d.hint,
-                                    "line": d.line,
-                                    "col": d.col,
-                                }));
-                            }
-                        }
-                        for f in report.lint.findings {
-                            let d = f.diagnostic;
-                            // Escalate overlapping/invalid `@frame` bounds on the touched file to a
-                            // blocking error during AI dry-run verification so agents automatically
-                            // separate colliding artboards before publishing live (while staying
-                            // non-blocking warnings for human WIP edits in CLI/LSP `Recommended`).
-                            let is_ai_blocking_frame_lint = f.rule_id == "no-overlapping-frames"
-                                || f.rule_id == "invalid-frame-bounds";
-                            let effective_severity = if is_ai_blocking_frame_lint
-                                && d.file == clean
-                                && matches!(
-                                    d.severity,
-                                    paperclip::DiagnosticSeverity::Warning
-                                        | paperclip::DiagnosticSeverity::Error
-                                ) {
-                                paperclip::DiagnosticSeverity::Error
-                            } else {
-                                d.severity
-                            };
-                            if matches!(
-                                effective_severity,
-                                paperclip::DiagnosticSeverity::Error
-                                    | paperclip::DiagnosticSeverity::Warning
-                            ) {
-                                diagnostics.push(json!({
-                                    "severity": effective_severity,
-                                    "file": d.file,
-                                    "code": d.code,
-                                    "ruleId": f.rule_id,
-                                    "message": d.message,
-                                    "hint": d.hint,
-                                    "related": f.related,
-                                    "fixContext": f.fix_context,
-                                    "line": d.line,
-                                    "col": d.col,
-                                }));
-                            }
-                        }
+                        push_ai_validation_diagnostics(report, clean, &mut diagnostics);
                     }
                     Err(err) => {
                         diagnostics.push(json!({
@@ -527,23 +535,7 @@ impl SessionStore {
                 Ok(graph) => {
                     let report =
                         paperclip::validate_graph_with_lint(&graph, &schemas, &linters, &lint_cfg);
-                    for d in report.all_diagnostics() {
-                        if matches!(
-                            d.severity,
-                            paperclip::DiagnosticSeverity::Error
-                                | paperclip::DiagnosticSeverity::Warning
-                        ) {
-                            diagnostics.push(json!({
-                                "severity": d.severity,
-                                "file": d.file,
-                                "code": d.code,
-                                "message": d.message,
-                                "hint": d.hint,
-                                "line": d.line,
-                                "col": d.col,
-                            }));
-                        }
-                    }
+                    push_ai_validation_diagnostics(report, clean, &mut diagnostics);
                 }
                 Err(err) => {
                     diagnostics.push(json!({

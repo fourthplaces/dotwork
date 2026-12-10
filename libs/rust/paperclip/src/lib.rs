@@ -56,11 +56,11 @@ pub use ast::{
 };
 pub use lint::{
     apply_safe_fixes, collect_document_frames, find_preceding_frame_annotation_span,
-    infer_canvas_frame_gap, lint_graph, lookup_rule_meta, next_non_overlapping_frame_origin,
-    validate_graph_with_lint, ActiveAllowance, CanvasFrameRect, DesignSystemReport, DiagnosticSpan,
-    LayerRule, LintConfig, LintContext, LintFinding, LintFix, LintLevel, LintPreset, LintReport,
-    LinterRegistry, PathLintOverride, RawLintFinding, RuleCategory, RuleMeta, TargetLinter,
-    ValidationReport, ALL_RULES, DEFAULT_FRAME_GAP_PX,
+    infer_canvas_frame_gap, lint_graph, lookup_rule_meta, next_canvas_append_origin,
+    next_non_overlapping_frame_origin, validate_graph_with_lint, ActiveAllowance, CanvasFrameRect,
+    DesignSystemReport, DiagnosticSpan, LayerRule, LintConfig, LintContext, LintFinding, LintFix,
+    LintLevel, LintPreset, LintReport, LinterRegistry, PathLintOverride, RawLintFinding,
+    RuleCategory, RuleMeta, TargetLinter, ValidationReport, ALL_RULES, DEFAULT_FRAME_GAP_PX,
 };
 pub use config::{
     AssetPolicy, CssMode, DotworkProjectConfig, ExportProjectConfig, FontConfig, McpProjectConfig,

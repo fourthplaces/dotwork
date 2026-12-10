@@ -434,8 +434,7 @@ impl SessionStore {
                     return None;
                 }
                 let gap = paperclip::infer_canvas_frame_gap(&frames);
-                let (nx, ny) =
-                    paperclip::next_non_overlapping_frame_origin(&frames, 480.0, 420.0, None, gap);
+                let (nx, ny) = paperclip::next_canvas_append_origin(&frames, gap);
                 let compact: Vec<Value> = frames
                     .iter()
                     .take(24)

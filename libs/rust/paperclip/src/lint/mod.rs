@@ -29,8 +29,8 @@ pub use report::{
     DesignSystemReport, DiagnosticSpan, LintFinding, LintFix, LintReport, ValidationReport,
 };
 pub use rules::{
-    collect_document_frames, infer_canvas_frame_gap, next_non_overlapping_frame_origin,
-    CanvasFrameRect, DEFAULT_FRAME_GAP_PX,
+    collect_document_frames, infer_canvas_frame_gap, next_canvas_append_origin,
+    next_non_overlapping_frame_origin, CanvasFrameRect, DEFAULT_FRAME_GAP_PX,
 };
 
 use crate::ast::LintAllowDirective;

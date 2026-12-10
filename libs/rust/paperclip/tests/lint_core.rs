@@ -968,3 +968,56 @@ public component MissingDims {
         "expected standaloneCollision resolved after fix:\n{fixed}"
     );
 }
+
+#[test]
+fn staggered_overlap_chain_reports_real_source_rects_with_zero_phantom_collisions() {
+    // FrameA: [40..440], FrameB: [100..500] (overlaps FrameA by 340px),
+    // FrameC: [440..840] (touches FrameA, overlaps FrameB by 60px at FrameB's REAL rect (100, 40)).
+    // Detection must report FrameB's actual (100, 40) rect and 60×300px overlap (NOT a phantom
+    // virtual slot!), while single-pass `--fix` still untangles BOTH FrameB and FrameC cleanly.
+    let src = r#"target html
+
+/** @frame(x: 40, y: 40, width: 400, height: 300) */
+public component FrameA {
+  render div a { text "A" }
+}
+
+/** @frame(x: 100, y: 40, width: 400, height: 300) */
+public component FrameB {
+  render div b { text "B" }
+}
+
+/** @frame(x: 440, y: 40, width: 400, height: 300) */
+public component FrameC {
+  render div c { text "C" }
+}
+"#;
+
+    let report = lint_mem(&[("stagger.pc", src)], "stagger.pc", &LintConfig::default());
+    let overlaps: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "no-overlapping-frames")
+        .collect();
+    assert_eq!(overlaps.len(), 2, "expected 2 findings (FrameB + FrameC): {overlaps:#?}");
+
+    // FrameC must cite FrameB's REAL coordinates (100, 40) and exact 60×300px overlap.
+    assert!(
+        overlaps[1].diagnostic.message.contains("FrameC")
+            && overlaps[1].diagnostic.message.contains("(100, 40, 400×300)")
+            && overlaps[1].diagnostic.message.contains("60×300px"),
+        "FrameC diagnostic must reflect real source geometry: {}",
+        overlaps[1].diagnostic.message
+    );
+
+    let (fixed, n) = apply_safe_fixes("stagger.pc", src, &report.findings);
+    assert_eq!(n, 2, "expected 2 safe fixes applied:\n{fixed}");
+    let after = lint_mem(&[("stagger.pc", &fixed)], "stagger.pc", &LintConfig::default());
+    assert!(
+        !after
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "no-overlapping-frames"),
+        "expected ZERO overlaps after single-pass --fix:\n{fixed}"
+    );
+}

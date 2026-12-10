@@ -2535,6 +2535,29 @@ pub fn collect_document_frames(doc: &Document) -> Vec<CanvasFrameRect> {
     out
 }
 
+/// Compute a size-independent `(x, y)` origin strictly to the right of every existing artboard
+/// on the canvas (`(maxRight + gap, minY)`), guaranteed never to collide with any existing frame
+/// regardless of the newly appended artboard's width or height.
+pub fn next_canvas_append_origin(existing: &[CanvasFrameRect], gap: f64) -> (f64, f64) {
+    let gap = if gap.is_finite() && gap >= 0.0 {
+        gap
+    } else {
+        DEFAULT_FRAME_GAP_PX
+    };
+    if existing.is_empty() {
+        return (40.0, 40.0);
+    }
+    let min_y = existing
+        .iter()
+        .map(|f| f.y)
+        .fold(f64::INFINITY, f64::min);
+    let max_right = existing
+        .iter()
+        .map(CanvasFrameRect::right)
+        .fold(f64::NEG_INFINITY, f64::max);
+    (clean_coord(max_right + gap), clean_coord(min_y))
+}
+
 /// Compute a guaranteed non-overlapping `(x, y)` origin for a new or relocated artboard frame of
 /// size `(width, height)` given existing `obstacles` on the same canvas.
 ///
@@ -2749,25 +2772,28 @@ fn run_canvas_frame_rules(ctx: &LintContext<'_>, out: &mut Vec<RawLintFinding>) 
             continue;
         }
 
-        // 2. Pairwise AABB overlap detection with globally collision-free single-pass placement.
-        // We check each frame against the virtual `placed` list (earlier frames, with any already-
-        // flagged colliding frame moved to its suggested slot) and compute suggested slots against
-        // BOTH `placed` AND all remaining untouched frames so a suggestion never collides with a
-        // later clean frame OR another concurrently fixed frame.
+        // 2. Pairwise AABB overlap detection + globally collision-free single-pass placement.
+        //
+        // Separation of concerns:
+        // - Collision detection ALWAYS checks `curr` against actual earlier frames (`valid_frames[0..i]`),
+        //   so every reported rect, overlap area, and related span reflects the real source file with
+        //   zero phantom collisions against virtual/relocated slots (including when an earlier frame is
+        //   suppressed via `// pc-allow(no-overlapping-frames)`).
+        // - Slot suggestion passes BOTH all other real frames AND `reserved` earlier suggestions as
+        //   obstacles so applying all fixes in one pass produces a globally disjoint layout.
         let gap = infer_canvas_frame_gap(&valid_frames);
-        let mut placed: Vec<CanvasFrameRect> = Vec::with_capacity(valid_frames.len());
+        let mut reserved: Vec<CanvasFrameRect> = Vec::new();
 
         for i in 0..valid_frames.len() {
             let curr = &valid_frames[i];
             let mut collisions: Vec<(&CanvasFrameRect, (f64, f64, f64, f64))> = Vec::new();
-            for prev in &placed {
+            for prev in &valid_frames[..i] {
                 if let Some(ov) = frame_overlap_rect(curr, prev) {
                     collisions.push((prev, ov));
                 }
             }
 
             if collisions.is_empty() {
-                placed.push(curr.clone());
                 continue;
             }
 
@@ -2784,11 +2810,12 @@ fn run_canvas_frame_rules(ctx: &LintContext<'_>, out: &mut Vec<RawLintFinding>) 
                 })
                 .unwrap();
 
-            // Build global obstacle list: all already-placed (virtual) frames + all remaining frames.
+            // Global obstacle set: every other real frame + every previously reserved suggestion.
             let mut obstacles: Vec<CanvasFrameRect> =
-                Vec::with_capacity(valid_frames.len().saturating_sub(1));
-            obstacles.extend(placed.iter().cloned());
+                Vec::with_capacity(valid_frames.len() - 1 + reserved.len());
+            obstacles.extend(valid_frames[..i].iter().cloned());
             obstacles.extend(valid_frames[i + 1..].iter().cloned());
+            obstacles.extend(reserved.iter().cloned());
 
             let (sx, sy) = next_non_overlapping_frame_origin(
                 &obstacles,
@@ -2898,11 +2925,11 @@ fn run_canvas_frame_rules(ctx: &LintContext<'_>, out: &mut Vec<RawLintFinding>) 
                 })),
             });
 
-            // Record virtual non-overlapping position so subsequent stacked frames fan out cleanly.
-            let mut virtual_placed = curr.clone();
-            virtual_placed.x = sx;
-            virtual_placed.y = sy;
-            placed.push(virtual_placed);
+            // Reserve suggested slot so subsequent overlapping frames fan out without colliding.
+            let mut slot = curr.clone();
+            slot.x = sx;
+            slot.y = sy;
+            reserved.push(slot);
         }
     }
 }
