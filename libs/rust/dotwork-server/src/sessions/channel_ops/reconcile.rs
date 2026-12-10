@@ -121,11 +121,27 @@ impl SessionStore {
                 }
             }
 
+            let (ops, effective_base_rev) = match resolve_stale_pc_replace_ops(
+                s,
+                base_rev,
+                ops,
+                ConflictPolicy::RejectOnConflict,
+            ) {
+                Ok(pair) => pair,
+                Err(conflicts) => {
+                    return Ok(ChannelBatchOutcome::Rejected {
+                        epoch: s.epoch,
+                        rev: s.rev,
+                        conflicts,
+                    });
+                }
+            };
+
             match s.reconciler.prepare_batch_for_session(
                 &actor,
                 Some(session_id),
                 label,
-                base_rev,
+                effective_base_rev,
                 s.rev,
                 &ops,
                 ConflictPolicy::RejectOnConflict,
@@ -522,6 +538,11 @@ impl SessionStore {
                     s.rev = s.rev.saturating_add(1);
                     let rev = s.rev;
                     let epoch = s.epoch;
+                    let pc_changed_rel: Vec<String> = changed_full_paths
+                        .iter()
+                        .filter_map(|p| p.strip_prefix("pc/").map(str::to_string))
+                        .collect();
+                    s.snapshot_pc_files_at_current_rev(&pc_changed_rel);
 
                     // Record SHA-256 hash frontier so disk watcher suppresses self-echoes,
                     // then flush committed `.pc` files to disk.
@@ -884,11 +905,27 @@ impl SessionStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
 
+            let (ops, effective_base_rev) = match resolve_stale_pc_replace_ops(
+                s,
+                base_rev,
+                ops,
+                ConflictPolicy::RejectOnConflict,
+            ) {
+                Ok(pair) => pair,
+                Err(conflicts) => {
+                    return Ok(ChannelBatchOutcome::Rejected {
+                        epoch: s.epoch,
+                        rev: s.rev,
+                        conflicts,
+                    });
+                }
+            };
+
             match s.reconciler.prepare_batch_for_session(
                 &actor,
                 Some(session_id),
                 label,
-                base_rev,
+                effective_base_rev,
                 s.rev,
                 &ops,
                 ConflictPolicy::RejectOnConflict,
@@ -1258,6 +1295,11 @@ impl SessionStore {
                     s.rev = s.rev.saturating_add(1);
                     let rev = s.rev;
                     let epoch = s.epoch;
+                    let pc_changed_rel: Vec<String> = changed_full_paths
+                        .iter()
+                        .filter_map(|p| p.strip_prefix("pc/").map(str::to_string))
+                        .collect();
+                    s.snapshot_pc_files_at_current_rev(&pc_changed_rel);
 
                     record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
                     if actor.id != "tool:fs-watch" && actor.id != "p:filesystem" {

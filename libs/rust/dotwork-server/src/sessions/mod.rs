@@ -197,6 +197,10 @@ pub struct Session {
     /// used to suppress both self-echoes and stale-disk ABA reverts when disk flushes lag behind
     /// rapid Studio commits (A -> B in memory while flush A arrives on disk).
     pub recent_studio_pc_hashes: BTreeMap<String, std::collections::VecDeque<String>>,
+    /// Bounded per-file `.pc` revision snapshot ring buffer `(rev, source)` (up to 32 revisions per
+    /// file), enabling zero-I/O algebraic 3-way AST merges (`paperclip::merge_pc_documents`) when a
+    /// stale `base_rev` `StateOp::PcReplace` arrives concurrently with live Studio edits.
+    pub pc_rev_history: BTreeMap<String, std::collections::VecDeque<(u64, String)>>,
     /// Bounded ring buffer of durable `SessionEvent`s emitted on this workspace for zero-drop
     /// `Hello` cursor replay across brief disconnects.
     pub durable_log: std::collections::VecDeque<SessionEvent>,
@@ -204,6 +208,45 @@ pub struct Session {
 }
 
 impl Session {
+    /// Record a committed `.pc` source snapshot at `rev` (bounded to the 32 most recent revisions
+    /// per file) so stale `base_rev` writes can algebraically 3-way merge against their ancestor.
+    pub fn record_pc_rev_snapshot(&mut self, clean_rel_path: &str, rev: u64, content: String) {
+        let hist = self
+            .pc_rev_history
+            .entry(clean_rel_path.to_string())
+            .or_default();
+        if let Some(last) = hist.back_mut() {
+            if last.0 == rev {
+                last.1 = content;
+                return;
+            }
+        }
+        hist.push_back((rev, content));
+        while hist.len() > 32 {
+            hist.pop_front();
+        }
+    }
+
+    /// Snapshot all changed `.pc` files (relative paths without `pc/` prefix) at `self.rev`.
+    pub fn snapshot_pc_files_at_current_rev(&mut self, rel_paths: &[String]) {
+        let rev = self.rev;
+        for clean in rel_paths {
+            let full = format!("pc/{clean}");
+            if let Some(src) = self.workspace.read_text(&full) {
+                self.record_pc_rev_snapshot(clean, rev, src);
+            }
+        }
+    }
+
+    /// Look up the latest recorded `.pc` source for `clean_rel_path` at or before `target_rev`.
+    pub fn pc_source_at_rev(&self, clean_rel_path: &str, target_rev: u64) -> Option<&str> {
+        let hist = self.pc_rev_history.get(clean_rel_path)?;
+        hist.iter()
+            .rev()
+            .find(|(r, _)| *r <= target_rev)
+            .map(|(_, src)| src.as_str())
+    }
+
     /// Unified live collaborator list combining legacy `AwarenessState` entries and
     /// active `WorkspaceChannel` `SessionRoster` participants with zero duplicates.
     pub fn unified_presence_list(&self, now_ms: u64) -> Vec<ParticipantPresence> {
@@ -217,6 +260,115 @@ impl Session {
         }
         out
     }
+}
+
+/// Algebraically 3-way merge any stale `StateOp::PcReplace` ops against the session's recorded
+/// ancestor at `base_rev` (`left = Studio HEAD`, `right = incoming`).
+///
+/// Preserves ALL active Locks and Leases (returned ops still pass through `SessionReconciler`).
+/// When every op in an all-`PcReplace` batch merges cleanly with 0 AST conflicts, advances
+/// `effective_base_rev` to `Some(s.rev)` so the reconciler admits the merged batch cleanly instead
+/// of blocking on coarse file-level path overlap.
+pub(super) fn resolve_stale_pc_replace_ops(
+    s: &Session,
+    base_rev: Option<u64>,
+    ops: Vec<StateOp>,
+    policy: ConflictPolicy,
+) -> Result<(Vec<StateOp>, Option<u64>), Vec<FieldConflict>> {
+    let Some(br) = base_rev else {
+        return Ok((ops, base_rev));
+    };
+    if br >= s.rev || !ops.iter().any(|o| matches!(o, StateOp::PcReplace { .. })) {
+        return Ok((ops, base_rev));
+    }
+
+    let all_pc_replace = ops.iter().all(|o| matches!(o, StateOp::PcReplace { .. }));
+    let mut merged_any = false;
+    let mut all_resolved = true;
+    let mut out_ops = Vec::with_capacity(ops.len());
+    let mut conflicts_out: Vec<FieldConflict> = Vec::new();
+
+    for op in ops {
+        match op {
+            StateOp::PcReplace { path, content } => {
+                let clean = path
+                    .trim_start_matches('/')
+                    .trim_start_matches("pc/")
+                    .to_string();
+                let full = format!("pc/{clean}");
+                let base_src = s.pc_source_at_rev(&clean, br);
+                let head_src = s.workspace.read_text(&full);
+                match (base_src, head_src) {
+                    (Some(bs), Some(hs)) if bs != hs => {
+                        if let (Ok(bd), Ok(hd), Ok(inc)) = (
+                            paperclip::parse_document(bs, &clean),
+                            paperclip::parse_document(&hs, &clean),
+                            paperclip::parse_document(&content, &clean),
+                        ) {
+                            let mres = paperclip::graft::merge_pc_documents(&bd, &hd, &inc);
+                            if mres.conflicts.is_empty() {
+                                let merged_text = paperclip::serialize_document(&mres.merged);
+                                merged_any = true;
+                                out_ops.push(StateOp::PcReplace {
+                                    path,
+                                    content: merged_text,
+                                });
+                            } else if policy == ConflictPolicy::LastWriteWins {
+                                // Even under LWW, keep Studio HEAD on exact ties AND preserve all
+                                // non-conflicting edits from both sides instead of whole-file clobbering.
+                                let merged_text = paperclip::serialize_document(&mres.merged);
+                                merged_any = true;
+                                out_ops.push(StateOp::PcReplace {
+                                    path,
+                                    content: merged_text,
+                                });
+                            } else {
+                                for c in mres.conflicts {
+                                    let sym_path = format!("pc/{clean}/{}", c.symbol_name);
+                                    conflicts_out.push(FieldConflict {
+                                        path: sym_path.clone(),
+                                        detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                                            conflicting_rev: s.rev,
+                                            by_actor: "studio".to_string(),
+                                            conflicting_path: sym_path,
+                                        },
+                                    });
+                                }
+                                all_resolved = false;
+                                out_ops.push(StateOp::PcReplace { path, content });
+                            }
+                        } else {
+                            all_resolved = false;
+                            out_ops.push(StateOp::PcReplace { path, content });
+                        }
+                    }
+                    (Some(_), Some(_)) => {
+                        // Unchanged since `br` — no merge needed for this file.
+                        out_ops.push(StateOp::PcReplace { path, content });
+                    }
+                    _ => {
+                        all_resolved = false;
+                        out_ops.push(StateOp::PcReplace { path, content });
+                    }
+                }
+            }
+            other => {
+                all_resolved = false;
+                out_ops.push(other);
+            }
+        }
+    }
+
+    if !conflicts_out.is_empty() {
+        return Err(conflicts_out);
+    }
+
+    let effective_base_rev = if merged_any && all_pc_replace && all_resolved {
+        Some(s.rev)
+    } else {
+        base_rev
+    };
+    Ok((out_ops, effective_base_rev))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1417,9 +1569,14 @@ impl SessionStore {
             staging: StagingSet::default(),
             reconciler: SessionReconciler::new(),
             recent_studio_pc_hashes: BTreeMap::new(),
+            pc_rev_history: BTreeMap::new(),
             durable_log: std::collections::VecDeque::new(),
             last_style_id: None,
         };
+        let initial_pc_files = session.workspace.text_map_under("pc/");
+        for (rel, src) in initial_pc_files {
+            session.record_pc_rev_snapshot(&rel, session.rev, src);
+        }
         let initial_meta = session.capture_meta();
         session.workspace.set_meta_silent(initial_meta);
         let snap = session.snapshot_json();
