@@ -256,3 +256,24 @@ public style borderedCard {
             res.pc_source
         );
     }
+
+    #[test]
+    fn normalizes_sized_inline_span_and_hoists_hidden_flex_to_variant_arm() {
+        let html = r#"
+        <button data-component="StatusRow" data-variant-status="paid | pending | overdue" class="flex items-center gap-2 p-4 bg-surface text-ink">
+          <span class="w-2 h-2 rounded-full bg-accent"></span>
+          <div class="hidden status-overdue:flex flex-col items-center gap-2">Overdue</div>
+        </button>
+        "#;
+        let opts = ImportOptions {
+            target: ImportTarget::Html,
+            token_import: Some("../tokens.pc".into()),
+            tokens: TokenCatalog::from_tokens_pc(SAMPLE_TOKENS),
+            ..Default::default()
+        };
+        let res = import_html_to_pc(html, &opts);
+        assert!(!res.has_errors, "diagnostics: {:?}", res.diagnostics);
+        assert!(res.pc_source.contains("display: inline-block"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("style variant overdue"), "{}", res.pc_source);
+        assert!(parse_document(&res.pc_source, "status-row.pc").is_ok(), "{}", res.pc_source);
+    }

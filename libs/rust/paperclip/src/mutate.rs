@@ -207,6 +207,14 @@ pub enum MutationOp {
         component: Box<ComponentDecl>,
         index: usize,
     },
+    /// Upsert (replace or append) a single top-level component from raw `.pc` source text.
+    /// Scoped to `FieldPath` `pc/<file>/component/<name>` so parallel participants can author
+    /// distinct components inside the exact same `.pc` playground file with commutative merge
+    /// and algebraic per-session undo.
+    UpsertComponentSource {
+        name: String,
+        source: String,
+    },
     /// Lift an existing element into a new top-level `public component <Name>` and replace its
     /// original site with an instance `<Name>` (Figma/Paperclip `Create Component ⌥⌘K`).
     ConvertToComponent {
@@ -715,7 +723,8 @@ impl MutationOp {
                 segs
             }
             MutationOp::CreateComponent { name, .. }
-            | MutationOp::RemoveComponent { name } => {
+            | MutationOp::RemoveComponent { name }
+            | MutationOp::UpsertComponentSource { name, .. } => {
                 vec!["component".to_string(), name.clone()]
             }
             MutationOp::RestoreComponent { component, .. } => {
@@ -1739,10 +1748,44 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
             })
         }
         MutationOp::RestoreComponent { component, index } => {
-            let pos = (*index).min(doc.components.len());
             let name = component.name.clone();
-            doc.components.insert(pos, (**component).clone());
-            Some(MutationOp::RemoveComponent { name })
+            if let Some(existing_idx) = doc.components.iter().position(|c| c.name == name) {
+                let replaced = doc.components.remove(existing_idx);
+                let pos = (*index).min(doc.components.len());
+                doc.components.insert(pos, (**component).clone());
+                Some(MutationOp::RestoreComponent {
+                    component: Box::new(replaced),
+                    index: existing_idx,
+                })
+            } else {
+                let pos = (*index).min(doc.components.len());
+                doc.components.insert(pos, (**component).clone());
+                Some(MutationOp::RemoveComponent { name })
+            }
+        }
+        MutationOp::UpsertComponentSource { name, source } => {
+            let parsed = crate::parser::parse_document(source, "__upsert__.pc").ok()?;
+            let new_comp = parsed
+                .components
+                .iter()
+                .find(|c| c.name == *name)
+                .or_else(|| parsed.components.first())?
+                .clone();
+            let target_name = new_comp.name.clone();
+            if let Some(idx) = doc
+                .components
+                .iter()
+                .position(|c| c.name == *name || c.name == target_name)
+            {
+                let previous = std::mem::replace(&mut doc.components[idx], new_comp);
+                Some(MutationOp::RestoreComponent {
+                    component: Box::new(previous),
+                    index: idx,
+                })
+            } else {
+                doc.components.push(new_comp);
+                Some(MutationOp::RemoveComponent { name: target_name })
+            }
         }
         MutationOp::ConvertToComponent { element_id, name } => {
             let desired = if name.trim().is_empty() {
@@ -4982,5 +5025,54 @@ public component PulseCard {
         assert!(added.contains("30% -> beat30"));
         apply_mutation_with_inverse(&mut doc, &inv_add).expect("undo insert");
         assert!(!serialize_document(&doc).contains("30% -> beat30"));
+    }
+
+    #[test]
+    fn upsert_component_source_has_disjoint_field_paths_and_algebraic_undo() {
+        let initial = r#"target html
+public component Shell {
+  render div root { text "Shell" }
+}
+"#;
+        let mut doc = parse_document(initial, "playground.pc").expect("parse");
+
+        let op_a = MutationOp::UpsertComponentSource {
+            name: "CardA".to_string(),
+            source: "public component CardA { prop title: string = \"A\" render div root { text title } }".to_string(),
+        };
+        let op_b = MutationOp::UpsertComponentSource {
+            name: "CardB".to_string(),
+            source: "public component CardB { prop title: string = \"B\" render div root { text title } }".to_string(),
+        };
+
+        // Disjoint FieldPath segments -> commutative merge inside the exact same .pc file!
+        assert_eq!(op_a.address_segments(), vec!["component", "CardA"]);
+        assert_eq!(op_b.address_segments(), vec!["component", "CardB"]);
+        assert_ne!(op_a.address_segments(), op_b.address_segments());
+
+        let inv_a = apply_mutation_with_inverse(&mut doc, &op_a).expect("upsert A");
+        let inv_b = apply_mutation_with_inverse(&mut doc, &op_b).expect("upsert B");
+        assert_eq!(doc.components.len(), 3);
+        assert!(serialize_document(&doc).contains("component CardA"));
+        assert!(serialize_document(&doc).contains("component CardB"));
+
+        // Replace CardA in-place and undo/redo cleanly without disturbing Shell or CardB!
+        let op_a2 = MutationOp::UpsertComponentSource {
+            name: "CardA".to_string(),
+            source: "public component CardA { prop title: string = \"A2\" render div root { text title } }".to_string(),
+        };
+        let inv_a2 = apply_mutation_with_inverse(&mut doc, &op_a2).expect("replace A");
+        assert!(serialize_document(&doc).contains("\"A2\""));
+        let redo_a2 = apply_mutation_with_inverse(&mut doc, &inv_a2).expect("undo replace A");
+        assert!(serialize_document(&doc).contains("\"A\""));
+        assert!(!serialize_document(&doc).contains("\"A2\""));
+        apply_mutation_with_inverse(&mut doc, &redo_a2).expect("redo replace A");
+        assert!(serialize_document(&doc).contains("\"A2\""));
+
+        // Undo original inserts of CardB and CardA -> back to original Shell only!
+        apply_mutation_with_inverse(&mut doc, &inv_b).expect("undo B");
+        apply_mutation_with_inverse(&mut doc, &inv_a).expect("undo A");
+        assert_eq!(doc.components.len(), 1);
+        assert_eq!(doc.components[0].name, "Shell");
     }
 }

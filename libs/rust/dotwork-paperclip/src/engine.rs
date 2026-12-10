@@ -399,6 +399,7 @@ pub fn dotwork_mount_codegen() -> MountCodegen {
         role_constraint_key: Some("role".to_string()),
         per_target: BTreeMap::new(),
         mount_interfaces: BTreeMap::new(),
+        esm_module_import: None,
     }
 }
 
