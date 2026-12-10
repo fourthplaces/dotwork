@@ -1,51 +1,57 @@
 target html
 
 import "../tokens.pc" as t
-import "../../../paperclip/currents.pc" as currents
+import "../../../../examples/paperclip/currents.pc" as currents
 
-// Monokrom Fabric Editorial Fonts (first-class Paperclip font declarations, served live by Dotwork Studio)
 font FabricCondMedium {
   family: "Fabric Sans Display Condensed"
   src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
   weight: "500"
   display: "swap"
 }
+
 font FabricCondBlack {
   family: "Fabric Sans Display Condensed"
   src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
   weight: "800 900"
   display: "swap"
 }
+
 font FabricSerifRegular {
   family: "Fabric Serif"
   src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
   weight: "400"
   display: "swap"
 }
+
 font FabricSerifMedium {
   family: "Fabric Serif"
   src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
   weight: "500 600"
   display: "swap"
 }
+
 font FabricSerifBold {
   family: "Fabric Serif"
   src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
   weight: "700"
   display: "swap"
 }
+
 font FabricSansRegular {
   family: "Fabric Sans"
   src: asset("web/fonts/FabricSansTrial-Regular.woff2")
   weight: "400"
   display: "swap"
 }
+
 font FabricSansMedium {
   family: "Fabric Sans"
   src: asset("web/fonts/FabricSansTrial-Medium.woff2")
   weight: "500 600"
   display: "swap"
 }
+
 font FabricSansBold {
   family: "Fabric Sans"
   src: asset("web/fonts/FabricSansTrial-Bold.woff2")
@@ -295,7 +301,7 @@ component EventStoryCard {
 
 /**
  * Full 1:1 MN Together Broadsheet Edition artboard for Dotwork Studio.
- * @frame(x: -206, y: 40, width: 1526, height: 2672)
+ * @frame(x: -349, y: 40, width: 1669, height: 2672)
  */
 public component BroadsheetEdition {
   render div page {
