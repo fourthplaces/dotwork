@@ -114,6 +114,7 @@ impl Server {
                 shutdown.await;
             })
             .await;
+        crate::surface_runner::shutdown_all_runners();
         drop(watcher);
     }
 
@@ -129,6 +130,7 @@ impl Server {
                     let _ = shutdown.await;
                 })
                 .await;
+            crate::surface_runner::shutdown_all_runners();
             drop(watcher);
         });
     }

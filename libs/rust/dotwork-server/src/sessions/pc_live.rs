@@ -1202,30 +1202,111 @@ public component {comp_name} {{\n\
         }
     }
 
-    /// Resolve a session-relative `.pc` path to its real disk location (if backed by disk).
+    /// Resolve a session-relative `.pc` path to its real canonicalized disk location (if backed by disk).
+    /// Rejects `..`/absolute/backslash traversal and enforces containment inside the session's
+    /// `project_root` / `source_path` and any configured `allowed_roots`.
     pub fn resolve_pc_disk_path(&self, session_id: &str, pc_path: &str) -> Option<PathBuf> {
-        let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");
+        let raw = pc_path.trim();
+        if raw.is_empty() || raw.contains('\\') || raw.contains('\0') {
+            return None;
+        }
+        // Reject explicit leading absolute paths (e.g. `//etc/passwd` or `/etc/passwd` outside session)
+        // while still stripping a single URL route-prefix `/` or `pc/`.
+        let trimmed = raw.strip_prefix('/').unwrap_or(raw);
+        let clean = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
+        if clean.is_empty() {
+            return None;
+        }
+        let rel_path = Path::new(clean);
+        if rel_path.is_absolute()
+            || !rel_path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+        {
+            return None;
+        }
+
+        let allowed_canon: Vec<PathBuf> = self
+            .allowed_roots()
+            .iter()
+            .filter_map(|r| std::fs::canonicalize(r).ok())
+            .collect();
+        let within_allowed = |canon: &Path| -> bool {
+            allowed_canon.is_empty() || allowed_canon.iter().any(|root| canon.starts_with(root))
+        };
+
         let sessions = self.sessions.read();
         let s = sessions.get(session_id)?;
+
         if let Some(ref root) = s.project_root {
-            let candidate = root.join(clean);
-            if candidate.is_file() {
-                return Some(candidate);
+            if let Ok(root_canon) = std::fs::canonicalize(root) {
+                for cand_rel in [rel_path, Path::new(trimmed)] {
+                    if !cand_rel.is_absolute()
+                        && cand_rel.components().all(|c| {
+                            matches!(
+                                c,
+                                std::path::Component::Normal(_) | std::path::Component::CurDir
+                            )
+                        })
+                    {
+                        if let Ok(cand_canon) = std::fs::canonicalize(root_canon.join(cand_rel)) {
+                            if cand_canon.starts_with(&root_canon)
+                                && cand_canon.is_file()
+                                && within_allowed(&cand_canon)
+                            {
+                                return Some(cand_canon);
+                            }
+                        }
+                    }
+                }
             }
         }
+
         if let Some(ref src) = s.source_path {
-            if src.is_file() {
-                let candidate = src.parent().map(|dir| dir.join(clean));
-                if let Some(c) = candidate {
-                    return Some(c);
+            if let Ok(src_canon) = std::fs::canonicalize(src) {
+                if src_canon.is_file() {
+                    // Only return `source_path` when it actually matches the requested `.pc` file,
+                    // or a real file inside `source_path.parent()` matching `rel_path`.
+                    if let Some(parent_canon) = src_canon.parent() {
+                        if let Ok(cand_canon) = std::fs::canonicalize(parent_canon.join(rel_path)) {
+                            if cand_canon.starts_with(parent_canon)
+                                && cand_canon.is_file()
+                                && within_allowed(&cand_canon)
+                            {
+                                return Some(cand_canon);
+                            }
+                        }
+                    }
+                    if src_canon.file_name().and_then(|n| n.to_str()) == Some(clean)
+                        && within_allowed(&src_canon)
+                    {
+                        return Some(src_canon);
+                    }
+                    return None;
                 }
-                return Some(src.clone());
+                if src_canon.is_dir() {
+                    for cand_rel in [rel_path, Path::new(trimmed)] {
+                        if !cand_rel.is_absolute()
+                            && cand_rel.components().all(|c| {
+                                matches!(
+                                    c,
+                                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                                )
+                            })
+                        {
+                            if let Ok(cand_canon) = std::fs::canonicalize(src_canon.join(cand_rel))
+                            {
+                                if cand_canon.starts_with(&src_canon)
+                                    && cand_canon.is_file()
+                                    && within_allowed(&cand_canon)
+                                {
+                                    return Some(cand_canon);
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            let candidate = src.join(clean);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-            return Some(candidate);
         }
         None
     }

@@ -399,3 +399,115 @@ fn dotproj_from_dir_refuses_symlinks() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn t40_surface_stream_enforces_ws_handshake_auth_and_blocks_null_origin() {
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    store.set_security_config(ChannelSecurityConfig {
+        bearer_token: Some("t40-secret".into()),
+        ..ChannelSecurityConfig::default()
+    });
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            session_id: Some("sess-t40-ws".into()),
+            title: Some("T40".into()),
+            engine: Some("html".into()),
+            render_module_id: None,
+            source_path: None,
+            dotproj_bytes: None,
+            dotwork_bytes: None,
+            filename: None,
+        })
+        .unwrap();
+
+    let app = standalone_session_router(store.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let ws_url = format!("http://{addr}/api/dotwork/sessions/{sid}/surface-stream/app.pc");
+
+    // 1. Unauthenticated WebSocket upgrade MUST be rejected with 401
+    let unauth = client
+        .get(&ws_url)
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401, "unauthenticated surface-stream WS upgrade must be 401");
+
+    // 2. Cross-site `Origin: null` WebSocket upgrade (even with valid bearer token!) MUST be 403
+    let null_origin = client
+        .get(format!("{ws_url}?token=t40-secret"))
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("Origin", "null")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        null_origin.status(),
+        403,
+        "Origin: null surface-stream WS upgrade must be 403"
+    );
+
+    server.abort();
+}
+
+#[test]
+fn t40_resolve_pc_disk_path_blocks_traversal_and_enforces_allowed_roots() {
+    let base = temp_test_dir("t40-pc-path");
+    let proj_dir = base.join("workspace");
+    let outside_dir = base.join("outside");
+    std::fs::create_dir_all(proj_dir.join("pc")).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let app_pc = proj_dir.join("pc").join("app.pc");
+    let secret_pc = outside_dir.join("secret.pc");
+    std::fs::write(&app_pc, "target html\npublic component App { render div {} }\n").unwrap();
+    std::fs::write(&secret_pc, "target html\n").unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    store.set_allowed_roots(vec![proj_dir.clone()]);
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            session_id: Some("sess-t40-path".into()),
+            title: Some("PathTest".into()),
+            engine: Some("html".into()),
+            render_module_id: None,
+            source_path: Some(app_pc.clone()),
+            dotproj_bytes: None,
+            dotwork_bytes: None,
+            filename: None,
+        })
+        .unwrap();
+
+    // Valid matching file resolves to its canonical disk path
+    let resolved = store
+        .resolve_pc_disk_path(&sid, "app.pc")
+        .expect("valid app.pc must resolve");
+    assert_eq!(resolved, std::fs::canonicalize(&app_pc).unwrap());
+
+    // Traversal, backslashes, and non-matching files MUST return None
+    assert!(store.resolve_pc_disk_path(&sid, "../outside/secret.pc").is_none());
+    assert!(store.resolve_pc_disk_path(&sid, "../../outside/secret.pc").is_none());
+    assert!(store.resolve_pc_disk_path(&sid, "pc\\..\\secret.pc").is_none());
+    assert!(store.resolve_pc_disk_path(&sid, "nonexistent.pc").is_none());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

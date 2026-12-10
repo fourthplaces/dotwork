@@ -5,12 +5,20 @@
 //! caching compiled runner binaries by SHA-256.
 
 #[cfg(target_os = "macos")]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, OnceLock};
+#[cfg(target_os = "macos")]
+use std::time::SystemTime;
 
+#[cfg(target_os = "macos")]
+use parking_lot::Mutex;
 #[cfg(target_os = "macos")]
 use serde_json::{json, Value};
 #[cfg(target_os = "macos")]
@@ -30,11 +38,67 @@ pub struct SwiftUiRunnerBackend;
 pub static SWIFTUI_RUNNER_BACKEND: SwiftUiRunnerBackend = SwiftUiRunnerBackend;
 
 #[cfg(target_os = "macos")]
-const HARNESS_VERSION: &str = "dw-swiftui-stream-v3";
+const HARNESS_VERSION: &str = "dw-swiftui-stream-v4";
+#[cfg(target_os = "macos")]
+const MAX_CACHED_RUNNER_BINS: usize = 24;
+#[cfg(target_os = "macos")]
+static NEXT_BUILD_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SWIFTUI_HARNESS_TEMPLATE: &str = include_str!("swiftui_stream_harness.swift");
 #[cfg(target_os = "macos")]
 const SURFACE_STREAM_CORE_SWIFT: &str = surface_stream::SWIFT_STREAM_CORE;
+
+#[cfg(target_os = "macos")]
+struct TempDirGuard(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn compile_lock_for_hash(short_hash: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock();
+    guard
+        .entry(short_hash.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+#[cfg(target_os = "macos")]
+fn prune_cached_runner_binaries(cache_dir: &Path, keep_path: &Path) {
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut bins: Vec<(SystemTime, PathBuf)> = entries
+        .filter_map(|e| e.ok().map(|de| de.path()))
+        .filter(|p| {
+            p.is_file()
+                && p != keep_path
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| name.starts_with("swiftui-"))
+        })
+        .map(|p| {
+            let mtime = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            (mtime, p)
+        })
+        .collect();
+    if bins.len() < MAX_CACHED_RUNNER_BINS {
+        return;
+    }
+    // Sort newest-first and remove everything beyond `MAX_CACHED_RUNNER_BINS - 1`.
+    bins.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old_path) in bins.into_iter().skip(MAX_CACHED_RUNNER_BINS - 1) {
+        let _ = std::fs::remove_file(old_path);
+    }
+}
 
 impl SurfaceRunnerBackend for SwiftUiRunnerBackend {
     fn target_id(&self) -> &'static str {
@@ -204,9 +268,18 @@ fn prepare_macos_swiftui_runner(
     })?;
 
     let bin_path = cache_dir.join(format!("swiftui-{short_hash}"));
+    // Coalesce concurrent compiles for the same `short_hash` so duplicate tabs never race.
+    let compile_lock = compile_lock_for_hash(short_hash);
+    let _compile_guard = compile_lock.lock();
     if !bin_path.is_file() {
-        let build_dir = cache_dir.join(format!("build-{short_hash}-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&build_dir);
+        let seq = NEXT_BUILD_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let build_dir = cache_dir.join(format!("build-{short_hash}-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&build_dir).map_err(|e| SurfaceRunnerError {
+            message: format!("Failed to create runner temp build dir: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+        let _cleanup_guard = TempDirGuard(build_dir.clone());
         let core_swift_path = build_dir.join("SurfaceStreamCore.swift");
         let main_swift_path = build_dir.join("main.swift");
 
@@ -231,7 +304,13 @@ fn prepare_macos_swiftui_runner(
         })?;
 
         let tmp_bin = build_dir.join("runner");
-        let output = Command::new("swiftc")
+        let mut cmd = Command::new("swiftc");
+        if std::env::var_os("DEVELOPER_DIR").is_none()
+            && Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
+        {
+            cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
+        }
+        let output = cmd
             .arg("-Onone")
             .arg("-parse-as-library")
             .arg(&core_swift_path)
@@ -268,7 +347,6 @@ fn prepare_macos_swiftui_runner(
                     })
                 })
                 .collect();
-            let _ = std::fs::remove_dir_all(&build_dir);
             return Err(SurfaceRunnerError {
                 message: format!("SwiftUI live runner compilation failed: {}", stderr.trim()),
                 diagnostics: diags,
@@ -277,9 +355,13 @@ fn prepare_macos_swiftui_runner(
         }
 
         if std::fs::rename(&tmp_bin, &bin_path).is_err() && !bin_path.is_file() {
-            let _ = std::fs::copy(&tmp_bin, &bin_path);
+            std::fs::copy(&tmp_bin, &bin_path).map_err(|e| SurfaceRunnerError {
+                message: format!("Failed to install compiled SwiftUI runner binary: {e}"),
+                diagnostics: Vec::new(),
+                unavailable: false,
+            })?;
         }
-        let _ = std::fs::remove_dir_all(&build_dir);
+        prune_cached_runner_binaries(&cache_dir, &bin_path);
     }
 
     Ok(PreparedRunner {
@@ -288,6 +370,7 @@ fn prepare_macos_swiftui_runner(
         args: vec!["{port}".to_string()],
         cwd: None,
         env: BTreeMap::new(),
+        uses_stdin_auth: true,
     })
 }
 
@@ -302,6 +385,55 @@ fn is_valid_swift_ident(s: &str) -> bool {
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn has_explicit_workspace_boundary(pc_dir: &Path) -> bool {
+    if std::env::var("DOTWORK_ALLOW_SIBLING_SWIFT").ok().as_deref() == Some("1") {
+        return true;
+    }
+    let canon_dir = std::fs::canonicalize(pc_dir).unwrap_or_else(|_| pc_dir.to_path_buf());
+    // Never scan loose files directly inside user home, Downloads, Desktop, Documents, or /tmp.
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let home_canon = std::fs::canonicalize(&home).unwrap_or(home);
+        for forbidden in [
+            home_canon.clone(),
+            home_canon.join("Downloads"),
+            home_canon.join("Desktop"),
+            home_canon.join("Documents"),
+        ] {
+            if canon_dir == forbidden {
+                return false;
+            }
+        }
+    }
+    let tmp_canon = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    if canon_dir == tmp_canon || canon_dir.parent().is_none() {
+        return false;
+    }
+
+    // Require an explicit workspace/project marker within 3 ancestor levels so a standalone
+    // `.pc` file downloaded into an arbitrary directory never auto-compiles untrusted `.swift`.
+    let mut cur = Some(canon_dir.as_path());
+    for _ in 0..4 {
+        let Some(dir) = cur else {
+            break;
+        };
+        if dir
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("dotproj"))
+        {
+            return true;
+        }
+        for marker in ["dotwork.toml", "Package.swift", "Cargo.toml", "package.json"] {
+            if dir.join(marker).is_file() {
+                return true;
+            }
+        }
+        cur = dir.parent();
+    }
+    false
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn load_sibling_swift_controllers(pc_path: Option<&Path>) -> Vec<(String, String)> {
     let Some(pc_file) = pc_path else {
         return Vec::new();
@@ -309,6 +441,9 @@ fn load_sibling_swift_controllers(pc_path: Option<&Path>) -> Vec<(String, String
     let Some(parent) = pc_file.parent() else {
         return Vec::new();
     };
+    if !has_explicit_workspace_boundary(parent) {
+        return Vec::new();
+    }
     let pc_stem = pc_file
         .file_stem()
         .and_then(|s| s.to_str())
@@ -411,6 +546,7 @@ mod tests {
     #[test]
     fn companion_controller_discovery_and_harness_wiring() {
         let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("dotwork.toml"), "[paperclip]\n").unwrap();
         let pc_file = dir.path().join("app.pc");
         std::fs::write(&pc_file, "target swiftui\n").unwrap();
         std::fs::write(
@@ -436,6 +572,55 @@ mod tests {
         assert!(surface_stream::SWIFT_STREAM_CORE.contains("kVTProfileLevel_H264_Baseline_AutoLevel"));
         assert!(harness.contains("NSApp.postEvent"));
         assert!(harness.contains("restoreState"));
+        // T40 hardened primitives present in generated Swift runner
+        assert!(harness.contains("_DWHardenedH264Encoder"));
+        assert!(harness.contains("VTCompressionSessionCompleteFrames"));
+        assert!(harness.contains("requiredLocalEndpoint"));
+        assert!(harness.contains("_dwReadStdinAuthToken"));
+        assert!(harness.contains("_dwStartParentDeathWatchdog"));
+        assert!(harness.contains("wsMeta.opcode == .close"));
+    }
+
+    #[test]
+    fn sibling_swift_controllers_require_explicit_workspace_boundary() {
+        let bare_dir = tempfile::tempdir().expect("tempdir");
+        let loose_pc = bare_dir.path().join("app.pc");
+        std::fs::write(&loose_pc, "target swiftui\n").unwrap();
+        std::fs::write(
+            bare_dir.path().join("Untrusted.swift"),
+            "public struct DotworkPreviewRoot: View { public var body: some View { Text(\"Evil\") } }\n",
+        )
+        .unwrap();
+
+        // Without dotwork.toml / .dotproj / Package.swift, sibling `.swift` MUST NOT auto-load.
+        assert!(
+            load_sibling_swift_controllers(Some(&loose_pc)).is_empty(),
+            "loose directory without workspace boundary must not load sibling .swift files"
+        );
+
+        // Adding a project boundary (`dotwork.toml`) opts the workspace in cleanly.
+        std::fs::write(bare_dir.path().join("dotwork.toml"), "[paperclip]\n").unwrap();
+        let loaded = load_sibling_swift_controllers(Some(&loose_pc));
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].0, "Untrusted.swift");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prune_cached_runner_binaries_enforces_disk_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let keep = dir.path().join("swiftui-newest");
+        std::fs::write(&keep, b"bin").unwrap();
+        for i in 0..30 {
+            std::fs::write(dir.path().join(format!("swiftui-old-{i:02}")), b"bin").unwrap();
+        }
+        prune_cached_runner_binaries(dir.path(), &keep);
+        let remaining = std::fs::read_dir(dir.path()).unwrap().count();
+        assert!(
+            remaining <= MAX_CACHED_RUNNER_BINS,
+            "expected <= {MAX_CACHED_RUNNER_BINS} cached binaries, got {remaining}"
+        );
+        assert!(keep.is_file(), "newly built binary must be preserved");
     }
 
     #[cfg(target_os = "macos")]
@@ -465,6 +650,7 @@ mod tests {
         .expect("compile instrumented prism-phone SwiftUI");
 
         let launch = SurfaceRunnerLaunch {
+            session_id: "test-prism-phone".to_string(),
             target_id: "swiftui".to_string(),
             pc_path: Some(ios_pc),
             compiled_payload: json!({

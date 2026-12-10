@@ -3454,6 +3454,8 @@ struct NativePreviewQuery {
     splice_element: Option<String>,
     #[serde(default, rename = "spliceFile")]
     splice_file: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
 }
 
 async fn serve_surface_stream(
@@ -3466,6 +3468,11 @@ async fn serve_surface_stream(
     Query(query): Query<NativePreviewQuery>,
     headers: HeaderMap,
 ) -> Response {
+    if ws.is_ok() {
+        if let Err(resp) = verify_ws_handshake(&store, &headers, query.token.as_deref()) {
+            return resp;
+        }
+    }
     let splice_el = query
         .splice_element
         .as_deref()
@@ -3510,6 +3517,7 @@ async fn serve_surface_stream(
         .map(crate::surface_runner::RunnerClientIdentity::from_proxy)
         .unwrap_or_default();
     let launch = crate::surface_runner::SurfaceRunnerLaunch {
+        session_id: id,
         target_id,
         compiled_payload: payload,
         pc_path,

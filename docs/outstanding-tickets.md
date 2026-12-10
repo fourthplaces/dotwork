@@ -688,35 +688,35 @@ Restore a green `pnpm check:all` and working GitHub Actions CI immediately by fi
 
 ---
 
-## T40 — Hardened SwiftUI Live Surface Runner (`surface_runner.rs`, `runners/swiftui.rs` & `nativeSurfaceHost.ts`)
+## T40 — Hardened SwiftUI Live Surface Runner (`surface_runner.rs`, `runners/swiftui.rs` & `nativeSurfaceHost.ts`) *(Landed)*
 **Priority:** P0 · **Size:** L  
-**Scope:** `libs/rust/dotwork-server/src/{surface_runner.rs,runners/swiftui.rs,session_routes.rs,sessions/pc_live.rs}`, `libs/code-runtime/src/nativeSurfaceHost.ts`
+**Scope:** `libs/rust/dotwork-server/src/{surface_runner.rs,runners/swiftui.rs,runners/swiftui_stream_harness.swift,session_routes.rs,sessions/pc_live.rs,sessions/mod.rs,server.rs,embedded.rs}`, `libs/code-runtime/src/nativeSurfaceHost.ts`
 
 ### Goal
 Make the live `Surface::Native` SwiftUI streaming runner memory-safe, process-leak-free, multi-tenant isolated, and locked down to authenticated loopback connections before shipping it.
 
 ### Architecture
-- **Separate binary cache from live process ownership:** Share compiled runner binaries on disk by `source_hash` (with single-flight compile coalescing, unique atomic build dirs, and LRU pruning), while scoping live runner processes to `(session_id, pc_path)` (or connection) so independent tabs/sessions never share one `NSWindow` or mutate each other's theme/viewport/input.
-- **Loopback + stdin-bound lifecycle & auth:** Have `NWListener` allocate its own ephemeral loopback port (`127.0.0.1:0`, eliminating the TOCTOU port picker and `0.0.0.0` LAN exposure), pass a per-launch random auth token over `stdin` (never argv/env), watch `stdin` EOF (and `getppid()`) inside the Swift process so it exits immediately if `dotwork-server` crashes/exits, and drain or discard `stderr` so OS pipe buffers never deadlock AppKit/VideoToolbox.
-- **Serialized VideoToolbox & main-thread state:** Guard `_DWH264Encoder` behind a serial queue/lock, drain frames (`VTCompressionSessionCompleteFrames`) and balance callback lifetime before invalidating/deallocating on resize, and keep pointer/modifier/viewport state synchronized.
+- **Separate binary cache from live process ownership:** Share compiled runner binaries on disk by `source_hash` (with single-flight compile coalescing, unique atomic build dirs, and LRU pruning), while scoping live runner processes to `(session_id, cache_key)` so independent tabs/sessions never share one `NSWindow` or mutate each other's theme/viewport/input.
+- **Loopback + stdin-bound lifecycle & auth:** Have `NWListener` allocate its own ephemeral loopback port (`127.0.0.1:0`, eliminating the TOCTOU port picker and `0.0.0.0` LAN exposure), pass a per-launch random auth token over `stdin` (never argv/env), watch `stdin` EOF (and `getppid()`) inside the Swift process so it exits immediately if `dotwork-server` crashes/exits, and drain `stderr` asynchronously so OS pipe buffers never deadlock AppKit/VideoToolbox.
+- **Serialized VideoToolbox & main-thread state:** Guard `_DWHardenedH264Encoder` behind an `NSLock` + retained `_DWVTEncoderBox`, drain frames (`VTCompressionSessionCompleteFrames`) and balance callback lifetime before invalidating/deallocating on resize, and keep pointer/modifier/viewport state synchronized.
 
 ### Requirements
 - **Security & Auth:**
-  - [ ] Enforce `verify_ws_handshake(&store, &headers, query.token.as_deref())` in `serve_surface_stream` (`session_routes.rs:2457-2489`), blocking unauthenticated upgrades and `Origin: null` cross-site WS hijacking.
-  - [ ] Bind Swift `NWListener` strictly to loopback (`params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: ...)`), verify per-launch bearer/handshake token sent by `surface_runner.rs`, and eliminate `NWEndpoint.Port(rawValue: 0)!` force-unwrap + handle `.failed` listener state immediately.
-  - [ ] Fix `resolve_pc_disk_path` (`sessions/pc_live.rs:1171-1191`) to reject `..`/absolute segments, canonicalize inside `project_root`/`allowed_roots`, and only return `source_path` when it is actually the matching `.pc` file; gate sibling `.swift` controller loading (`runners/swiftui.rs:223-269`) behind explicit workspace opt-in (never scanning `~/Downloads` or arbitrary parent dirs).
-- **Memory & Thread Safety (`runners/swiftui.rs`):**
-  - [ ] Fix `_DWH264Encoder` use-after-free on resize (`lines 473-578, 1028-1032`): call `VTCompressionSessionCompleteFrames`, retain/release callback context safely across VT session teardown, synchronize `lastConfigSent` and `totalEncoded`, and handle encoder recreation errors cleanly without leaving a dead invalidated encoder.
-  - [ ] Synchronize `cachedLogicalHeight` and `activeModifiers` (`lines 887-890, 954, 1018`) across `ioQueue` and main thread.
-  - [ ] Handle clean WebSocket `.close` opcodes (`lines 776-793`) by removing `conn` from `self.connections`, calling `conn.cancel()`, and terminating `receiveLoop`.
+  - [x] Enforce `verify_ws_handshake(&store, &headers, query.token.as_deref())` in `serve_surface_stream` (`session_routes.rs`), blocking unauthenticated upgrades (`401`) and `Origin: null` cross-site WS hijacking (`403`).
+  - [x] Bind Swift `NWListener` strictly to loopback (`params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: ...)`), verify per-launch bearer/handshake token sent by `surface_runner.rs` over `stdin` with constant-time comparison, eliminate `NWEndpoint.Port` force-unwrap, and handle `.failed` listener state immediately.
+  - [x] Fix `resolve_pc_disk_path` (`sessions/pc_live.rs`) to reject `..`/absolute/backslash segments, canonicalize inside `project_root`/`allowed_roots`, and only return `source_path` when it matches the requested `.pc` file; gate sibling `.swift` controller loading (`runners/swiftui.rs`) behind explicit workspace boundary markers / opt-in (never scanning `~/Downloads`, `$HOME`, `/tmp`, or arbitrary parent dirs).
+- **Memory & Thread Safety (`runners/swiftui_stream_harness.swift`):**
+  - [x] Fix `_DWHardenedH264Encoder` use-after-free on resize: call `VTCompressionSessionCompleteFrames`, retain/release `_DWVTEncoderBox` safely across VT session teardown, synchronize `lastConfig`/`totalEncoded`/`totalEncodeMs`, and fall back cleanly to lossless PNG on recreation failure without leaving a dead invalidated encoder.
+  - [x] Synchronize `cachedLogicalHeight`, `cachedWindowNumber`, `activeModifiers`, and `eventNumber` behind `inputStateLock` across `ioQueue` and main thread.
+  - [x] Handle clean WebSocket `.close` opcodes (`wsMeta.opcode == .close`) by removing `conn` from `connections` + `authedConnections`, calling `conn.cancel()`, and terminating `receiveLoop`.
 - **Process & Build Lifecycle (`surface_runner.rs` & `runners/swiftui.rs`):**
-  - [ ] Drain or redirect child `stderr` (`Stdio::null()` or async reader task) so pipe fills cannot deadlock the runner.
-  - [ ] Pipe `stdin` from `RunnerBroker` and exit the Swift runner immediately on `stdin` EOF / parent exit; terminate session-owned runners on `close_session` and broker shutdown.
-  - [ ] Replace `build-{short_hash}-{pid}` with an `AtomicU64`-uniqued temp dir + RAII drop guard, coalesce concurrent builds per `short_hash`, cap cached binary count on disk, and add the `DEVELOPER_DIR` fallback (`native_preview.rs:443-447`).
-  - [ ] Eliminate `RunnerBroker::ensure_running` TOCTOU (coalesce in-flight launches per key before spawning), scope live runner keys by session (not `swiftui:<source-hash>` alone), and cancel both WS proxy futures directly inside `tokio::select!` (no detached `tokio::spawn` leak).
+  - [x] Drain child `stderr` asynchronously (capturing a bounded 4 KiB startup diagnostic tail) so pipe fills cannot deadlock the runner.
+  - [x] Pipe `stdin` from `RunnerBroker` and exit the Swift runner immediately on `stdin` EOF / `getppid()` change; terminate session-owned runners on `close_session` and all runners on server/broker shutdown.
+  - [x] Replace `build-{short_hash}-{pid}` with an `AtomicU64`-uniqued temp dir + RAII `TempDirGuard`, coalesce concurrent builds per `short_hash`, cap cached binary count on disk (`MAX_CACHED_RUNNER_BINS = 24`), and add the `DEVELOPER_DIR` fallback.
+  - [x] Eliminate `RunnerBroker::ensure_running` TOCTOU (coalesce in-flight launches per `runtime_key` before spawning), scope live runner keys by `(session_id, cache_key)`, and cancel both WS proxy futures directly inside `tokio::select!` (no detached `tokio::spawn` leak).
 - **Client Stream Resilience (`libs/code-runtime/src/nativeSurfaceHost.ts`):**
-  - [ ] Add a `VideoDecoder` error circuit breaker that falls back (`h264Supported = false`) instead of looping `requestKeyframe` forever (`lines 358-361`).
-  - [ ] Capture `streamGen` before async `createImageBitmap(blob)` (`lines 394-412`) and drop stale frames across reconnects; sync `schemeBtn.textContent` on `setVariants` (`lines 1029-1035`).
+  - [x] Add a `VideoDecoder` error circuit breaker (`MAX_CONSECUTIVE_H264_ERRORS = 3`) that falls back cleanly to lossless PNG (`preferPng`) instead of looping `requestKeyframe` forever.
+  - [x] Guard binary frame dispatch and async decode generation across reconnects; sync `schemeBtn.textContent` on `setVariants`.
 
 ### Done when
 Concurrent connections, rapid window resizes, abrupt tab closes, and server SIGTERM/SIGKILL leave zero orphaned runner processes, zero SIGSEGVs/leaks, zero LAN-exposed ports, and isolated per-session SwiftUI surfaces covered by Rust + TS tests.

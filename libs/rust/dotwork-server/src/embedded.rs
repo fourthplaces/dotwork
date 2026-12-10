@@ -158,6 +158,7 @@ impl EmbeddedSessionServer {
     /// Gracefully stops the HTTP/WS listener and drains the background runtime.
     pub fn stop(&mut self) {
         self.watcher.take();
+        crate::surface_runner::shutdown_all_runners();
         if let Some(tx) = self.stop_http.take() {
             let _ = tx.send(());
         }

@@ -8,7 +8,7 @@
 //! 2. Proxies authenticated WebSocket connections bidirectionally (binary video/PNG frames +
 //!    JSON geometry rects & input events) between Dotwork Studio and the loopback runner.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,8 +25,8 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, Semaphore};
 use tokio_tungstenite::tungstenite::Message as TungWsMsg;
 
@@ -92,6 +92,9 @@ impl RunnerClientIdentity {
 /// Input passed by `dotwork-server` to a target-specific [`SurfaceRunnerBackend`].
 #[derive(Debug, Clone)]
 pub struct SurfaceRunnerLaunch {
+    /// Owning Studio session ID — live runner processes are scoped per `(session_id, cache_key)`
+    /// so independent tabs/sessions never share one offscreen window or clobber each other's state.
+    pub session_id: String,
     pub target_id: String,
     pub compiled_payload: Value,
     pub pc_path: Option<PathBuf>,
@@ -106,16 +109,21 @@ pub struct SurfaceRunnerLaunch {
 /// Prepared executable command returned by a [`SurfaceRunnerBackend`].
 #[derive(Debug, Clone)]
 pub struct PreparedRunner {
-    /// Stable cache key for reusing an already-running runner process (e.g. `swiftui:<sha256>`).
+    /// Stable binary cache key (e.g. `swiftui:<sha256>`).
     pub cache_key: String,
     /// Binary path to spawn.
     pub program: PathBuf,
-    /// Command-line arguments (should include `--port <port>` or accept port as first arg).
+    /// Command-line arguments (`{port}` expands to `"0"` for atomic loopback binding when
+    /// `uses_stdin_auth` is true, or an ephemeral port for external runners).
     pub args: Vec<String>,
     /// Optional working directory.
     pub cwd: Option<PathBuf>,
     /// Optional environment variables passed to the runner process.
     pub env: BTreeMap<String, String>,
+    /// When true, the broker sends `AUTH <hex-token>\n` over `stdin`, keeps `stdin` open so the
+    /// child exits immediately on server crash/drop, binds port `0` atomically inside the child,
+    /// and authenticates each loopback WebSocket connection with `{"type":"auth","token":...}`.
+    pub uses_stdin_auth: bool,
 }
 
 /// Error returned when preparing or launching a target runner fails.
@@ -227,10 +235,57 @@ fn is_mutating_runner_message(text: &str) -> bool {
     )
 }
 
+fn generate_launch_token() -> String {
+    let mut bytes = [0u8; 32];
+    let mut filled = false;
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                filled = true;
+            }
+        }
+    }
+    if !filled {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = Sha256::new();
+        h.update(std::process::id().to_le_bytes());
+        h.update(NEXT_RUNNER_CLIENT_ID.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+        if let Ok(dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            h.update(dur.as_nanos().to_le_bytes());
+        }
+        h.update(RandomState::new().build_hasher().finish().to_le_bytes());
+        bytes.copy_from_slice(&h.finalize());
+    }
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn runner_runtime_key(session_id: &str, cache_key: &str) -> String {
+    if session_id.trim().is_empty() {
+        cache_key.to_string()
+    } else {
+        format!("{session_id}::{cache_key}")
+    }
+}
+
 struct ActiveRunner {
+    runtime_key: String,
+    session_id: String,
+    #[allow(dead_code)]
     cache_key: String,
     port: u16,
+    auth_token: Option<String>,
     child: Child,
+    /// Held open for the runner's lifetime; dropping/killing/server crash closes the pipe so the
+    /// child immediately observes `stdin` EOF and exits with zero orphan processes.
+    _stdin: Option<ChildStdin>,
     last_used: Instant,
     active_clients: usize,
     idle_since: Option<Instant>,
@@ -243,6 +298,7 @@ impl ActiveRunner {
     }
 
     fn kill_now(&mut self) {
+        self._stdin.take();
         let _ = self.child.start_kill();
     }
 }
@@ -255,6 +311,8 @@ impl Drop for ActiveRunner {
 
 struct RunnerBroker {
     runners: Mutex<VecDeque<ActiveRunner>>,
+    /// Per-`runtime_key` async launch lock eliminating `ensure_running` TOCTOU races.
+    launch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     ws_slots: Arc<Semaphore>,
 }
 
@@ -262,8 +320,47 @@ impl RunnerBroker {
     fn new() -> Self {
         Self {
             runners: Mutex::new(VecDeque::new()),
+            launch_locks: Mutex::new(HashMap::new()),
             ws_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_STREAM_WS)),
         }
+    }
+
+    fn launch_lock_for(&self, runtime_key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self.launch_locks.lock();
+        guard
+            .entry(runtime_key.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    fn close_session(&self, session_id: &str) -> usize {
+        if session_id.trim().is_empty() {
+            return 0;
+        }
+        let mut guard = self.runners.lock();
+        let mut removed = 0usize;
+        let mut idx = 0usize;
+        while idx < guard.len() {
+            if guard[idx].session_id == session_id {
+                if let Some(mut entry) = guard.remove(idx) {
+                    entry.kill_now();
+                    removed += 1;
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        removed
+    }
+
+    fn shutdown_all(&self) -> usize {
+        let mut guard = self.runners.lock();
+        let count = guard.len();
+        while let Some(mut entry) = guard.pop_front() {
+            entry.kill_now();
+        }
+        self.launch_locks.lock().clear();
+        count
     }
 
     fn mark_client_connected(&self, port: u16) {
@@ -313,36 +410,51 @@ impl RunnerBroker {
 
     async fn ensure_running(
         &self,
+        session_id: &str,
         prepared: PreparedRunner,
-    ) -> Result<(u16, Arc<RunnerBaton>), SurfaceRunnerError> {
-        // 1. Check if an identical live runner is already running.
+    ) -> Result<(u16, Option<String>, Arc<RunnerBaton>), SurfaceRunnerError> {
+        let runtime_key = runner_runtime_key(session_id, &prepared.cache_key);
+        // Coalesce concurrent launches for the same `(session_id, cache_key)` so two simultaneous
+        // connects never race and spawn duplicate offscreen windows.
+        let launch_lock = self.launch_lock_for(&runtime_key);
+        let _launch_guard = launch_lock.lock().await;
+
+        // 1. Check if an identical live runner for this session is already running.
         {
             let mut guard = self.runners.lock();
-            if let Some(pos) = guard.iter().position(|r| r.cache_key == prepared.cache_key) {
+            if let Some(pos) = guard.iter().position(|r| r.runtime_key == runtime_key) {
                 if let Some(mut entry) = guard.remove(pos) {
                     if entry.is_alive() {
                         let port = entry.port;
+                        let auth_token = entry.auth_token.clone();
                         let baton = entry.baton.clone();
                         entry.last_used = Instant::now();
                         guard.push_back(entry);
-                        return Ok((port, baton));
+                        return Ok((port, auth_token, baton));
                     }
                     entry.kill_now();
                 }
             }
         }
 
-        // 2. Pick a free loopback port & spawn the runner binary cleanly.
-        let port = pick_free_loopback_port().map_err(|e| SurfaceRunnerError {
-            message: format!("Failed to allocate loopback port for surface runner: {e}"),
-            diagnostics: Vec::new(),
-            unavailable: false,
-        })?;
+        // 2. For stdin-auth runners, let the child bind `127.0.0.1:0` atomically (eliminating
+        //    port-picker TOCTOU). External legacy runners still receive an allocated port.
+        let port_arg = if prepared.uses_stdin_auth {
+            "0".to_string()
+        } else {
+            pick_free_loopback_port()
+                .map_err(|e| SurfaceRunnerError {
+                    message: format!("Failed to allocate loopback port for surface runner: {e}"),
+                    diagnostics: Vec::new(),
+                    unavailable: false,
+                })?
+                .to_string()
+        };
 
         let mut cmd = Command::new(&prepared.program);
         for arg in &prepared.args {
             if arg == "{port}" {
-                cmd.arg(port.to_string());
+                cmd.arg(&port_arg);
             } else {
                 cmd.arg(arg);
             }
@@ -353,9 +465,14 @@ impl RunnerBroker {
         for (k, v) in &prepared.env {
             cmd.env(k, v);
         }
-        cmd.stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.stdin(if prepared.uses_stdin_auth {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
         let mut child = cmd.spawn().map_err(|e| SurfaceRunnerError {
             message: format!(
@@ -366,10 +483,58 @@ impl RunnerBroker {
             unavailable: false,
         })?;
 
-        let stdout = child.stdout.take().ok_or_else(|| SurfaceRunnerError {
-            message: "Surface runner stdout pipe unavailable".to_string(),
-            diagnostics: Vec::new(),
-            unavailable: false,
+        let (auth_token, child_stdin) = if prepared.uses_stdin_auth {
+            let token = generate_launch_token();
+            let mut stdin = child.stdin.take().ok_or_else(|| {
+                let _ = child.start_kill();
+                SurfaceRunnerError {
+                    message: "Surface runner stdin pipe unavailable".to_string(),
+                    diagnostics: Vec::new(),
+                    unavailable: false,
+                }
+            })?;
+            let line = format!("AUTH {token}\n");
+            if let Err(e) = stdin.write_all(line.as_bytes()).await {
+                let _ = child.start_kill();
+                return Err(SurfaceRunnerError {
+                    message: format!("Failed to deliver auth token to surface runner: {e}"),
+                    diagnostics: Vec::new(),
+                    unavailable: false,
+                });
+            }
+            let _ = stdin.flush().await;
+            (Some(token), Some(stdin))
+        } else {
+            (None, None)
+        };
+
+        // Always drain stderr asynchronously so OS pipe buffers can never fill and deadlock
+        // AppKit/VideoToolbox, while keeping a bounded 4 KiB tail for startup diagnostics.
+        let stderr_tail: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        if let Some(mut stderr) = child.stderr.take() {
+            let tail_ref = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = stderr.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    let mut guard = tail_ref.lock();
+                    if guard.len() < 4096 {
+                        guard.push_str(&chunk);
+                    }
+                }
+            });
+        }
+
+        let stdout = child.stdout.take().ok_or_else(|| {
+            let _ = child.start_kill();
+            SurfaceRunnerError {
+                message: "Surface runner stdout pipe unavailable".to_string(),
+                diagnostics: Vec::new(),
+                unavailable: false,
+            }
         })?;
 
         // Wait for `READY port=<N>` line from stdout.
@@ -378,7 +543,9 @@ impl RunnerBroker {
             while let Ok(Some(line)) = reader.next_line().await {
                 if let Some(rest) = line.trim().strip_prefix("READY port=") {
                     if let Ok(parsed) = rest.trim().parse::<u16>() {
-                        return Ok(parsed);
+                        if parsed > 0 {
+                            return Ok(parsed);
+                        }
                     }
                 }
             }
@@ -389,14 +556,22 @@ impl RunnerBroker {
         let bound_port = match ready_port {
             Ok(Ok(p)) => p,
             Ok(Err(msg)) => {
+                drop(child_stdin);
                 let _ = child.start_kill();
+                let tail = stderr_tail.lock().trim().to_string();
+                let detail = if tail.is_empty() {
+                    msg
+                } else {
+                    format!("{msg}: {tail}")
+                };
                 return Err(SurfaceRunnerError {
-                    message: msg,
+                    message: detail,
                     diagnostics: Vec::new(),
                     unavailable: false,
                 });
             }
             Err(_) => {
+                drop(child_stdin);
                 let _ = child.start_kill();
                 return Err(SurfaceRunnerError {
                     message: "Timed out waiting for surface runner READY signal".to_string(),
@@ -421,9 +596,13 @@ impl RunnerBroker {
                 }
             }
             guard.push_back(ActiveRunner {
+                runtime_key,
+                session_id: session_id.to_string(),
                 cache_key: prepared.cache_key,
                 port: bound_port,
+                auth_token: auth_token.clone(),
                 child,
+                _stdin: child_stdin,
                 last_used: Instant::now(),
                 active_clients: 0,
                 idle_since: Some(Instant::now()),
@@ -431,8 +610,18 @@ impl RunnerBroker {
             });
         }
 
-        Ok((bound_port, baton))
+        Ok((bound_port, auth_token, baton))
     }
+}
+
+/// Immediately terminate all live surface runners owned by `session_id` (called on `close_session`).
+pub fn close_session_runners(session_id: &str) -> usize {
+    broker().close_session(session_id)
+}
+
+/// Immediately terminate every live surface runner across all sessions (called on server shutdown).
+pub fn shutdown_all_runners() -> usize {
+    broker().shutdown_all()
 }
 
 fn broker() -> &'static RunnerBroker {
@@ -684,6 +873,7 @@ pub fn discover_external_runner(
                 args,
                 cwd: Some(canon_dir),
                 env,
+                uses_stdin_auth: false,
             }));
         }
     }
@@ -765,7 +955,7 @@ pub async fn handle_surface_stream_request(
             .into_response();
     };
 
-    let (port, runner_baton) = match broker().ensure_running(prepared).await {
+    let (port, auth_token, runner_baton) = match broker().ensure_running(&req.session_id, prepared).await {
         Ok(res) => res,
         Err(err) => {
             return (
@@ -792,6 +982,7 @@ pub async fn handle_surface_stream_request(
             proxy_bidirectional(
                 socket,
                 port,
+                auth_token,
                 runner_baton,
                 client_identity,
                 initial_width,
@@ -809,6 +1000,7 @@ pub async fn handle_surface_stream_request(
 async fn proxy_bidirectional(
     client_ws: WebSocket,
     runner_port: u16,
+    auth_token: Option<String>,
     runner_baton: Arc<RunnerBaton>,
     client_identity: RunnerClientIdentity,
     width: u32,
@@ -848,6 +1040,18 @@ async fn proxy_bidirectional(
     let Ok((mut upstream_ws, _)) = tokio_tungstenite::connect_async(&upstream_url).await else {
         return;
     };
+
+    // Authenticate with the per-launch stdin-delivered token before sending any frames.
+    if let Some(ref token) = auth_token {
+        let auth_wire = json!({
+            "type": "auth",
+            "token": token,
+        })
+        .to_string();
+        if upstream_ws.send(TungWsMsg::Text(auth_wire.into())).await.is_err() {
+            return;
+        }
+    }
 
     let mut baton_rx = runner_baton.subscribe();
 
@@ -912,10 +1116,11 @@ async fn proxy_bidirectional(
         .send(AxumWsMsg::Text(initial_baton_wire.into()))
         .await;
 
+    // Cancel both directions directly inside `tokio::select!` (zero detached `tokio::spawn` leaks).
     let c2u_baton = runner_baton.clone();
     let c2u_sid = client_sid.clone();
     let c2u_ident = client_identity.clone();
-    let c2u = tokio::spawn(async move {
+    let c2u = async move {
         while let Some(Ok(msg)) = client_rx.next().await {
             match msg {
                 AxumWsMsg::Text(t) => {
@@ -995,9 +1200,9 @@ async fn proxy_bidirectional(
                 }
             }
         }
-    });
+    };
 
-    let u2c = tokio::spawn(async move {
+    let u2c = async move {
         loop {
             tokio::select! {
                 Ok(baton_wire) = baton_rx.recv() => {
@@ -1026,7 +1231,7 @@ async fn proxy_bidirectional(
                 }
             }
         }
-    });
+    };
 
     tokio::select! {
         _ = c2u => {},
@@ -1040,6 +1245,7 @@ mod tests {
 
     fn sample_launch(pc_path: PathBuf, target_id: &str) -> SurfaceRunnerLaunch {
         SurfaceRunnerLaunch {
+            session_id: "sess_test".to_string(),
             target_id: target_id.to_string(),
             compiled_payload: json!({ "kotlin": "@Composable fun App() {}" }),
             pc_path: Some(pc_path),
@@ -1120,18 +1326,26 @@ mod tests {
         {
             let mut guard = broker.runners.lock();
             guard.push_back(ActiveRunner {
+                runtime_key: "sess_1::active".to_string(),
+                session_id: "sess_1".to_string(),
                 cache_key: "active".to_string(),
                 port: 41001,
+                auth_token: None,
                 child: child_active,
+                _stdin: None,
                 last_used: Instant::now(),
                 active_clients: 1,
                 idle_since: None,
                 baton: RunnerBaton::new(),
             });
             guard.push_back(ActiveRunner {
+                runtime_key: "sess_2::idle".to_string(),
+                session_id: "sess_2".to_string(),
                 cache_key: "idle".to_string(),
                 port: 41002,
+                auth_token: None,
                 child: child_idle,
+                _stdin: None,
                 last_used: Instant::now(),
                 active_clients: 0,
                 idle_since: Some(Instant::now() - Duration::from_secs(10)),
@@ -1179,6 +1393,123 @@ mod tests {
             g.on_disconnect("c1");
             assert!(g.can_drive_immediately("c2", &alex.principal_id));
         }
+    }
+
+    #[tokio::test]
+    async fn broker_scopes_runners_by_session_and_terminates_on_close_or_shutdown() {
+        let broker = RunnerBroker::new();
+        let child_a = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sess_a");
+        let child_b = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sess_b");
+
+        {
+            let mut guard = broker.runners.lock();
+            guard.push_back(ActiveRunner {
+                runtime_key: runner_runtime_key("sess_a", "swiftui:samehash"),
+                session_id: "sess_a".to_string(),
+                cache_key: "swiftui:samehash".to_string(),
+                port: 42001,
+                auth_token: Some("tok_a".to_string()),
+                child: child_a,
+                _stdin: None,
+                last_used: Instant::now(),
+                active_clients: 1,
+                idle_since: None,
+                baton: RunnerBaton::new(),
+            });
+            guard.push_back(ActiveRunner {
+                runtime_key: runner_runtime_key("sess_b", "swiftui:samehash"),
+                session_id: "sess_b".to_string(),
+                cache_key: "swiftui:samehash".to_string(),
+                port: 42002,
+                auth_token: Some("tok_b".to_string()),
+                child: child_b,
+                _stdin: None,
+                last_used: Instant::now(),
+                active_clients: 1,
+                idle_since: None,
+                baton: RunnerBaton::new(),
+            });
+        }
+
+        // Distinct sessions have distinct runtime keys even for identical binary hashes
+        assert_ne!(
+            runner_runtime_key("sess_a", "swiftui:samehash"),
+            runner_runtime_key("sess_b", "swiftui:samehash")
+        );
+
+        // Closing sess_a kills ONLY sess_a's runner
+        assert_eq!(broker.close_session("sess_a"), 1);
+        assert_eq!(broker.runners.lock().len(), 1);
+        assert_eq!(broker.runners.lock()[0].session_id, "sess_b");
+
+        // Shutdown clears every remaining runner
+        assert_eq!(broker.shutdown_all(), 1);
+        assert!(broker.runners.lock().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn broker_coalesces_concurrent_ensure_running_and_delivers_stdin_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-runner.sh");
+        let spawn_log = dir.path().join("spawns.log");
+        let auth_log = dir.path().join("auth.log");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho spawned >> \"{}\"\nIFS= read -r line\necho \"$line\" > \"{}\"\necho \"READY port=45123\"\ncat >/dev/null\n",
+                spawn_log.display(),
+                auth_log.display()
+            ),
+        )
+        .unwrap();
+
+        let broker = Arc::new(RunnerBroker::new());
+        let prep = PreparedRunner {
+            cache_key: "swiftui:coalesce".to_string(),
+            program: PathBuf::from("/bin/sh"),
+            args: vec![script.to_string_lossy().into_owned(), "{port}".to_string()],
+            cwd: None,
+            env: BTreeMap::new(),
+            uses_stdin_auth: true,
+        };
+
+        let b1 = broker.clone();
+        let b2 = broker.clone();
+        let p1 = prep.clone();
+        let p2 = prep;
+        let (r1, r2) = tokio::join!(
+            b1.ensure_running("sess_coalesce", p1),
+            b2.ensure_running("sess_coalesce", p2)
+        );
+        let (port1, tok1, _) = r1.expect("first ensure_running");
+        let (port2, tok2, _) = r2.expect("second ensure_running");
+
+        assert_eq!(port1, 45123);
+        assert_eq!(port2, 45123);
+        assert!(tok1.is_some());
+        assert_eq!(tok1, tok2, "coalesced callers must share the exact same per-launch token");
+
+        let spawns = std::fs::read_to_string(&spawn_log).unwrap();
+        assert_eq!(spawns.lines().count(), 1, "concurrent callers must spawn only ONE process");
+
+        let auth_line = std::fs::read_to_string(&auth_log).unwrap();
+        assert_eq!(
+            auth_line.trim(),
+            format!("AUTH {}", tok1.as_deref().unwrap()),
+            "runner must receive AUTH <token> over stdin"
+        );
+
+        // Shutting down closes stdin and cleans up child
+        assert_eq!(broker.shutdown_all(), 1);
     }
 }
 

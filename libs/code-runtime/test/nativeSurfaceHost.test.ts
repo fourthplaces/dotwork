@@ -1315,3 +1315,181 @@ test('NativeSurfaceHost maps hierarchical dwInstancePath rects to atomic instanc
 
   host.dispose();
 });
+
+test('T40: VideoDecoder circuit breaker falls back to preferPng and setVariants syncs schemeBtn label', async () => {
+  const prevWs = (globalThis as Record<string, unknown>).WebSocket;
+  const prevVideoDecoder = (globalThis as Record<string, unknown>).VideoDecoder;
+  const prevEncodedChunk = (globalThis as Record<string, unknown>).EncodedVideoChunk;
+  const prevCreateBitmap = (globalThis as Record<string, unknown>).createImageBitmap;
+
+  let wsInstance: {
+    sent: string[];
+    onmessage: ((ev: { data: unknown }) => void) | null;
+    onopen: (() => void) | null;
+  } | null = null;
+  let configureCount = 0;
+  let pngPaintCount = 0;
+
+  class FakeWebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    binaryType = 'arraybuffer';
+    sent: string[] = [];
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    constructor(_url: string) {
+      wsInstance = this;
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  class FailingVideoDecoder {
+    state: 'unconfigured' | 'configured' | 'closed' = 'unconfigured';
+    private readonly onError: () => void;
+    constructor(init: { output: (f: unknown) => void; error: () => void }) {
+      this.onError = init.error;
+    }
+    configure() {
+      configureCount += 1;
+      this.state = 'configured';
+    }
+    decode() {
+      this.onError();
+    }
+    close() {
+      this.state = 'closed';
+    }
+  }
+
+  class FakeEncodedVideoChunk {
+    constructor(_init: unknown) {}
+  }
+
+  (globalThis as Record<string, unknown>).WebSocket = FakeWebSocket;
+  (globalThis as Record<string, unknown>).VideoDecoder = FailingVideoDecoder;
+  (globalThis as Record<string, unknown>).EncodedVideoChunk = FakeEncodedVideoChunk;
+  (globalThis as Record<string, unknown>).createImageBitmap = async () => ({
+    close() {
+      pngPaintCount += 1;
+    },
+  });
+
+  try {
+    const plugin = defineStreamSurfacePlugin({
+      targetId: 'swiftui',
+      label: 'SwiftUI Native',
+      resolvePreview: () => ({
+        buildPreviewUrl: () => '/api/dotwork/sessions/s1/native-preview/app.pc',
+        buildStreamUrl: () => 'http://127.0.0.1:8659/api/dotwork/sessions/s1/surface-stream/app.pc',
+        fetchImpl: (async () =>
+          ({
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true }),
+          }) as unknown as Response) as typeof fetch,
+      }),
+    });
+    const host = plugin.createHost({
+      registry: new RenderEngineRegistry(),
+    });
+
+    const container = new MockEl('div');
+    // Provide a mock 2d context on canvas elements created inside mount().
+    const origCreate = container.ownerDocument.createElement.bind(container.ownerDocument);
+    container.ownerDocument.createElement = (tag: string) => {
+      const el = origCreate(tag) as MockEl & {
+        width?: number;
+        height?: number;
+        getContext?: (id: string) => { drawImage: () => void } | null;
+      };
+      if (tag === 'canvas') {
+        el.width = 0;
+        el.height = 0;
+        el.getContext = () => ({ drawImage: () => {} });
+      }
+      return el;
+    };
+
+    host.authoring?.attachSurfaceElement?.('root', container as unknown as HTMLElement);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const schemeBtn = container.findByAttr('data-native-scheme-toggle', 'true');
+    assert.ok(schemeBtn, 'scheme toggle button present');
+    assert.equal(schemeBtn!.textContent, 'Dark');
+
+    // `setVariants` MUST sync `schemeBtn.textContent` cleanly
+    host.send({ kind: 'setVariants', variants: { dark: false } });
+    assert.equal(schemeBtn!.textContent, 'Light', 'setVariants(dark: false) updates schemeBtn text');
+    host.send({ kind: 'setVariants', variants: { dark: true } });
+    assert.equal(schemeBtn!.textContent, 'Dark', 'setVariants(dark: true) updates schemeBtn text');
+
+    assert.ok(wsInstance, 'WebSocket connected');
+    const activeWs = wsInstance as {
+      sent: string[];
+      onmessage: ((ev: { data: unknown }) => void) | null;
+      onopen: (() => void) | null;
+    };
+    // Build a valid 0x01 VideoConfig packet (12-byte header + avcC bytes)
+    const cfgBuf = new ArrayBuffer(16);
+    const cfgView = new DataView(cfgBuf);
+    cfgView.setUint8(0, 0x01);
+    cfgView.setUint16(4, 392, true);
+    cfgView.setUint16(6, 852, true);
+    cfgView.setUint8(8, 0x42);
+    cfgView.setUint8(9, 0x00);
+    cfgView.setUint8(10, 0x2a);
+    activeWs.onmessage?.({ data: cfgBuf });
+    assert.equal(configureCount, 1);
+
+    // Send 5 failing H.264 IDR chunks: circuit breaker must trip at 3, send `preferPng`,
+    // and never emit more than 2 `requestKeyframe` messages.
+    const makeIdr = (seq: number) => {
+      const buf = new ArrayBuffer(16);
+      const dv = new DataView(buf);
+      dv.setUint8(0, 0x03);
+      dv.setUint8(1, 0x01); // keyframe
+      dv.setUint32(4, seq, true);
+      dv.setUint32(8, seq * 16_666, true);
+      return buf;
+    };
+    for (let i = 1; i <= 5; i++) {
+      activeWs.onmessage?.({ data: makeIdr(i) });
+    }
+
+    const parsedSent = activeWs.sent.map((s) => JSON.parse(s) as { type: string });
+    const keyframeReqs = parsedSent.filter((m) => m.type === 'requestKeyframe');
+    const preferPngReqs = parsedSent.filter((m) => m.type === 'preferPng');
+    assert.equal(keyframeReqs.length, 2, 'circuit breaker stops requestKeyframe loop after threshold');
+    assert.equal(preferPngReqs.length, 1, 'circuit breaker sends preferPng fallback once');
+
+    // Subsequent 0x01 VideoConfig is ignored while circuit is open
+    activeWs.onmessage?.({ data: cfgBuf });
+    assert.equal(configureCount, 1, 'open circuit drops subsequent VideoConfig frames');
+
+    // Subsequent 0x02 LosslessPng frames STILL paint cleanly!
+    const pngBuf = new ArrayBuffer(16);
+    const pngDv = new DataView(pngBuf);
+    pngDv.setUint8(0, 0x02);
+    pngDv.setUint16(4, 392, true);
+    pngDv.setUint16(6, 852, true);
+    pngDv.setUint32(8, 1, true);
+    activeWs.onmessage?.({ data: pngBuf });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(pngPaintCount, 1, 'lossless PNG frames continue painting after H.264 circuit trips');
+
+    host.dispose();
+  } finally {
+    (globalThis as Record<string, unknown>).WebSocket = prevWs;
+    (globalThis as Record<string, unknown>).VideoDecoder = prevVideoDecoder;
+    (globalThis as Record<string, unknown>).EncodedVideoChunk = prevEncodedChunk;
+    (globalThis as Record<string, unknown>).createImageBitmap = prevCreateBitmap;
+  }
+});

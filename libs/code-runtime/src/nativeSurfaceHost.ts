@@ -374,6 +374,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     }
   };
   let errorEl: HTMLElement | null = null;
+  let schemeBtnEl: HTMLButtonElement | null = null;
   let componentSelectEl: HTMLSelectElement | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let refreshDeviceButtonStylesFn: (() => void) | null = null;
@@ -392,6 +393,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let streamActiveMode = false;
   let hasReceivedStreamFrame = false;
   let hasEverPaintedCanvas = false;
+  let consecutiveH264Errors = 0;
+  let h264CircuitOpen = false;
+  const MAX_CONSECUTIVE_H264_ERRORS = 3;
   let lastClientState: Record<string, string> | null = null;
   let isPointerDown = false;
   let lastMoveSentAt = 0;
@@ -529,6 +533,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       colorScheme === 'light'
         ? '1px solid rgba(15, 23, 42, 0.14)'
         : '1px solid rgba(148, 163, 184, 0.22)';
+    if (schemeBtnEl) {
+      schemeBtnEl.textContent = colorScheme === 'dark' ? 'Dark' : 'Light';
+    }
     if (frameEl) {
       frameEl.style.borderRadius = `${device.cornerRadius}px`;
       frameEl.style.aspectRatio = `${device.width} / ${device.height}`;
@@ -1101,6 +1108,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     streamGen += 1;
     wsConnected = false;
     hasReceivedStreamFrame = false;
+    consecutiveH264Errors = 0;
     if (ws) {
       try {
         ws.onopen = null;
@@ -1265,6 +1273,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         }
         wsConnected = true;
         setErrorView(null);
+        if (h264CircuitOpen) {
+          sendStreamJson({ type: 'preferPng' });
+        }
         if (lastClientState) {
           sendStreamJson({ type: 'restoreState', state: lastClientState });
         }
@@ -1279,6 +1290,12 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             /* ignore malformed json */
           }
         } else if (ev.data instanceof ArrayBuffer) {
+          if (h264CircuitOpen) {
+            if (ev.data.byteLength < 1) return;
+            const kindByte = new Uint8Array(ev.data, 0, 1)[0];
+            // Circuit breaker open: drop 0x01 VideoConfig / 0x03 H264Chunk, accept 0x02 LosslessPng only.
+            if (kindByte !== 0x02) return;
+          }
           streamDecoder?.push(ev.data);
         }
       };
@@ -1744,6 +1761,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     }
     streamDecoder?.dispose();
     streamDecoder = null;
+    schemeBtnEl = null;
+    h264CircuitOpen = false;
     canvasEl = null;
     imgEl = null;
     cropCanvasEl = null;
@@ -1983,6 +2002,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       refreshDeviceButtonStyles();
 
       const schemeBtn = doc.createElement('button');
+      schemeBtnEl = schemeBtn;
       schemeBtn.type = 'button';
       schemeBtn.setAttribute('data-native-scheme-toggle', 'true');
       schemeBtn.textContent = colorScheme === 'dark' ? 'Dark' : 'Light';
@@ -2222,9 +2242,23 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         typeof canvas.getContext === 'function'
           ? new SurfaceCanvasDecoder(canvas, {
               onKeyframeRequest: () => {
+                if (disposed || h264CircuitOpen) return;
+                consecutiveH264Errors += 1;
+                if (consecutiveH264Errors >= MAX_CONSECUTIVE_H264_ERRORS) {
+                  // Trip VideoDecoder error circuit breaker: fall back cleanly to lossless PNG
+                  // instead of looping `requestKeyframe` indefinitely.
+                  h264CircuitOpen = true;
+                  streamDecoder?.reset();
+                  sendStreamJson({ type: 'preferPng' });
+                  return;
+                }
                 sendStreamJson({ type: 'requestKeyframe' });
               },
-              onPaint: () => {
+              onPaint: (event) => {
+                if (disposed) return;
+                if (event.kind === 'h264') {
+                  consecutiveH264Errors = 0;
+                }
                 if (!hasReceivedStreamFrame) {
                   hasReceivedStreamFrame = true;
                   hasEverPaintedCanvas = true;

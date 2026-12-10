@@ -1,8 +1,11 @@
 import AppKit
+import CoreMedia
 import CoreVideo
+import Darwin
 import Foundation
 import Network
 import SwiftUI
+import VideoToolbox
 
 // MARK: - Dotwork Stream Host Hook (timers + hot-reload state preservation)
 // Paired with `SurfaceStreamCore.swift` (`SurfaceWire`, `SurfaceH264Encoder`, `SurfaceWebSocketHub`)
@@ -291,18 +294,410 @@ private func _dwChecksum(_ pb: CVPixelBuffer) -> UInt64 {
     return hash
 }
 
+// MARK: - Hardened VideoToolbox H.264 Encoder (Zero Resize UAF + Synchronized State)
+private final class _DWVTEncoderBox {
+    weak var owner: _DWHardenedH264Encoder?
+    init(owner: _DWHardenedH264Encoder) {
+        self.owner = owner
+    }
+}
+
+private final class _DWHardenedH264Encoder {
+    private let lock = NSLock()
+    private var session: VTCompressionSession?
+    private var callbackBoxPtr: UnsafeMutableRawPointer?
+    public let width: Int32
+    public let height: Int32
+    private var seq: UInt32 = 0
+    private var lastConfig: Data?
+    private var _onPacket: ((Data) -> Void)?
+    private var _totalEncoded: Int = 0
+    private var _totalBytes: Int = 0
+    private var _totalEncodeMs: Double = 0
+
+    var onPacket: ((Data) -> Void)? {
+        get { lock.withLock { _onPacket } }
+        set { lock.withLock { _onPacket = newValue } }
+    }
+
+    func statsSnapshot() -> (totalEncoded: Int, totalEncodeMs: Double) {
+        lock.withLock { (_totalEncoded, _totalEncodeMs) }
+    }
+
+    init(width: Int32, height: Int32, fps: Int32 = 60, bitrate: Int = 8_000_000) throws {
+        self.width = width
+        self.height = height
+        let box = _DWVTEncoderBox(owner: self)
+        let boxPtr = Unmanaged.passRetained(box).toOpaque()
+        var s: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: width,
+            height: height,
+            codecType: kCMVideoCodecType_H264,
+            encoderSpecification: nil,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: { refCon, _, status, _, sampleBuffer in
+                guard let refCon else { return }
+                let box = Unmanaged<_DWVTEncoderBox>.fromOpaque(refCon).takeUnretainedValue()
+                box.owner?.handleEncoded(status: status, sampleBuffer: sampleBuffer)
+            },
+            refcon: boxPtr,
+            compressionSessionOut: &s
+        )
+        guard status == noErr, let session = s else {
+            Unmanaged<_DWVTEncoderBox>.fromOpaque(boxPtr).release()
+            throw NSError(domain: "_DWHardenedH264Encoder", code: Int(status))
+        }
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 1 as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (fps * 2) as CFNumber)
+        VTCompressionSessionPrepareToEncodeFrames(session)
+        self.session = session
+        self.callbackBoxPtr = boxPtr
+    }
+
+    deinit {
+        invalidate()
+    }
+
+    func invalidate() {
+        let (oldSession, oldBox): (VTCompressionSession?, UnsafeMutableRawPointer?) = lock.withLock {
+            let s = self.session
+            let b = self.callbackBoxPtr
+            self.session = nil
+            self.callbackBoxPtr = nil
+            self._onPacket = nil
+            return (s, b)
+        }
+        // Drain in-flight callbacks outside `lock` so VT callbacks never deadlock on `lock`,
+        // then invalidate and balance the retained callback box cleanly.
+        if let s = oldSession {
+            VTCompressionSessionCompleteFrames(s, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(s)
+        }
+        if let b = oldBox {
+            Unmanaged<_DWVTEncoderBox>.fromOpaque(b).release()
+        }
+    }
+
+    func resetConfig() {
+        lock.withLock {
+            lastConfig = nil
+        }
+    }
+
+    func encode(pixelBuffer: CVPixelBuffer, ptsUs: UInt64, forceKey: Bool, frameDurationUs: Int64 = 16_666) {
+        let activeSession: VTCompressionSession? = lock.withLock { self.session }
+        guard let session = activeSession else { return }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        var props: CFDictionary? = nil
+        if forceKey {
+            props = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary
+        }
+        VTCompressionSessionEncodeFrame(
+            session,
+            imageBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(value: Int64(ptsUs), timescale: 1_000_000),
+            duration: CMTime(value: frameDurationUs, timescale: 1_000_000),
+            frameProperties: props,
+            sourceFrameRefcon: nil,
+            infoFlagsOut: nil
+        )
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+        lock.withLock {
+            _totalEncodeMs += elapsedMs
+        }
+    }
+
+    private func handleEncoded(status: OSStatus, sampleBuffer: CMSampleBuffer?) {
+        guard status == noErr, let sampleBuffer else { return }
+        var isKey = false
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
+           let first = attachments.first {
+            isKey = !((first[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
+        }
+        var cfgPacket: Data? = nil
+        if isKey, let fmt = CMSampleBufferGetFormatDescription(sampleBuffer) {
+            var spsPtr: UnsafePointer<UInt8>?
+            var ppsPtr: UnsafePointer<UInt8>?
+            var spsSize = 0
+            var ppsSize = 0
+            let s1 = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                fmt,
+                parameterSetIndex: 0,
+                parameterSetPointerOut: &spsPtr,
+                parameterSetSizeOut: &spsSize,
+                parameterSetCountOut: nil,
+                nalUnitHeaderLengthOut: nil
+            )
+            let s2 = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                fmt,
+                parameterSetIndex: 1,
+                parameterSetPointerOut: &ppsPtr,
+                parameterSetSizeOut: &ppsSize,
+                parameterSetCountOut: nil,
+                nalUnitHeaderLengthOut: nil
+            )
+            if s1 == noErr, s2 == noErr, let spsPtr, let ppsPtr, spsSize > 0, ppsSize > 0 {
+                let built = SurfaceWire.buildAvcC(
+                    sps: Data(bytes: spsPtr, count: spsSize),
+                    pps: Data(bytes: ppsPtr, count: ppsSize)
+                )
+                cfgPacket = SurfaceWire.packVideoConfig(
+                    width: UInt16(width),
+                    height: UInt16(height),
+                    profile: built.profile,
+                    compat: built.compat,
+                    level: built.level,
+                    avcC: built.avcC
+                )
+            }
+        }
+        guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        let len = CMBlockBufferGetDataLength(block)
+        guard len > 0 else { return }
+        var raw = Data(count: len)
+        let copyStatus = raw.withUnsafeMutableBytes { ptr -> OSStatus in
+            guard let base = ptr.baseAddress else { return -1 }
+            return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: len, destination: base)
+        }
+        guard copyStatus == noErr else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let tsUs: UInt32 = pts.isValid && pts.timescale > 0
+            ? UInt32(truncatingIfNeeded: Int64(Double(pts.value) / Double(pts.timescale) * 1_000_000.0))
+            : 0
+
+        let (emitCfg, chunkPacket, callback): (Data?, Data, ((Data) -> Void)?) = lock.withLock {
+            guard self.session != nil else {
+                return (nil, Data(), nil)
+            }
+            var toSendCfg: Data? = nil
+            if let cfg = cfgPacket, cfg != self.lastConfig {
+                self.lastConfig = cfg
+                toSendCfg = cfg
+            }
+            self.seq &+= 1
+            self._totalEncoded += 1
+            self._totalBytes += len
+            let pkt = SurfaceWire.packH264Chunk(isKey: isKey, seq: self.seq, tsUs: tsUs, avccBytes: raw)
+            return (toSendCfg, pkt, self._onPacket)
+        }
+        if let emitCfg {
+            callback?(emitCfg)
+        }
+        if !chunkPacket.isEmpty {
+            callback?(chunkPacket)
+        }
+    }
+}
+
+// MARK: - Hardened Loopback-Only Authenticated WebSocket Hub
+private func _dwConstantTimeEquals(_ a: String, _ b: String) -> Bool {
+    let ab = Array(a.utf8)
+    let bb = Array(b.utf8)
+    guard ab.count == bb.count, !ab.isEmpty else { return false }
+    var diff: UInt8 = 0
+    for i in 0..<ab.count {
+        diff |= ab[i] ^ bb[i]
+    }
+    return diff == 0
+}
+
+private final class _DWHardenedWebSocketHub {
+    let ioQueue: DispatchQueue
+    private let expectedToken: String?
+    private var listener: NWListener?
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var authedConnections: Set<ObjectIdentifier> = []
+
+    var onReady: ((UInt16) -> Void)?
+    var onFailed: ((Error) -> Void)?
+    var onClientReady: ((NWConnection) -> Void)?
+    var onClientMessage: ((Data, NWConnection) -> Void)?
+    var onClientClosed: ((ObjectIdentifier) -> Void)?
+
+    init(queueLabel: String = "dw.swiftui.ws.io", expectedToken: String?) {
+        self.ioQueue = DispatchQueue(label: queueLabel)
+        self.expectedToken = expectedToken
+    }
+
+    func start(port: UInt16, printReadyLine: Bool = true) throws {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let params = NWParameters(tls: nil, tcp: tcp)
+        let wsOpts = NWProtocolWebSocket.Options()
+        wsOpts.autoReplyPing = true
+        params.defaultProtocolStack.applicationProtocols.insert(wsOpts, at: 0)
+
+        // Strictly bind to IPv4 loopback (`127.0.0.1`) so the runner is NEVER exposed on LAN.
+        let nwPort: NWEndpoint.Port
+        if port == 0 {
+            nwPort = .any
+        } else {
+            guard let explicit = NWEndpoint.Port(rawValue: port) else {
+                throw NSError(domain: "_DWHardenedWebSocketHub", code: -1)
+            }
+            nwPort = explicit
+        }
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: nwPort)
+
+        let listener = try NWListener(using: params)
+        listener.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                if let actual = listener.port?.rawValue {
+                    if printReadyLine {
+                        print("READY port=\(actual)")
+                        fflush(stdout)
+                    }
+                    self?.onReady?(actual)
+                }
+            case .failed(let err):
+                fputs("Runner NWListener failed: \(err)\n", stderr)
+                fflush(stderr)
+                self?.onFailed?(err)
+                exit(1)
+            default:
+                break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] conn in
+            self?.accept(conn)
+        }
+        listener.start(queue: ioQueue)
+        self.listener = listener
+    }
+
+    func stop() {
+        ioQueue.async {
+            self.listener?.cancel()
+            self.listener = nil
+            for conn in self.connections.values {
+                conn.cancel()
+            }
+            self.connections.removeAll()
+            self.authedConnections.removeAll()
+        }
+    }
+
+    private func closeConnection(_ conn: NWConnection) {
+        let id = ObjectIdentifier(conn)
+        let wasKnown = connections.removeValue(forKey: id) != nil
+        let wasAuthed = authedConnections.remove(id) != nil
+        conn.cancel()
+        if wasKnown || wasAuthed {
+            onClientClosed?(id)
+        }
+    }
+
+    private func accept(_ conn: NWConnection) {
+        let id = ObjectIdentifier(conn)
+        connections[id] = conn
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                if self.expectedToken == nil {
+                    self.authedConnections.insert(id)
+                    self.onClientReady?(conn)
+                }
+            case .failed, .cancelled:
+                self.closeConnection(conn)
+            default:
+                break
+            }
+        }
+        receiveLoop(conn)
+        conn.start(queue: ioQueue)
+    }
+
+    private func receiveLoop(_ conn: NWConnection) {
+        conn.receiveMessage { [weak self] data, ctx, _, err in
+            guard let self else { return }
+            if err != nil {
+                self.closeConnection(conn)
+                return
+            }
+            if let wsMeta = ctx?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata {
+                if wsMeta.opcode == .close {
+                    self.closeConnection(conn)
+                    return
+                }
+                if wsMeta.opcode == .text, let data, !data.isEmpty {
+                    let id = ObjectIdentifier(conn)
+                    if let expected = self.expectedToken, !self.authedConnections.contains(id) {
+                        if let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                           (msg["type"] as? String) == "auth",
+                           let provided = msg["token"] as? String,
+                           _dwConstantTimeEquals(provided, expected) {
+                            self.authedConnections.insert(id)
+                            self.onClientReady?(conn)
+                        } else {
+                            self.closeConnection(conn)
+                            return
+                        }
+                    } else {
+                        self.onClientMessage?(data, conn)
+                    }
+                }
+            }
+            self.receiveLoop(conn)
+        }
+    }
+
+    func sendText(_ obj: [String: Any], to conn: NWConnection) {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let ctx = NWConnection.ContentContext(identifier: "txt", metadata: [meta])
+        conn.send(content: data, contentContext: ctx, isComplete: true, completion: .idempotent)
+    }
+
+    func broadcastText(_ obj: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        ioQueue.async {
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let ctx = NWConnection.ContentContext(identifier: "txt", metadata: [meta])
+            for id in self.authedConnections {
+                if let conn = self.connections[id] {
+                    conn.send(content: data, contentContext: ctx, isComplete: true, completion: .idempotent)
+                }
+            }
+        }
+    }
+
+    func broadcastBinary(_ data: Data) {
+        ioQueue.async {
+            let meta = NWProtocolWebSocket.Metadata(opcode: .binary)
+            let ctx = NWConnection.ContentContext(identifier: "bin", metadata: [meta])
+            for id in self.authedConnections {
+                if let conn = self.connections[id] {
+                    conn.send(content: data, contentContext: ctx, isComplete: true, completion: .idempotent)
+                }
+            }
+        }
+    }
+}
+
 private final class _DWStreamRunnerServer {
     let model = _DWRunnerModel()
     let components: [String] = [/*__DW_COMPONENT_LIST__*/]
     let hosting: NSHostingView<_DWRootStageView>
     let window: _DWOffscreenWindow
-    let hub = SurfaceWebSocketHub(queueLabel: "dw.swiftui.ws.io")
+    let hub: _DWHardenedWebSocketHub
+    let inputStateLock = NSLock()
     var readyClients = Set<ObjectIdentifier>()
     var scale: CGFloat = 2.0
     var pixelW: Int
     var pixelH: Int
     var pb: CVPixelBuffer
-    var encoder: SurfaceH264Encoder
+    var encoder: _DWHardenedH264Encoder?
+    var preferPng: Bool = false
     var timer: Timer?
     var cachedWindowNumber: Int = 0
     var cachedLogicalHeight: CGFloat = 852
@@ -323,11 +718,12 @@ private final class _DWStreamRunnerServer {
     var activeModifiers: NSEvent.ModifierFlags = []
     var lastStatsPush: CFAbsoluteTime = 0
 
-    init(port: UInt16) throws {
+    init(port: UInt16, authToken: String?) throws {
+        hub = _DWHardenedWebSocketHub(queueLabel: "dw.swiftui.ws.io", expectedToken: authToken)
         pixelW = SurfaceWire.clampEven(Int((model.logicalWidth * scale).rounded()))
         pixelH = SurfaceWire.clampEven(Int((model.logicalHeight * scale).rounded()))
         pb = _dwMakePixelBuffer(width: pixelW, height: pixelH)
-        encoder = try SurfaceH264Encoder(width: Int32(pixelW), height: Int32(pixelH), fps: 60, bitrate: 8_000_000)
+        encoder = try? _DWHardenedH264Encoder(width: Int32(pixelW), height: Int32(pixelH), fps: 60, bitrate: 8_000_000)
 
         hosting = NSHostingView(rootView: _DWRootStageView(model: model))
         hosting.frame = NSRect(x: 0, y: 0, width: model.logicalWidth, height: model.logicalHeight)
@@ -342,8 +738,10 @@ private final class _DWStreamRunnerServer {
         window.contentView = hosting
         window.isReleasedWhenClosed = false
         window.orderBack(nil)
-        cachedWindowNumber = window.windowNumber
-        cachedLogicalHeight = model.logicalHeight
+        inputStateLock.withLock {
+            cachedWindowNumber = window.windowNumber
+            cachedLogicalHeight = model.logicalHeight
+        }
 
         model.onRectsChanged = { [weak self] in
             self?.rectsDirty = true
@@ -365,7 +763,7 @@ private final class _DWStreamRunnerServer {
     }
 
     private func wireEncoderCallback() {
-        encoder.onPacket = { [weak self] pkt in
+        encoder?.onPacket = { [weak self] pkt in
             self?.hub.broadcastBinary(pkt)
         }
     }
@@ -377,7 +775,7 @@ private final class _DWStreamRunnerServer {
                 self.readyClients.insert(ObjectIdentifier(conn))
                 self.sendHello(to: conn)
                 self.sendRects(to: conn)
-                self.encoder.resetConfig()
+                self.encoder?.resetConfig()
                 self.sendImmediatePng = true
                 self.wake(duration: 0.45, forceKey: true)
             }
@@ -459,11 +857,12 @@ private final class _DWStreamRunnerServer {
 
     private func pushStats() {
         let avgCap = totalCaptures > 0 ? totalCaptureMs / Double(totalCaptures) : 0
-        let avgEnc = encoder.totalEncoded > 0 ? encoder.totalEncodeMs / Double(encoder.totalEncoded) : 0
+        let encStats = encoder?.statsSnapshot() ?? (totalEncoded: 0, totalEncodeMs: 0)
+        let avgEnc = encStats.totalEncoded > 0 ? encStats.totalEncodeMs / Double(encStats.totalEncoded) : 0
         hub.broadcastText([
             "type": "stats",
             "idle": isIdle,
-            "framesEncoded": encoder.totalEncoded,
+            "framesEncoded": encStats.totalEncoded,
             "avgCaptureMs": (avgCap * 100).rounded() / 100,
             "avgEncodeMs": (avgEnc * 100).rounded() / 100,
         ])
@@ -477,6 +876,13 @@ private final class _DWStreamRunnerServer {
         if forceKey { forceNextKey = true }
     }
 
+    private func nextEventNumber() -> Int {
+        inputStateLock.withLock {
+            eventNumber += 1
+            return eventNumber
+        }
+    }
+
     private func handleClientJsonFromIoQueue(_ data: Data, from conn: NWConnection) {
         guard let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = msg["type"] as? String else { return }
@@ -485,35 +891,36 @@ private final class _DWStreamRunnerServer {
             let action = (msg["action"] as? String) ?? "click"
             let x = CGFloat((msg["x"] as? Double) ?? 0)
             let y = CGFloat((msg["y"] as? Double) ?? 0)
-            let pt = NSPoint(x: x, y: cachedLogicalHeight - y)
-            let winNum = cachedWindowNumber
+            let (logicalH, winNum, mods): (CGFloat, Int, NSEvent.ModifierFlags) = inputStateLock.withLock {
+                (cachedLogicalHeight, cachedWindowNumber, activeModifiers)
+            }
+            let pt = NSPoint(x: x, y: logicalH - y)
             let now = ProcessInfo.processInfo.systemUptime
-            let mods = activeModifiers
             if action == "click" {
-                eventNumber += 1
-                let down = NSEvent.mouseEvent(with: .leftMouseDown, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: eventNumber, clickCount: 1, pressure: 1.0)
-                eventNumber += 1
-                let up = NSEvent.mouseEvent(with: .leftMouseUp, location: pt, modifierFlags: mods, timestamp: now + 0.015, windowNumber: winNum, context: nil, eventNumber: eventNumber, clickCount: 1, pressure: 0.0)
+                let ev1 = nextEventNumber()
+                let down = NSEvent.mouseEvent(with: .leftMouseDown, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: ev1, clickCount: 1, pressure: 1.0)
+                let ev2 = nextEventNumber()
+                let up = NSEvent.mouseEvent(with: .leftMouseUp, location: pt, modifierFlags: mods, timestamp: now + 0.015, windowNumber: winNum, context: nil, eventNumber: ev2, clickCount: 1, pressure: 0.0)
                 if let down { NSApp.postEvent(down, atStart: false) }
                 if let up { NSApp.postEvent(up, atStart: false) }
             } else if action == "down" {
-                eventNumber += 1
-                if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: eventNumber, clickCount: 1, pressure: 1.0) {
+                let ev = nextEventNumber()
+                if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: ev, clickCount: 1, pressure: 1.0) {
                     NSApp.postEvent(down, atStart: false)
                 }
             } else if action == "drag" {
-                eventNumber += 1
-                if let dr = NSEvent.mouseEvent(with: .leftMouseDragged, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: eventNumber, clickCount: 0, pressure: 1.0) {
+                let ev = nextEventNumber()
+                if let dr = NSEvent.mouseEvent(with: .leftMouseDragged, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: ev, clickCount: 0, pressure: 1.0) {
                     NSApp.postEvent(dr, atStart: false)
                 }
             } else if action == "up" {
-                eventNumber += 1
-                if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: eventNumber, clickCount: 1, pressure: 0.0) {
+                let ev = nextEventNumber()
+                if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: ev, clickCount: 1, pressure: 0.0) {
                     NSApp.postEvent(up, atStart: false)
                 }
             } else if action == "move" {
-                eventNumber += 1
-                if let mv = NSEvent.mouseEvent(with: .mouseMoved, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: eventNumber, clickCount: 0, pressure: 0.0) {
+                let ev = nextEventNumber()
+                if let mv = NSEvent.mouseEvent(with: .mouseMoved, location: pt, modifierFlags: mods, timestamp: now, windowNumber: winNum, context: nil, eventNumber: ev, clickCount: 0, pressure: 0.0) {
                     NSApp.postEvent(mv, atStart: false)
                 }
             }
@@ -552,15 +959,18 @@ private final class _DWStreamRunnerServer {
         case "key":
             let action = (msg["action"] as? String) ?? "text"
             if action == "releaseModifiers" {
-                activeModifiers = []
+                inputStateLock.withLock {
+                    activeModifiers = []
+                }
                 return
             }
             let text = (msg["text"] as? String) ?? ""
             let now = ProcessInfo.processInfo.systemUptime
+            let mods = inputStateLock.withLock { activeModifiers }
             if action == "text", !text.isEmpty {
                 if let tv = window.firstResponder as? NSTextView {
                     tv.insertText(text, replacementRange: tv.selectedRange())
-                } else if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: activeModifiers, timestamp: now, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: 0) {
+                } else if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: now, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: 0) {
                     window.sendEvent(ev)
                 }
                 wake(duration: 0.5)
@@ -612,9 +1022,14 @@ private final class _DWStreamRunnerServer {
             }
 
         case "requestKeyframe":
-            encoder.resetConfig()
+            encoder?.resetConfig()
             sendImmediatePng = true
             wake(duration: 0.35, forceKey: true)
+
+        case "preferPng":
+            preferPng = true
+            sendImmediatePng = true
+            wake(duration: 0.35, forceKey: false)
 
         default:
             break
@@ -625,7 +1040,9 @@ private final class _DWStreamRunnerServer {
         self.scale = scale
         model.logicalWidth = width
         model.logicalHeight = height
-        cachedLogicalHeight = height
+        inputStateLock.withLock {
+            cachedLogicalHeight = height
+        }
         let newPixelW = SurfaceWire.clampEven(Int((width * scale).rounded()))
         let newPixelH = SurfaceWire.clampEven(Int((height * scale).rounded()))
         hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -635,10 +1052,15 @@ private final class _DWStreamRunnerServer {
             pixelW = newPixelW
             pixelH = newPixelH
             pb = _dwMakePixelBuffer(width: pixelW, height: pixelH)
-            encoder.invalidate()
-            if let nextEnc = try? SurfaceH264Encoder(width: Int32(pixelW), height: Int32(pixelH), fps: 60, bitrate: 8_000_000) {
+            let oldEncoder = encoder
+            encoder = nil
+            oldEncoder?.invalidate()
+            if let nextEnc = try? _DWHardenedH264Encoder(width: Int32(pixelW), height: Int32(pixelH), fps: 60, bitrate: 8_000_000) {
                 encoder = nextEnc
                 wireEncoderCallback()
+            } else {
+                // Clean fallback to lossless PNG streaming instead of leaving a dead encoder.
+                preferPng = true
             }
         }
         rectsDirty = true
@@ -687,7 +1109,12 @@ private final class _DWStreamRunnerServer {
             stableTicks = 0
             let isKey = forceNextKey
             let ptsUs = UInt64((now - startTime) * 1_000_000.0)
-            encoder.encode(pixelBuffer: pb, ptsUs: ptsUs, forceKey: isKey)
+            if !preferPng, let activeEncoder = encoder {
+                activeEncoder.encode(pixelBuffer: pb, ptsUs: ptsUs, forceKey: isKey)
+            } else if let png = SurfaceWire.encodePixelBufferPng(pb) {
+                pngSeq &+= 1
+                hub.broadcastBinary(SurfaceWire.packLosslessPng(width: UInt16(pixelW), height: UInt16(pixelH), seq: pngSeq, png: png))
+            }
             forceNextKey = false
             if isKey {
                 trailingPFrames = 2
@@ -722,14 +1149,80 @@ private final class _DWStreamRunnerServer {
     }
 }
 
+private func _dwReadStdinAuthToken() -> String? {
+    // Only read piped stdin (`!isatty`); interactive terminal runs skip stdin auth.
+    guard isatty(STDIN_FILENO) == 0 else { return nil }
+    var bytes: [UInt8] = []
+    var ch: UInt8 = 0
+    while true {
+        let n = Darwin.read(STDIN_FILENO, &ch, 1)
+        if n <= 0 {
+            if bytes.isEmpty {
+                // Parent already closed stdin before sending AUTH — exit immediately.
+                exit(0)
+            }
+            break
+        }
+        if ch == 0x0A { // '\n'
+            break
+        }
+        bytes.append(ch)
+        if bytes.count >= 512 {
+            break
+        }
+    }
+    guard let line = String(bytes: bytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          line.hasPrefix("AUTH ") else {
+        return nil
+    }
+    let tok = String(line.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+    return tok.isEmpty ? nil : tok
+}
+
+private func _dwStartParentDeathWatchdog(hub: _DWHardenedWebSocketHub) {
+    let initialPpid = getppid()
+    let watchdogQueue = DispatchQueue(label: "dw.swiftui.watchdog")
+
+    // 1. Watch stdin for EOF (fires instantaneously when dotwork-server drops or crashes).
+    if isatty(STDIN_FILENO) == 0 {
+        let src = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: watchdogQueue)
+        src.setEventHandler {
+            var buf = [UInt8](repeating: 0, count: 64)
+            let n = Darwin.read(STDIN_FILENO, &buf, buf.count)
+            if n <= 0 {
+                hub.stop()
+                exit(0)
+            }
+        }
+        src.resume()
+        _dwWatchdogKeepAlive.append(src)
+    }
+
+    // 2. Fallback parent-PID check (handles reparenting to PID 1 if stdin was redirected).
+    let timer = DispatchSource.makeTimerSource(queue: watchdogQueue)
+    timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+    timer.setEventHandler {
+        if getppid() != initialPpid {
+            hub.stop()
+            exit(0)
+        }
+    }
+    timer.resume()
+    _dwWatchdogKeepAlive.append(timer)
+}
+
+private var _dwWatchdogKeepAlive: [AnyObject] = []
+
 @main
 struct _DWStreamRunnerMain {
     static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let portArg: UInt16 = CommandLine.arguments.count > 1 ? (UInt16(CommandLine.arguments[1]) ?? 0) : 0
+        let authToken = _dwReadStdinAuthToken()
         do {
-            let server = try _DWStreamRunnerServer(port: portArg)
+            let server = try _DWStreamRunnerServer(port: portArg, authToken: authToken)
+            _dwStartParentDeathWatchdog(hub: server.hub)
             withExtendedLifetime(server) {
                 app.run()
             }
