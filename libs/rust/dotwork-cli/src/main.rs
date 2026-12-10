@@ -778,6 +778,28 @@ fn check(arguments: &[String]) -> u8 {
     }
 }
 
+/// Build the canonical `TargetSchemaRegistry` for a project root, deterministically loading
+/// all `engines/*/schema.json` custom engine schemas alongside built-in Dotwork/Paperclip targets.
+pub(crate) fn load_project_schema_registry(root_dir: &Path) -> paperclip::TargetSchemaRegistry {
+    let mut registry = dotwork_paperclip::dotwork_schema_registry();
+    let engines_dir = root_dir.join("engines");
+    let Ok(entries) = std::fs::read_dir(&engines_dir) else {
+        return registry;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|ent| ent.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        let schema_path = dir.join("schema.json");
+        if let Ok(raw) = std::fs::read_to_string(&schema_path) {
+            let _ = registry.register_json(&raw);
+        }
+    }
+    registry
+}
+
 /// Load every workspace `.pc` file once into a single [`paperclip::PcGraph`] ($O(N)$), run
 /// schema/type/lint validation once across the whole workspace, and verify per-entry target
 /// lowering using zero-reparse subgraphs.
@@ -811,7 +833,7 @@ fn check_workspace_paperclip(
     }
 
     // 1. Validate & lint the entire workspace graph ONCE (zero redundant work on shared imports).
-    let reg = dotwork_paperclip::dotwork_schema_registry();
+    let reg = load_project_schema_registry(project_root);
     let linters = dotwork_paperclip::dotwork_linter_registry();
     let report = paperclip::validate_graph_with_lint(
         &workspace_graph,
@@ -856,12 +878,28 @@ fn check_workspace_paperclip(
                         "dotwork/brushwork" => dotwork_paperclip::lower_book(&sub, None)
                             .map(|_| ())
                             .map_err(|e| e.to_string()),
-                        "swiftui" => paperclip_native::compile_swiftui(&sub)
-                            .map(|_| ())
-                            .map_err(|e| e.to_string()),
-                        "compose" => paperclip_native::compile_compose(&sub)
-                            .map(|_| ())
-                            .map_err(|e| e.to_string()),
+                        "swiftui" => paperclip_native::compile_swiftui_with_options(
+                            &sub,
+                            &paperclip_native::SwiftUiOptions {
+                                platform_bindings: paperclip_native::collect_platform_bindings(
+                                    &reg, "swiftui",
+                                ),
+                                ..Default::default()
+                            },
+                        )
+                        .map(|_| ())
+                        .map_err(|e| e.to_string()),
+                        "compose" => paperclip_native::compile_compose_with_options(
+                            &sub,
+                            &paperclip_native::ComposeOptions {
+                                platform_bindings: paperclip_native::collect_platform_bindings(
+                                    &reg, "compose",
+                                ),
+                                ..Default::default()
+                            },
+                        )
+                        .map(|_| ())
+                        .map_err(|e| e.to_string()),
                         _ => paperclip_html::lower_html_css(&sub)
                             .map(|_| ())
                             .map_err(|e| e.to_string()),
@@ -1031,7 +1069,8 @@ fn run_compile_pc_native(
     kotlin_package: Option<&str>,
     print_receipt: bool,
 ) -> u8 {
-    let reg = dotwork_paperclip::dotwork_schema_registry();
+    let cfg = DotworkConfig::load(input_path.parent().unwrap_or(Path::new(".")));
+    let reg = load_project_schema_registry(&cfg.root_dir);
     let diagnostics = paperclip::validate_graph(graph, &reg);
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1052,7 +1091,11 @@ fn run_compile_pc_native(
     let mut emitted_components: Vec<String> = Vec::new();
 
     if let Some(sw_path) = swift_out {
-        match paperclip_native::compile_swiftui(graph) {
+        let sw_opts = paperclip_native::SwiftUiOptions {
+            platform_bindings: paperclip_native::collect_platform_bindings(&reg, "swiftui"),
+            ..Default::default()
+        };
+        match paperclip_native::compile_swiftui_with_options(graph, &sw_opts) {
             Ok(out) => {
                 if let Err(e) = write_atomic(sw_path, out.swift.as_bytes()) {
                     eprintln!("Failed to write {}: {e}", sw_path.display());
@@ -1074,6 +1117,7 @@ fn run_compile_pc_native(
             package: kotlin_package
                 .unwrap_or("paperclip.generated")
                 .to_string(),
+            platform_bindings: paperclip_native::collect_platform_bindings(&reg, "compose"),
             ..Default::default()
         };
         match paperclip_native::compile_compose_with_options(graph, &opts) {
@@ -1136,9 +1180,9 @@ fn pc_check(path: &Path) -> Value {
                 }
             };
             let target = doc.target.as_deref().unwrap_or("html");
-            let reg = dotwork_paperclip::dotwork_schema_registry();
-            let linters = dotwork_paperclip::dotwork_linter_registry();
             let project_cfg = DotworkConfig::load(path);
+            let reg = load_project_schema_registry(&project_cfg.root_dir);
+            let linters = dotwork_paperclip::dotwork_linter_registry();
             let report = paperclip::validate_graph_with_lint(
                 &graph,
                 &reg,
@@ -1167,12 +1211,28 @@ fn pc_check(path: &Path) -> Value {
                 "dotwork/brushwork" => dotwork_paperclip::lower_book(&graph, None)
                     .map(|_| ())
                     .map_err(|e| e.to_string()),
-                "swiftui" => paperclip_native::compile_swiftui(&graph)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
-                "compose" => paperclip_native::compile_compose(&graph)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
+                "swiftui" => paperclip_native::compile_swiftui_with_options(
+                    &graph,
+                    &paperclip_native::SwiftUiOptions {
+                        platform_bindings: paperclip_native::collect_platform_bindings(
+                            &reg, "swiftui",
+                        ),
+                        ..Default::default()
+                    },
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+                "compose" => paperclip_native::compile_compose_with_options(
+                    &graph,
+                    &paperclip_native::ComposeOptions {
+                        platform_bindings: paperclip_native::collect_platform_bindings(
+                            &reg, "compose",
+                        ),
+                        ..Default::default()
+                    },
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
                 _ => paperclip_html::lower_html_css(&graph)
                     .map(|_| ())
                     .map_err(|e| e.to_string()),

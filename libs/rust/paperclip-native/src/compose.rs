@@ -51,6 +51,13 @@ pub struct ComposeOptions {
     /// Optional target fallback chain (from `dotwork.toml` `[target.name, ...target.fallback]`)
     /// used to resolve target-keyed `select(...)` expressions in priority order.
     pub target_chain: Vec<String>,
+    /// When `true`, strictly rejects raw HTML/DOM element tags (`div`, `span`, `article`, etc.)
+    /// instead of mapping them to `Column`/`Row`. Automatically enforced for `target compose`
+    /// documents so arbitrary HTML never silently becomes fake native views.
+    pub strict_native: bool,
+    /// Optional native `platform_bindings` keyed by mounted engine target ID (e.g. `"custom/map"`,
+    /// `"lottie"`), extracted from `TargetSchemaRegistry` via `collect_platform_bindings(..., "compose")`.
+    pub platform_bindings: BTreeMap<String, paperclip::PlatformAdapterBinding>,
 }
 
 impl Default for ComposeOptions {
@@ -60,6 +67,8 @@ impl Default for ComposeOptions {
             emit_runtime_shim: true,
             dev_provenance_file: None,
             target_chain: Vec::new(),
+            strict_native: false,
+            platform_bindings: BTreeMap::new(),
         }
     }
 }
@@ -235,6 +244,7 @@ struct ComposeCtx<'a> {
     extra_imports: RefCell<BTreeSet<String>>,
     uses_overrides: std::cell::Cell<bool>,
     uses_provenance: std::cell::Cell<bool>,
+    strict_errors: RefCell<Vec<String>>,
     current_interactions: RefCell<ComposeInteractionSurface>,
 }
 
@@ -252,6 +262,7 @@ impl<'a> ComposeCtx<'a> {
             extra_imports: RefCell::new(BTreeSet::new()),
             uses_overrides: std::cell::Cell::new(false),
             uses_provenance: std::cell::Cell::new(false),
+            strict_errors: RefCell::new(Vec::new()),
             current_interactions: RefCell::new(ComposeInteractionSurface::default()),
         }
     }
@@ -298,6 +309,368 @@ impl<'a> ComposeCtx<'a> {
 
     fn require_import(&self, imp: impl Into<String>) {
         self.extra_imports.borrow_mut().insert(imp.into());
+    }
+
+    fn collect_compose_nested_style_variants(
+        &self,
+        file: &str,
+        st: &StyleBlock,
+        dummy_comp: &ComponentDecl,
+    ) -> BTreeMap<String, String> {
+        let by_combo = crate::collect_nested_style_variant_decls(self.graph, file, st, false);
+        let mut out = BTreeMap::new();
+        for (combo_key, decls) in by_combo {
+            if let Some(patch_expr) = self.kotlin_style_patch_expr(file, dummy_comp, &decls) {
+                out.insert(combo_key, patch_expr);
+            }
+        }
+        out
+    }
+
+    fn extract_compose_script(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+    ) -> Option<crate::NativeScriptSpec> {
+        crate::extract_native_script(
+            self.graph,
+            file,
+            comp,
+            "compose",
+            &["compose", "kotlin", "android"],
+            pascal_case,
+        )
+    }
+
+    /// Routing policy telling `resolve_element_styles` which style properties are passed as
+    /// native Material 3 composable parameters instead of outer `Modifier` chains.
+    fn style_routing_for_tag(tag: &str) -> ComposeStyleRouting {
+        let is_m3_control = matches!(
+            tag,
+            "Button" | "TextField" | "Switch" | "Slider" | "Surface" | "Card" | "ModalBottomSheet"
+        );
+        ComposeStyleRouting {
+            routes_native_shape: is_m3_control,
+            routes_native_bg: is_m3_control
+                || matches!(
+                    tag,
+                    "Scaffold"
+                        | "TopAppBar"
+                        | "CenterAlignedTopAppBar"
+                        | "NavigationBar"
+                        | "HorizontalDivider"
+                ),
+            routes_inner_padding: matches!(
+                tag,
+                "Button" | "Surface" | "Card" | "LazyColumn" | "LazyRow" | "LazyVerticalGrid"
+            ),
+            needs_fg_or_tint: is_m3_control
+                || matches!(
+                    tag,
+                    "Scaffold"
+                        | "TopAppBar"
+                        | "CenterAlignedTopAppBar"
+                        | "NavigationBar"
+                        | "Icon"
+                        | "CircularProgressIndicator"
+                        | "HorizontalDivider"
+                ),
+            needs_border: matches!(tag, "Surface" | "Card"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_element_styles(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &ElementNode,
+        base: &BTreeMap<String, Expr>,
+        is_root: bool,
+        this_override_field: Option<&str>,
+        motion_plan: &ComposeMotionPlan,
+        routing: ComposeStyleRouting,
+    ) -> ComposeElementStyles {
+        let ov_patch = this_override_field
+            .map(|f| format!("PaperclipStylePatch.resolve(overrides.{f}, _pcActiveVariants)"));
+        let mut skip_args: Vec<&'static str> = Vec::new();
+        let el_motion = motion_plan.element_bindings.get(&el.id);
+
+        let mut mod_chain = if is_root {
+            "modifier".to_string()
+        } else {
+            "Modifier".to_string()
+        };
+        if let Some(bm) = el_motion {
+            if bm.offset_x.is_some() || bm.offset_y.is_some() {
+                let ox = bm.offset_x.as_deref().unwrap_or("0f");
+                let oy = bm.offset_y.as_deref().unwrap_or("0f");
+                mod_chain.push_str(&format!(".offset(x = ({ox}).dp, y = ({oy}).dp)"));
+            }
+            if let Some(ref sc) = bm.scale {
+                self.require_import("androidx.compose.ui.draw.scale");
+                mod_chain.push_str(&format!(".scale({sc})"));
+            }
+            if let Some(ref rot) = bm.rotation {
+                self.require_import("androidx.compose.ui.draw.rotate");
+                mod_chain.push_str(&format!(".rotate({rot})"));
+            }
+        }
+        let width_is_full_pct = matches!(
+            collect_style_property_layers(el, &["width"]).0,
+            Some(Expr::Measurement { value, unit }) if (*value - 100.0).abs() < f64::EPSILON && unit == "%"
+        );
+        if width_is_full_pct {
+            mod_chain.push_str(".fillMaxWidth()");
+        } else if let Some(w) = self.kotlin_animated_style_expr(
+            file,
+            comp,
+            el,
+            &["width"],
+            PrimitiveType::Length,
+            "0.dp",
+            motion_plan,
+            "width",
+            ov_patch.as_deref().map(|o| format!("{o}.width")),
+        ) {
+            mod_chain.push_str(&format!(".width({w})"));
+            if ov_patch.is_some() {
+                skip_args.push("skipWidth = true");
+            }
+        }
+        let height_is_full_pct = matches!(
+            collect_style_property_layers(el, &["height"]).0,
+            Some(Expr::Measurement { value, unit }) if (*value - 100.0).abs() < f64::EPSILON && unit == "%"
+        );
+        if height_is_full_pct {
+            mod_chain.push_str(".fillMaxHeight()");
+        } else if let Some(h) = self.kotlin_animated_style_expr(
+            file,
+            comp,
+            el,
+            &["height"],
+            PrimitiveType::Length,
+            "0.dp",
+            motion_plan,
+            "height",
+            ov_patch.as_deref().map(|o| format!("{o}.height")),
+        ) {
+            mod_chain.push_str(&format!(".height({h})"));
+            if ov_patch.is_some() {
+                skip_args.push("skipHeight = true");
+            }
+        }
+        let resolved_radius = self.kotlin_animated_style_expr(
+            file,
+            comp,
+            el,
+            &["borderRadius", "border-radius"],
+            PrimitiveType::Length,
+            "0.dp",
+            motion_plan,
+            "cornerRadius",
+            ov_patch.as_deref().map(|o| format!("{o}.cornerRadius")),
+        );
+        let resolved_bg = self.kotlin_animated_style_expr(
+            file,
+            comp,
+            el,
+            &["background", "backgroundColor"],
+            PrimitiveType::Color,
+            "Color.Transparent",
+            motion_plan,
+            "background",
+            ov_patch.as_deref().map(|o| format!("{o}.background")),
+        );
+        let resolved_fg = if routing.needs_fg_or_tint {
+            self.kotlin_layered_style_expr(
+                file,
+                comp,
+                el,
+                &["color"],
+                PrimitiveType::Color,
+                "Color.Unspecified",
+            )
+        } else {
+            None
+        };
+        let resolved_tint = if routing.needs_fg_or_tint {
+            el.args
+                .iter()
+                .find(|(k, _)| k == "tint")
+                .map(|(_, v)| {
+                    self.kotlin_prop_or_expr(
+                        file,
+                        comp,
+                        v,
+                        Some(&TypeExpr::Primitive {
+                            primitive: PrimitiveType::Color,
+                        }),
+                    )
+                })
+        } else {
+            None
+        };
+        let resolved_border_color = if routing.needs_border {
+            self.kotlin_layered_style_expr(
+                file,
+                comp,
+                el,
+                &["borderColor", "border-color"],
+                PrimitiveType::Color,
+                "Color.Transparent",
+            )
+        } else {
+            None
+        };
+        let resolved_border_width = if routing.needs_border {
+            self.kotlin_layered_style_expr(
+                file,
+                comp,
+                el,
+                &["borderWidth", "border-width"],
+                PrimitiveType::Length,
+                "1.dp",
+            )
+        } else {
+            None
+        };
+        let resolved_gap = base.get("gap").map(|g| {
+            self.kotlin_expr(
+                file,
+                g,
+                Some(&TypeExpr::Primitive {
+                    primitive: PrimitiveType::Length,
+                }),
+            )
+        });
+        let resolved_padding = self.kotlin_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["padding"],
+            PrimitiveType::Insets,
+            "PaddingValues(0.dp)",
+        );
+
+        // In Jetpack Compose, modifier order is outer-to-inner: clip -> background -> border -> padding -> alpha.
+        if !routing.routes_native_shape {
+            if let Some(ref r) = resolved_radius {
+                mod_chain.push_str(&format!(".clip(RoundedCornerShape({r}))"));
+                if ov_patch.is_some() {
+                    skip_args.push("skipCornerRadius = true");
+                }
+            }
+        } else if resolved_radius.is_some() && ov_patch.is_some() {
+            skip_args.push("skipCornerRadius = true");
+        }
+        if !routing.routes_native_bg {
+            if let Some(ref bg) = resolved_bg {
+                mod_chain.push_str(&format!(".background({bg})"));
+                if ov_patch.is_some() {
+                    skip_args.push("skipBackground = true");
+                }
+            }
+        } else if resolved_bg.is_some() && ov_patch.is_some() {
+            skip_args.push("skipBackground = true");
+        }
+        let has_border = el
+            .styles
+            .iter()
+            .any(|sb| sb.variant_combos.iter().flatten().any(|v| v == "hasBorder"));
+        if has_border && comp.all_props().iter().any(|(_, p)| p.name == "border") {
+            mod_chain
+                .push_str(".let { m -> border?.let { b -> m.border(b.width, b.color) } ?: m }");
+        }
+        if let Some(ref p) = resolved_padding {
+            if routing.routes_inner_padding {
+                if ov_patch.is_some() {
+                    skip_args.push("skipPadding = true");
+                }
+            } else if let Some(ref ovp) = ov_patch {
+                mod_chain.push_str(&format!(".padding({ovp}.resolvedPadding({p}))"));
+                skip_args.push("skipPadding = true");
+            } else {
+                mod_chain.push_str(&format!(".padding({p})"));
+            }
+        }
+        if let Some(blend_op) = el_motion.and_then(|bm| bm.opacity.as_deref()) {
+            mod_chain.push_str(&format!(".alpha({blend_op})"));
+        } else if let Some(op) = self.kotlin_animated_style_expr(
+            file,
+            comp,
+            el,
+            &["opacity"],
+            PrimitiveType::Number,
+            "1f",
+            motion_plan,
+            "opacity",
+            ov_patch.as_deref().map(|o| format!("{o}.opacity")),
+        ) {
+            mod_chain.push_str(&format!(".alpha({op})"));
+            if ov_patch.is_some() {
+                skip_args.push("skipOpacity = true");
+            }
+        }
+        if let Some(field) = this_override_field {
+            if skip_args.is_empty() {
+                mod_chain.push_str(&format!(
+                    ".paperclipOverride(overrides.{field}, _pcActiveVariants)"
+                ));
+            } else {
+                mod_chain.push_str(&format!(
+                    ".paperclipOverride(overrides.{field}, _pcActiveVariants, {})",
+                    skip_args.join(", ")
+                ));
+            }
+        }
+        if let Some(prov) = self.provenance_modifier(file, &el.id, false) {
+            mod_chain.push_str(&prov);
+        }
+
+        ComposeElementStyles {
+            mod_chain,
+            ov_patch,
+            resolved_radius,
+            resolved_bg,
+            resolved_fg,
+            resolved_tint,
+            resolved_border_color,
+            resolved_border_width,
+            resolved_gap,
+            resolved_padding,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_lazy_children(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        children: &[ChildNode],
+        indent: usize,
+        pad: &str,
+        merged_typo: &ResolvedTypography<'_>,
+        override_surface: &ComposeOverrideSurface,
+        motion_plan: &ComposeMotionPlan,
+        this_override_field: Option<&str>,
+        out: &mut String,
+    ) {
+        for c in children {
+            out.push_str(&format!("{pad}    item {{\n"));
+            self.emit_child(
+                file,
+                comp,
+                c,
+                indent + 2,
+                merged_typo,
+                override_surface,
+                motion_plan,
+                this_override_field,
+                out,
+            );
+            out.push_str(&format!("{pad}    }}\n"));
+        }
     }
 
     fn compile(&mut self) -> Result<ComposeOutput, String> {
@@ -441,7 +814,26 @@ impl<'a> ComposeCtx<'a> {
                     continue;
                 };
                 let flat = self.graph.flatten_style_block(file, st);
-                if let Some(patch_expr) = self.kotlin_style_patch_expr(file, &dummy_comp, &flat) {
+                let nested_variants = self.collect_compose_nested_style_variants(file, st, &dummy_comp);
+                let base_patch = self.kotlin_style_patch_expr(file, &dummy_comp, &flat);
+                if base_patch.is_some() || !nested_variants.is_empty() {
+                    let mut patch_expr = base_patch
+                        .unwrap_or_else(|| "PaperclipStylePatch()".to_string());
+                    if !nested_variants.is_empty() {
+                        let map_entries: Vec<String> = nested_variants
+                            .into_iter()
+                            .map(|(k, v)| format!("\"{}\" to {v}", escape_kotlin_str(&k)))
+                            .collect();
+                        let v_arg = format!("variantStyles = mapOf({})", map_entries.join(", "));
+                        if patch_expr == "PaperclipStylePatch()" {
+                            patch_expr = format!("PaperclipStylePatch({v_arg})");
+                        } else if let Some(inner) = patch_expr
+                            .strip_prefix("PaperclipStylePatch(")
+                            .and_then(|s| s.strip_suffix(')'))
+                        {
+                            patch_expr = format!("PaperclipStylePatch({inner}, {v_arg})");
+                        }
+                    }
                     let ident = kt_camel_ident(sname);
                     style_entries.push(format!("    val {ident}: PaperclipStylePatch = {patch_expr}"));
                 }
@@ -495,6 +887,11 @@ impl<'a> ComposeCtx<'a> {
             let Some(doc) = self.graph.documents.get(file) else {
                 continue;
             };
+            // Skip GPU/platform-adapter engine targets (`dotwork/skin`, `dotwork/brushwork`, `custom/*`):
+            // those are mounted via `platform_bindings` or `DotworkView` rather than lowered to `@Composable` functions.
+            if !matches!(doc.effective_target(), "any" | "compose" | "html" | "swiftui") {
+                continue;
+            }
             for comp in &doc.components {
                 if comp.render.is_none() || !seen_comps.insert(comp.name.clone()) {
                     continue;
@@ -502,6 +899,11 @@ impl<'a> ComposeCtx<'a> {
                 self.emit_component(file, comp, &mut body);
                 self.emitted_components.push(comp.name.clone());
             }
+        }
+
+        let strict_errs = self.strict_errors.borrow();
+        if !strict_errs.is_empty() {
+            return Err(strict_errs.join("\n"));
         }
 
         let mut out = String::new();
@@ -818,6 +1220,7 @@ impl<'a> ComposeCtx<'a> {
             self.require_import("androidx.compose.ui.unit.TextUnit");
         }
 
+        let mut param_meta: Vec<(String, String, Option<String>)> = Vec::new();
         let mut params: Vec<String> = Vec::new();
         for (_, p) in comp.all_props() {
             let base_ty = p
@@ -830,14 +1233,19 @@ impl<'a> ComposeCtx<'a> {
             } else {
                 base_ty
             };
-            let def_s = if let Some(ref def) = p.default {
-                format!(" = {}", self.kotlin_expr(file, def, p.type_expr.as_ref()))
+            let def_val = if let Some(ref def) = p.default {
+                Some(self.kotlin_expr(file, def, p.type_expr.as_ref()))
             } else if p.optional {
-                " = null".to_string()
+                Some("null".to_string())
             } else {
-                String::new()
+                None
             };
+            let def_s = def_val
+                .as_deref()
+                .map(|d| format!(" = {d}"))
+                .unwrap_or_default();
             params.push(format!("    {}: {full_ty}{def_s}", p.name));
+            param_meta.push((p.name.clone(), full_ty, def_val));
         }
 
         for v in &comp.variants {
@@ -865,6 +1273,7 @@ impl<'a> ComposeCtx<'a> {
                 match &v.kind {
                     VariantKind::Boolean { name: vname, .. } => {
                         params.push(format!("    {vname}: Boolean = false"));
+                        param_meta.push((vname.clone(), "Boolean".to_string(), Some("false".to_string())));
                     }
                     VariantKind::Exclusive {
                         group,
@@ -879,7 +1288,9 @@ impl<'a> ComposeCtx<'a> {
                             initial.as_str()
                         };
                         let init_entry = init_state.to_ascii_uppercase().replace('-', "_");
-                        params.push(format!("    {group}: {enum_name} = {enum_name}.{init_entry}"));
+                        let def_enum = format!("{enum_name}.{init_entry}");
+                        params.push(format!("    {group}: {enum_name} = {def_enum}"));
+                        param_meta.push((group.clone(), enum_name, Some(def_enum)));
                     }
                 }
             }
@@ -914,15 +1325,50 @@ impl<'a> ComposeCtx<'a> {
         );
         for param in &interaction_surface.params {
             params.push(format!("    {}: {} = null", param.ident, param.kotlin_type));
+            param_meta.push((
+                param.ident.clone(),
+                param.kotlin_type.clone(),
+                Some("null".to_string()),
+            ));
         }
 
         if has_overrides {
-            params.push(format!("    overrides: {name}Overrides = {name}Overrides()"));
+            let ov_ty = format!("{name}Overrides");
+            let ov_def = format!("{name}Overrides()");
+            params.push(format!("    overrides: {ov_ty} = {ov_def}"));
+            param_meta.push(("overrides".to_string(), ov_ty, Some(ov_def)));
         }
         params.push("    modifier: Modifier = Modifier".to_string());
+        param_meta.push((
+            "modifier".to_string(),
+            "Modifier".to_string(),
+            Some("Modifier".to_string()),
+        ));
         if has_slot {
             params.push("    content: @Composable () -> Unit = {}".to_string());
+            param_meta.push((
+                "content".to_string(),
+                "@Composable () -> Unit".to_string(),
+                Some("{}".to_string()),
+            ));
         }
+
+        let compose_script = self.extract_compose_script(file, comp);
+        if let Some(ref sc) = compose_script {
+            for imp in &sc.imports {
+                if is_valid_kotlin_import(imp) {
+                    self.require_import(imp.clone());
+                }
+            }
+        }
+        let controller_name = compose_script
+            .as_ref()
+            .and_then(|sc| sc.controller.as_deref());
+        let fn_name = if controller_name.is_some() {
+            format!("Base{name}")
+        } else {
+            name.clone()
+        };
 
         if tree_uses_experimental_m3(render) {
             self.require_import("androidx.compose.material3.ExperimentalMaterial3Api");
@@ -930,7 +1376,7 @@ impl<'a> ComposeCtx<'a> {
         }
         out.push_str("@Composable\n");
         out.push_str(&format!(
-            "fun {name}(\n{}\n) {{\n",
+            "fun {fn_name}(\n{}\n) {{\n",
             params.join(",\n")
         ));
 
@@ -1140,6 +1586,30 @@ impl<'a> ComposeCtx<'a> {
         self.in_composable_body.set(false);
         out.push_str("}\n\n");
 
+        if let Some(ctrl_name) = controller_name {
+            out.push_str(&format!("data class {name}Props(\n"));
+            for (p_ident, p_ty, p_def) in &param_meta {
+                let def_s = p_def.as_deref().map(|d| format!(" = {d}")).unwrap_or_default();
+                out.push_str(&format!("    val {p_ident}: {p_ty}{def_s},\n"));
+            }
+            out.push_str(")\n\n");
+            out.push_str("@Composable\n");
+            out.push_str(&format!("fun {name}(\n{}\n) {{\n", params.join(",\n")));
+            let props_init: Vec<String> = param_meta
+                .iter()
+                .map(|(p_ident, _, _)| format!("{p_ident} = {p_ident}"))
+                .collect();
+            let base_call: Vec<String> = param_meta
+                .iter()
+                .map(|(p_ident, _, _)| format!("{p_ident} = p.{p_ident}"))
+                .collect();
+            out.push_str(&format!(
+                "    {ctrl_name}(\n        props = {name}Props({}),\n        render = {{ p -> Base{name}({}) }},\n    )\n}}\n\n",
+                props_init.join(", "),
+                base_call.join(", ")
+            ));
+        }
+
         let can_zero_arg_preview = comp
             .all_props()
             .into_iter()
@@ -1216,10 +1686,69 @@ impl<'a> ComposeCtx<'a> {
             self.graph
                 .resolve_component(file, el.namespace.as_deref(), &el.tag)
         {
-            // Cross-target GPU/engine mount (e.g. `dotwork/skin` or `custom/*` portable-gpu)
+            // Cross-target engine mount (`platform-adapter` native binding OR `portable-gpu` `DotworkView`)
             if let Some(target_doc) = self.graph.documents.get(&target_file) {
                 let child_target = target_doc.effective_target();
                 if !matches!(child_target, "any" | "compose" | "html" | "swiftui") {
+                    if let Some(binding) = self.options.platform_bindings.get(child_target) {
+                        if let Some(ref imp) = binding.import {
+                            if is_valid_kotlin_import(imp) {
+                                self.require_import(imp.clone());
+                            }
+                        }
+                        let view_name = binding
+                            .view
+                            .as_deref()
+                            .filter(|v| crate::is_valid_native_type_ident(v))
+                            .map(|v| v.trim().to_string())
+                            .unwrap_or_else(|| pascal_case(&target_comp.name));
+                        let mut call_args = Vec::new();
+                        for (k, v) in &el.args {
+                            if matches!(k.as_str(), "id" | "class" | "className" | "mode")
+                                || !crate::is_valid_native_type_ident(k)
+                            {
+                                continue;
+                            }
+                            let val = self.kotlin_prop_or_expr(file, comp, v, None);
+                            call_args.push(format!("{k} = {val}"));
+                        }
+                        let mount_override =
+                            override_surface.element_parts.get(&el.id).map(String::as_str);
+                        let empty_base = BTreeMap::new();
+                        let mod_s = self
+                            .resolve_element_styles(
+                                file,
+                                comp,
+                                el,
+                                &empty_base,
+                                is_root,
+                                mount_override,
+                                motion_plan,
+                                ComposeStyleRouting::default(),
+                            )
+                            .mod_chain;
+                        call_args.push(format!("modifier = {mod_s}"));
+                        if el.children.is_empty() {
+                            out.push_str(&format!("{pad}{view_name}({})\n", call_args.join(", ")));
+                        } else {
+                            out.push_str(&format!("{pad}{view_name}({}) {{\n", call_args.join(", ")));
+                            for c in &el.children {
+                                self.emit_child(
+                                    file,
+                                    comp,
+                                    c,
+                                    indent + 1,
+                                    &merged_typo,
+                                    override_surface,
+                                    motion_plan,
+                                    None,
+                                    out,
+                                );
+                            }
+                            out.push_str(&format!("{pad}}}\n"));
+                        }
+                        return;
+                    }
                     let bundle_stem = std::path::Path::new(&target_file)
                         .file_stem()
                         .and_then(|s| s.to_str())
@@ -1234,8 +1763,23 @@ impl<'a> ComposeCtx<'a> {
                     if !entries.is_empty() {
                         mount_args.push(format!("params = mapOf({})", entries.join(", ")));
                     }
-                    if let Some(prov) = self.provenance_modifier(file, &el.id, false) {
-                        mount_args.push(format!("modifier = Modifier{prov}"));
+                    let mount_override =
+                        override_surface.element_parts.get(&el.id).map(String::as_str);
+                    let empty_base = BTreeMap::new();
+                    let mod_s = self
+                        .resolve_element_styles(
+                            file,
+                            comp,
+                            el,
+                            &empty_base,
+                            is_root,
+                            mount_override,
+                            motion_plan,
+                            ComposeStyleRouting::default(),
+                        )
+                        .mod_chain;
+                    if mod_s != "Modifier" {
+                        mount_args.push(format!("modifier = {mod_s}"));
                     }
                     out.push_str(&format!("{pad}DotworkView({})\n", mount_args.join(", ")));
                     return;
@@ -1364,206 +1908,99 @@ impl<'a> ComposeCtx<'a> {
         }
 
         let base = collect_base_style_decls(el);
-        let disp = base.get("display").and_then(|e| e.as_str_like()).unwrap_or("block");
-        let dir = base
-            .get("flexDirection")
-            .or_else(|| base.get("flex-direction"))
-            .and_then(|e| e.as_str_like())
-            .unwrap_or("column");
-        let container = if disp == "flex" && dir == "row" {
-            "Row"
-        } else {
-            "Column"
+        let mut is_passthrough_composable = false;
+        let container = match el.tag.as_str() {
+            "Column" | "Row" | "Box" | "Surface" | "Card" | "Scaffold" | "TopAppBar"
+            | "CenterAlignedTopAppBar" | "NavigationBar" | "NavigationBarItem"
+            | "ModalBottomSheet" | "LazyColumn" | "LazyRow" | "LazyVerticalGrid" | "Button"
+            | "Icon" | "Image" | "TextField" | "Switch" | "Slider"
+            | "CircularProgressIndicator" | "Spacer" | "HorizontalDivider" | "DotworkView" => {
+                el.tag.as_str()
+            }
+            _ => {
+                let is_strict = self.options.strict_native
+                    || self
+                        .graph
+                        .documents
+                        .get(file)
+                        .is_some_and(|d| d.effective_target() == "compose");
+                let is_raw_html_tag = matches!(
+                    el.tag.as_str(),
+                    "div"
+                        | "span"
+                        | "p"
+                        | "article"
+                        | "section"
+                        | "header"
+                        | "footer"
+                        | "main"
+                        | "nav"
+                        | "aside"
+                        | "button"
+                        | "input"
+                        | "textarea"
+                        | "select"
+                        | "a"
+                        | "img"
+                        | "ul"
+                        | "ol"
+                        | "li"
+                        | "table"
+                        | "form"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                );
+                if is_strict && is_raw_html_tag {
+                    self.strict_errors.borrow_mut().push(format!(
+                        "{}:{}: Raw HTML element `<{}>` cannot be silently translated into fake Jetpack Compose inside `{}` (zero fake-native fallback policy). Author a native Compose composable (`Column`, `Row`, `Box`, `Button`, `Surface`, etc.) or implement a shared Layer 2 `contract`.",
+                        file, el.span.line, el.tag, comp.name
+                    ));
+                    return;
+                }
+                if el.tag != "Text"
+                    && el.tag.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                {
+                    is_passthrough_composable = true;
+                    el.tag.as_str()
+                } else {
+                    let disp = base.get("display").and_then(|e| e.as_str_like()).unwrap_or("block");
+                    let dir = base
+                        .get("flexDirection")
+                        .or_else(|| base.get("flex-direction"))
+                        .and_then(|e| e.as_str_like())
+                        .unwrap_or("column");
+                    if disp == "flex" && dir == "row" {
+                        "Row"
+                    } else {
+                        "Column"
+                    }
+                }
+            }
         };
 
-        let ov_patch = this_override_field
-            .map(|f| format!("PaperclipStylePatch.resolve(overrides.{f}, _pcActiveVariants)"));
-        let mut skip_args: Vec<&'static str> = Vec::new();
-        let el_motion = motion_plan.element_bindings.get(&el.id);
-
-        let mut mod_chain = if is_root {
-            "modifier".to_string()
-        } else {
-            "Modifier".to_string()
-        };
-        if let Some(bm) = el_motion {
-            if bm.offset_x.is_some() || bm.offset_y.is_some() {
-                let ox = bm.offset_x.as_deref().unwrap_or("0f");
-                let oy = bm.offset_y.as_deref().unwrap_or("0f");
-                mod_chain.push_str(&format!(".offset(x = ({ox}).dp, y = ({oy}).dp)"));
-            }
-            if let Some(ref sc) = bm.scale {
-                self.require_import("androidx.compose.ui.draw.scale");
-                mod_chain.push_str(&format!(".scale({sc})"));
-            }
-            if let Some(ref rot) = bm.rotation {
-                self.require_import("androidx.compose.ui.draw.rotate");
-                mod_chain.push_str(&format!(".rotate({rot})"));
-            }
-        }
-        let width_is_full_pct = matches!(
-            collect_style_property_layers(el, &["width"]).0,
-            Some(Expr::Measurement { value, unit }) if (*value - 100.0).abs() < f64::EPSILON && unit == "%"
-        );
-        if width_is_full_pct {
-            mod_chain.push_str(".fillMaxWidth()");
-        } else if let Some(w) = self.kotlin_animated_style_expr(file, comp, el, &["width"], PrimitiveType::Length, "0.dp", motion_plan, "width", ov_patch.as_deref().map(|o| format!("{o}.width"))) {
-            mod_chain.push_str(&format!(".width({w})"));
-            if ov_patch.is_some() {
-                skip_args.push("skipWidth = true");
-            }
-        }
-        let height_is_full_pct = matches!(
-            collect_style_property_layers(el, &["height"]).0,
-            Some(Expr::Measurement { value, unit }) if (*value - 100.0).abs() < f64::EPSILON && unit == "%"
-        );
-        if height_is_full_pct {
-            mod_chain.push_str(".fillMaxHeight()");
-        } else if let Some(h) = self.kotlin_animated_style_expr(file, comp, el, &["height"], PrimitiveType::Length, "0.dp", motion_plan, "height", ov_patch.as_deref().map(|o| format!("{o}.height"))) {
-            mod_chain.push_str(&format!(".height({h})"));
-            if ov_patch.is_some() {
-                skip_args.push("skipHeight = true");
-            }
-        }
-        let handles_own_surface = matches!(
-            el.tag.as_str(),
-            "Button"
-                | "TextField"
-                | "Switch"
-                | "Slider"
-                | "TopAppBar"
-                | "CenterAlignedTopAppBar"
-                | "NavigationBar"
-                | "ModalBottomSheet"
-        );
-        let uses_m3_colors = handles_own_surface || el.tag == "Icon";
-        let resolved_radius = self.kotlin_animated_style_expr(
+        let ComposeElementStyles {
+            mod_chain,
+            ov_patch,
+            resolved_radius,
+            resolved_bg,
+            resolved_fg,
+            resolved_tint,
+            resolved_border_color,
+            resolved_border_width,
+            resolved_gap,
+            resolved_padding,
+        } = self.resolve_element_styles(
             file,
             comp,
             el,
-            &["borderRadius", "border-radius"],
-            PrimitiveType::Length,
-            "0.dp",
+            &base,
+            is_root,
+            this_override_field,
             motion_plan,
-            "cornerRadius",
-            ov_patch.as_deref().map(|o| format!("{o}.cornerRadius")),
+            Self::style_routing_for_tag(el.tag.as_str()),
         );
-        let resolved_bg = self.kotlin_animated_style_expr(
-            file,
-            comp,
-            el,
-            &["background", "backgroundColor"],
-            PrimitiveType::Color,
-            "Color.Transparent",
-            motion_plan,
-            "background",
-            ov_patch.as_deref().map(|o| format!("{o}.background")),
-        );
-        let resolved_fg = if uses_m3_colors {
-            self.kotlin_layered_style_expr(
-                file,
-                comp,
-                el,
-                &["color"],
-                PrimitiveType::Color,
-                "Color.Unspecified",
-            )
-        } else {
-            None
-        };
-        let resolved_tint = if uses_m3_colors {
-            el.args
-                .iter()
-                .find(|(k, _)| k == "tint")
-                .map(|(_, v)| {
-                    self.kotlin_prop_or_expr(
-                        file,
-                        comp,
-                        v,
-                        Some(&TypeExpr::Primitive {
-                            primitive: PrimitiveType::Color,
-                        }),
-                    )
-                })
-        } else {
-            None
-        };
-        let resolved_padding = self.kotlin_layered_style_expr(
-            file,
-            comp,
-            el,
-            &["padding"],
-            PrimitiveType::Insets,
-            "PaddingValues(0.dp)",
-        );
-
-        // In Jetpack Compose, modifier order is outer-to-inner: clip -> background -> border -> padding -> alpha.
-        // For Material 3 controls & chrome that own their containerColor/shape (`Button`, `TextField`,
-        // `Switch`, `Slider`, `TopAppBar`, `CenterAlignedTopAppBar`, `NavigationBar`, `ModalBottomSheet`),
-        // route surface styling into the native Material 3 arguments so outer modifiers never double-paint or clip.
-        if !handles_own_surface {
-            if let Some(ref r) = resolved_radius {
-                mod_chain.push_str(&format!(".clip(RoundedCornerShape({r}))"));
-                if ov_patch.is_some() {
-                    skip_args.push("skipCornerRadius = true");
-                }
-            }
-            if let Some(ref bg) = resolved_bg {
-                mod_chain.push_str(&format!(".background({bg})"));
-                if ov_patch.is_some() {
-                    skip_args.push("skipBackground = true");
-                }
-            }
-        } else {
-            if resolved_radius.is_some() && ov_patch.is_some() {
-                skip_args.push("skipCornerRadius = true");
-            }
-            if resolved_bg.is_some() && ov_patch.is_some() {
-                skip_args.push("skipBackground = true");
-            }
-        }
-        let has_border = el.styles.iter().any(|sb| {
-            sb.variant_combos.iter().flatten().any(|v| v == "hasBorder")
-        });
-        if has_border && comp.all_props().iter().any(|(_, p)| p.name == "border") {
-            mod_chain.push_str(".let { m -> border?.let { b -> m.border(b.width, b.color) } ?: m }");
-        }
-        if let Some(ref p) = resolved_padding {
-            if el.tag == "Button" {
-                if ov_patch.is_some() {
-                    skip_args.push("skipPadding = true");
-                }
-            } else if let Some(ref ovp) = ov_patch {
-                mod_chain.push_str(&format!(".padding({ovp}.resolvedPadding({p}))"));
-                skip_args.push("skipPadding = true");
-            } else {
-                mod_chain.push_str(&format!(".padding({p})"));
-            }
-        }
-        if let Some(blend_op) = el_motion.and_then(|bm| bm.opacity.as_deref()) {
-            mod_chain.push_str(&format!(".alpha({blend_op})"));
-        } else if let Some(op) = self.kotlin_animated_style_expr(file, comp, el, &["opacity"], PrimitiveType::Number, "1f", motion_plan, "opacity", ov_patch.as_deref().map(|o| format!("{o}.opacity"))) {
-            mod_chain.push_str(&format!(".alpha({op})"));
-            if ov_patch.is_some() {
-                skip_args.push("skipOpacity = true");
-            }
-        }
-        if let Some(field) = this_override_field {
-            if skip_args.is_empty() {
-                mod_chain.push_str(&format!(
-                    ".paperclipOverride(overrides.{field}, _pcActiveVariants)"
-                ));
-            } else {
-                mod_chain.push_str(&format!(
-                    ".paperclipOverride(overrides.{field}, _pcActiveVariants, {})",
-                    skip_args.join(", ")
-                ));
-            }
-        }
-
-        if let Some(prov) = self.provenance_modifier(file, &el.id, false) {
-            mod_chain.push_str(&prov);
-        }
 
         // Native Material 3 interactive controls wired directly to named-layer callbacks & native M3 styling
         match el.tag.as_str() {
@@ -1808,27 +2245,72 @@ impl<'a> ComposeCtx<'a> {
                 out.push_str(&format!("{pad}Slider({})\n", sl_args.join(", ")));
                 return;
             }
+            "Spacer" => {
+                out.push_str(&format!("{pad}Spacer(modifier = {mod_chain})\n"));
+                return;
+            }
+            "HorizontalDivider" => {
+                self.require_import("androidx.compose.material3.HorizontalDivider");
+                let mut dv_args = vec![format!("modifier = {mod_chain}")];
+                if let Some((_, th)) = el.args.iter().find(|(k, _)| k == "thickness") {
+                    let th_s = self.kotlin_prop_or_expr(
+                        file,
+                        comp,
+                        th,
+                        Some(&TypeExpr::Primitive {
+                            primitive: PrimitiveType::Length,
+                        }),
+                    );
+                    dv_args.push(format!("thickness = {th_s}"));
+                }
+                if let Some(c) = resolved_fg.as_deref().or(resolved_bg.as_deref()) {
+                    dv_args.push(format!("color = {c}"));
+                }
+                out.push_str(&format!("{pad}HorizontalDivider({})\n", dv_args.join(", ")));
+                return;
+            }
+            "CircularProgressIndicator" => {
+                self.require_import("androidx.compose.material3.CircularProgressIndicator");
+                let mut cp_args = Vec::new();
+                if let Some((_, p)) = el.args.iter().find(|(k, _)| k == "progress" || k == "value") {
+                    let p_s = self.kotlin_prop_or_expr(file, comp, p, None);
+                    cp_args.push(format!("progress = {{ ({p_s}).toFloat() }}"));
+                }
+                cp_args.push(format!("modifier = {mod_chain}"));
+                if let Some(c) = resolved_tint.as_deref().or(resolved_fg.as_deref()) {
+                    cp_args.push(format!("color = {c}"));
+                }
+                out.push_str(&format!(
+                    "{pad}CircularProgressIndicator({})\n",
+                    cp_args.join(", ")
+                ));
+                return;
+            }
             "Icon" => {
                 self.require_import("androidx.compose.material3.Icon");
                 self.require_import("androidx.compose.material.icons.Icons");
                 let raw_icon_expr = el
                     .args
                     .iter()
-                    .find(|(k, _)| matches!(k.as_str(), "name" | "icon" | "material" | "symbol"))
+                    .find(|(k, _)| {
+                        matches!(
+                            k.as_str(),
+                            "name" | "icon" | "material" | "symbol" | "systemName" | "imageVector"
+                        )
+                    })
                     .map(|(_, v)| v);
+                let chain = self.effective_target_chain();
                 let material_name = raw_icon_expr
-                    .and_then(|v| resolve_material_icon_name(self.graph, file, v))
+                    .and_then(|v| resolve_material_icon_name(self.graph, file, v, &chain))
                     .unwrap_or_else(|| "Star".to_string());
-                self.require_import(&format!(
-                    "androidx.compose.material.icons.rounded.{material_name}"
-                ));
+                self.require_import(format!("androidx.compose.material.icons.rounded.{material_name}"));
                 let content_desc = el
                     .args
                     .iter()
                     .find(|(k, _)| {
                         matches!(
                             k.as_str(),
-                            "contentDescription" | "accessibilityLabel" | "aria-label"
+                            "contentDescription" | "accessibilityLabel" | "aria-label" | "label" | "alt"
                         )
                     })
                     .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None))
@@ -1844,9 +2326,208 @@ impl<'a> ComposeCtx<'a> {
                 out.push_str(&format!("{pad}Icon({})\n", icon_args.join(", ")));
                 return;
             }
+            "Image" => {
+                self.require_import("androidx.compose.foundation.Image");
+                self.require_import("androidx.compose.ui.res.painterResource");
+                let res_name = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| matches!(k.as_str(), "src" | "painter" | "name" | "resource"))
+                    .and_then(|(_, v)| {
+                        let resolved = paperclip::resolve_select_expr(
+                            &self.graph.resolve_expr(file, v),
+                            &self.effective_target_chain(),
+                        );
+                        resolved.as_str_like().map(str::to_string)
+                    })
+                    .unwrap_or_else(|| "ic_placeholder".to_string());
+                let safe_res: String = res_name
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&res_name)
+                    .split('.')
+                    .next()
+                    .unwrap_or("ic_placeholder")
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+                    .collect();
+                let drawable = if safe_res.is_empty() {
+                    "ic_placeholder".to_string()
+                } else {
+                    safe_res
+                };
+                let content_desc = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| matches!(k.as_str(), "contentDescription" | "alt" | "label"))
+                    .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "null".to_string());
+                let mut im_args = vec![
+                    format!("painter = painterResource(id = R.drawable.{drawable})"),
+                    format!("contentDescription = {content_desc}"),
+                    format!("modifier = {mod_chain}"),
+                ];
+                if let Some((_, scale)) = el.args.iter().find(|(k, _)| k == "contentScale") {
+                    if let Some(s) = scale.as_str_like() {
+                        self.require_import("androidx.compose.ui.layout.ContentScale");
+                        let cs = match s.trim().to_ascii_lowercase().as_str() {
+                            "fit" | "contain" => "ContentScale.Fit",
+                            "fillbounds" | "stretch" => "ContentScale.FillBounds",
+                            _ => "ContentScale.Crop",
+                        };
+                        im_args.push(format!("contentScale = {cs}"));
+                    }
+                }
+                out.push_str(&format!("{pad}Image({})\n", im_args.join(", ")));
+                return;
+            }
+            "DotworkView" => {
+                let bundle = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "bundle" || k == "bundleName" || k == "name")
+                    .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"default\"".to_string());
+                out.push_str(&format!(
+                    "{pad}DotworkView(bundleName = {bundle}, modifier = {mod_chain})\n"
+                ));
+                return;
+            }
+            "Box" => {
+                let mut box_args = vec![format!("modifier = {mod_chain}")];
+                if let Some(align) = compose_box_alignment(&base) {
+                    self.require_import("androidx.compose.ui.Alignment");
+                    box_args.push(format!("contentAlignment = {align}"));
+                }
+                out.push_str(&format!("{pad}Box({}) {{\n", box_args.join(", ")));
+                for c in &el.children {
+                    self.emit_child(
+                        file,
+                        comp,
+                        c,
+                        indent + 1,
+                        &merged_typo,
+                        override_surface,
+                        motion_plan,
+                        this_override_field,
+                        out,
+                    );
+                }
+                out.push_str(&format!("{pad}}}\n"));
+                return;
+            }
+            "Surface" => {
+                self.require_import("androidx.compose.material3.Surface");
+                let mut sf_args = vec![format!("modifier = {mod_chain}")];
+                if let Some(ref r) = resolved_radius {
+                    sf_args.push(format!("shape = RoundedCornerShape({r})"));
+                }
+                if let Some(ref bg) = resolved_bg {
+                    sf_args.push(format!("color = {bg}"));
+                }
+                if let Some(ref fg) = resolved_fg {
+                    sf_args.push(format!("contentColor = {fg}"));
+                }
+                if let Some(ref bc) = resolved_border_color {
+                    self.require_import("androidx.compose.foundation.BorderStroke");
+                    let bw = resolved_border_width.as_deref().unwrap_or("1.dp");
+                    sf_args.push(format!("border = BorderStroke({bw}, {bc})"));
+                }
+                out.push_str(&format!("{pad}Surface({}) {{\n", sf_args.join(", ")));
+                let inner_indent = if let Some(ref p) = resolved_padding {
+                    let pad_expr = ov_patch
+                        .as_deref()
+                        .map(|ovp| format!("{ovp}.resolvedPadding({p})"))
+                        .unwrap_or_else(|| p.clone());
+                    out.push_str(&format!(
+                        "{pad}    Box(modifier = Modifier.padding({pad_expr})) {{\n"
+                    ));
+                    indent + 2
+                } else {
+                    indent + 1
+                };
+                for c in &el.children {
+                    self.emit_child(
+                        file,
+                        comp,
+                        c,
+                        inner_indent,
+                        &merged_typo,
+                        override_surface,
+                        motion_plan,
+                        this_override_field,
+                        out,
+                    );
+                }
+                if resolved_padding.is_some() {
+                    out.push_str(&format!("{pad}    }}\n"));
+                }
+                out.push_str(&format!("{pad}}}\n"));
+                return;
+            }
+            "Card" => {
+                self.require_import("androidx.compose.material3.Card");
+                let mut cd_args = vec![format!("modifier = {mod_chain}")];
+                if let Some(ref r) = resolved_radius {
+                    cd_args.push(format!("shape = RoundedCornerShape({r})"));
+                }
+                if resolved_bg.is_some() || resolved_fg.is_some() {
+                    self.require_import("androidx.compose.material3.CardDefaults");
+                    let mut c_args = Vec::new();
+                    if let Some(ref bg) = resolved_bg {
+                        c_args.push(format!("containerColor = {bg}"));
+                    }
+                    if let Some(ref fg) = resolved_fg {
+                        c_args.push(format!("contentColor = {fg}"));
+                    }
+                    cd_args.push(format!("colors = CardDefaults.cardColors({})", c_args.join(", ")));
+                }
+                if let Some(ref bc) = resolved_border_color {
+                    self.require_import("androidx.compose.foundation.BorderStroke");
+                    let bw = resolved_border_width.as_deref().unwrap_or("1.dp");
+                    cd_args.push(format!("border = BorderStroke({bw}, {bc})"));
+                }
+                out.push_str(&format!("{pad}Card({}) {{\n", cd_args.join(", ")));
+                let inner_indent = if let Some(ref p) = resolved_padding {
+                    let pad_expr = ov_patch
+                        .as_deref()
+                        .map(|ovp| format!("{ovp}.resolvedPadding({p})"))
+                        .unwrap_or_else(|| p.clone());
+                    if let Some(ref gap) = resolved_gap {
+                        out.push_str(&format!(
+                            "{pad}    Column(modifier = Modifier.padding({pad_expr}), verticalArrangement = Arrangement.spacedBy({gap})) {{\n"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "{pad}    Column(modifier = Modifier.padding({pad_expr})) {{\n"
+                        ));
+                    }
+                    indent + 2
+                } else {
+                    indent + 1
+                };
+                for c in &el.children {
+                    self.emit_child(
+                        file,
+                        comp,
+                        c,
+                        inner_indent,
+                        &merged_typo,
+                        override_surface,
+                        motion_plan,
+                        this_override_field,
+                        out,
+                    );
+                }
+                if resolved_padding.is_some() {
+                    out.push_str(&format!("{pad}    }}\n"));
+                }
+                out.push_str(&format!("{pad}}}\n"));
+                return;
+            }
             "TopAppBar" | "CenterAlignedTopAppBar" => {
                 let m3_name = el.tag.as_str();
-                self.require_import(&format!("androidx.compose.material3.{m3_name}"));
+                self.require_import(format!("androidx.compose.material3.{m3_name}"));
                 let title_expr = el
                     .args
                     .iter()
@@ -1876,9 +2557,7 @@ impl<'a> ComposeCtx<'a> {
                 if el.children.is_empty() {
                     out.push_str(&format!("{pad}{m3_name}({})\n", bar_args.join(", ")));
                 } else {
-                    out.push_str(&format!(
-                        "{pad}{m3_name}(\n{pad}    title = {{\n"
-                    ));
+                    out.push_str(&format!("{pad}{m3_name}(\n{pad}    title = {{\n"));
                     for c in &el.children {
                         self.emit_child(
                             file,
@@ -1951,17 +2630,16 @@ impl<'a> ComposeCtx<'a> {
                     .get(&el.id)
                     .map(|cb| format!("{{ {cb}?.invoke() }}"))
                     .unwrap_or_else(|| "{}".to_string());
+                let chain = self.effective_target_chain();
                 let icon_name = el
                     .args
                     .iter()
                     .find(|(k, _)| matches!(k.as_str(), "icon" | "material" | "symbol"))
-                    .and_then(|(_, v)| resolve_material_icon_name(self.graph, file, v))
+                    .and_then(|(_, v)| resolve_material_icon_name(self.graph, file, v, &chain))
                     .unwrap_or_else(|| "Home".to_string());
                 self.require_import("androidx.compose.material3.Icon");
                 self.require_import("androidx.compose.material.icons.Icons");
-                self.require_import(&format!(
-                    "androidx.compose.material.icons.rounded.{icon_name}"
-                ));
+                self.require_import(format!("androidx.compose.material.icons.rounded.{icon_name}"));
                 let lbl = el
                     .args
                     .iter()
@@ -2020,22 +2698,69 @@ impl<'a> ComposeCtx<'a> {
                 out.push_str(&format!("{pad}}}\n"));
                 return;
             }
-            "LazyColumn" => {
-                self.require_import("androidx.compose.foundation.lazy.LazyColumn");
-                let mut lc_args = vec![format!("modifier = {mod_chain}")];
-                if let Some(gap) = self.kotlin_layered_style_expr(
-                    file,
-                    comp,
-                    el,
-                    &["gap", "rowGap", "row-gap"],
-                    PrimitiveType::Length,
-                    "0.dp",
-                ) {
-                    lc_args.push(format!("verticalArrangement = Arrangement.spacedBy({gap})"));
-                }
-                out.push_str(&format!("{pad}LazyColumn({}) {{\n", lc_args.join(", ")));
+            "Scaffold" => {
+                self.require_import("androidx.compose.material3.Scaffold");
+                let mut top_bar_el: Option<&ElementNode> = None;
+                let mut bottom_bar_el: Option<&ElementNode> = None;
+                let mut body_children: Vec<&ChildNode> = Vec::new();
                 for c in &el.children {
-                    out.push_str(&format!("{pad}    item {{\n"));
+                    match c {
+                        ChildNode::Element(sub)
+                            if matches!(sub.tag.as_str(), "TopAppBar" | "CenterAlignedTopAppBar")
+                                && top_bar_el.is_none() =>
+                        {
+                            top_bar_el = Some(sub);
+                        }
+                        ChildNode::Element(sub)
+                            if sub.tag == "NavigationBar" && bottom_bar_el.is_none() =>
+                        {
+                            bottom_bar_el = Some(sub);
+                        }
+                        other => body_children.push(other),
+                    }
+                }
+                let mut sc_args = vec![format!("modifier = {mod_chain}")];
+                if let Some(tb) = top_bar_el {
+                    let mut tb_buf = String::new();
+                    self.emit_element(
+                        file,
+                        comp,
+                        tb,
+                        indent + 2,
+                        false,
+                        &merged_typo,
+                        override_surface,
+                        motion_plan,
+                        &mut tb_buf,
+                    );
+                    sc_args.push(format!("topBar = {{\n{tb_buf}{pad}    }}"));
+                }
+                if let Some(bb) = bottom_bar_el {
+                    let mut bb_buf = String::new();
+                    self.emit_element(
+                        file,
+                        comp,
+                        bb,
+                        indent + 2,
+                        false,
+                        &merged_typo,
+                        override_surface,
+                        motion_plan,
+                        &mut bb_buf,
+                    );
+                    sc_args.push(format!("bottomBar = {{\n{bb_buf}{pad}    }}"));
+                }
+                if let Some(ref bg) = resolved_bg {
+                    sc_args.push(format!("containerColor = {bg}"));
+                }
+                if let Some(ref fg) = resolved_fg {
+                    sc_args.push(format!("contentColor = {fg}"));
+                }
+                out.push_str(&format!(
+                    "{pad}Scaffold({}) {{ innerPadding ->\n{pad}    Box(modifier = Modifier.padding(innerPadding)) {{\n",
+                    sc_args.join(", ")
+                ));
+                for c in body_children {
                     self.emit_child(
                         file,
                         comp,
@@ -2047,15 +2772,145 @@ impl<'a> ComposeCtx<'a> {
                         this_override_field,
                         out,
                     );
-                    out.push_str(&format!("{pad}    }}\n"));
                 }
+                out.push_str(&format!("{pad}    }}\n{pad}}}\n"));
+                return;
+            }
+            "LazyColumn" => {
+                self.require_import("androidx.compose.foundation.lazy.LazyColumn");
+                let mut lc_args = vec![format!("modifier = {mod_chain}")];
+                if let Some(ref p) = resolved_padding {
+                    lc_args.push(format!("contentPadding = {p}"));
+                }
+                if let Some(ref gap) = resolved_gap {
+                    lc_args.push(format!("verticalArrangement = Arrangement.spacedBy({gap})"));
+                }
+                out.push_str(&format!("{pad}LazyColumn({}) {{\n", lc_args.join(", ")));
+                self.emit_lazy_children(
+                    file,
+                    comp,
+                    &el.children,
+                    indent,
+                    &pad,
+                    &merged_typo,
+                    override_surface,
+                    motion_plan,
+                    this_override_field,
+                    out,
+                );
+                out.push_str(&format!("{pad}}}\n"));
+                return;
+            }
+            "LazyRow" => {
+                self.require_import("androidx.compose.foundation.lazy.LazyRow");
+                let mut lr_args = vec![format!("modifier = {mod_chain}")];
+                if let Some(ref p) = resolved_padding {
+                    lr_args.push(format!("contentPadding = {p}"));
+                }
+                if let Some(ref gap) = resolved_gap {
+                    lr_args.push(format!("horizontalArrangement = Arrangement.spacedBy({gap})"));
+                }
+                out.push_str(&format!("{pad}LazyRow({}) {{\n", lr_args.join(", ")));
+                self.emit_lazy_children(
+                    file,
+                    comp,
+                    &el.children,
+                    indent,
+                    &pad,
+                    &merged_typo,
+                    override_surface,
+                    motion_plan,
+                    this_override_field,
+                    out,
+                );
+                out.push_str(&format!("{pad}}}\n"));
+                return;
+            }
+            "LazyVerticalGrid" => {
+                self.require_import("androidx.compose.foundation.lazy.grid.GridCells");
+                self.require_import("androidx.compose.foundation.lazy.grid.LazyVerticalGrid");
+                let cols = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "columns")
+                    .and_then(|(_, v)| v.as_f64())
+                    .map(|n| (n.round() as usize).max(1))
+                    .unwrap_or(2);
+                let mut lg_args = vec![
+                    format!("columns = GridCells.Fixed({cols})"),
+                    format!("modifier = {mod_chain}"),
+                ];
+                if let Some(ref p) = resolved_padding {
+                    lg_args.push(format!("contentPadding = {p}"));
+                }
+                if let Some(ref gap) = resolved_gap {
+                    lg_args.push(format!("verticalArrangement = Arrangement.spacedBy({gap})"));
+                    lg_args.push(format!("horizontalArrangement = Arrangement.spacedBy({gap})"));
+                }
+                out.push_str(&format!("{pad}LazyVerticalGrid({}) {{\n", lg_args.join(", ")));
+                self.emit_lazy_children(
+                    file,
+                    comp,
+                    &el.children,
+                    indent,
+                    &pad,
+                    &merged_typo,
+                    override_surface,
+                    motion_plan,
+                    this_override_field,
+                    out,
+                );
                 out.push_str(&format!("{pad}}}\n"));
                 return;
             }
             _ => {}
         }
 
-        out.push_str(&format!("{pad}{container}(modifier = {mod_chain}) {{\n"));
+        if is_passthrough_composable {
+            let mut pt_args: Vec<String> = el
+                .args
+                .iter()
+                .filter(|(k, _)| {
+                    !matches!(k.as_str(), "id" | "class" | "className" | "mode")
+                        && crate::is_valid_native_type_ident(k)
+                })
+                .map(|(k, v)| {
+                    let val = self.kotlin_prop_or_expr(file, comp, v, None);
+                    format!("{k} = {val}")
+                })
+                .collect();
+            pt_args.push(format!("modifier = {mod_chain}"));
+            if el.children.is_empty() {
+                out.push_str(&format!("{pad}{container}({})\n", pt_args.join(", ")));
+            } else {
+                out.push_str(&format!("{pad}{container}({}) {{\n", pt_args.join(", ")));
+                for c in &el.children {
+                    self.emit_child(
+                        file,
+                        comp,
+                        c,
+                        indent + 1,
+                        &merged_typo,
+                        override_surface,
+                        motion_plan,
+                        this_override_field,
+                        out,
+                    );
+                }
+                out.push_str(&format!("{pad}}}\n"));
+            }
+            return;
+        }
+
+        let mut layout_args = vec![format!("modifier = {mod_chain}")];
+        if let Some(ref gap) = resolved_gap {
+            if container == "Row" {
+                layout_args.push(format!("horizontalArrangement = Arrangement.spacedBy({gap})"));
+            } else {
+                layout_args.push(format!("verticalArrangement = Arrangement.spacedBy({gap})"));
+            }
+        }
+        out.push_str(&format!("{pad}{container}({}) {{\n", layout_args.join(", ")));
         for c in &el.children {
             self.emit_child(
                 file,
@@ -4182,15 +5037,14 @@ fn tree_uses_experimental_m3(el: &ElementNode) -> bool {
     })
 }
 
-fn resolve_material_icon_name(graph: &PcGraph, file: &str, expr: &Expr) -> Option<String> {
-    let resolved = match expr {
-        Expr::Reference(path) | Expr::Var(path) => graph
-            .resolve_token(file, path)
-            .map(|(_, tok)| &tok.value)
-            .unwrap_or(expr),
-        _ => expr,
-    };
-    let raw = match resolved {
+fn resolve_material_icon_name(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+    target_chain: &[&str],
+) -> Option<String> {
+    let resolved = paperclip::resolve_select_expr(&graph.resolve_expr(file, expr), target_chain);
+    let raw = match &resolved {
         Expr::FunctionCall { name, args } if name.eq_ignore_ascii_case("icon") => args
             .iter()
             .find(|a| matches!(a.name.as_deref(), Some("material" | "android")))
@@ -4202,11 +5056,17 @@ fn resolve_material_icon_name(graph: &PcGraph, file: &str, expr: &Expr) -> Optio
 }
 
 fn map_material_symbol_to_compose_icon(raw: &str) -> String {
-    let norm = raw.trim().to_ascii_lowercase().replace(['-', '.'], "_");
+    let clean = raw
+        .trim()
+        .strip_prefix("material:")
+        .or_else(|| raw.trim().strip_prefix("lucide:"))
+        .unwrap_or(raw.trim());
+    let norm = clean.to_ascii_lowercase().replace(['-', '.', ':'], "_");
     match norm.as_str() {
         "add" | "plus" => "Add".into(),
-        "arrow_back" | "chevron_left" | "back" => "ArrowBack".into(),
-        "arrow_forward" | "forward" => "ArrowForward".into(),
+        "arrow_back" | "arrow_left" | "chevron_left" | "back" => "ArrowBack".into(),
+        "arrow_forward" | "arrow_right" | "forward" => "ArrowForward".into(),
+        "bookmark" | "bookmark_fill" => "Bookmark".into(),
         "check" | "checkmark" => "Check".into(),
         "check_circle" | "checkmark_circle" => "CheckCircle".into(),
         "close" | "xmark" => "Close".into(),
@@ -4531,6 +5391,68 @@ fn kt_camel_ident(s: &str) -> String {
     out
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ComposeStyleRouting {
+    routes_native_shape: bool,
+    routes_native_bg: bool,
+    routes_inner_padding: bool,
+    needs_fg_or_tint: bool,
+    needs_border: bool,
+}
+
+struct ComposeElementStyles {
+    mod_chain: String,
+    ov_patch: Option<String>,
+    resolved_radius: Option<String>,
+    resolved_bg: Option<String>,
+    resolved_fg: Option<String>,
+    resolved_tint: Option<String>,
+    resolved_border_color: Option<String>,
+    resolved_border_width: Option<String>,
+    resolved_gap: Option<String>,
+    resolved_padding: Option<String>,
+}
+
+fn is_valid_kotlin_import(imp: &str) -> bool {
+    let trimmed = imp.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    let total = parts.len();
+    parts.iter().enumerate().all(|(idx, seg)| {
+        (idx + 1 == total && *seg == "*")
+            || (!seg.is_empty()
+                && seg
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    })
+}
+
+fn compose_box_alignment(base: &BTreeMap<String, Expr>) -> Option<&'static str> {
+    let align = base
+        .get("alignItems")
+        .or_else(|| base.get("align-items"))
+        .and_then(|e| e.as_str_like());
+    let justify = base
+        .get("justifyContent")
+        .or_else(|| base.get("justify-content"))
+        .and_then(|e| e.as_str_like());
+    match (align, justify) {
+        (Some("center"), Some("center")) => Some("Alignment.Center"),
+        (Some("center"), _) => Some("Alignment.CenterStart"),
+        (Some("flex-end") | Some("end"), Some("flex-end") | Some("end")) => {
+            Some("Alignment.BottomEnd")
+        }
+        (Some("flex-end") | Some("end"), _) => Some("Alignment.BottomStart"),
+        (_, Some("center")) => Some("Alignment.TopCenter"),
+        (_, Some("flex-end") | Some("end")) => Some("Alignment.TopEnd"),
+        _ => None,
+    }
+}
+
 const COMPOSE_OVERRIDES_SHIM: &str = r#"// Paperclip Universal Override Adapter (Jetpack Compose)
 data class PaperclipStylePatch(
     val color: Color? = null,
@@ -4544,25 +5466,83 @@ data class PaperclipStylePatch(
     val borderColor: Color? = null,
     val borderWidth: Dp? = null,
     val hidden: Boolean? = null,
+    val variantStyles: Map<String, PaperclipStylePatch> = emptyMap(),
 ) {
-    fun merged(other: PaperclipStylePatch): PaperclipStylePatch = PaperclipStylePatch(
-        color = other.color ?: color,
-        background = other.background ?: background,
-        opacity = other.opacity ?: opacity,
-        fontSize = other.fontSize ?: fontSize,
-        cornerRadius = other.cornerRadius ?: cornerRadius,
-        padding = other.padding ?: padding,
-        width = other.width ?: width,
-        height = other.height ?: height,
-        borderColor = other.borderColor ?: borderColor,
-        borderWidth = other.borderWidth ?: borderWidth,
-        hidden = other.hidden ?: hidden,
-    )
+    fun merged(other: PaperclipStylePatch): PaperclipStylePatch {
+        val mergedVariants = when {
+            other.variantStyles.isEmpty() -> variantStyles
+            variantStyles.isEmpty() -> other.variantStyles
+            else -> variantStyles.toMutableMap().apply {
+                for ((k, v) in other.variantStyles) {
+                    this[k] = this[k]?.merged(v) ?: v
+                }
+            }
+        }
+        return PaperclipStylePatch(
+            color = other.color ?: color,
+            background = other.background ?: background,
+            opacity = other.opacity ?: opacity,
+            fontSize = other.fontSize ?: fontSize,
+            cornerRadius = other.cornerRadius ?: cornerRadius,
+            padding = other.padding ?: padding,
+            width = other.width ?: width,
+            height = other.height ?: height,
+            borderColor = other.borderColor ?: borderColor,
+            borderWidth = other.borderWidth ?: borderWidth,
+            hidden = other.hidden ?: hidden,
+            variantStyles = mergedVariants,
+        )
+    }
+
+    fun resolved(activeVariants: Set<String>): PaperclipStylePatch {
+        if (variantStyles.isEmpty()) return this
+        val base = copy(variantStyles = emptyMap())
+        return applyVariantStyles(variantStyles, base, activeVariants)
+    }
 
     fun resolvedPadding(base: Dp): PaddingValues = padding ?: PaddingValues(base)
     fun resolvedPadding(base: PaddingValues): PaddingValues = padding ?: base
 
     companion object {
+        internal fun applyVariantStyles(
+            variantStyles: Map<String, PaperclipStylePatch>,
+            base: PaperclipStylePatch,
+            activeVariants: Set<String>,
+        ): PaperclipStylePatch {
+            if (variantStyles.isEmpty() || activeVariants.isEmpty()) return base
+            val matched = ArrayList<Triple<String, Int, PaperclipStylePatch>>()
+            for ((combo, vPatch) in variantStyles) {
+                var rank = 0
+                var allMatch = true
+                var start = 0
+                val len = combo.length
+                while (start <= len) {
+                    val plus = combo.indexOf('+', start).let { if (it < 0) len else it }
+                    if (plus > start) {
+                        rank += 1
+                        if (!activeVariants.contains(combo.substring(start, plus))) {
+                            allMatch = false
+                            break
+                        }
+                    }
+                    start = plus + 1
+                }
+                if (rank > 0 && allMatch) {
+                    matched.add(Triple(combo, rank, vPatch))
+                }
+            }
+            if (matched.isEmpty()) return base
+            if (matched.size > 1) {
+                matched.sortWith(compareBy<Triple<String, Int, PaperclipStylePatch>>({ it.second }, { it.first }))
+            }
+            var patch = base
+            for ((_, _, vPatch) in matched) {
+                val resolvedPatch = if (vPatch.variantStyles.isEmpty()) vPatch else vPatch.resolved(activeVariants)
+                patch = patch.merged(resolvedPatch)
+            }
+            return patch
+        }
+
         fun resolve(
             override: PaperclipPartOverride?,
             activeVariants: Set<String>,
@@ -4577,14 +5557,9 @@ data class PaperclipPartOverride(
     val attrs: Map<String, String> = emptyMap(),
 ) {
     fun resolvedStyle(activeVariants: Set<String>): PaperclipStylePatch {
-        var patch = style
-        for ((combo, vPatch) in variantStyles) {
-            val parts = combo.split("+").filter { it.isNotEmpty() }
-            if (parts.isNotEmpty() && parts.all { activeVariants.contains(it) }) {
-                patch = patch.merged(vPatch)
-            }
-        }
-        return patch
+        val base = style.resolved(activeVariants)
+        if (variantStyles.isEmpty()) return base
+        return PaperclipStylePatch.applyVariantStyles(variantStyles, base, activeVariants)
     }
 
     companion object {
@@ -4635,20 +5610,30 @@ internal fun Modifier.paperclipOverride(
     return m
 }
 
-fun Modifier.paperclipStyle(vararg styles: PaperclipStylePatch?): Modifier {
-    var merged = PaperclipStylePatch()
+fun Modifier.paperclipStyle(vararg styles: PaperclipStylePatch?): Modifier =
+    paperclipStyle(emptySet(), *styles)
+
+fun Modifier.paperclipStyle(
+    activeVariants: Set<String>,
+    vararg styles: PaperclipStylePatch?,
+): Modifier {
+    var merged: PaperclipStylePatch? = null
     for (s in styles) {
-        if (s != null) merged = merged.merged(s)
+        if (s != null) {
+            val r = s.resolved(activeVariants)
+            merged = merged?.merged(r) ?: r
+        }
     }
+    val patch = merged ?: return this
+    if (patch.hidden == true) return this.size(0.dp)
     var m = this
-    if (merged.hidden == true) return m.size(0.dp)
-    merged.width?.let { m = m.width(it) }
-    merged.height?.let { m = m.height(it) }
-    merged.cornerRadius?.let { m = m.clip(RoundedCornerShape(it)) }
-    merged.background?.let { m = m.background(it) }
-    merged.borderColor?.let { bc -> m = m.border(merged.borderWidth ?: 1.dp, bc) }
-    merged.padding?.let { m = m.padding(it) }
-    merged.opacity?.let { m = m.alpha(it) }
+    patch.width?.let { m = m.width(it) }
+    patch.height?.let { m = m.height(it) }
+    patch.cornerRadius?.let { m = m.clip(RoundedCornerShape(it)) }
+    patch.background?.let { m = m.background(it) }
+    patch.borderColor?.let { bc -> m = m.border(patch.borderWidth ?: 1.dp, bc) }
+    patch.padding?.let { m = m.padding(it) }
+    patch.opacity?.let { m = m.alpha(it) }
     return m
 }
 "#;

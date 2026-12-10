@@ -30,7 +30,9 @@ use crate::catalog;
 use crate::config::DotworkConfig;
 use crate::export_cmd::{execute_export, load_or_compile_bundle, ExportArgs};
 use crate::render_cmd::{execute_render, RenderArgs};
-use crate::{check_path_value, check_project_paperclip, check_project_targets};
+use crate::{
+    check_path_value, check_project_paperclip, check_project_targets, load_project_schema_registry,
+};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "dotwork-cli";
@@ -938,7 +940,8 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
             {
                 let graph = paperclip::PcGraph::load_fs(&input)
                     .map_err(|e| format!("failed to load {}: {e}", input.display()))?;
-                let reg = dotwork_paperclip::dotwork_schema_registry();
+                let proj_cfg = DotworkConfig::load(input.parent().unwrap_or(&cfg.cwd));
+                let reg = load_project_schema_registry(&proj_cfg.root_dir);
                 let errors: Vec<String> = paperclip::validate_graph(&graph, &reg)
                     .into_iter()
                     .filter(|d| matches!(d.severity, paperclip::DiagnosticSeverity::Error))
@@ -949,7 +952,14 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
                 }
                 let (target_label, code, emitted_types, emitted_components) =
                     if out_ext == Some("swift") {
-                        let compiled = paperclip_native::compile_swiftui(&graph)?;
+                        let sw_opts = paperclip_native::SwiftUiOptions {
+                            platform_bindings: paperclip_native::collect_platform_bindings(
+                                &reg, "swiftui",
+                            ),
+                            ..Default::default()
+                        };
+                        let compiled =
+                            paperclip_native::compile_swiftui_with_options(&graph, &sw_opts)?;
                         (
                             "swiftui",
                             compiled.swift,
@@ -963,6 +973,9 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
                                 .and_then(Value::as_str)
                                 .unwrap_or("paperclip.generated")
                                 .to_string(),
+                            platform_bindings: paperclip_native::collect_platform_bindings(
+                                &reg, "compose",
+                            ),
                             ..Default::default()
                         };
                         let compiled =

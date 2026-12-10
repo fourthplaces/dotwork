@@ -16,6 +16,7 @@ pub fn swiftui_schema() -> TargetSchema {
         mountable: true,
         embed_modes: vec![EmbedMode::Layer, EmbedMode::Overlay],
         allow_unknown_elements: false,
+        allow_pascal_case_elements: true,
         supports_child_mounts: true,
         elements: [
             "VStack",
@@ -115,6 +116,7 @@ pub fn compose_schema() -> TargetSchema {
         mountable: true,
         embed_modes: vec![EmbedMode::Layer, EmbedMode::Overlay],
         allow_unknown_elements: false,
+        allow_pascal_case_elements: true,
         supports_child_mounts: true,
         elements: [
             "Column",

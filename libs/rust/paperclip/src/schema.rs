@@ -251,6 +251,11 @@ pub struct TargetSchema {
     pub instance_layout: Vec<InstanceFieldSpec>,
     #[serde(default)]
     pub allow_unknown_elements: bool,
+    /// When `true`, PascalCase tags not listed in `elements` are accepted as native/companion
+    /// views (e.g. SwiftUI `Chart`, `Map`, Compose `GoogleMap`, custom `PencilCanvas`) while
+    /// lowercase raw HTML tags (`div`, `span`, `button`) remain strictly rejected.
+    #[serde(default)]
+    pub allow_pascal_case_elements: bool,
     /// Whether this target can mount components authored for a different target engine.
     #[serde(default)]
     pub supports_child_mounts: bool,
@@ -1185,6 +1190,7 @@ fn validate_element(
             }
         }
     } else if !schema.allow_unknown_elements
+        && !(schema.allow_pascal_case_elements && is_pascal_case(&el.tag))
         && !doc.components.iter().any(|c| c.name == el.tag)
     {
         let mut all_candidates: Vec<String> =

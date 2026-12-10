@@ -15,20 +15,21 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use dotwork_compiler::code_bundler::transpile_tsx_to_esm;
-use dotwork_paperclip::{dotwork_mount_codegen_for_graph_with_schemas, dotwork_schema_registry};
+use dotwork_paperclip::dotwork_mount_codegen_for_graph_with_schemas;
 use paperclip::lower::to_pascal_case;
 use paperclip::{
     export_a2ui_catalog_json, export_tokens, is_external_or_data_url, validate_graph,
     validate_package_exports, A2uiCatalogOptions, CssMode, DiagnosticSeverity, DotworkProjectConfig,
     FsAssetResolver, PackageFileLoader, ParsedDocCache, PcGraph, TargetEmitConfig,
-    TargetRuntimeKind, TargetSchemaRegistry, TokenExportFormat,
+    TargetRuntimeKind, TokenExportFormat,
 };
 use paperclip_html::{
     emit_html_preview, emit_react_dts, emit_react_dts_with_import_ext, emit_react_tsx_with_options,
     lower_html_css_with_options, render_fonts_css, HtmlLowerOptions, ReactCodegenOptions,
 };
 use paperclip_native::{
-    compile_compose_with_options, compile_swiftui_with_options, ComposeOptions, SwiftUiOptions,
+    collect_platform_bindings, compile_compose_with_options, compile_swiftui_with_options,
+    ComposeOptions, SwiftUiOptions,
 };
 use serde_json::{json, Value};
 
@@ -358,8 +359,7 @@ fn run_build_once(
 
     // Load & validate every `.pc` graph once via the shared AST cache (including project-local
     // `engines/*/schema.json` custom engine schemas).
-    let mut registry = dotwork_schema_registry();
-    load_project_engine_schemas(&project_cfg.root_dir, &mut registry);
+    let registry = crate::load_project_schema_registry(&project_cfg.root_dir);
     let global_styles = resolve_global_styles(&project_cfg);
     let mut graphs: Vec<(PathBuf, PcGraph)> = Vec::with_capacity(files.len());
     let mut validation_errors: Vec<String> = Vec::new();
@@ -795,6 +795,7 @@ fn run_build_once(
                 let swift_opts = SwiftUiOptions {
                     target_chain: swift_target_chain,
                     strict_native: lib_mode,
+                    platform_bindings: collect_platform_bindings(&registry, "swiftui"),
                     ..Default::default()
                 };
                 match compile_swiftui_with_options(graph, &swift_opts) {
@@ -834,6 +835,8 @@ fn run_build_once(
                         .clone()
                         .unwrap_or_else(|| "paperclip.generated".to_string()),
                     target_chain: compose_target_chain,
+                    strict_native: lib_mode,
+                    platform_bindings: collect_platform_bindings(&registry, "compose"),
                     ..Default::default()
                 };
                 match compile_compose_with_options(graph, &opts) {
@@ -1242,24 +1245,6 @@ fn token_output_path(
         cfg.resolve_path(out_dir).join(filename)
     } else {
         pc_path.with_file_name(filename)
-    }
-}
-
-fn load_project_engine_schemas(root: &Path, registry: &mut TargetSchemaRegistry) {
-    let engines_dir = root.join("engines");
-    let Ok(entries) = fs::read_dir(&engines_dir) else {
-        return;
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|ent| ent.path()))
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    for dir in dirs {
-        let schema_path = dir.join("schema.json");
-        if let Ok(raw) = fs::read_to_string(&schema_path) {
-            let _ = registry.register_json(&raw);
-        }
     }
 }
 

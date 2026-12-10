@@ -1686,7 +1686,7 @@ public component {comp_name} {{\n\
         target: &str,
         package: Option<&str>,
     ) -> Result<Value, String> {
-        let (entry, graph, rev) = {
+        let (entry, graph, rev, engine_files) = {
             let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
@@ -1695,10 +1695,16 @@ public component {comp_name} {{\n\
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
             let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
-            (entry, graph, s.rev)
+            let engine_files = s.workspace.text_map_under("engines/");
+            (entry, graph, s.rev, engine_files)
         };
 
-        let schemas = dotwork_paperclip::dotwork_schema_registry();
+        let mut schemas = dotwork_paperclip::dotwork_schema_registry();
+        for (rel, raw) in &engine_files {
+            if rel.ends_with("/schema.json") || rel == "schema.json" {
+                let _ = schemas.register_json(raw);
+            }
+        }
         let diagnostics = paperclip::validate_graph(&graph, &schemas);
         let stem = Path::new(&entry)
             .file_stem()
@@ -1737,7 +1743,15 @@ public component {comp_name} {{\n\
                 )
             }
             "swiftui" | "swift" => {
-                let out = dotwork_paperclip::paperclip_native::compile_swiftui(&graph)?;
+                let sw_opts = dotwork_paperclip::paperclip_native::SwiftUiOptions {
+                    platform_bindings: dotwork_paperclip::paperclip_native::collect_platform_bindings(
+                        &schemas, "swiftui",
+                    ),
+                    ..Default::default()
+                };
+                let out = dotwork_paperclip::paperclip_native::compile_swiftui_with_options(
+                    &graph, &sw_opts,
+                )?;
                 (
                     "swiftui".to_string(),
                     vec![json!({
@@ -1775,6 +1789,9 @@ public component {comp_name} {{\n\
                         .filter(|p| !p.trim().is_empty())
                         .unwrap_or("paperclip.generated")
                         .to_string(),
+                    platform_bindings: dotwork_paperclip::paperclip_native::collect_platform_bindings(
+                        &schemas, "compose",
+                    ),
                     ..Default::default()
                 };
                 let out =

@@ -54,6 +54,9 @@ pub struct SwiftUiOptions {
     /// Optional target fallback chain (from `dotwork.toml` `[target.name, ...target.fallback]`)
     /// used to resolve target-keyed `select(...)` expressions in priority order.
     pub target_chain: Vec<String>,
+    /// Optional native `platform_bindings` keyed by mounted engine target ID (e.g. `"custom/mapkit"`,
+    /// `"lottie"`), extracted from `TargetSchemaRegistry` via `collect_platform_bindings(..., "swiftui")`.
+    pub platform_bindings: BTreeMap<String, paperclip::PlatformAdapterBinding>,
 }
 
 impl Default for SwiftUiOptions {
@@ -65,6 +68,7 @@ impl Default for SwiftUiOptions {
             strict_native: false,
             dev_provenance_file: None,
             target_chain: Vec::new(),
+            platform_bindings: BTreeMap::new(),
         }
     }
 }
@@ -375,6 +379,7 @@ struct SwiftCtx<'a> {
     uses_viewport_helper: std::cell::Cell<bool>,
     uses_dotwork_view: std::cell::Cell<bool>,
     uses_provenance: std::cell::Cell<bool>,
+    extra_imports: std::cell::RefCell<BTreeSet<String>>,
     strict_errors: std::cell::RefCell<Vec<String>>,
     current_motion: std::cell::RefCell<Option<SwiftMotionPlan>>,
     current_interactions: std::cell::RefCell<SwiftInteractionSurface>,
@@ -399,10 +404,54 @@ impl<'a> SwiftCtx<'a> {
             uses_viewport_helper: std::cell::Cell::new(false),
             uses_dotwork_view: std::cell::Cell::new(false),
             uses_provenance: std::cell::Cell::new(false),
+            extra_imports: std::cell::RefCell::new(BTreeSet::new()),
             strict_errors: std::cell::RefCell::new(Vec::new()),
             current_motion: std::cell::RefCell::new(None),
             current_interactions: std::cell::RefCell::new(SwiftInteractionSurface::default()),
         }
+    }
+
+    fn require_swift_import(&self, module: &str) {
+        let trimmed = module.trim();
+        if trimmed != "SwiftUI" && crate::is_valid_native_type_ident(trimmed) {
+            self.extra_imports.borrow_mut().insert(trimmed.to_string());
+        }
+    }
+
+    fn collect_swift_nested_style_variants(
+        &self,
+        file: &str,
+        st: &StyleBlock,
+        dummy_comp: &ComponentDecl,
+        empty_prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        keep_raw_tokens: bool,
+    ) -> BTreeMap<String, String> {
+        let by_combo =
+            crate::collect_nested_style_variant_decls(self.graph, file, st, keep_raw_tokens);
+        let mut out = BTreeMap::new();
+        for (combo_key, decls) in by_combo {
+            if let Some(patch_expr) =
+                self.swift_style_patch_expr(file, dummy_comp, &decls, empty_prop_types)
+            {
+                out.insert(combo_key, patch_expr);
+            }
+        }
+        out
+    }
+
+    fn extract_swift_script(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+    ) -> Option<crate::NativeScriptSpec> {
+        crate::extract_native_script(
+            self.graph,
+            file,
+            comp,
+            "swiftui",
+            &["swiftui", "swift", "ios", "macos"],
+            sanitize_swift_type_name,
+        )
     }
 
     fn effective_target_chain(&self) -> Vec<&str> {
@@ -685,9 +734,17 @@ impl<'a> SwiftCtx<'a> {
                     }
                 }
                 collect_raw_style_decls(self.graph, file, st, &mut flat, &mut BTreeSet::new());
-                if let Some(patch_expr) =
-                    self.swift_style_patch_expr(file, &dummy_comp, &flat, &empty_prop_types)
-                {
+                let nested_variants = self.collect_swift_nested_style_variants(
+                    file,
+                    st,
+                    &dummy_comp,
+                    &empty_prop_types,
+                    false,
+                );
+                let base_patch =
+                    self.swift_style_patch_expr(file, &dummy_comp, &flat, &empty_prop_types);
+                if base_patch.is_some() || !nested_variants.is_empty() {
+                    let patch_expr = attach_swift_variant_styles(base_patch, &nested_variants);
                     let ident = escape_swift_ident(&swift_camel_ident(sname));
                     style_entries.push(format!(
                         "    public static let {ident} = {patch_expr}"
@@ -704,14 +761,23 @@ impl<'a> SwiftCtx<'a> {
                             .map(|(k, (_, e))| (k, e.clone()))
                             .collect();
                         self.in_theme_style_func.set(true);
-                        let reactive_patch = self.swift_style_patch_expr(
+                        let reactive_base = self.swift_style_patch_expr(
                             file,
                             &dummy_comp,
                             &raw_decls,
                             &empty_prop_types,
                         );
+                        let reactive_variants = self.collect_swift_nested_style_variants(
+                            file,
+                            st,
+                            &dummy_comp,
+                            &empty_prop_types,
+                            true,
+                        );
                         self.in_theme_style_func.set(false);
-                        if let Some(r_expr) = reactive_patch {
+                        if reactive_base.is_some() || !reactive_variants.is_empty() {
+                            let r_expr =
+                                attach_swift_variant_styles(reactive_base, &reactive_variants);
                             if r_expr.contains(&format!("{}.", theme_info.var_name)) {
                                 style_entries.push(format!(
                                     "    public static func {ident}(_ {}: {}) -> PaperclipStylePatch {{\n        {r_expr}\n    }}",
@@ -786,6 +852,11 @@ impl<'a> SwiftCtx<'a> {
         }
         for ext_mod in &external_modules {
             out.push_str(&format!("import {ext_mod}\n"));
+        }
+        for imp_mod in self.extra_imports.borrow().iter() {
+            if !external_modules.contains(imp_mod) {
+                out.push_str(&format!("#if canImport({imp_mod})\nimport {imp_mod}\n#endif\n"));
+            }
         }
         out.push('\n');
         if self.uses_overrides.get() && self.options.emit_runtime_shim {
@@ -1263,9 +1334,26 @@ impl<'a> SwiftCtx<'a> {
             self.uses_overrides.set(true);
         }
 
-        // For generic slot components (`struct Name<Content: View>`), emit exclusive variant enums at
-        // top level so top-level `NameOverrides` can reference them without generic arguments.
-        if has_slot {
+        let swift_script = self.extract_swift_script(file, comp);
+        if let Some(ref sc) = swift_script {
+            for imp in &sc.imports {
+                self.require_swift_import(imp);
+            }
+        }
+        let controller_name = swift_script
+            .as_ref()
+            .and_then(|sc| sc.controller.as_deref());
+        let struct_name = if controller_name.is_some() {
+            format!("Base{name}")
+        } else {
+            name.clone()
+        };
+        let hoist_enums = has_slot || controller_name.is_some();
+
+        // For generic slot components (`struct Name<Content: View>`) or controller-wrapped
+        // components, emit exclusive variant enums at top level so `NameOverrides`, `BaseName`,
+        // and `Name` share one unambiguous type.
+        if hoist_enums {
             for v in &comp.variants {
                 if let VariantKind::Exclusive { group, states, .. } = &v.kind {
                     let top_enum = format!("{name}{}", sanitize_swift_type_name(group));
@@ -1284,13 +1372,13 @@ impl<'a> SwiftCtx<'a> {
         }
 
         if has_overrides {
-            self.emit_swift_overrides_struct(vis, &name, has_slot, &override_surface, out);
+            self.emit_swift_overrides_struct(vis, &name, hoist_enums, &override_surface, out);
         }
 
         if has_slot {
-            out.push_str(&format!("{vis}struct {name}<Content: View>: View {{\n"));
+            out.push_str(&format!("{vis}struct {struct_name}<Content: View>: View {{\n"));
         } else {
-            out.push_str(&format!("{vis}struct {name}: View {{\n"));
+            out.push_str(&format!("{vis}struct {struct_name}: View {{\n"));
         }
 
         let mut init_params: Vec<String> = Vec::new();
@@ -1359,7 +1447,7 @@ impl<'a> SwiftCtx<'a> {
                 } => {
                     let enum_name = sanitize_swift_type_name(group);
                     let gname = escape_swift_ident(group);
-                    if has_slot {
+                    if hoist_enums {
                         out.push_str(&format!(
                             "\n    {vis}typealias {enum_name} = {name}{enum_name}\n"
                         ));
@@ -1622,14 +1710,8 @@ impl<'a> SwiftCtx<'a> {
         out.push_str("    }\n");
         out.push_str("}\n\n");
 
-        // Convenience default-slot extension so `SmartCard(title: "...")` compiles cleanly without a trailing closure!
-        if has_slot {
-            let no_slot_params: Vec<String> = init_params
-                .iter()
-                .take(init_params.len().saturating_sub(1))
-                .cloned()
-                .collect();
-            let mut forward_args: Vec<String> = comp
+        let forward_args: Vec<String> = if has_slot || controller_name.is_some() {
+            let mut args: Vec<String> = comp
                 .all_props()
                 .into_iter()
                 .map(|(_, p)| {
@@ -1653,13 +1735,28 @@ impl<'a> SwiftCtx<'a> {
                 }))
                 .collect();
             for param in &interaction_surface.params {
-                forward_args.push(format!("{0}: {0}", param.ident));
+                args.push(format!("{0}: {0}", param.ident));
             }
             if has_overrides {
-                forward_args.push("overrides: overrides".to_string());
+                args.push("overrides: overrides".to_string());
             }
+            args
+        } else {
+            Vec::new()
+        };
+        let no_slot_params: Vec<String> = if has_slot {
+            init_params
+                .iter()
+                .take(init_params.len().saturating_sub(1))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
 
-            out.push_str(&format!("{vis}extension {name} where Content == AnyView {{\n"));
+        // Convenience default-slot extension so `SmartCard(title: "...")` compiles cleanly without a trailing closure!
+        if has_slot {
+            out.push_str(&format!("{vis}extension {struct_name} where Content == AnyView {{\n"));
             out.push_str(&format!(
                 "    init(\n        {}\n    ) {{\n",
                 no_slot_params.join(",\n        ")
@@ -1694,6 +1791,44 @@ impl<'a> SwiftCtx<'a> {
                 out.push_str("                EmptyView()\n");
             }
             out.push_str("            )\n        }\n    }\n}\n\n");
+        }
+
+        if let Some(ctrl_name) = controller_name {
+            let (generic_decl, base_type, base_call) = if has_slot {
+                let call = if forward_args.is_empty() {
+                    "content: content".to_string()
+                } else {
+                    format!("{}, content: content", forward_args.join(", "))
+                };
+                ("<Content: View>", format!("{struct_name}<Content>"), call)
+            } else {
+                ("", struct_name.clone(), forward_args.join(", "))
+            };
+            out.push_str(&format!("{vis}struct {name}{generic_decl}: View {{\n"));
+            for v in &comp.variants {
+                if let VariantKind::Exclusive { group, .. } = &v.kind {
+                    let enum_name = sanitize_swift_type_name(group);
+                    out.push_str(&format!(
+                        "    {vis}typealias {enum_name} = {name}{enum_name}\n"
+                    ));
+                }
+            }
+            out.push_str(&format!("    private let base: {base_type}\n\n"));
+            out.push_str(&format!(
+                "    {vis}init(\n        {}\n    ) {{\n        self.base = {struct_name}({base_call})\n    }}\n\n",
+                init_params.join(",\n        "),
+            ));
+            out.push_str(&format!(
+                "    {vis}var body: some View {{\n        {ctrl_name}(base: base)\n    }}\n}}\n\n"
+            ));
+            if has_slot {
+                out.push_str(&format!("{vis}extension {name} where Content == AnyView {{\n"));
+                out.push_str(&format!(
+                    "    init(\n        {}\n    ) {{\n        self.base = {struct_name}({})\n    }}\n}}\n\n",
+                    no_slot_params.join(",\n        "),
+                    forward_args.join(", ")
+                ));
+            }
         }
 
         let can_zero_arg_preview = comp
@@ -1998,10 +2133,64 @@ impl<'a> SwiftCtx<'a> {
             self.graph
                 .resolve_component(file, el.namespace.as_deref(), &el.tag)
         {
-            // Cross-target GPU/engine mount (e.g. `dotwork/skin` or `custom/*` portable-gpu -> pure Metal DotworkView)
+            // Cross-target engine mount (`platform-adapter` native binding OR `portable-gpu` Metal `DotworkView`)
             if let Some(target_doc) = self.graph.documents.get(&target_file) {
                 let child_target = target_doc.effective_target();
                 if !matches!(child_target, "any" | "swiftui" | "html" | "compose") {
+                    if let Some(binding) = self.options.platform_bindings.get(child_target) {
+                        if let Some(ref imp) = binding.import {
+                            self.require_swift_import(imp);
+                        }
+                        let view_name = binding
+                            .view
+                            .as_deref()
+                            .filter(|v| crate::is_valid_native_type_ident(v))
+                            .map(|v| v.trim().to_string())
+                            .unwrap_or_else(|| sanitize_swift_type_name(&target_comp.name));
+                        let mut bind_args = Vec::new();
+                        for (k, v) in &el.args {
+                            if matches!(k.as_str(), "id" | "class" | "className" | "mode") {
+                                continue;
+                            }
+                            let val = self.swift_prop_or_expr(file, comp, v, None);
+                            bind_args.push(format!("{}: {val}", escape_swift_ident(k)));
+                        }
+                        if el.children.is_empty() {
+                            out.push_str(&format!("{pad}{view_name}({})", bind_args.join(", ")));
+                        } else {
+                            out.push_str(&format!(
+                                "{pad}{view_name}({}) {{\n",
+                                bind_args.join(", ")
+                            ));
+                            for c in &el.children {
+                                self.emit_child_view(
+                                    file,
+                                    comp,
+                                    c,
+                                    indent + 1,
+                                    prop_types,
+                                    override_surface,
+                                    None,
+                                    out,
+                                );
+                            }
+                            out.push_str(&format!("{pad}}}"));
+                        }
+                        self.emit_style_modifiers(
+                            StyleModifierTarget {
+                                file,
+                                comp,
+                                el,
+                                indent,
+                                prop_types,
+                                override_surface,
+                            },
+                            out,
+                        );
+                        self.emit_node_tracking(file, &el.id, false, indent, out);
+                        out.push('\n');
+                        return;
+                    }
                     self.uses_dotwork_view.set(true);
                     let bundle_stem = std::path::Path::new(&target_file)
                         .file_stem()
@@ -2041,12 +2230,17 @@ impl<'a> SwiftCtx<'a> {
                             }
                         }
                     }
-                    if let Some(field) = override_surface.element_parts.get(&el.id) {
-                        out.push_str(&format!(
-                            "\n{pad}.paperclipOverride(overrides.{}, activeVariants: _pcActiveVariants)",
-                            escape_swift_ident(field)
-                        ));
-                    }
+                    self.emit_style_modifiers(
+                        StyleModifierTarget {
+                            file,
+                            comp,
+                            el,
+                            indent,
+                            prop_types,
+                            override_surface,
+                        },
+                        out,
+                    );
                     self.emit_node_tracking(file, &el.id, false, indent, out);
                     out.push('\n');
                     return;
@@ -2917,6 +3111,7 @@ impl<'a> SwiftCtx<'a> {
 
         // Determine container view from style `display` + `flexDirection` (or native SwiftUI tag)
         let base_decls = self.collect_flattened_base_decls(file, el);
+        let mut is_passthrough_view = false;
         let container = match el.tag.as_str() {
             "VStack"
             | "HStack"
@@ -2928,11 +3123,16 @@ impl<'a> SwiftCtx<'a> {
             | "Group"
             | "ScrollView"
             | "NavigationStack"
+            | "NavigationSplitView"
             | "NavigationLink"
             | "TabView"
             | "List"
             | "Section"
-            | "Form" => el.tag.as_str(),
+            | "Form"
+            | "Grid"
+            | "GridRow"
+            | "DisclosureGroup"
+            | "ViewThatFits" => el.tag.as_str(),
             _ => {
                 let is_strict = self.options.strict_native
                     || self
@@ -2975,19 +3175,28 @@ impl<'a> SwiftCtx<'a> {
                     ));
                     return;
                 }
-                let disp = base_decls
-                    .get("display")
-                    .and_then(|e| e.as_str_like())
-                    .unwrap_or("block");
-                let dir = base_decls
-                    .get("flexDirection")
-                    .or_else(|| base_decls.get("flex-direction"))
-                    .and_then(|e| e.as_str_like())
-                    .unwrap_or("column");
-                if disp == "flex" && dir == "row" {
-                    "HStack"
+                // Pass through PascalCase SwiftUI / companion views (`DatePicker`, `Chart`, `Map`,
+                // custom `PencilCanvas`) instead of silently downgrading them to `VStack`.
+                if el.tag != "Text"
+                    && el.tag.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                {
+                    is_passthrough_view = true;
+                    el.tag.as_str()
                 } else {
-                    "VStack"
+                    let disp = base_decls
+                        .get("display")
+                        .and_then(|e| e.as_str_like())
+                        .unwrap_or("block");
+                    let dir = base_decls
+                        .get("flexDirection")
+                        .or_else(|| base_decls.get("flex-direction"))
+                        .and_then(|e| e.as_str_like())
+                        .unwrap_or("column");
+                    if disp == "flex" && dir == "row" {
+                        "HStack"
+                    } else {
+                        "VStack"
+                    }
                 }
             }
         };
@@ -3072,27 +3281,65 @@ impl<'a> SwiftCtx<'a> {
                     format!("ScrollView(.vertical, showsIndicators: {indicators})")
                 }
             }
-            (other, _) => other.to_string(),
+            (other, _) => {
+                if is_passthrough_view {
+                    let passthrough_args: Vec<String> = el
+                        .args
+                        .iter()
+                        .filter(|(k, _)| {
+                            !matches!(
+                                k.as_str(),
+                                "id"
+                                    | "class"
+                                    | "className"
+                                    | "mode"
+                                    | "navigationTitle"
+                                    | "navigationBarTitleDisplayMode"
+                                    | "titleDisplayMode"
+                                    | "tabTitle"
+                                    | "tabIcon"
+                                    | "scrollDismissesKeyboard"
+                                    | "tag"
+                            )
+                        })
+                        .map(|(k, v)| {
+                            let val = self.swift_prop_or_expr(file, comp, v, None);
+                            format!("{}: {val}", escape_swift_ident(k))
+                        })
+                        .collect();
+                    if passthrough_args.is_empty() {
+                        format!("{other}()")
+                    } else {
+                        format!("{other}({})", passthrough_args.join(", "))
+                    }
+                } else {
+                    other.to_string()
+                }
+            }
         };
 
-        out.push_str(&format!("{pad}{header} {{\n"));
-        if el.children.is_empty() {
-            out.push_str(&format!("{pad}    EmptyView()\n"));
+        if is_passthrough_view && el.children.is_empty() {
+            out.push_str(&format!("{pad}{header}"));
         } else {
-            for c in &el.children {
-                self.emit_child_view(
-                    file,
-                    comp,
-                    c,
-                    indent + 1,
-                    prop_types,
-                    override_surface,
-                    this_override_field,
-                    out,
-                );
+            out.push_str(&format!("{pad}{header} {{\n"));
+            if el.children.is_empty() {
+                out.push_str(&format!("{pad}    EmptyView()\n"));
+            } else {
+                for c in &el.children {
+                    self.emit_child_view(
+                        file,
+                        comp,
+                        c,
+                        indent + 1,
+                        prop_types,
+                        override_surface,
+                        this_override_field,
+                        out,
+                    );
+                }
             }
+            out.push_str(&format!("{pad}}}"));
         }
-        out.push_str(&format!("{pad}}}"));
 
         // Native iOS chrome modifiers from element args (guarded with `#if os(iOS)` where UIKit-only)
         if let Some((_, title_v)) = el.args.iter().find(|(k, _)| k == "navigationTitle") {
@@ -5959,6 +6206,29 @@ fn escape_swift_str(s: &str) -> String {
     out
 }
 
+fn attach_swift_variant_styles(
+    base_patch: Option<String>,
+    nested_variants: &BTreeMap<String, String>,
+) -> String {
+    let mut patch_expr = base_patch.unwrap_or_else(|| "PaperclipStylePatch()".to_string());
+    if !nested_variants.is_empty() {
+        let entries: Vec<String> = nested_variants
+            .iter()
+            .map(|(k, v)| format!("\"{}\": {v}", escape_swift_str(k)))
+            .collect();
+        let v_arg = format!("variantStyles: [{}]", entries.join(", "));
+        if patch_expr == "PaperclipStylePatch()" {
+            patch_expr = format!("PaperclipStylePatch({v_arg})");
+        } else if let Some(inner) = patch_expr
+            .strip_prefix("PaperclipStylePatch(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            patch_expr = format!("PaperclipStylePatch({inner}, {v_arg})");
+        }
+    }
+    patch_expr
+}
+
 const SWIFT_OVERRIDES_SHIM: &str = r#"// Paperclip Universal Override Adapter (SwiftUI)
 public struct PaperclipStylePatch: Sendable {
     public var color: Color?
@@ -5972,6 +6242,7 @@ public struct PaperclipStylePatch: Sendable {
     public var borderColor: Color?
     public var borderWidth: CGFloat?
     public var hidden: Bool?
+    public var variantStyles: [String: PaperclipStylePatch]
 
     public init(
         color: Color? = nil,
@@ -5984,7 +6255,8 @@ public struct PaperclipStylePatch: Sendable {
         height: CGFloat? = nil,
         borderColor: Color? = nil,
         borderWidth: CGFloat? = nil,
-        hidden: Bool? = nil
+        hidden: Bool? = nil,
+        variantStyles: [String: PaperclipStylePatch] = [:]
     ) {
         self.color = color
         self.background = background
@@ -5997,10 +6269,23 @@ public struct PaperclipStylePatch: Sendable {
         self.borderColor = borderColor
         self.borderWidth = borderWidth
         self.hidden = hidden
+        self.variantStyles = variantStyles
     }
 
     public func merged(with other: PaperclipStylePatch) -> PaperclipStylePatch {
-        PaperclipStylePatch(
+        let mergedVariants: [String: PaperclipStylePatch]
+        if other.variantStyles.isEmpty {
+            mergedVariants = variantStyles
+        } else if variantStyles.isEmpty {
+            mergedVariants = other.variantStyles
+        } else {
+            var m = variantStyles
+            for (k, v) in other.variantStyles {
+                m[k] = m[k]?.merged(with: v) ?? v
+            }
+            mergedVariants = m
+        }
+        return PaperclipStylePatch(
             color: other.color ?? color,
             background: other.background ?? background,
             opacity: other.opacity ?? opacity,
@@ -6011,8 +6296,71 @@ public struct PaperclipStylePatch: Sendable {
             height: other.height ?? height,
             borderColor: other.borderColor ?? borderColor,
             borderWidth: other.borderWidth ?? borderWidth,
-            hidden: other.hidden ?? hidden
+            hidden: other.hidden ?? hidden,
+            variantStyles: mergedVariants
         )
+    }
+
+    fileprivate static func _applyVariantStyles(
+        _ variantStyles: [String: PaperclipStylePatch],
+        onto base: PaperclipStylePatch,
+        activeVariants: Set<String>
+    ) -> PaperclipStylePatch {
+        if variantStyles.isEmpty || activeVariants.isEmpty {
+            return base
+        }
+        // Filter matching combos before sorting so 0- or 1-match hot paths do zero sorting.
+        var matched: [(combo: String, rank: Int, patch: PaperclipStylePatch)] = []
+        for (combo, vPatch) in variantStyles {
+            var rank = 0
+            var allMatch = true
+            for part in combo.split(separator: "+") {
+                rank += 1
+                if !activeVariants.contains(String(part)) {
+                    allMatch = false
+                    break
+                }
+            }
+            if rank > 0 && allMatch {
+                matched.append((combo, rank, vPatch))
+            }
+        }
+        if matched.isEmpty {
+            return base
+        }
+        if matched.count > 1 {
+            matched.sort { lhs, rhs in
+                lhs.rank != rhs.rank ? lhs.rank < rhs.rank : lhs.combo < rhs.combo
+            }
+        }
+        var patch = base
+        for item in matched {
+            let resolved = item.patch.variantStyles.isEmpty
+                ? item.patch
+                : item.patch.resolved(activeVariants: activeVariants)
+            patch = patch.merged(with: resolved)
+        }
+        return patch
+    }
+
+    public func resolved(activeVariants: Set<String>) -> PaperclipStylePatch {
+        if variantStyles.isEmpty {
+            return self
+        }
+        let base = PaperclipStylePatch(
+            color: color,
+            background: background,
+            opacity: opacity,
+            fontSize: fontSize,
+            cornerRadius: cornerRadius,
+            padding: padding,
+            width: width,
+            height: height,
+            borderColor: borderColor,
+            borderWidth: borderWidth,
+            hidden: hidden
+        )
+        return Self._applyVariantStyles(variantStyles, onto: base, activeVariants: activeVariants)
     }
 
     public static func resolve(
@@ -6072,16 +6420,15 @@ public struct PaperclipPartOverride: Sendable {
     }
 
     public func resolvedStyle(activeVariants: Set<String>) -> PaperclipStylePatch {
-        var patch = style
-        for combo in variantStyles.keys.sorted() {
-            if let vPatch = variantStyles[combo] {
-                let parts = combo.split(separator: "+").map(String.init)
-                if !parts.isEmpty && parts.allSatisfy({ activeVariants.contains($0) }) {
-                    patch = patch.merged(with: vPatch)
-                }
-            }
+        let base = style.resolved(activeVariants: activeVariants)
+        if variantStyles.isEmpty {
+            return base
         }
-        return patch
+        return PaperclipStylePatch._applyVariantStyles(
+            variantStyles,
+            onto: base,
+            activeVariants: activeVariants
+        )
     }
 }
 
@@ -6099,6 +6446,7 @@ public struct PaperclipOverrideMask: OptionSet, Sendable {
     public static let opacity = PaperclipOverrideMask(rawValue: 1 << 8)
 }
 
+/// Zero-`@Environment` fast-path modifier used for pre-resolved overrides and static styles.
 private struct PaperclipStylePatchModifier: ViewModifier {
     let patch: PaperclipStylePatch
     let attrs: [String: String]
@@ -6129,6 +6477,37 @@ private struct PaperclipStylePatchModifier: ViewModifier {
                 .modifier(PaperclipOptOpacity(opacity: skip.contains(.opacity) ? nil : patch.opacity))
                 .modifier(PaperclipOptAttrs(attrs: attrs))
         }
+    }
+}
+
+/// Environment-reactive modifier only attached when `patch.variantStyles` is non-empty,
+/// avoiding unnecessary SwiftUI attribute-graph subscriptions on static styles.
+private struct PaperclipVariantStylePatchModifier: ViewModifier {
+    let patch: PaperclipStylePatch
+    let attrs: [String: String]
+    let skip: PaperclipOverrideMask
+    let activeVariants: Set<String>
+
+    @Environment(\.colorScheme) private var _pcColorScheme
+    @Environment(\.colorSchemeContrast) private var _pcContrast
+    @Environment(\.accessibilityReduceMotion) private var _pcReduceMotion
+    @Environment(\.layoutDirection) private var _pcLayoutDir
+
+    func body(content: Content) -> some View {
+        var variants = activeVariants
+        if !variants.contains("dark") && !variants.contains("light") {
+            variants.insert(_pcColorScheme == .dark ? "dark" : "light")
+        }
+        if _pcContrast == .increased { variants.insert("highContrast") }
+        if _pcReduceMotion { variants.insert("reducedMotion") }
+        if _pcLayoutDir == .rightToLeft { variants.insert("rtl") }
+        return content.modifier(
+            PaperclipStylePatchModifier(
+                patch: patch.resolved(activeVariants: variants),
+                attrs: attrs,
+                skip: skip
+            )
+        )
     }
 }
 
@@ -6230,10 +6609,34 @@ public extension View {
 
     @ViewBuilder
     func paperclipStyle(_ styles: PaperclipStylePatch?...) -> some View {
-        let merged = styles.compactMap { $0 }.reduce(PaperclipStylePatch()) { acc, next in
-            acc.merged(with: next)
+        paperclipStyle(styles, variants: [])
+    }
+
+    @ViewBuilder
+    func paperclipStyle(
+        _ styles: [PaperclipStylePatch?],
+        variants activeVariants: Set<String> = []
+    ) -> some View {
+        let merged: PaperclipStylePatch? = styles.reduce(nil) { acc, next in
+            guard let next else { return acc }
+            return acc?.merged(with: next) ?? next
         }
-        modifier(PaperclipStylePatchModifier(patch: merged, attrs: [:], skip: []))
+        if let merged {
+            if merged.variantStyles.isEmpty {
+                modifier(PaperclipStylePatchModifier(patch: merged, attrs: [:], skip: []))
+            } else {
+                modifier(
+                    PaperclipVariantStylePatchModifier(
+                        patch: merged,
+                        attrs: [:],
+                        skip: [],
+                        activeVariants: activeVariants
+                    )
+                )
+            }
+        } else {
+            self
+        }
     }
 }
 "#;

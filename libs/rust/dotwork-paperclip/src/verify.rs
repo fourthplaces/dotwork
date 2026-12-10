@@ -455,7 +455,13 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
                     "Inspect `dotwork://paperclip/spec` for `target dotwork/brushwork` schema.",
                 )
             }),
-        "swiftui" => paperclip_native::compile_swiftui(&graph)
+        "swiftui" => paperclip_native::compile_swiftui_with_options(
+            &graph,
+            &paperclip_native::SwiftUiOptions {
+                platform_bindings: paperclip_native::collect_platform_bindings(&registry, "swiftui"),
+                ..Default::default()
+            },
+        )
             .map(|out| {
                 json!({
                     "target": "swiftui",
@@ -470,7 +476,13 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
                     "Inspect `dotwork://paperclip/spec` for `target swiftui` schema.",
                 )
             }),
-        "compose" => paperclip_native::compile_compose(&graph)
+        "compose" => paperclip_native::compile_compose_with_options(
+            &graph,
+            &paperclip_native::ComposeOptions {
+                platform_bindings: paperclip_native::collect_platform_bindings(&registry, "compose"),
+                ..Default::default()
+            },
+        )
             .map(|out| {
                 json!({
                     "target": "compose",
