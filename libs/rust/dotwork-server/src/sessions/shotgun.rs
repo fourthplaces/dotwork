@@ -509,6 +509,42 @@ fn build_shared_worker_prompt(
     }
 }
 
+/// Build an instant themed ghost placeholder for layout targets (`html`, `swiftui`, `compose`)
+/// rendered the millisecond `PlanLine::Slice` arrives from the Architect — before the worker's
+/// first LLM token arrives — so perceived Time-to-First-Pixel drops below 1s.
+fn build_ghost_slice_spec(slice: &ShotgunSlicePlan, target_kw: &str) -> UiSliceSpec {
+    let role = if slice.role.trim().is_empty() {
+        "Generating slice"
+    } else {
+        slice.role.trim()
+    };
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let html = format!(
+        "<section class=\"flex flex-col gap-3 p-6 rounded-xl border border-neutral-200 bg-neutral-50\">\
+         <span class=\"text-xs uppercase tracking-wider text-neutral-400\">{}</span>\
+         <h3 class=\"text-lg font-medium text-neutral-700\">{}</h3>\
+         <div class=\"h-3 w-3/4 rounded bg-neutral-200\"></div>\
+         <div class=\"h-3 w-1/2 rounded bg-neutral-200\"></div>\
+         </section>",
+        esc(role),
+        esc(&slice.name),
+    );
+    UiSliceSpec {
+        name: slice.name.clone(),
+        target: target_kw.to_string(),
+        source: dotwork_paperclip::slice::UiSliceSource::Html(html),
+        frame: slice.frame,
+        implements: None,
+        props: BTreeMap::new(),
+        variants: BTreeMap::new(),
+        imports: slice.imports.clone(),
+    }
+}
+
 struct WaveDispatchState<'a> {
     session_id: &'a str,
     run_id: &'a str,
@@ -636,16 +672,32 @@ impl SessionStore {
                 let w_dialect = st.dialect.to_string();
                 let rid = st.run_id.to_string();
                 let sid = st.session_id.to_string();
+                let worker_actor = Actor::new(
+                    format!("agent:shotgun-worker-{idx}"),
+                    ParticipantKind::Agent,
+                    format!("Shotgun: {}", slice.name),
+                );
+                let stream_id = format!("shotgun:{rid}:{t_file}:{}", slice.name);
+                // Instant Ghost Artboard at exact @frame(x, y, w, h) the millisecond Architect
+                // emits this slice — seamlessly replaced in-place at 30fps as worker tokens arrive.
+                let ghost_streamed = if w_dialect == "html" {
+                    let ghost = build_ghost_slice_spec(&slice, &t_kw);
+                    self.stream_ui_slice_preview(
+                        &sid,
+                        &t_file,
+                        Some(&tok_file),
+                        &ghost,
+                        worker_actor.clone(),
+                        &stream_id,
+                    )
+                    .unwrap_or(false)
+                } else {
+                    false
+                };
 
                 workers.push(Box::pin(async move {
                     let _permit = sem.acquire_owned().await.ok();
                     let wt0 = Instant::now();
-                    let worker_actor = Actor::new(
-                        format!("agent:shotgun-worker-{idx}"),
-                        ParticipantKind::Agent,
-                        format!("Shotgun: {}", slice.name),
-                    );
-                    let stream_id = format!("shotgun:{rid}:{t_file}:{}", slice.name);
                     let user_prompt = format!(
                         "Build component `{}` (role: {}).\nProps: {:?}\nVariants: {:?}\nDesign brief: {}",
                         slice.name, slice.role, slice.props, slice.variants, slice.brief
@@ -658,7 +710,7 @@ impl SessionStore {
                         self.designer.fast_text_stream(&sys, &user_prompt, on_delta);
                     let mut partial_buf = String::new();
                     let mut last_preview: Option<Instant> = None;
-                    let mut streamed_any = false;
+                    let mut streamed_any = ghost_streamed;
                     let mut rx_open = true;
 
                     let raw_res = loop {
@@ -670,7 +722,7 @@ impl SessionStore {
                                     Some(chunk) => {
                                         partial_buf.push_str(&chunk);
                                         let due = last_preview.is_none_or(|t| {
-                                            t.elapsed() >= std::time::Duration::from_millis(65)
+                                            t.elapsed() >= std::time::Duration::from_millis(33)
                                         });
                                         if due {
                                             let preview_source = infer_slice_source(
@@ -918,6 +970,10 @@ impl SessionStore {
             )?;
         let dialect = resolve_worker_dialect(&target_kw, req.dialect.as_deref());
         let max_workers = req.max_workers.unwrap_or(8).clamp(1, 16);
+        // Pre-warm local CLI workers in the background while the Architect plans (0ms worker boot!).
+        if !req.plan_only {
+            self.designer.prewarm_fast_workers(max_workers.min(4));
+        }
         let engine_files = self
             .sessions
             .read()
@@ -952,14 +1008,15 @@ impl SessionStore {
 
         // Stage 1 ⇄ Stage 2: Pipelined NDJSON Architect stream + zero-wait fast-tier workers
         let plan_t0 = Instant::now();
-        let architect_sys = "You are the Dotwork Shotgun UI Architect. Given a user prompt and \
-            the workspace Zoom-0 Live AST Map, decompose the request into clean, independent \
-            component slices for parallel workers.\n\
-            Emit STRICT NDJSON (one compact JSON object per line, NO markdown fences, NO prose):\n\
-            Line 1: {\"kind\":\"tokens\",\"summary\":string,\"themeTokens\":{flatName:cssValue},\"darkOverrides\":{flatName:cssValue},\"imports\":[{\"path\":\"./other.pc\",\"alias\":string}],\"contracts\":[{\"name\":string,\"fields\":{k:type}}]}\n\
-            Lines 2+: {\"kind\":\"slice\",\"name\":\"PascalCase\",\"role\":string,\"implements\":string|null,\"props\":{name:\"stringDefault\"},\"variants\":{group:[\"arm1\",\"arm2\"]},\"frame\":[x,y,width,height],\"imports\":[],\"brief\":string}\n\
-            Rules: NEVER self-import the target file, NEVER re-import an already imported tokens file, \
-            use `./` for relative `.pc` imports, and NEVER put dotted namespace names (like `palette.ink`) inside `themeTokens`.";
+        let architect_sys = "You are the Dotwork Shotgun UI Architect. Decompose the user request \
+            into independent component slices for parallel workers.\n\
+            Emit ULTRA-COMPACT STRICT NDJSON (one JSON object per line, NO fences, NO prose):\n\
+            Line 1 (omit empty fields): {\"kind\":\"tokens\",\"summary\":\"<=8 words\",\"themeTokens\":{flatCamel:cssValue}}\n\
+            Lines 2+: {\"kind\":\"slice\",\"name\":\"PascalCase\",\"role\":\"<=4 words\",\"props\":{k:\"default\"},\"frame\":[x,y,w,h],\"brief\":\"<=12 words\"}\n\
+            Rules: Keep every line minimal so workers start fast. Omit `darkOverrides`, `contracts`, \
+            `variants`, and `imports` unless explicitly needed. NEVER self-import the target file, \
+            NEVER re-import existing tokens, use `./` for relative `.pc` imports, and NEVER put \
+            dotted namespace names (`palette.ink`) in `themeTokens`.";
         let architect_user = format!(
             "Target: {target_kw}\nDialect: {dialect}\nTarget file: {target_file}\nPrompt: {prompt}\n\n\
              {schema_summary}\n\nWorkspace Live AST Map (Zoom-0):\n{map_json}"

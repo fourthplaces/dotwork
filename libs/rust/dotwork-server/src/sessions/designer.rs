@@ -1250,14 +1250,19 @@ fn component_line_range_in_source(
     Some((slice.line_start, slice.line_end))
 }
 
-fn prompt_needs_vision(prompt: &str, target: &str, has_doodles: bool) -> bool {
-    if has_doodles {
-        return true;
-    }
-    let t = target.trim();
-    if !t.is_empty() && t != "html" && t != "any" {
-        return true;
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StudioChatRoute {
+    /// Parallel pipelined Shotgun fan-out (multi-component or greenfield screen/page/app builds).
+    Shotgun,
+    /// Single-hop fast-tier stream (`fast_text_stream`, `thinkingBudget: 0`, zero pre-turn capture)
+    /// for quick UI/style/copy tweaks.
+    FastEdit,
+    /// Full smart vision/tool-calling agent loop (doodles, reference screenshots, visual inspection,
+    /// debugging, scripts, or complex refactors).
+    FullAgent,
+}
+
+fn prompt_explicitly_requests_visual_inspection(prompt: &str) -> bool {
     let lower = prompt.to_ascii_lowercase();
     const VISUAL_CUES: &[&str] = &[
         "screenshot",
@@ -1283,6 +1288,111 @@ fn prompt_needs_vision(prompt: &str, target: &str, has_doodles: bool) -> bool {
         "drawing",
     ];
     VISUAL_CUES.iter().any(|cue| lower.contains(cue))
+}
+
+fn prompt_needs_vision(prompt: &str, target: &str, has_doodles: bool) -> bool {
+    if has_doodles {
+        return true;
+    }
+    let t = target.trim();
+    // Declarative UI targets (`html`, `swiftui`, `compose`, `any`) do NOT need vision tokens or
+    // blocking pre-turn screenshots unless doodles or explicit visual inspection cues are present.
+    if !t.is_empty() && !matches!(t, "html" | "swiftui" | "compose" | "any") {
+        return true;
+    }
+    prompt_explicitly_requests_visual_inspection(prompt)
+}
+
+pub(crate) fn classify_studio_chat_route(
+    prompt: &str,
+    target: &str,
+    has_doodles: bool,
+    has_attached_images: bool,
+) -> StudioChatRoute {
+    if has_doodles || has_attached_images {
+        return StudioChatRoute::FullAgent;
+    }
+    let trimmed = prompt.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty() || prompt_explicitly_requests_visual_inspection(&lower) {
+        return StudioChatRoute::FullAgent;
+    }
+
+    const NO_SHOTGUN_PREFIXES: &[&str] = &[
+        "why ", "how ", "what ", "explain", "fix ", "debug", "undo", "redo", "delete ", "remove ",
+        "rename ", "change ", "make it ", "make the ", "set ", "update ", "tweak ", "adjust ",
+    ];
+    const COMPLEX_AGENT_CUES: &[&str] = &[
+        "refactor",
+        "debug",
+        "explain",
+        "rewrite",
+        "migrate",
+        "audit",
+        "architecture",
+        "behavior.js",
+        "javascript",
+        "script",
+        "paint",
+        "illustrate",
+        "generate image",
+        "cutout",
+        "comment",
+        "thread",
+    ];
+
+    let blocked_for_shotgun = NO_SHOTGUN_PREFIXES.iter().any(|p| lower.starts_with(p))
+        || COMPLEX_AGENT_CUES.iter().any(|c| lower.contains(c));
+    if !blocked_for_shotgun {
+        const BUILD_VERBS: &[&str] = &[
+            "build ", "create ", "generate ", "design ", "scaffold ", "make a ", "make me ",
+            "add ", "compose ", "synthesize ",
+        ];
+        const MULTI_SLICE_NOUNS: &[&str] = &[
+            "dashboard",
+            "landing page",
+            "pricing",
+            "web app",
+            "ios app",
+            "android app",
+            "application",
+            "page",
+            "screen",
+            "workspace",
+            "portal",
+            "storefront",
+            "checkout",
+            "settings",
+            "onboarding",
+            "cards",
+            "components",
+            "sections",
+            "widgets",
+            "panels",
+            "tiles",
+            "modules",
+            "views",
+        ];
+        const PLURAL_COUNTS: &[&str] = &[
+            "2 ", "3 ", "4 ", "5 ", "6 ", "two ", "three ", "four ", "five ", "several ",
+            "multiple ",
+        ];
+        let has_build_verb = BUILD_VERBS.iter().any(|v| lower.contains(v));
+        let has_multi_noun = MULTI_SLICE_NOUNS.iter().any(|n| lower.contains(n));
+        let has_plural_count = PLURAL_COUNTS.iter().any(|c| lower.contains(c));
+        if has_build_verb && (has_multi_noun || has_plural_count) {
+            return StudioChatRoute::Shotgun;
+        }
+    }
+
+    if !prompt_needs_vision(trimmed, target, has_doodles)
+        && trimmed.len() <= 240
+        && !COMPLEX_AGENT_CUES.iter().any(|c| lower.contains(c))
+    {
+        return StudioChatRoute::FastEdit;
+    }
+
+    StudioChatRoute::FullAgent
 }
 
 fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bool) -> Value {
@@ -1577,7 +1687,125 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
             .get("target")
             .and_then(Value::as_str)
             .unwrap_or("html");
+        let chat_route = classify_studio_chat_route(
+            prompt,
+            brief_target,
+            has_doodles,
+            !frames_base64.is_empty(),
+        );
+
+        // Tier 2 Fast Path: automatically route multi-component / greenfield Studio Chat prompts
+        // to parallel pipelined Shotgun (with instant ghost artboards + 30fps per-slice streaming).
+        // Falls through seamlessly to the standard agent loop if Shotgun fails or commits 0 slices.
+        if chat_route == StudioChatRoute::Shotgun {
+            let active_pc_file = brief
+                .get("pcEntry")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            self.set_agent_activity_connection(
+                session_id,
+                &chat_ctx.actor.id,
+                Some(&chat_ctx.connection_id),
+                &chat_ctx.actor.name,
+                ParticipantActivity {
+                    status: ActivityStatus::Thinking,
+                    label: Some("Planning parallel UI slices…".to_string()),
+                    target_scope: target_scope.clone(),
+                },
+                Some(90_000),
+            );
+            let shotgun_res = self
+                .run_shotgun(
+                    session_id,
+                    ShotgunRequest {
+                        prompt: prompt.to_string(),
+                        target: Some(brief_target.to_string()),
+                        file: active_pc_file,
+                        max_workers: Some(4),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            if let Ok(outcome) = shotgun_res {
+                if !outcome.committed_components.is_empty() {
+                    self.remove_presence_connection(
+                        session_id,
+                        &chat_ctx.actor.id,
+                        Some(&chat_ctx.connection_id),
+                    );
+                    let reply = format!(
+                        "Built {} component{} in parallel ({:.1}s): {}.",
+                        outcome.committed_components.len(),
+                        if outcome.committed_components.len() == 1 { "" } else { "s" },
+                        outcome.elapsed_ms as f64 / 1000.0,
+                        outcome.committed_components.join(", "),
+                    );
+                    let (rev, snap) = self.snapshot(session_id)?;
+                    let agent_steps = vec![json!({
+                        "step": 1,
+                        "tool": "dotwork_shotgun",
+                        "summary": format!(
+                            "Parallel Shotgun ({}, pipelined={}): {} slices in {}ms",
+                            outcome.worker_model,
+                            outcome.pipelined,
+                            outcome.committed_components.len(),
+                            outcome.elapsed_ms
+                        ),
+                        "ok": true,
+                    })];
+                    let _ = self.post_room_message_with_blocks(
+                        session_id,
+                        MAIN_THREAD_ID,
+                        chat_ctx.actor.clone(),
+                        reply.clone(),
+                        None,
+                        None,
+                        vec![outcome.file.clone()],
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                    self.emit(
+                        session_id,
+                        "designer_turn",
+                        rev,
+                        json!({
+                            "provider": caps.provider,
+                            "model": outcome.worker_model,
+                            "reply": reply,
+                            "patch": {},
+                            "resynthesized": false,
+                            "shotgun": true,
+                            "pipelined": outcome.pipelined,
+                            "elapsedMs": outcome.elapsed_ms,
+                            "committedComponents": outcome.committed_components,
+                            "agentSteps": agent_steps,
+                        }),
+                    );
+                    return Ok((
+                        ChatTurnOutcome {
+                            provider: caps.provider,
+                            model: outcome.worker_model,
+                            reply,
+                            patch: DesignerPatch::default(),
+                            resynthesized: false,
+                            style_id: None,
+                            engine: current_engine,
+                            render_module_id: snap
+                                .get("renderModuleId")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            checkpoint_id: None,
+                            quick_replies: Vec::new(),
+                            agent_steps,
+                        },
+                        snap,
+                    ));
+                }
+            }
+        }
+
         let needs_vision = prompt_needs_vision(prompt, brief_target, has_doodles);
+        let explicit_visual = prompt_explicitly_requests_visual_inspection(prompt);
         let live_attached = brief
             .get("liveStudioAttached")
             .and_then(Value::as_bool)
@@ -1591,13 +1819,16 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                     });
                 }
             }
-            if live_attached && (current_images.is_empty() || has_doodles) {
+            // Zero-Wait Pre-Turn Capture: NEVER block up to 1.5s on a live WS screenshot unless
+            // doodles must be composited OR no cached preview exists AND the user explicitly asked
+            // for visual inspection!
+            let must_capture_fresh =
+                has_doodles || (current_images.is_empty() && explicit_visual);
+            if live_attached && must_capture_fresh {
                 let plan = CapturePlan::Single {
                     at_secs: None,
                     preview_patch: None,
                 };
-                // Bound opportunistic pre-turn capture to 1.5s so an observer WS or backgrounded tab
-                // never stalls the AI turn before the first token!
                 if let Ok(Ok(cap)) = tokio::time::timeout(
                     std::time::Duration::from_millis(1_500),
                     self.capture_visual(session_id, &plan),
@@ -1624,7 +1855,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 }
             }
         } else {
-            // Skip ~1,600 vision tokens on pure HTML `.pc` code/motion edits when no doodles exist.
+            // Skip ~1,600 vision tokens on pure declarative `.pc` edits when no doodles exist.
             current_images.clear();
         }
 
@@ -1850,12 +2081,21 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                     let _ = delta_tx.send(chunk.to_string());
                 });
 
-                let vision_fut = self.designer.vision_text_stream(
-                    AGENT_SYSTEM_PROMPT,
-                    &user_prompt,
-                    step_images,
-                    on_delta,
-                );
+                // Tier 1 Fast Path: quick direct `.pc` edits on step 0 without vision/doodles use
+                // `fast_text_stream` (`thinkingBudget: 0`, fast tier, warm CLI pool) for ~300ms TTFT!
+                let use_fast_tier =
+                    step_idx == 0 && chat_route == StudioChatRoute::FastEdit && step_images.is_empty();
+                let vision_fut = if use_fast_tier {
+                    self.designer
+                        .fast_text_stream(AGENT_SYSTEM_PROMPT, &user_prompt, on_delta)
+                } else {
+                    self.designer.vision_text_stream(
+                        AGENT_SYSTEM_PROMPT,
+                        &user_prompt,
+                        step_images,
+                        on_delta,
+                    )
+                };
                 tokio::pin!(vision_fut);
 
                 let mut raw_stream_buf = String::new();

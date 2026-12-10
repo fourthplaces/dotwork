@@ -68,6 +68,7 @@ struct MockUniversalDesigner {
     fast_worker_calls: Arc<AtomicUsize>,
     in_flight: Arc<AtomicUsize>,
     peak_in_flight: Arc<AtomicUsize>,
+    prewarm_calls: Arc<AtomicUsize>,
     seen_worker_system_prompts: Arc<Mutex<Vec<String>>>,
 }
 
@@ -82,6 +83,7 @@ impl MockUniversalDesigner {
             fast_worker_calls: Arc::new(AtomicUsize::new(0)),
             in_flight: Arc::new(AtomicUsize::new(0)),
             peak_in_flight: Arc::new(AtomicUsize::new(0)),
+            prewarm_calls: Arc::new(AtomicUsize::new(0)),
             seen_worker_system_prompts: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -100,6 +102,10 @@ impl DesignerProvider for MockUniversalDesigner {
 
     fn fast_model(&self) -> String {
         "gemini-2.5-flash-lite-mock".into()
+    }
+
+    fn prewarm_fast_workers(&self, count: usize) {
+        self.prewarm_calls.fetch_add(count, Ordering::SeqCst);
     }
 
     fn turn<'a>(&'a self, _input: &'a DesignerTurnInput) -> DesignerFuture<'a> {
@@ -671,6 +677,64 @@ async fn shotgun_06_live_wave_emits_intra_slice_streaming_pc_updated_and_cleans_
 
     let app_after = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
     assert!(paperclip::parse_document(&app_after, "app.pc").is_ok());
+    assert!(app_after.contains("public component MetricStrip"));
+    assert!(app_after.contains("public component ActivityFeed"));
+    assert!(app_after.contains("public component QuickActions"));
+    assert!(app_after.contains("public component ColophonBar"));
+}
+
+#[tokio::test]
+async fn shotgun_07_studio_chat_auto_routes_greenfield_to_shotgun_prewarms_and_emits_ghost_artboards() {
+    let designer = Arc::new(MockUniversalDesigner::new(
+        ArchitectMode::StreamingNdjson { line_delay_ms: 15 },
+        70,
+    ));
+    let (store, ws_id, _tmp) = make_store(designer.clone());
+    let mut rx = store.subscribe();
+
+    // Exact Studio Chat entry point (`designer_turn`)!
+    let (outcome, _snap) = store
+        .designer_turn(
+            &ws_id,
+            "Build a 4-card editorial dashboard".to_string(),
+            Vec::new(),
+        )
+        .await
+        .expect("Studio Chat auto-routed Shotgun succeeds");
+
+    assert!(
+        designer.prewarm_calls.load(Ordering::SeqCst) >= 4,
+        "run_shotgun must eagerly pre-warm fast workers while Architect plans!"
+    );
+    assert!(
+        outcome.reply.contains("Built 4 components in parallel"),
+        "unexpected chat reply: {}",
+        outcome.reply
+    );
+    assert_eq!(outcome.model, "gemini-2.5-flash-lite-mock");
+
+    let mut saw_ghost_before_ready = false;
+    let mut saw_ready = false;
+    let mut saw_shotgun_designer_turn = false;
+    while let Ok(ev) = rx.try_recv() {
+        if ev.session_id != ws_id {
+            continue;
+        }
+        if ev.event_type == "pc_updated" && ev.payload["streaming"] == json!(true) {
+            if !saw_ready {
+                saw_ghost_before_ready = true;
+            }
+        } else if ev.event_type == "shotgun_slice_ready" {
+            saw_ready = true;
+        } else if ev.event_type == "designer_turn" && ev.payload["shotgun"] == json!(true) {
+            saw_shotgun_designer_turn = true;
+        }
+    }
+
+    assert!(saw_ghost_before_ready, "instant ghost artboards must stream BEFORE workers commit!");
+    assert!(saw_shotgun_designer_turn, "designer_turn event must tag shotgun=true!");
+
+    let app_after = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
     assert!(app_after.contains("public component MetricStrip"));
     assert!(app_after.contains("public component ActivityFeed"));
     assert!(app_after.contains("public component QuickActions"));

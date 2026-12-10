@@ -131,6 +131,11 @@ pub trait DesignerProvider: Send + Sync {
         self.capabilities().model
     }
 
+    /// Opportunistically pre-warm up to `count` fast-tier worker slots (e.g. idle local
+    /// `claude` CLI `--input-format stream-json` processes while the Shotgun Architect is still
+    /// planning, eliminating ~2s Node.js cold-start latency when slices dispatch).
+    fn prewarm_fast_workers(&self, _count: usize) {}
+
     /// Generic image-conditioned illustration generator (e.g. turning rough doodles/sketches into
     /// full-color painted illustrations while preserving silhouette and layout).
     fn generate_image<'a>(
@@ -400,10 +405,14 @@ impl ResolvedLlmConfig {
     }
 }
 
+const MAX_CLAUDE_STANDBY_POOL: usize = 4;
+
 struct StandbyClaudeWorker {
     bin: PathBuf,
     model: String,
-    system_hash: u64,
+    /// `Some(hash)` when spawned with `--system-prompt`, or `None` for a model-only generic
+    /// warm worker (pre-warmed for Shotgun parallel fan-out so any worker hits the pool at 0ms).
+    system_hash: Option<u64>,
     child: tokio::process::Child,
     spawned_at: std::time::Instant,
 }
@@ -420,7 +429,7 @@ fn hash_system_prompt(system: &str) -> u64 {
 pub struct LlmDesignerProvider {
     http: reqwest::Client,
     allow_local_bridges: bool,
-    claude_standby: Arc<parking_lot::Mutex<Option<StandbyClaudeWorker>>>,
+    claude_standby: Arc<parking_lot::Mutex<Vec<StandbyClaudeWorker>>>,
 }
 
 impl LlmDesignerProvider {
@@ -428,7 +437,7 @@ impl LlmDesignerProvider {
         Arc::new(Self {
             http: reqwest::Client::new(),
             allow_local_bridges: true,
-            claude_standby: Arc::new(parking_lot::Mutex::new(None)),
+            claude_standby: Arc::new(parking_lot::Mutex::new(Vec::new())),
         })
     }
 
@@ -439,7 +448,7 @@ impl LlmDesignerProvider {
         Arc::new(Self {
             http: reqwest::Client::new(),
             allow_local_bridges: false,
-            claude_standby: Arc::new(parking_lot::Mutex::new(None)),
+            claude_standby: Arc::new(parking_lot::Mutex::new(Vec::new())),
         })
     }
 
@@ -447,56 +456,69 @@ impl LlmDesignerProvider {
         ResolvedLlmConfig::load(self.allow_local_bridges)
     }
 
+    /// Returns `(child, needs_inline_system)`:
+    /// - Exact `(bin, model, Some(sys_hash))` match -> `(child, false)` (system prompt already set)
+    /// - Generic model-only `(bin, model, None)` match -> `(child, true)` (caller prepends system
+    ///   prompt in the stdin user message for 0ms warm-pool hit across parallel Shotgun workers!)
+    /// - Cold miss -> spawns a fresh worker with `--system-prompt`.
     fn take_or_spawn_claude_worker(
         &self,
         bin: &PathBuf,
         model: &str,
         system: &str,
-    ) -> Result<tokio::process::Child, String> {
+    ) -> Result<(tokio::process::Child, bool), String> {
         let sys_hash = hash_system_prompt(system);
         let warm = {
-            let mut slot = self.claude_standby.lock();
-            match slot.take() {
-                Some(mut worker)
-                    if worker.bin == *bin
-                        && worker.model == model
-                        && worker.system_hash == sys_hash
-                        && worker.spawned_at.elapsed() < std::time::Duration::from_secs(180) =>
+            let mut pool = self.claude_standby.lock();
+            // Evict expired or exited workers first.
+            pool.retain_mut(|w| {
+                w.spawned_at.elapsed() < std::time::Duration::from_secs(180)
+                    && matches!(w.child.try_wait(), Ok(None))
+            });
+            // Prefer exact system-prompt match, then generic model-only warm worker.
+            let idx = pool
+                .iter()
+                .position(|w| {
+                    w.bin == *bin && w.model == model && w.system_hash == Some(sys_hash)
+                })
+                .or_else(|| {
+                    pool.iter()
+                        .position(|w| w.bin == *bin && w.model == model && w.system_hash.is_none())
+                });
+            idx.map(|i| {
+                let w = pool.remove(i);
+                (w.child, w.system_hash.is_none())
+            })
+        };
+        let (child, needs_inline_system) = match warm {
+            Some(pair) => pair,
+            None => (spawn_claude_stream_worker(bin, model, system)?, false),
+        };
+        // Eagerly replenish one standby worker in the background if the pool is empty so the next
+        // turn skips CLI cold-start completely with zero stale history.
+        if self.claude_standby.lock().is_empty() {
+            let standby_arc = Arc::clone(&self.claude_standby);
+            let next_bin = bin.clone();
+            let next_model = model.to_string();
+            let next_system = system.to_string();
+            tokio::spawn(async move {
+                if let Ok(next_child) =
+                    spawn_claude_stream_worker(&next_bin, &next_model, &next_system)
                 {
-                    match worker.child.try_wait() {
-                        Ok(None) => Some(worker.child),
-                        _ => None,
+                    let mut pool = standby_arc.lock();
+                    if pool.len() < MAX_CLAUDE_STANDBY_POOL {
+                        pool.push(StandbyClaudeWorker {
+                            bin: next_bin,
+                            model: next_model,
+                            system_hash: Some(sys_hash),
+                            child: next_child,
+                            spawned_at: std::time::Instant::now(),
+                        });
                     }
                 }
-                _ => None,
-            }
-        };
-        let child = match warm {
-            Some(c) => c,
-            None => spawn_claude_stream_worker(bin, model, system)?,
-        };
-        // Eagerly pre-warm a fresh standby worker in the background so the next step / next chat
-        // turn skips CLI cold-start completely (~0.6s time-to-first-token) with zero stale history.
-        let standby_arc = Arc::clone(&self.claude_standby);
-        let next_bin = bin.clone();
-        let next_model = model.to_string();
-        let next_system = system.to_string();
-        tokio::spawn(async move {
-            if let Ok(next_child) = spawn_claude_stream_worker(&next_bin, &next_model, &next_system)
-            {
-                let mut slot = standby_arc.lock();
-                if slot.is_none() {
-                    *slot = Some(StandbyClaudeWorker {
-                        bin: next_bin,
-                        model: next_model,
-                        system_hash: sys_hash,
-                        child: next_child,
-                        spawned_at: std::time::Instant::now(),
-                    });
-                }
-            }
-        });
-        Ok(child)
+            });
+        }
+        Ok((child, needs_inline_system))
     }
 }
 
@@ -572,7 +594,15 @@ impl DesignerProvider for LlmDesignerProvider {
                 return Err("No AI agent or API key available.".to_string());
             }
             let raw_text = self
-                .call_text_provider_stream(&cfg, system_prompt, user_prompt, images, on_delta, true)
+                .call_text_provider_stream(
+                    &cfg,
+                    system_prompt,
+                    user_prompt,
+                    images,
+                    on_delta,
+                    true,
+                    false,
+                )
                 .await?;
             extract_json_value(&raw_text)
         })
@@ -590,8 +620,16 @@ impl DesignerProvider for LlmDesignerProvider {
             if !cfg.is_ready() {
                 return Err("No AI agent or API key available.".to_string());
             }
-            self.call_text_provider_stream(&cfg, system_prompt, user_prompt, images, on_delta, false)
-                .await
+            self.call_text_provider_stream(
+                &cfg,
+                system_prompt,
+                user_prompt,
+                images,
+                on_delta,
+                false,
+                false,
+            )
+            .await
         })
     }
 
@@ -609,13 +647,67 @@ impl DesignerProvider for LlmDesignerProvider {
             if !cfg.fast_model.is_empty() {
                 cfg.model = cfg.fast_model.clone();
             }
-            self.call_text_provider_stream(&cfg, system_prompt, user_prompt, &[], on_delta, false)
-                .await
+            self.call_text_provider_stream(
+                &cfg,
+                system_prompt,
+                user_prompt,
+                &[],
+                on_delta,
+                false,
+                true,
+            )
+            .await
         })
     }
 
     fn fast_model(&self) -> String {
         self.resolve().fast_model
+    }
+
+    fn prewarm_fast_workers(&self, count: usize) {
+        let cfg = self.resolve();
+        if cfg.provider != "claude-cli" {
+            return;
+        }
+        let Some(bin) = cfg.claude_bin else {
+            return;
+        };
+        let model = if cfg.fast_model.is_empty() {
+            cfg.model
+        } else {
+            cfg.fast_model
+        };
+        let target = count.clamp(1, MAX_CLAUDE_STANDBY_POOL);
+        let existing_generic = {
+            let mut pool = self.claude_standby.lock();
+            pool.retain_mut(|w| {
+                w.spawned_at.elapsed() < std::time::Duration::from_secs(180)
+                    && matches!(w.child.try_wait(), Ok(None))
+            });
+            pool.iter()
+                .filter(|w| w.bin == bin && w.model == model && w.system_hash.is_none())
+                .count()
+        };
+        let needed = target.saturating_sub(existing_generic);
+        for _ in 0..needed {
+            let standby_arc = Arc::clone(&self.claude_standby);
+            let next_bin = bin.clone();
+            let next_model = model.clone();
+            tokio::spawn(async move {
+                if let Ok(next_child) = spawn_claude_stream_worker(&next_bin, &next_model, "") {
+                    let mut pool = standby_arc.lock();
+                    if pool.len() < MAX_CLAUDE_STANDBY_POOL {
+                        pool.push(StandbyClaudeWorker {
+                            bin: next_bin,
+                            model: next_model,
+                            system_hash: None,
+                            child: next_child,
+                            spawned_at: std::time::Instant::now(),
+                        });
+                    }
+                }
+            });
+        }
     }
 
     fn generate_image<'a>(
@@ -710,6 +802,7 @@ impl LlmDesignerProvider {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn call_text_provider_stream(
         &self,
         cfg: &ResolvedLlmConfig,
@@ -718,11 +811,20 @@ impl LlmDesignerProvider {
         images: &[VisionImageInput],
         on_delta: TokenDeltaCallback,
         json_only: bool,
+        disable_thinking: bool,
     ) -> Result<String, String> {
         match cfg.provider.as_str() {
             "gemini" => {
-                self.call_gemini_stream(cfg, system, prompt, images, on_delta, json_only)
-                    .await
+                self.call_gemini_stream(
+                    cfg,
+                    system,
+                    prompt,
+                    images,
+                    on_delta,
+                    json_only,
+                    disable_thinking,
+                )
+                .await
             }
             "anthropic" => {
                 self.call_anthropic_stream(cfg, system, prompt, images, on_delta)
@@ -766,6 +868,9 @@ impl LlmDesignerProvider {
     ) -> Result<String, String> {
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
+        let (mut child, needs_inline_system) =
+            self.take_or_spawn_claude_worker(bin, model, system)?;
+
         let mut content = Vec::new();
         for img in images.iter().take(3) {
             if let Some((mime, b64)) = shrink_image_for_cli(img) {
@@ -775,7 +880,12 @@ impl LlmDesignerProvider {
                 }));
             }
         }
-        content.push(json!({ "type": "text", "text": prompt }));
+        let effective_prompt = if needs_inline_system && !system.trim().is_empty() {
+            format!("<system_instructions>\n{system}\n</system_instructions>\n\n{prompt}")
+        } else {
+            prompt.to_string()
+        };
+        content.push(json!({ "type": "text", "text": effective_prompt }));
 
         let payload = json!({
             "type": "user",
@@ -787,7 +897,6 @@ impl LlmDesignerProvider {
         let mut stdin_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
         stdin_bytes.push(b'\n');
 
-        let mut child = self.take_or_spawn_claude_worker(bin, model, system)?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin
                 .write_all(&stdin_bytes)
@@ -868,6 +977,7 @@ impl LlmDesignerProvider {
         Err("Local claude CLI stream returned no text output.".to_string())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn call_gemini_stream(
         &self,
         cfg: &ResolvedLlmConfig,
@@ -876,6 +986,7 @@ impl LlmDesignerProvider {
         images: &[VisionImageInput],
         on_delta: TokenDeltaCallback,
         json_only: bool,
+        disable_thinking: bool,
     ) -> Result<String, String> {
         let mut parts = vec![json!({ "text": prompt })];
         for img in images.iter().take(4) {
@@ -890,11 +1001,7 @@ impl LlmDesignerProvider {
             "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse",
             cfg.model
         );
-        let gen_cfg = if json_only {
-            json!({ "responseMimeType": "application/json", "temperature": 0.35 })
-        } else {
-            json!({ "temperature": 0.35 })
-        };
+        let gen_cfg = build_gemini_generation_config(&cfg.model, json_only, disable_thinking);
         let mut resp = self
             .http
             .post(&url)
@@ -1886,6 +1993,20 @@ pub fn parse_designer_response(raw: &str) -> (String, DesignerPatch) {
     (trimmed.to_string(), DesignerPatch::default())
 }
 
+fn build_gemini_generation_config(model: &str, json_only: bool, disable_thinking: bool) -> Value {
+    let mut cfg = serde_json::Map::new();
+    cfg.insert("temperature".into(), json!(0.35));
+    if json_only {
+        cfg.insert("responseMimeType".into(), json!("application/json"));
+    }
+    // Gemini 2.5 Flash / Flash-Lite burn 2-5s of hidden thinking tokens before token #1 unless
+    // thinkingBudget is explicitly zeroed on fast-tier / low-latency streaming calls.
+    if disable_thinking && model.to_ascii_lowercase().contains("gemini-2.5") {
+        cfg.insert("thinkingConfig".into(), json!({ "thinkingBudget": 0 }));
+    }
+    Value::Object(cfg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1922,5 +2043,19 @@ EMPTY_KEY=
             Some("gemini-2.5-flash-image")
         );
         assert_eq!(parse_dotenv_value(env_txt, "EMPTY_KEY"), None);
+    }
+
+    #[test]
+    fn gemini_fast_tier_disables_thinking_budget_only_on_gemini_2_5() {
+        let fast_25 = build_gemini_generation_config("gemini-2.5-flash-lite", false, true);
+        assert_eq!(fast_25["thinkingConfig"]["thinkingBudget"], json!(0));
+        assert!(fast_25.get("responseMimeType").is_none());
+
+        let smart_25 = build_gemini_generation_config("gemini-2.5-flash", true, false);
+        assert!(smart_25.get("thinkingConfig").is_none());
+        assert_eq!(smart_25["responseMimeType"], json!("application/json"));
+
+        let legacy_20 = build_gemini_generation_config("gemini-2.0-flash", false, true);
+        assert!(legacy_20.get("thinkingConfig").is_none());
     }
 }

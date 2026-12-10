@@ -355,6 +355,53 @@ mod brushwork_bundle_tests {
     }
 
     #[test]
+    fn studio_chat_three_tier_router_classifies_shotgun_fast_edit_and_full_agent() {
+        use super::super::designer::{classify_studio_chat_route, StudioChatRoute};
+
+        // Tier 2: Multi-component / greenfield builds -> Parallel Shotgun
+        assert_eq!(
+            classify_studio_chat_route("Build a 4-card editorial dashboard", "html", false, false),
+            StudioChatRoute::Shotgun
+        );
+        assert_eq!(
+            classify_studio_chat_route("Create a pricing page with 3 tiers", "swiftui", false, false),
+            StudioChatRoute::Shotgun
+        );
+        assert_eq!(
+            classify_studio_chat_route("Add 2 telemetry cards", "compose", false, false),
+            StudioChatRoute::Shotgun
+        );
+
+        // Tier 1: Quick direct UI tweaks -> 1-hop fast_text_stream (html, swiftui, compose)
+        assert_eq!(
+            classify_studio_chat_route("Make the hero button darker", "html", false, false),
+            StudioChatRoute::FastEdit
+        );
+        assert_eq!(
+            classify_studio_chat_route("Change title to Lumen Pro and bump padding", "swiftui", false, false),
+            StudioChatRoute::FastEdit
+        );
+
+        // Tier 3: Doodles, attached screenshots, visual inspection, or complex scripts -> FullAgent
+        assert_eq!(
+            classify_studio_chat_route("Build a 4-card dashboard", "html", true, false),
+            StudioChatRoute::FullAgent
+        );
+        assert_eq!(
+            classify_studio_chat_route("Build a 4-card dashboard", "html", false, true),
+            StudioChatRoute::FullAgent
+        );
+        assert_eq!(
+            classify_studio_chat_route("Why is the card overlapping?", "html", false, false),
+            StudioChatRoute::FullAgent
+        );
+        assert_eq!(
+            classify_studio_chat_route("Refactor behavior.js state machine", "html", false, false),
+            StudioChatRoute::FullAgent
+        );
+    }
+
+    #[test]
     fn mixed_engine_compile_with_mounts_and_atomic_child_updates() {
         let store = test_session_store();
         let (sid, _, _) = store
