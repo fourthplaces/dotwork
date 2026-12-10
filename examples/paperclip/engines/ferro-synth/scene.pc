@@ -1,0 +1,26 @@
+target custom/ferro-synth
+
+/**
+ * Living magnetic ferrofluid & thin-film mercury mixed-media wrapper surface.
+ */
+public component FerroSurface {
+  prop magnetism: number = 1.15 { range: 0.0..2.0, step: 0.05 }
+  prop iridescence: number = 1.35 { range: 0.0..2.0, step: 0.05 }
+  prop fluidity: number = 0.95 { range: 0.1..2.0, step: 0.05 }
+  prop depth: number = 1.2 { range: 0.2..2.0, step: 0.05 }
+  prop radius: number = 22 { range: 4..48, step: 1 }
+  prop coreColor: color = #07060e
+  prop plasmaColor: color = #38f2ff
+  prop goldColor: color = #ff4fd8
+
+  render Surface(
+    magnetism: magnetism,
+    iridescence: iridescence,
+    fluidity: fluidity,
+    depth: depth,
+    radius: radius,
+    coreColor: coreColor,
+    plasmaColor: plasmaColor,
+    goldColor: goldColor
+  )
+}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { Box, SelectionGesturePhase, Transform } from '@dotwork/stage-protocol';
+import { computeBoxSnapDelta } from './stageGeometry.ts';
 
 export type SelectableAccentColor = {
   stroke: string;
@@ -256,44 +257,11 @@ export function Selectable({
     const startY = e.clientY;
     const startBox = { ...box };
     const z = Math.max(0.1, transform.z || 1);
-    const snapThreshWorld = 6 / z;
-    const xTargets: number[] = [];
-    const yTargets: number[] = [];
-    if (snapBounds) {
-      xTargets.push(snapBounds.x + snapBounds.width / 2);
-      yTargets.push(snapBounds.y + snapBounds.height / 2);
-    }
-    if (snapTargets) {
-      for (const sib of snapTargets) {
-        if (sib.width <= 0 || sib.height <= 0) continue;
-        xTargets.push(sib.x, sib.x + sib.width / 2, sib.x + sib.width);
-        yTargets.push(sib.y, sib.y + sib.height / 2, sib.y + sib.height);
-      }
-    }
     seqRef.current += 1;
     const key = `layer-move:${seqRef.current}`;
     let moved = false;
     let lastDx = 0;
     let lastDy = 0;
-
-    const findBestAxisSnap = (
-      anchors: readonly [number, number, number],
-      targets: readonly number[],
-    ): { deltaWorld: number; guide: number } | null => {
-      let bestAbs = snapThreshWorld + 1e-6;
-      let best: { deltaWorld: number; guide: number } | null = null;
-      for (const a of anchors) {
-        for (const t of targets) {
-          const diff = t - a;
-          const abs = Math.abs(diff);
-          if (abs < bestAbs) {
-            bestAbs = abs;
-            best = { deltaWorld: diff, guide: t };
-          }
-        }
-      }
-      return best;
-    };
 
     const resolveDeltas = (ev: PointerEvent) => {
       let dx = ev.clientX - startX;
@@ -302,29 +270,21 @@ export function Selectable({
         if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
         else dx = 0;
       }
-      let guideX: number | null = null;
-      let guideY: number | null = null;
-      if (!ev.altKey && (xTargets.length > 0 || yTargets.length > 0)) {
-        const nextLeft = startBox.x + dx / z;
-        const nextTop = startBox.y + dy / z;
-        const snapX = findBestAxisSnap(
-          [nextLeft, nextLeft + startBox.width / 2, nextLeft + startBox.width],
-          xTargets,
-        );
-        if (snapX) {
-          dx += snapX.deltaWorld * z;
-          guideX = snapX.guide;
-        }
-        const snapY = findBestAxisSnap(
-          [nextTop, nextTop + startBox.height / 2, nextTop + startBox.height],
-          yTargets,
-        );
-        if (snapY) {
-          dy += snapY.deltaWorld * z;
-          guideY = snapY.guide;
-        }
-      }
-      return { dx, dy, guideX, guideY };
+      const snapped = computeBoxSnapDelta({
+        box: startBox,
+        dxWorld: dx / z,
+        dyWorld: dy / z,
+        zoom: z,
+        snapBounds,
+        snapTargets,
+        disableSnap: ev.altKey,
+      });
+      return {
+        dx: snapped.dxWorld * z,
+        dy: snapped.dyWorld * z,
+        guideX: snapped.guideX,
+        guideY: snapped.guideY,
+      };
     };
 
     onDragMove(0, 0, 'start', key);

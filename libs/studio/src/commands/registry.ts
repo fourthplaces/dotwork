@@ -385,6 +385,17 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
 
     // Selection & Layers
     {
+      id: 'selection.select_all',
+      label: 'Select All',
+      category: 'Selection & Layers',
+      shortcut: 'Mod+A',
+      when: 'canvas',
+      run: ({ dispatch }) => {
+        dispatch({ type: 'ui/selectAllRequested' });
+        return true;
+      },
+    },
+    {
       id: 'layer.isolate',
       label: 'Isolate Selected Layer',
       category: 'Selection & Layers',

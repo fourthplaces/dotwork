@@ -1,17 +1,22 @@
-import type { NodeRef } from '@dotwork/stage-protocol';
+import type { NodeRef, Point } from '@dotwork/stage-protocol';
 import type { EditingScope } from './state.ts';
 
 export type SelectionMode = 'replace' | 'toggle';
 
+export type MarqueeGesturePayload = {
+  start: Point;
+  current: Point;
+  additive: boolean;
+  deep: boolean;
+};
+
 export type SelectionEvent =
   | { type: 'ui/entitySelected'; entityId: string | null; ref?: NodeRef | null; mode?: SelectionMode }
-  | {
-      type: 'ui/entitiesMarqueeSelected';
-      entityIds: string[];
-      baseEntityIds?: string[];
-      additive?: boolean;
-      primaryRef?: NodeRef | null;
-    }
+  | ({ type: 'ui/marqueeStarted' } & MarqueeGesturePayload)
+  | ({ type: 'ui/marqueeUpdated' } & MarqueeGesturePayload)
+  | ({ type: 'ui/marqueeCommitted' } & MarqueeGesturePayload)
+  | { type: 'ui/marqueeCancelled' }
+  | { type: 'ui/selectAllRequested' }
   | { type: 'ui/entitySelectionRemoved'; entityId: string }
   | { type: 'ui/scopePushed'; scope: EditingScope }
   | { type: 'ui/scopePopped' }

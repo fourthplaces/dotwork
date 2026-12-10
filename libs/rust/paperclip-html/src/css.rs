@@ -2122,10 +2122,22 @@ impl<'a> CssLowerCtx<'a> {
                     }
                 }
                 for (k, v) in &el.args {
-                    let resolved = self.graph.resolve_expr(file, v);
-                    child_expr_props.insert(k.clone(), resolved.clone());
-                    child_props.insert(k.clone(), format_prop_css_value(&resolved));
-                    flatten_map_prop_strings(k, &resolved, &mut child_props);
+                    let forwarded_prop = match v {
+                        Expr::Keyword(name) => prop_bindings.get(name),
+                        Expr::Reference(rp) if rp.segments.len() == 1 => {
+                            prop_bindings.get(&rp.segments[0])
+                        }
+                        _ => None,
+                    };
+                    if let Some(bound_val) = forwarded_prop {
+                        child_expr_props.insert(k.clone(), Expr::Str(bound_val.clone()));
+                        child_props.insert(k.clone(), bound_val.clone());
+                    } else {
+                        let resolved = self.graph.resolve_expr(file, v);
+                        child_expr_props.insert(k.clone(), resolved.clone());
+                        child_props.insert(k.clone(), format_prop_css_value(&resolved));
+                        flatten_map_prop_strings(k, &resolved, &mut child_props);
+                    }
                 }
 
                 let mut child_slots: BTreeMap<String, (Option<String>, Vec<HtmlNode>)> =

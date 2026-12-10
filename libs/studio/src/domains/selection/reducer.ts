@@ -9,6 +9,12 @@ import type { Point } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { EditingScope } from './state.ts';
+import {
+  buildSelectionNodeRef,
+  resolveMarqueeSelection,
+  resolveSelectAllIds,
+  type MarqueeEntityCandidate,
+} from './marquee.ts';
 import { isDomSurfaceProject, resolveTargetSelectionBox } from '../../session/peerSelection.ts';
 import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
 import { readThreadAnchorTarget } from '../../session/roomAnchors.ts';
@@ -223,6 +229,105 @@ function applyTargetSelection(
   sel.draftPin = null;
 }
 
+function buildFlatMarqueeEntities(draft: DotworkState): MarqueeEntityCandidate[] {
+  if (draft.stage.entities.length === 0) return [];
+  const pid = draft.workspace.openProjectId;
+  const hidden = new Set(pid ? draft.stage.overridesByProject[pid]?.hiddenEntityIds ?? [] : []);
+  const out: MarqueeEntityCandidate[] = [];
+  for (const ent of draft.stage.entities) {
+    if (hidden.has(ent.id)) continue;
+    const normRect = draft.stage.rects[ent.id] ?? ent.normRect;
+    if (!normRect) continue;
+    const normArea = Math.max(0, normRect.width) * Math.max(0, normRect.height);
+    const isBackdrop = Boolean(
+      ent.isBackdrop || (normArea > 0.68 && typeof ent.depth === 'number' && ent.depth > 0.05),
+    );
+    out.push({
+      id: ent.id,
+      box: normalizedBoxToStage(normRect, draft.canvas.size),
+      isBackdrop,
+    });
+  }
+  return out;
+}
+
+function resolveTargetIdForSelection(draft: DotworkState): string {
+  const topScope = draft.selection.scopeStack[draft.selection.scopeStack.length - 1];
+  const openProj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+  return draft.session.pcTree?.target ?? openProj?.targetId ?? topScope?.targetId ?? 'html';
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function applyBatchSelection(
+  draft: DotworkState,
+  hitIds: readonly string[],
+  opts: { additive: boolean; baseIds?: readonly string[] },
+): void {
+  const sel = draft.selection;
+  const pcTree = draft.session.pcTree;
+  const sceneIndex = draft.stage.sceneIndex;
+  const top = sel.scopeStack[sel.scopeStack.length - 1];
+  const baseIds = opts.additive
+    ? opts.baseIds !== undefined
+      ? [...opts.baseIds]
+      : sel.entityIds.length > 0
+        ? [...sel.entityIds]
+        : sel.entityId
+          ? [sel.entityId]
+          : []
+    : [];
+  const merged: string[] = [...baseIds];
+  for (const rawId of hitIds) {
+    if (!rawId) continue;
+    if (canonicalMatchIndex(merged, rawId, pcTree, sceneIndex) < 0) {
+      merged.push(rawId);
+    }
+  }
+
+  let nextRef: DotworkState['selection']['selectedRef'] = null;
+  if (merged.length === 1) {
+    const singleId = merged[0]!;
+    const pcNode = resolvePcNodeByRuntimeId(pcTree, singleId, sceneIndex);
+    const rectMeta = draft.stage.nodeRects[singleId];
+    nextRef = buildSelectionNodeRef({
+      id: singleId,
+      pcNode,
+      rectMeta,
+      targetId: resolveTargetIdForSelection(draft),
+    });
+  }
+
+  const unchanged =
+    sameStringArray(sel.entityIds, merged) &&
+    sel.entityId === (merged[0] ?? null) &&
+    (sel.selectedRef?.runtimeId ?? null) === (nextRef?.runtimeId ?? null) &&
+    sel.pinId === null &&
+    sel.draftPin === null;
+  if (unchanged) return;
+
+  if (
+    top?.kind === 'component' &&
+    !opts.additive &&
+    merged.length > 0 &&
+    merged.every((id) => !isTargetInsideComponentScope(pcTree, top, id))
+  ) {
+    sel.scopeStack.pop();
+    sel.focusedEntityId = null;
+  }
+  sel.entityIds = merged;
+  sel.entityId = merged[0] ?? null;
+  sel.selectedRef = nextRef;
+  sel.pinId = null;
+  sel.draftPin = null;
+}
+
 export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
   const sel = draft.selection;
   switch (event.type) {
@@ -231,6 +336,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
     case 'ui/variationPicked':
     case 'ui/newProjectSubmitted': {
       setSingleSelection(sel, null);
+      sel.marqueeOrigin = null;
       sel.scopeStack = [];
       sel.focusedEntityId = null;
       sel.hoveredEntityId = null;
@@ -448,40 +554,88 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       applyTargetSelection(draft, resolvedId, event.ref ?? null, event.mode ?? 'replace');
       return;
     }
-    case 'ui/entitiesMarqueeSelected': {
-      const pcTree = draft.session.pcTree;
-      const sceneIndex = draft.stage.sceneIndex;
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      const baseIds = event.additive
-        ? event.baseEntityIds !== undefined
-          ? [...event.baseEntityIds]
-          : sel.entityIds.length > 0
-            ? [...sel.entityIds]
-            : sel.entityId
-              ? [sel.entityId]
-              : []
-        : [];
-      const merged: string[] = [...baseIds];
-      for (const rawId of event.entityIds) {
-        if (!rawId) continue;
-        if (canonicalMatchIndex(merged, rawId, pcTree, sceneIndex) < 0) {
-          merged.push(rawId);
-        }
-      }
-      if (
-        top?.kind === 'component' &&
-        !event.additive &&
-        merged.length > 0 &&
-        merged.every((id) => !isTargetInsideComponentScope(pcTree, top, id))
-      ) {
-        sel.scopeStack.pop();
-        sel.focusedEntityId = null;
-      }
-      sel.entityIds = merged;
-      sel.entityId = merged[0] ?? null;
-      sel.selectedRef = merged.length === 1 ? (event.primaryRef ?? null) : null;
+    case 'ui/marqueeStarted': {
+      const baseIds =
+        sel.entityIds.length > 0 ? [...sel.entityIds] : sel.entityId ? [sel.entityId] : [];
+      sel.marqueeOrigin = {
+        entityIds: baseIds,
+        selectedRef: sel.selectedRef,
+      };
+      const hits = resolveMarqueeSelection({
+        start: event.start,
+        current: event.current,
+        pcTree: draft.session.pcTree,
+        nodeRects: draft.stage.nodeRects,
+        rects: draft.stage.rects,
+        entities: draft.session.pcTree ? undefined : buildFlatMarqueeEntities(draft),
+        scopeStack: sel.scopeStack,
+        deep: event.deep,
+      });
+      applyBatchSelection(draft, hits, { additive: event.additive, baseIds });
+      return;
+    }
+    case 'ui/marqueeUpdated': {
+      const baseIds = sel.marqueeOrigin?.entityIds ?? [];
+      const hits = resolveMarqueeSelection({
+        start: event.start,
+        current: event.current,
+        pcTree: draft.session.pcTree,
+        nodeRects: draft.stage.nodeRects,
+        rects: draft.stage.rects,
+        entities: draft.session.pcTree ? undefined : buildFlatMarqueeEntities(draft),
+        scopeStack: sel.scopeStack,
+        deep: event.deep,
+      });
+      applyBatchSelection(draft, hits, { additive: event.additive, baseIds });
+      return;
+    }
+    case 'ui/marqueeCommitted': {
+      const baseIds = sel.marqueeOrigin?.entityIds ?? [];
+      sel.marqueeOrigin = null;
+      const hits = resolveMarqueeSelection({
+        start: event.start,
+        current: event.current,
+        pcTree: draft.session.pcTree,
+        nodeRects: draft.stage.nodeRects,
+        rects: draft.stage.rects,
+        entities: draft.session.pcTree ? undefined : buildFlatMarqueeEntities(draft),
+        scopeStack: sel.scopeStack,
+        deep: event.deep,
+      });
+      applyBatchSelection(draft, hits, { additive: event.additive, baseIds });
+      return;
+    }
+    case 'ui/marqueeCancelled': {
+      const origin = sel.marqueeOrigin;
+      sel.marqueeOrigin = null;
+      if (!origin) return;
+      sel.entityIds = [...origin.entityIds];
+      sel.entityId = origin.entityIds[0] ?? null;
+      sel.selectedRef = origin.entityIds.length === 1 ? origin.selectedRef : null;
       sel.pinId = null;
       sel.draftPin = null;
+      return;
+    }
+    case 'ui/selectAllRequested': {
+      sel.marqueeOrigin = null;
+      const currentIds =
+        sel.entityIds.length > 0 ? sel.entityIds : sel.entityId ? [sel.entityId] : [];
+      const pid = draft.workspace.openProjectId;
+      const hidden = new Set(pid ? draft.stage.overridesByProject[pid]?.hiddenEntityIds ?? [] : []);
+      const ids = resolveSelectAllIds({
+        pcTree: draft.session.pcTree,
+        selectedEntityIds: currentIds,
+        scopeStack: sel.scopeStack,
+        entities: draft.session.pcTree
+          ? undefined
+          : draft.stage.entities.map((e) => ({
+              id: e.id,
+              hidden: hidden.has(e.id),
+              isBackdrop: e.isBackdrop,
+            })),
+      });
+      if (ids.length === 0) return;
+      applyBatchSelection(draft, ids, { additive: false });
       return;
     }
     case 'ui/entitySelectionRemoved': {
