@@ -115,6 +115,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/designer/turn", post(designer_turn))
         .route("/api/dotwork/sessions/{id}/designer/steer", post(designer_steer))
         .route("/api/dotwork/sessions/{id}/designer/cancel", post(designer_cancel))
+        .route("/api/dotwork/sessions/{id}/shotgun", post(post_shotgun))
         .route("/api/dotwork/sessions/{id}/history", get(get_history))
         .route("/api/dotwork/sessions/{id}/history/beats", get(get_history_beats))
         .route(
@@ -1179,6 +1180,24 @@ async fn export_dotproj(
         })),
         Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn post_shotgun(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let req: crate::ShotgunRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid ShotgunRequest JSON: {e}")),
+    };
+    match store.run_shotgun(&id, req).await {
+        Ok(outcome) => ok_json(json!({
+            "ok": true,
+            "shotgun": outcome,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 

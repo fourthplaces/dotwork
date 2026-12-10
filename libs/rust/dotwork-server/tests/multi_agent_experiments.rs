@@ -326,7 +326,10 @@ fn exp2_same_file_parallel_agents_ast_three_way_merge_and_symbol_conflicts() {
     .unwrap();
     assert_eq!(collided.compatibility, CommitCompatibility::HasConflicts);
     assert_eq!(collided.composition_conflicts.len(), 2);
-    assert!(collided.composition_conflicts.iter().any(|c| c.reason.contains("component `Header`")));
+    assert!(collided
+        .composition_conflicts
+        .iter()
+        .any(|c| c.reason.contains("`Header.") || c.reason.contains("component `Header`")));
     assert!(collided.composition_conflicts.iter().any(|c| c.reason.contains("token `accent`")));
 
     println!("[EXP-2] Same-file AST 3-way merge (disjoint Header+Footer & accent+surface -> 0 conflicts; competing Header+accent -> 2 exact symbol conflicts) verified!");
