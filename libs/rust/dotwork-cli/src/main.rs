@@ -32,8 +32,8 @@ use crate::config::DotworkConfig;
 const USAGE: &str = "\
 dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip projects, and studio sessions.
 
-  dotwork build [--package] [--target <name>] [--check] [--watch] [--json] [<dir-or-file.pc>]
-                                         Build all configured [[paperclip.targets]] (React, CSS, d.ts, SwiftUI, Compose, Tokens)
+  dotwork build [--package] [--lib] [--a2ui [<catalog.json>]] [--out <dir>] [--target <name>] [--check] [--watch] [--json] [<dir-or-file.pc>]
+                                         Build all configured [[paperclip.targets]], consumer `--lib` (ESM+d.ts+atomic CSS + SwiftPM + A2UI), or `--a2ui` catalog.json
   dotwork dev [--target <name>] [--json] [<dir>]
                                          Incremental watch mode (`dotwork build --watch`)
   dotwork init [<dir>] [--json]          Initialize a new Dotwork project (`dotwork.toml`, `pc/tokens.pc`, `pc/app.pc`)

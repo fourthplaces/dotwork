@@ -18,9 +18,10 @@ use dotwork_compiler::code_bundler::transpile_tsx_to_esm;
 use dotwork_paperclip::{dotwork_mount_codegen_for_graph_with_schemas, dotwork_schema_registry};
 use paperclip::lower::to_pascal_case;
 use paperclip::{
-    export_tokens, is_external_or_data_url, validate_graph, validate_package_exports,
-    DiagnosticSeverity, DotworkProjectConfig, FsAssetResolver, PackageFileLoader, ParsedDocCache,
-    PcGraph, TargetEmitConfig, TargetRuntimeKind, TargetSchemaRegistry, TokenExportFormat,
+    export_a2ui_catalog_json, export_tokens, is_external_or_data_url, validate_graph,
+    validate_package_exports, A2uiCatalogOptions, CssMode, DiagnosticSeverity, DotworkProjectConfig,
+    FsAssetResolver, PackageFileLoader, ParsedDocCache, PcGraph, TargetEmitConfig,
+    TargetRuntimeKind, TargetSchemaRegistry, TokenExportFormat,
 };
 use paperclip_html::{
     emit_html_preview, emit_react_dts, emit_react_dts_with_import_ext, emit_react_tsx_with_options,
@@ -34,32 +35,64 @@ use serde_json::{json, Value};
 use crate::exit;
 
 const BUILD_USAGE: &str = "\
-Usage: dotwork build [--package] [--target <name>] [--check] [--watch] [--json] [<dir-or-dotwork.toml-or-file.pc>]";
+Usage: dotwork build [--package] [--lib] [--a2ui [<catalog.json>]] [--out <dir>] [--target <name>] [--check] [--watch] [--json] [<dir-or-dotwork.toml-or-file.pc>]";
+
+#[derive(Default)]
+struct BuildCliOpts {
+    target_filter: Option<String>,
+    package_mode: bool,
+    lib_mode: bool,
+    lib_out_dir: Option<String>,
+    a2ui_out: Option<Option<String>>,
+    check_only: bool,
+    watch_mode: bool,
+    watch_interval_ms: u64,
+    max_builds: Option<usize>,
+    json_output: bool,
+    explicit_path: Option<PathBuf>,
+}
 
 pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
-    let mut target_filter: Option<String> = None;
-    let mut package_mode = false;
-    let mut check_only = false;
-    let mut watch_mode = false;
-    let mut watch_interval_ms: u64 = 250;
-    let mut max_builds: Option<usize> = None;
-    let mut json_output = false;
-    let mut explicit_path: Option<PathBuf> = None;
+    let mut opts = BuildCliOpts {
+        watch_interval_ms: 250,
+        ..BuildCliOpts::default()
+    };
 
     let mut i = 0;
     while i < arguments.len() {
         match arguments[i].as_str() {
-            "--package" | "-p" => package_mode = true,
+            "--package" | "-p" => opts.package_mode = true,
+            "--lib" => opts.lib_mode = true,
+            "--out" | "-o" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork build: --out requires an output directory.");
+                    return exit::USAGE;
+                };
+                opts.lib_out_dir = Some(val.clone());
+            }
+            "--a2ui" => {
+                if let Some(next) = arguments.get(i + 1) {
+                    if !next.starts_with('-') && next.ends_with(".json") {
+                        i += 1;
+                        opts.a2ui_out = Some(Some(next.clone()));
+                    } else {
+                        opts.a2ui_out = Some(None);
+                    }
+                } else {
+                    opts.a2ui_out = Some(None);
+                }
+            }
             "--target" | "-t" => {
                 i += 1;
                 let Some(val) = arguments.get(i) else {
                     eprintln!("dotwork build: --target requires a target name.");
                     return exit::USAGE;
                 };
-                target_filter = Some(val.clone());
+                opts.target_filter = Some(val.clone());
             }
-            "--check" | "-c" => check_only = true,
-            "--watch" | "-w" => watch_mode = true,
+            "--check" | "-c" => opts.check_only = true,
+            "--watch" | "-w" => opts.watch_mode = true,
             "--watch-interval-ms" => {
                 i += 1;
                 let Some(val) = arguments.get(i) else {
@@ -67,7 +100,7 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
                     return exit::USAGE;
                 };
                 match val.parse::<u64>() {
-                    Ok(ms) if ms >= 25 => watch_interval_ms = ms,
+                    Ok(ms) if ms >= 25 => opts.watch_interval_ms = ms,
                     _ => {
                         eprintln!("dotwork build: invalid --watch-interval-ms `{val}` (must be >= 25).");
                         return exit::USAGE;
@@ -81,14 +114,14 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
                     return exit::USAGE;
                 };
                 match val.parse::<usize>() {
-                    Ok(n) if n >= 1 => max_builds = Some(n),
+                    Ok(n) if n >= 1 => opts.max_builds = Some(n),
                     _ => {
                         eprintln!("dotwork build: invalid --max-builds `{val}`.");
                         return exit::USAGE;
                     }
                 }
             }
-            "--json" => json_output = true,
+            "--json" => opts.json_output = true,
             "-h" | "--help" => {
                 println!("{BUILD_USAGE}");
                 return exit::DONE;
@@ -98,67 +131,43 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
                 return exit::USAGE;
             }
             path => {
-                if explicit_path.is_some() {
+                if opts.explicit_path.is_some() {
                     eprintln!("dotwork build: unexpected extra argument `{path}`.");
                     return exit::USAGE;
                 }
-                explicit_path = Some(PathBuf::from(path));
+                opts.explicit_path = Some(PathBuf::from(path));
             }
         }
         i += 1;
     }
 
     let mut cache = ParsedDocCache::default();
-    if !watch_mode {
-        return run_build_once(
-            explicit_path.as_ref(),
-            target_filter.as_deref(),
-            package_mode,
-            check_only,
-            json_output,
-            false,
-            &mut cache,
-        );
+    if !opts.watch_mode {
+        return run_build_once(&opts, false, &mut cache);
     }
 
     // T33 incremental watch loop: preserves `ParsedDocCache` across passes, watches all
     // configured `.pc` inputs + `dotwork.toml`, emits NDJSON lines under `--json`, and recovers
     // cleanly after validation/syntax errors without exiting.
     let mut builds_done = 0usize;
-    let mut last_sigs = snapshot_watch_sigs(explicit_path.as_ref());
-    let _ = run_build_once(
-        explicit_path.as_ref(),
-        target_filter.as_deref(),
-        package_mode,
-        check_only,
-        json_output,
-        true,
-        &mut cache,
-    );
+    let mut last_sigs = snapshot_watch_sigs(opts.explicit_path.as_ref());
+    let _ = run_build_once(&opts, true, &mut cache);
     builds_done += 1;
-    if max_builds.is_some_and(|m| builds_done >= m) {
+    if opts.max_builds.is_some_and(|m| builds_done >= m) {
         return exit::DONE;
     }
 
-    let interval = Duration::from_millis(watch_interval_ms);
+    let interval = Duration::from_millis(opts.watch_interval_ms);
     loop {
         std::thread::sleep(interval);
-        let next_sigs = snapshot_watch_sigs(explicit_path.as_ref());
+        let next_sigs = snapshot_watch_sigs(opts.explicit_path.as_ref());
         if next_sigs == last_sigs {
             continue;
         }
         last_sigs = next_sigs;
-        let _ = run_build_once(
-            explicit_path.as_ref(),
-            target_filter.as_deref(),
-            package_mode,
-            check_only,
-            json_output,
-            true,
-            &mut cache,
-        );
+        let _ = run_build_once(&opts, true, &mut cache);
         builds_done += 1;
-        if max_builds.is_some_and(|m| builds_done >= m) {
+        if opts.max_builds.is_some_and(|m| builds_done >= m) {
             return exit::DONE;
         }
     }
@@ -201,14 +210,16 @@ fn snapshot_watch_sigs(explicit_path: Option<&PathBuf>) -> BTreeMap<PathBuf, (u6
 }
 
 fn run_build_once(
-    explicit_path: Option<&PathBuf>,
-    target_filter: Option<&str>,
-    package_mode: bool,
-    check_only: bool,
-    json_output: bool,
+    opts: &BuildCliOpts,
     ndjson_line: bool,
     cache: &mut ParsedDocCache,
 ) -> u8 {
+    let explicit_path = opts.explicit_path.as_ref();
+    let target_filter = opts.target_filter.as_deref();
+    let package_mode = opts.package_mode;
+    let lib_mode = opts.lib_mode;
+    let check_only = opts.check_only;
+    let json_output = opts.json_output;
     let start_dir = explicit_path
         .cloned()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
@@ -265,7 +276,46 @@ fn run_build_once(
         None
     };
 
-    let active_targets: Vec<TargetEmitConfig> = if package_mode {
+    let lib_root_rel = opts
+        .lib_out_dir
+        .clone()
+        .unwrap_or_else(|| "dist/lib".to_string());
+    let project_slug = project_cfg
+        .root_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("PaperclipKit")
+        .to_string();
+    let swift_module_name = format!("{}Kit", to_pascal_case(&project_slug));
+
+    let active_targets: Vec<TargetEmitConfig> = if lib_mode {
+        let mut t = vec![
+            TargetEmitConfig {
+                name: Some("lib-web".to_string()),
+                emit: vec![
+                    "react.js".to_string(),
+                    "react.d.ts".to_string(),
+                    "css".to_string(),
+                ],
+                out_dir: Some(format!("{lib_root_rel}/web")),
+                main_css: Some(format!("{lib_root_rel}/web/styles.css")),
+                emit_dts: true,
+                ..TargetEmitConfig::default()
+            },
+            TargetEmitConfig {
+                name: Some("lib-apple".to_string()),
+                emit: vec!["swiftui".to_string()],
+                out_dir: Some(format!("{lib_root_rel}/apple/Sources/{swift_module_name}")),
+                ..TargetEmitConfig::default()
+            },
+        ];
+        if let Some(filter) = target_filter {
+            t.retain(|cfg| cfg.name.as_deref() == Some(filter));
+        }
+        t
+    } else if opts.a2ui_out.is_some() && !package_mode && target_filter.is_none() {
+        Vec::new()
+    } else if package_mode {
         vec![TargetEmitConfig {
             name: Some("package".to_string()),
             emit: vec![
@@ -430,6 +480,8 @@ fn run_build_once(
         let mut main_css_chunks: Vec<String> = Vec::new();
         let mut wrote_main_fonts = false;
         let mut exported_token_files: BTreeSet<String> = BTreeSet::new();
+        let mut lib_web_exports: Vec<String> = Vec::new();
+        let mut lib_apple_has_swift = false;
 
         for (pc_path, graph) in &graphs {
             let path_str = pc_path.to_string_lossy().into_owned();
@@ -514,14 +566,20 @@ fn run_build_once(
                 };
                 let mut html_target_chain = vec![target_name.clone()];
                 html_target_chain.extend(target_cfg.fallback.iter().cloned());
+                let effective_css_mode = if lib_mode {
+                    CssMode::Atomic
+                } else {
+                    project_cfg.paperclip.css_mode
+                };
                 let lower_opts = HtmlLowerOptions {
                     asset_resolver: &asset_resolver,
                     extra_fonts: &project_cfg.paperclip.fonts,
                     global_styles: &global_styles,
                     token_prefix: effective_token_prefix,
-                    emit_imported_tokens: want_html && !want_tsx && !want_js,
+                    emit_imported_tokens: (want_html && !want_tsx && !want_js)
+                        || (lib_mode && is_tokens_entry),
                     emit_imported_component_css: want_html && !want_tsx && !want_js,
-                    css_mode: project_cfg.paperclip.css_mode,
+                    css_mode: effective_css_mode,
                     target_chain: &html_target_chain,
                 };
                 match lower_html_css_with_options(graph, &lower_opts) {
@@ -600,7 +658,11 @@ fn run_build_once(
                             );
                         }
                         if want_js {
-                            let css_import = format!("./{file_name}.css");
+                            let css_import = if target_cfg.main_css.is_some() {
+                                String::new()
+                            } else {
+                                format!("./{file_name}.css")
+                            };
                             let react_opts = ReactCodegenOptions {
                                 mount: dotwork_mount_codegen_for_graph_with_schemas(
                                     graph, &registry,
@@ -608,12 +670,29 @@ fn run_build_once(
                                 relative_pc_import_ext: Some(".js".to_string()),
                                 ..ReactCodegenOptions::default()
                             };
-                            let tsx = emit_react_tsx_with_options(&lowered, &css_import, &react_opts);
+                            let mut tsx =
+                                emit_react_tsx_with_options(&lowered, &css_import, &react_opts);
+                            if css_import.is_empty() {
+                                tsx = tsx
+                                    .lines()
+                                    .filter(|l| l.trim() != "import \"\";" && l.trim() != "import '';")
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                            }
                             let virtual_tsx_name = format!("{file_name}.tsx");
                             match transpile_tsx_to_esm(&virtual_tsx_name, &tsx) {
                                 Ok(js) => {
+                                    let js_path = PathBuf::from(format!("{base_out}.js"));
+                                    if lib_mode && !entry_doc.components.is_empty() {
+                                        let web_root = project_cfg
+                                            .resolve_path(target_cfg.out_dir.as_deref().unwrap_or("dist/lib/web"));
+                                        if let Ok(rel) = js_path.strip_prefix(&web_root) {
+                                            lib_web_exports
+                                                .push(format!("./{}", rel.to_string_lossy().replace('\\', "/")));
+                                        }
+                                    }
                                     record_artifact(
-                                        &PathBuf::from(format!("{base_out}.js")),
+                                        &js_path,
                                         &js,
                                         &target_name,
                                         "react.js",
@@ -691,15 +770,23 @@ fn run_build_once(
                 || entry_doc.namespaces.iter().any(|ns| !ns.types.is_empty());
 
             // 3. Apple SwiftUI (Swift 6)
-            if want_swiftui && has_code_decls && matches!(entry_target, "swiftui" | "any" | "html") {
+            // In `--lib` mode, strictly compile `target swiftui` files (zero fake-native HTML fallback!).
+            let swift_target_ok = if lib_mode {
+                entry_target == "swiftui"
+            } else {
+                matches!(entry_target, "swiftui" | "any" | "html")
+            };
+            if want_swiftui && has_code_decls && swift_target_ok {
                 let mut swift_target_chain = vec![target_name.clone()];
                 swift_target_chain.extend(target_cfg.fallback.iter().cloned());
                 let swift_opts = SwiftUiOptions {
                     target_chain: swift_target_chain,
+                    strict_native: lib_mode,
                     ..Default::default()
                 };
                 match compile_swiftui_with_options(graph, &swift_opts) {
                     Ok(out) => {
+                        lib_apple_has_swift = true;
                         let out_path =
                             native_output_path(&project_cfg, target_cfg, pc_path, "swift");
                         record_artifact(
@@ -761,6 +848,133 @@ fn run_build_once(
                 &mut drifted,
                 &mut compile_errors,
             );
+        }
+
+        // Zero-bundler-config Web package manifest & barrel (`index.js` + `index.d.ts` + `package.json`)
+        if lib_mode && target_name == "lib-web" {
+            let web_dir = project_cfg.resolve_path(&format!("{lib_root_rel}/web"));
+            lib_web_exports.sort();
+            lib_web_exports.dedup();
+            let barrel_js = if lib_web_exports.is_empty() {
+                "export {};\n".to_string()
+            } else {
+                lib_web_exports
+                    .iter()
+                    .map(|rel| format!("export * from '{rel}';"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n"
+            };
+            record_artifact(
+                &web_dir.join("index.js"),
+                &barrel_js,
+                &target_name,
+                "lib_barrel_js",
+                check_only,
+                &mut emitted_reports,
+                &mut drifted,
+                &mut compile_errors,
+            );
+            record_artifact(
+                &web_dir.join("index.d.ts"),
+                &barrel_js,
+                &target_name,
+                "lib_barrel_dts",
+                check_only,
+                &mut emitted_reports,
+                &mut drifted,
+                &mut compile_errors,
+            );
+            let pkg_json = serde_json::to_string_pretty(&json!({
+                "name": project_slug,
+                "version": "0.1.0",
+                "type": "module",
+                "sideEffects": ["./styles.css"],
+                "exports": {
+                    ".": {
+                        "types": "./index.d.ts",
+                        "import": "./index.js"
+                    },
+                    "./styles.css": "./styles.css"
+                },
+                "peerDependencies": {
+                    "react": ">=18.0.0"
+                }
+            }))
+            .unwrap_or_default()
+                + "\n";
+            record_artifact(
+                &web_dir.join("package.json"),
+                &pkg_json,
+                &target_name,
+                "lib_package_json",
+                check_only,
+                &mut emitted_reports,
+                &mut drifted,
+                &mut compile_errors,
+            );
+        }
+
+        // Apple SwiftPM package manifest (`Package.swift` for Swift 6 + SwiftUI)
+        if lib_mode && target_name == "lib-apple" && lib_apple_has_swift {
+            let apple_dir = project_cfg.resolve_path(&format!("{lib_root_rel}/apple"));
+            let package_swift = format!(
+                "// swift-tools-version: 6.0\n\
+// Generated by `dotwork build --lib`. Zero WebView — native SwiftUI 6 + reactive @Environment ThemeValues.\n\
+import PackageDescription\n\n\
+let package = Package(\n\
+    name: \"{swift_module_name}\",\n\
+    platforms: [.iOS(.v17), .macOS(.v14)],\n\
+    products: [\n\
+        .library(name: \"{swift_module_name}\", targets: [\"{swift_module_name}\"]),\n\
+    ],\n\
+    targets: [\n\
+        .target(name: \"{swift_module_name}\", path: \"Sources/{swift_module_name}\"),\n\
+    ]\n\
+)\n"
+            );
+            record_artifact(
+                &apple_dir.join("Package.swift"),
+                &package_swift,
+                &target_name,
+                "swiftpm_manifest",
+                check_only,
+                &mut emitted_reports,
+                &mut drifted,
+                &mut compile_errors,
+            );
+        }
+    }
+
+    // 5. A2UI v1.0 `catalog.json` export (`--a2ui` or automatically emitted in `--lib` mode)
+    if lib_mode || opts.a2ui_out.is_some() {
+        let a2ui_path = match &opts.a2ui_out {
+            Some(Some(custom)) => project_cfg.resolve_path(custom),
+            Some(None) => project_cfg.resolve_path("dist/a2ui/catalog.json"),
+            None => project_cfg.resolve_path(&format!("{lib_root_rel}/a2ui/catalog.json")),
+        };
+        let graph_refs: Vec<&PcGraph> = graphs.iter().map(|(_, g)| g).collect();
+        let a2ui_opts = A2uiCatalogOptions {
+            catalog_id: format!("dotwork/{project_slug}"),
+            title: to_pascal_case(&project_slug),
+            description: format!(
+                "A2UI v1.0 multi-target component catalog generated from `{project_slug}` Paperclip contracts."
+            ),
+        };
+        match export_a2ui_catalog_json(&graph_refs, &a2ui_opts) {
+            Ok(catalog_json) => {
+                record_artifact(
+                    &a2ui_path,
+                    &(catalog_json + "\n"),
+                    "a2ui",
+                    "a2ui_catalog",
+                    check_only,
+                    &mut emitted_reports,
+                    &mut drifted,
+                    &mut compile_errors,
+                );
+            }
+            Err(e) => compile_errors.push(format!("a2ui catalog: {e}")),
         }
     }
 

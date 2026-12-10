@@ -410,7 +410,7 @@ private struct PrismMarkerCanvas: View, Animatable {
     let fontSize: CGFloat
     var progress: CGFloat
 
-    var animatableData: CGFloat {
+    nonisolated var animatableData: CGFloat {
         get { progress }
         set { progress = newValue }
     }
