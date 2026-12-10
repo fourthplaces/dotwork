@@ -1016,13 +1016,13 @@ public component DualStage {
 
     // 3. Colliding document variants (`theme.light` vs `density.light`) emit distinct selectors!
     assert!(
-        out.css.contains("[data-pc-variant~=\"theme_light\"]"),
-        "expected collision-free theme_light selector:\n{}",
+        out.css.contains("[data-pc-variant~=\"theme-light\"]"),
+        "expected collision-free theme-light selector:\n{}",
         out.css
     );
     assert!(
-        out.css.contains("[data-pc-variant~=\"density_light\"]"),
-        "expected collision-free density_light selector:\n{}",
+        out.css.contains("[data-pc-variant~=\"density-light\"]"),
+        "expected collision-free density-light selector:\n{}",
         out.css
     );
 
