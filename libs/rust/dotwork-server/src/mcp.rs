@@ -1080,14 +1080,32 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "dotwork_upsert_ui_slices",
+            "description": "Pure zero-LLM UI slice committer for external agents (Claude Code / Antigravity / Cursor): non-destructively merges shared `target any` tokens/dark overrides and cross-target `imports` (`./brushwork.pc`, `../engines/liquid-glass/scene.pc`), then compiles & commits 1..N component slices (native `.pc` for any target/engine OR optional `html` dialect) atomically via disjoint `MutationOp::UpsertComponentSource`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "target": { "type": "string", "description": "Optional target (`html`, `swiftui`, `compose`, `dotwork/brushwork`, `dotwork/skin`, `custom/*`)." },
+                    "file": { "type": "string", "description": "Optional target `.pc` file (defaults to active session entry)." },
+                    "tokensFile": { "type": "string", "description": "Optional shared tokens file (defaults to `tokens.pc` / `theme.pc`, created as `target any`)." },
+                    "foundation": { "type": "object", "description": "Optional `{ themeTokens, darkOverrides, imports }` merged non-destructively." },
+                    "slices": { "type": "array", "items": { "type": "object" }, "description": "Component slices: `[{ name, source: { dialect: \"pc\"|\"html\", source: \"...\" }, frame?, props?, variants?, imports? }]`." },
+                    "baseRev": { "type": "integer" }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
             "name": "dotwork_shotgun",
-            "description": "Parallel Shotgun UI synthesis: reads the <20ms Zoom-0 Live AST Map, runs 1 Architect call to plan typed tokens/contracts/slices, fans out parallel fast-model workers, lowers each slice in-process to strict `.pc`, and streams every finished component live into the session via `MutationOp::UpsertComponentSource` without clobbering concurrent Studio edits.",
+            "description": "Pipelined parallel Shotgun UI synthesis: reads the <20ms Zoom-0 Live AST Map, streams 1 smart-tier NDJSON Architect plan, launches fast-tier KV-cached workers the instant each slice line arrives, and commits every slice live via `dotwork_upsert_ui_slices` without clobbering concurrent Studio edits.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sessionId": { "type": "string" },
                     "prompt": { "type": "string", "description": "Product/UI prompt to decompose and synthesize in parallel." },
-                    "target": { "type": "string", "description": "Optional target: `html` (default), `swiftui`, or `compose`." },
+                    "target": { "type": "string", "description": "Optional target (`html`, `swiftui`, `compose`, `dotwork/brushwork`, `dotwork/skin`, `custom/*`)." },
+                    "dialect": { "type": "string", "description": "Optional worker dialect: `pc` (native universal Paperclip) or `html` (fast-model HTML+Tailwind)." },
                     "file": { "type": "string", "description": "Optional target `.pc` file (defaults to active session entry)." },
                     "tokensFile": { "type": "string", "description": "Optional tokens file (defaults to `tokens.pc` or `theme.pc`)." },
                     "maxWorkers": { "type": "integer", "description": "Max parallel slice workers (default 8, max 16)." },
@@ -3579,6 +3597,15 @@ export default plugin;
             let result = store.pc_find(&sid, &query, limit, include_tokens)?;
             Ok(ToolReply::json(&serde_json::to_value(result).unwrap_or(Value::Null)))
         }
+        "dotwork_upsert_ui_slices" => {
+            let sid = str_arg("sessionId")?;
+            let req: crate::UpsertUiSlicesRequest = serde_json::from_value(args.clone())
+                .map_err(|e| format!("Invalid dotwork_upsert_ui_slices args: {e}"))?;
+            let outcome = store.upsert_ui_slices(&sid, req, ctx.actor.clone())?;
+            Ok(ToolReply::json(
+                &serde_json::to_value(outcome).unwrap_or(Value::Null),
+            ))
+        }
         "dotwork_shotgun" => {
             let sid = str_arg("sessionId")?;
             let prompt = str_arg("prompt")?;
@@ -3588,6 +3615,10 @@ export default plugin;
                 file: args.get("file").and_then(Value::as_str).map(str::to_string),
                 tokens_file: args
                     .get("tokensFile")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                dialect: args
+                    .get("dialect")
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 max_workers: args

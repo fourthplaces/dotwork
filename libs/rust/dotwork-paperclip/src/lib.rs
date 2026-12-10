@@ -21,6 +21,7 @@ pub mod kit;
 pub mod scaffold;
 pub mod schema;
 pub mod skin;
+pub mod slice;
 pub mod verify;
 
 pub use agent_context::{
@@ -53,5 +54,10 @@ pub use schema::{
 pub use skin::{
     lower_skin, lower_skin_with_overrides, prepare_virtual_skin_entries, skin_from_module_json,
     skin_to_pc, skin_to_pc_with_theme,
+};
+pub use slice::{
+    compile_ui_slice, infer_slice_source, merge_doc_imports, merge_ui_foundation,
+    sanitize_component_name, strip_code_fences, CompiledUiSlice, UiFoundationSpec, UiImportSpec,
+    UiSliceSource, UiSliceSpec,
 };
 pub use verify::{sanitize_rel_pc_path, verify_pc_workspace, VerifyRequest, VerifyResult};

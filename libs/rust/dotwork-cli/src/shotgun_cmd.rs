@@ -265,8 +265,12 @@ pub fn run_shotgun_cli(args: &[String]) -> u8 {
                 let fanout_ms = s.get("fanoutMs").and_then(Value::as_u64).unwrap_or(0);
                 let elapsed_ms = s.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
                 let rev = s.get("rev").and_then(Value::as_u64).unwrap_or(0);
+                let arch_model = s.get("architectModel").and_then(Value::as_str).unwrap_or("?");
+                let work_model = s.get("workerModel").and_then(Value::as_str).unwrap_or("?");
+                let dialect = s.get("dialect").and_then(Value::as_str).unwrap_or("pc");
+                let pipelined = s.get("pipelined").and_then(Value::as_bool).unwrap_or(false);
                 println!(
-                    "Shotgun [{target_kw}] -> pc/{file_str} (rev {rev}) in {elapsed_ms}ms (map {map_ms}ms | plan {plan_ms}ms | fanout {fanout_ms}ms)"
+                    "Shotgun [{target_kw}/{dialect}] -> pc/{file_str} (rev {rev}) in {elapsed_ms}ms (map {map_ms}ms | plan {plan_ms}ms | fanout {fanout_ms}ms | pipelined={pipelined} | {arch_model} -> {work_model})"
                 );
                 if let Some(summary) = s
                     .get("blueprint")

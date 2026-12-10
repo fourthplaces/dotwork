@@ -58,6 +58,7 @@ const LOCAL_TOOL_NAMES: &[&str] = &[
 /// (keeping coding-agent context focused instead of dumping 94 Studio/room/paint tools).
 const CODING_PROFILE_REMOTE_ALLOWLIST: &[&str] = &[
     "paperclip_verify",
+    "dotwork_upsert_ui_slices",
     "dotwork_shotgun",
     "dotwork_pc_find",
     "dotwork_pc_read_component",

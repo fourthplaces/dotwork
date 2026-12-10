@@ -1,22 +1,19 @@
-//! End-to-End Shotgun Parallel Synthesis + Live Studio + External Claude Code Co-Editing Suite.
-//!
-//! Proves the FULL live stack against a real `axum` HTTP server (`standalone_session_router`) +
-//! real `SessionStore` + concurrent `DesignerProvider`:
-//! 1. True parallel worker fan-out (proved via live `AtomicUsize` concurrency peak >= 3),
-//!    non-destructive token/dark-theme merge, `@frame` stamping, and live SSE/WS event stream.
-//! 2. Live co-editing race: 4-worker Shotgun wave mid-flight + simultaneous Studio Designer style
-//!    edit + simultaneous external Claude Code disk save -> 0 lost work, 0 revoked leases.
-//! 3. Native SwiftUI target (`target: "swiftui"`) lowering parallel slices to valid SwiftUI `.pc`.
-//! 4. `--plan-only` fast Architect preview mode (0 worker calls).
+//! End-to-End Verification of Dotwork's 2-Primitive Universal Parallel UI Architecture:
+//! - Primitive 1 (Zero-LLM): `POST /api/dotwork/sessions/{id}/ui-slices` across `target any`,
+//!   `html`, `swiftui`, `dotwork/brushwork`, `dotwork/skin`, and mixed-media `custom/liquid-glass`!
+//! - Primitive 2 (Pipelined Fan-Out): `POST /api/dotwork/sessions/{id}/shotgun` proving true
+//!   NDJSON Architect <-> Worker pipelining, dual-tier routing (`vision_text_stream` vs
+//!   `fast_text_stream`), byte-identical KV-cache worker prompts, native `.pc` default for
+//!   non-HTML engines, monolithic JSON fallback, `--plan-only`, and live 3-way co-editing!
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use dotwork_server::designer::{
     DesignerCapabilities, DesignerFuture, DesignerProvider, DesignerTurnInput, DesignerTurnOutput,
-    TokenDeltaCallback, VisionImageInput, VisionJsonFuture, VisionTextFuture,
+    TokenDeltaCallback, VisionImageInput, VisionTextFuture,
 };
 use dotwork_server::{
     standalone_session_router, AutoVisionProvider, ChannelBatchOutcome, FeedTopic, FieldPath,
@@ -24,13 +21,16 @@ use dotwork_server::{
     CHANNEL_PROTOCOL_VERSION,
 };
 use paperclip::{Expr, MutationOp};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
-const INITIAL_TOKENS_PC: &str = r#"target html
+const INITIAL_TOKENS_PC: &str = r#"target any
 
+public namespace palette {
+  token ink = #141210
+}
 public token surface = #f6f2ea
-public token ink = #141210
 "#;
 
 const INITIAL_APP_PC: &str = r#"target html
@@ -44,7 +44,7 @@ public component Hero {
     style {
       padding: 16px
       background: var(t.surface)
-      color: var(t.ink)
+      color: var(t.palette.ink)
     }
     h1 heading {
       text title
@@ -53,35 +53,53 @@ public component Hero {
 }
 "#;
 
-/// Deterministic concurrent mock `DesignerProvider` that tracks peak concurrent worker calls
-/// to prove true parallel async fan-out (not accidental serial awaiting!).
-struct MockShotgunDesigner {
-    worker_delay_ms: u64,
-    in_flight: Arc<AtomicUsize>,
-    peak_in_flight: Arc<AtomicUsize>,
-    worker_calls: Arc<AtomicUsize>,
+#[derive(Clone, Copy)]
+enum ArchitectMode {
+    StreamingNdjson { line_delay_ms: u64 },
+    MonolithicJson,
 }
 
-impl MockShotgunDesigner {
-    fn new(worker_delay_ms: u64) -> Self {
+struct MockUniversalDesigner {
+    mode: ArchitectMode,
+    worker_delay_ms: u64,
+    architect_calls: Arc<AtomicUsize>,
+    architect_finished: Arc<AtomicBool>,
+    worker_started_before_architect_finished: Arc<AtomicBool>,
+    fast_worker_calls: Arc<AtomicUsize>,
+    in_flight: Arc<AtomicUsize>,
+    peak_in_flight: Arc<AtomicUsize>,
+    seen_worker_system_prompts: Arc<Mutex<Vec<String>>>,
+}
+
+impl MockUniversalDesigner {
+    fn new(mode: ArchitectMode, worker_delay_ms: u64) -> Self {
         Self {
+            mode,
             worker_delay_ms,
+            architect_calls: Arc::new(AtomicUsize::new(0)),
+            architect_finished: Arc::new(AtomicBool::new(false)),
+            worker_started_before_architect_finished: Arc::new(AtomicBool::new(false)),
+            fast_worker_calls: Arc::new(AtomicUsize::new(0)),
             in_flight: Arc::new(AtomicUsize::new(0)),
             peak_in_flight: Arc::new(AtomicUsize::new(0)),
-            worker_calls: Arc::new(AtomicUsize::new(0)),
+            seen_worker_system_prompts: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
 
-impl DesignerProvider for MockShotgunDesigner {
+impl DesignerProvider for MockUniversalDesigner {
     fn capabilities(&self) -> DesignerCapabilities {
         DesignerCapabilities {
             ready: true,
-            provider: "mock-shotgun".into(),
-            model: "flash-lite-mock".into(),
+            provider: "mock-universal".into(),
+            model: "gemini-2.5-pro-mock".into(),
             has_gemini: true,
             has_anthropic: false,
         }
+    }
+
+    fn fast_model(&self) -> String {
+        "gemini-2.5-flash-lite-mock".into()
     }
 
     fn turn<'a>(&'a self, _input: &'a DesignerTurnInput) -> DesignerFuture<'a> {
@@ -95,83 +113,99 @@ impl DesignerProvider for MockShotgunDesigner {
         })
     }
 
-    fn vision_json<'a>(
-        &'a self,
-        _system_prompt: &'a str,
-        user_prompt: &'a str,
-        _images: &'a [VisionImageInput],
-    ) -> VisionJsonFuture<'a> {
-        let saw_existing_hero = user_prompt.contains("Hero");
-        Box::pin(async move {
-            assert!(
-                saw_existing_hero,
-                "Architect MUST receive the Zoom-0 Live AST Map containing existing `Hero`"
-            );
-            Ok(json!({
-                "summary": "4-slice editorial dashboard preserving existing Hero & tokens",
-                "themeTokens": {
-                    "surface": "#ffffff",
-                    "accent": "#b83724",
-                    "muted": "#6e685f"
-                },
-                "darkOverrides": {
-                    "surface": "#141210",
-                    "accent": "#e05a47"
-                },
-                "contracts": [],
-                "slices": [
-                    {
-                        "name": "MetricStrip",
-                        "role": "KPI summary bar",
-                        "props": { "label": "Revenue", "value": "$48.2K" },
-                        "variants": {},
-                        "frame": [40, 400, 420, 140],
-                        "brief": "Horizontal KPI card strip"
-                    },
-                    {
-                        "name": "ActivityFeed",
-                        "role": "Recent event stream",
-                        "props": { "heading": "Activity" },
-                        "variants": {},
-                        "frame": [500, 400, 420, 260],
-                        "brief": "Clean vertical activity feed card"
-                    },
-                    {
-                        "name": "QuickActions",
-                        "role": "Action toolbar",
-                        "props": { "cta": "Publish" },
-                        "variants": {},
-                        "frame": [960, 400, 320, 140],
-                        "brief": "Compact action pill row"
-                    },
-                    {
-                        "name": "ColophonBar",
-                        "role": "Editorial footer",
-                        "props": { "edition": "Issue 04" },
-                        "variants": {},
-                        "frame": [40, 700, 640, 80],
-                        "brief": "Minimal horizontal colophon footer"
-                    }
-                ]
-            }))
-        })
-    }
-
     fn vision_text_stream<'a>(
         &'a self,
         _system_prompt: &'a str,
         user_prompt: &'a str,
         _images: &'a [VisionImageInput],
+        on_delta: TokenDeltaCallback,
+    ) -> VisionTextFuture<'a> {
+        let saw_hero_and_ns_token =
+            user_prompt.contains("Hero") && user_prompt.contains("palette.ink");
+        let is_custom_engine = user_prompt.contains("custom/liquid-glass");
+        let mode = self.mode;
+        let arch_calls = self.architect_calls.clone();
+        let arch_done = self.architect_finished.clone();
+
+        Box::pin(async move {
+            arch_calls.fetch_add(1, Ordering::SeqCst);
+            assert!(
+                saw_hero_and_ns_token,
+                "Architect MUST receive LiveAstMap with existing `Hero` AND namespaced `palette.ink`"
+            );
+
+            if is_custom_engine {
+                let line = r##"{"kind":"slice","name":"LiquidSurface","role":"WebGL2 glass","frame":[40,40,320,120],"brief":"Pooled liquid glass surface"}"##;
+                let chunk = format!("{line}\n");
+                on_delta(&chunk);
+                arch_done.store(true, Ordering::SeqCst);
+                return Ok(chunk);
+            }
+
+            match mode {
+                ArchitectMode::StreamingNdjson { line_delay_ms } => {
+                    let lines = [
+                        r##"{"kind":"tokens","summary":"4-slice pipelined dashboard","themeTokens":{"surface":"#ffffff","accent":"#b83724","muted":"#6e685f"},"darkOverrides":{"surface":"#141210","accent":"#e05a47"},"contracts":[]}"##,
+                        r##"{"kind":"slice","name":"MetricStrip","role":"KPI summary","props":{"label":"Revenue"},"variants":{},"frame":[40,400,420,140],"brief":"KPI strip"}"##,
+                        r##"{"kind":"slice","name":"ActivityFeed","role":"Feed","props":{"heading":"Activity"},"variants":{},"frame":[500,400,420,260],"brief":"Activity feed"}"##,
+                        r##"{"kind":"slice","name":"QuickActions","role":"Actions","props":{"cta":"Publish"},"variants":{},"frame":[960,400,320,140],"brief":"Action row"}"##,
+                        r##"{"kind":"slice","name":"ColophonBar","role":"Footer","props":{"edition":"Issue 04"},"variants":{},"frame":[40,700,640,80],"brief":"Colophon"}"##,
+                    ];
+                    let mut full = String::new();
+                    for line in lines {
+                        let chunk = format!("{line}\n");
+                        on_delta(&chunk);
+                        full.push_str(&chunk);
+                        if line_delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(line_delay_ms)).await;
+                        }
+                    }
+                    arch_done.store(true, Ordering::SeqCst);
+                    Ok(full)
+                }
+                ArchitectMode::MonolithicJson => {
+                    let raw = serde_json::to_string_pretty(&json!({
+                        "summary": "Monolithic fallback blueprint",
+                        "themeTokens": { "surface": "#ffffff", "accent": "#b83724" },
+                        "darkOverrides": { "surface": "#141210" },
+                        "slices": [
+                            { "name": "MetricStrip", "role": "KPI", "brief": "KPI" },
+                            { "name": "ActivityFeed", "role": "Feed", "brief": "Feed" },
+                            { "name": "QuickActions", "role": "Actions", "brief": "Actions" },
+                            { "name": "ColophonBar", "role": "Footer", "brief": "Footer" }
+                        ]
+                    }))
+                    .unwrap();
+                    on_delta(&raw);
+                    arch_done.store(true, Ordering::SeqCst);
+                    Ok(raw)
+                }
+            }
+        })
+    }
+
+    fn fast_text_stream<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
         _on_delta: TokenDeltaCallback,
     ) -> VisionTextFuture<'a> {
         let delay = self.worker_delay_ms;
         let in_flight = self.in_flight.clone();
         let peak = self.peak_in_flight.clone();
-        let calls = self.worker_calls.clone();
+        let calls = self.fast_worker_calls.clone();
+        let arch_done = self.architect_finished.clone();
+        let pipelined_flag = self.worker_started_before_architect_finished.clone();
+        let seen_sys = self.seen_worker_system_prompts.clone();
+        let sys_copy = system_prompt.to_string();
         let prompt = user_prompt.to_string();
 
         Box::pin(async move {
             calls.fetch_add(1, Ordering::SeqCst);
+            seen_sys.lock().push(sys_copy.clone());
+            if !arch_done.load(Ordering::SeqCst) {
+                pipelined_flag.store(true, Ordering::SeqCst);
+            }
             let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             let mut prev = peak.load(Ordering::SeqCst);
             while cur > prev {
@@ -185,35 +219,30 @@ impl DesignerProvider for MockShotgunDesigner {
             }
             in_flight.fetch_sub(1, Ordering::SeqCst);
 
+            if prompt.contains("LiquidSurface") {
+                return Ok(r#"public component LiquidSurface {
+  prop viscosity: number = 0.45 { range: 0.05..1.0, step: 0.01 }
+  render Surface(viscosity: viscosity)
+}"#
+                .to_string());
+            }
+
             let html = if prompt.contains("MetricStrip") {
-                r#"```html
-<section class="flex flex-col gap-2 p-6 bg-[#f6f2ea] rounded-xl">
-  <span class="text-xs uppercase tracking-widest text-[#6e685f]">Revenue</span>
-  <h2 class="text-3xl font-semibold text-[#141210]">$48.2K</h2>
-</section>
-```"#
+                "<section class=\"flex flex-col gap-2 p-6 bg-[#f6f2ea] rounded-xl\"><span class=\"text-xs uppercase text-[#6e685f]\">Revenue</span><h2 class=\"text-3xl font-semibold text-[#141210]\">$48.2K</h2></section>"
             } else if prompt.contains("ActivityFeed") {
-                r#"<div class="flex flex-col gap-3 p-5 bg-[#f6f2ea] rounded-xl">
-  <h3 class="text-base font-medium text-[#141210]">Activity</h3>
-  <p class="text-sm text-[#6e685f]">Live AST merge verified across 4 workers.</p>
-</div>"#
+                "<div class=\"flex flex-col gap-3 p-5 bg-[#f6f2ea] rounded-xl\"><h3 class=\"text-base font-medium text-[#141210]\">Activity</h3><p class=\"text-sm text-[#6e685f]\">Universal 2-primitive architecture.</p></div>"
             } else if prompt.contains("QuickActions") {
-                r#"<div class="flex flex-row items-center gap-3 p-4 bg-[#f6f2ea] rounded-lg">
-  <button class="px-4 py-2 rounded-full bg-[#b83724] text-white text-sm font-medium">Publish</button>
-</div>"#
+                "<div class=\"flex flex-row items-center gap-3 p-4 bg-[#f6f2ea] rounded-lg\"><button class=\"px-4 py-2 rounded-full bg-[#b83724] text-white text-sm font-medium\">Publish</button></div>"
             } else {
-                r#"<footer class="flex flex-row items-center justify-between px-6 py-3 bg-[#f6f2ea]">
-  <span class="text-xs text-[#6e685f]">Issue 04</span>
-  <span class="text-xs text-[#b83724]">Dotwork Shotgun</span>
-</footer>"#
+                "<footer class=\"flex flex-row items-center justify-between px-6 py-3 bg-[#f6f2ea]\"><span class=\"text-xs text-[#6e685f]\">Issue 04</span></footer>"
             };
             Ok(html.to_string())
         })
     }
 }
 
-fn make_shotgun_store(
-    designer: Arc<MockShotgunDesigner>,
+fn make_store(
+    designer: Arc<MockUniversalDesigner>,
 ) -> (Arc<SessionStore>, String, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let pc_dir = tmp.path().join("pc");
@@ -225,13 +254,13 @@ fn make_shotgun_store(
         json!({
             "format": "dotwork.project",
             "version": 1,
-            "id": "shotgun-e2e",
-            "title": "Shotgun E2E",
+            "id": "universal-e2e",
+            "title": "Universal E2E",
             "engine": "html",
             "designs": [],
             "pcEntries": [
                 { "id": "app", "path": "app.pc", "target": "html", "label": "App", "active": true },
-                { "id": "tokens", "path": "tokens.pc", "target": "html", "label": "Tokens", "active": false }
+                { "id": "tokens", "path": "tokens.pc", "target": "any", "label": "Tokens", "active": false }
             ]
         })
         .to_string(),
@@ -267,9 +296,12 @@ fn hello_req(ws_id: &str, name: &str) -> HelloRequest {
 }
 
 #[tokio::test]
-async fn shotgun_01_live_http_parallel_fanout_streams_events_and_preserves_designer_tokens() {
-    let designer = Arc::new(MockShotgunDesigner::new(40));
-    let (store, ws_id, _tmp) = make_shotgun_store(designer.clone());
+async fn shotgun_01_pipelined_ndjson_dual_tier_routing_kv_prefix_and_target_any() {
+    let designer = Arc::new(MockUniversalDesigner::new(
+        ArchitectMode::StreamingNdjson { line_delay_ms: 25 },
+        85,
+    ));
+    let (store, ws_id, _tmp) = make_store(designer.clone());
     let mut rx = store.subscribe();
 
     let app = standalone_session_router(store.clone());
@@ -279,8 +311,7 @@ async fn shotgun_01_live_http_parallel_fanout_streams_events_and_preserves_desig
         let _ = axum::serve(listener, app).await;
     });
 
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = reqwest::Client::new()
         .post(format!("http://{addr}/api/dotwork/sessions/{ws_id}/shotgun"))
         .json(&json!({
             "prompt": "Build a 4-slice editorial dashboard",
@@ -290,41 +321,35 @@ async fn shotgun_01_live_http_parallel_fanout_streams_events_and_preserves_desig
         .await
         .expect("POST /shotgun");
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let body: Value = resp.json().await.expect("json");
+    let body: Value = resp.json().await.unwrap();
     assert_eq!(body["ok"], true);
-    let committed = body["shotgun"]["committedComponents"]
-        .as_array()
-        .expect("committedComponents");
-    assert_eq!(committed.len(), 4, "all 4 parallel slices must commit: {body}");
+    let sg = &body["shotgun"];
+    assert_eq!(sg["architectModel"], "gemini-2.5-pro-mock");
+    assert_eq!(sg["workerModel"], "gemini-2.5-flash-lite-mock");
+    assert_eq!(sg["pipelined"], true);
+    assert_eq!(sg["committedComponents"].as_array().unwrap().len(), 4);
 
-    // Prove TRUE parallel async execution (4 workers ran concurrently, not sequentially!)
-    assert!(
-        designer.peak_in_flight.load(Ordering::SeqCst) >= 3,
-        "expected peak parallel workers >= 3, got {}",
-        designer.peak_in_flight.load(Ordering::SeqCst)
-    );
+    // Proof 1: Worker #1 started BEFORE Architect finished line 4!
+    assert!(designer
+        .worker_started_before_architect_finished
+        .load(Ordering::SeqCst));
+    // Proof 2: Exact dual-tier routing + concurrency >= 3
+    assert_eq!(designer.architect_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(designer.fast_worker_calls.load(Ordering::SeqCst), 4);
+    assert!(designer.peak_in_flight.load(Ordering::SeqCst) >= 3);
+    // Proof 3: Byte-identical worker system prompt across all 4 workers (KV cache!)
+    let sys_prompts = designer.seen_worker_system_prompts.lock().clone();
+    assert_eq!(sys_prompts.len(), 4);
+    assert!(sys_prompts.iter().all(|p| p == &sys_prompts[0]));
 
-    // Existing Designer token `surface = #f6f2ea` MUST win over blueprint's `#ffffff`,
-    // while brand-new blueprint tokens (`accent`, `muted`) and `dark` overrides land cleanly!
+    // Proof 4: Shared `tokens.pc` stays `target any`, keeps Designer `surface` & `palette.ink`, adds `accent` + `dark`!
     let tokens_after = store.read_pc_file(&ws_id, "tokens.pc").unwrap().unwrap();
-    assert!(
-        tokens_after.contains("public token surface = #f6f2ea"),
-        "Designer's existing surface token must NOT be overwritten:\n{tokens_after}"
-    );
+    assert!(tokens_after.starts_with("target any"), "{tokens_after}");
+    assert!(tokens_after.contains("public token surface = #f6f2ea"), "{tokens_after}");
+    assert!(tokens_after.contains("namespace palette"), "{tokens_after}");
     assert!(tokens_after.contains("public token accent = #b83724"), "{tokens_after}");
     assert!(tokens_after.contains("token variant dark"), "{tokens_after}");
 
-    // All 5 components (existing Hero + 4 parallel Shotgun slices) must exist & parse cleanly!
-    let app_after = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
-    for name in ["Hero", "MetricStrip", "ActivityFeed", "QuickActions", "ColophonBar"] {
-        assert!(
-            app_after.contains(&format!("public component {name}")),
-            "missing `{name}` in live app.pc:\n{app_after}"
-        );
-    }
-    assert!(paperclip::parse_document(&app_after, "app.pc").is_ok());
-
-    // Verify live streaming events fired for Studio UI!
     let mut event_kinds = Vec::new();
     while let Ok(ev) = rx.try_recv() {
         event_kinds.push(ev.event_type);
@@ -340,17 +365,19 @@ async fn shotgun_01_live_http_parallel_fanout_streams_events_and_preserves_desig
 
 #[tokio::test]
 async fn shotgun_02_dogfood_concurrent_shotgun_wave_plus_studio_designer_edit_plus_claude_disk_save() {
-    let designer = Arc::new(MockShotgunDesigner::new(60));
-    let (store, ws_id, _tmp) = make_shotgun_store(designer);
+    let designer = Arc::new(MockUniversalDesigner::new(
+        ArchitectMode::StreamingNdjson { line_delay_ms: 15 },
+        50,
+    ));
+    let (store, ws_id, _tmp) = make_store(designer);
 
-    // Studio Designer joins & holds a live lease on Hero's root padding!
     let studio_sess = store
         .join_channel(
             &ws_id,
             Principal::local_owner("p:craig"),
             &hello_req(&ws_id, "Craig"),
         )
-        .expect("join designer");
+        .unwrap();
     store
         .acquire_channel_lease(
             &ws_id,
@@ -358,9 +385,8 @@ async fn shotgun_02_dogfood_concurrent_shotgun_wave_plus_studio_designer_edit_pl
             FieldPath::parse("pc/app.pc/el/root/style/_base/padding"),
             60_000,
         )
-        .expect("acquire designer lease");
+        .unwrap();
 
-    // Launch the 4-worker Shotgun wave concurrently with Studio Designer edits AND external Claude disk save!
     let store_wave = store.clone();
     let ws_wave = ws_id.clone();
     let wave_handle = tokio::spawn(async move {
@@ -376,15 +402,14 @@ async fn shotgun_02_dogfood_concurrent_shotgun_wave_plus_studio_designer_edit_pl
             .await
     });
 
-    // Mid-flight (20ms into the 60ms worker wave), Designer edits Hero.root.padding -> 44px!
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(25)).await;
     let base_doc = paperclip::parse_document(INITIAL_APP_PC, "app.pc").unwrap();
     let hero_root_id = base_doc.components[0].render.as_ref().unwrap().id.clone();
-    let designer_commit = store
+    let d_commit = store
         .reconcile_channel_batch(
             &ws_id,
             &studio_sess.session_id,
-            "Designer adjusts Hero padding live during Shotgun wave",
+            "Designer adjusts Hero padding live",
             None,
             vec![StateOp::Pc {
                 path: "app.pc".into(),
@@ -401,28 +426,24 @@ async fn shotgun_02_dogfood_concurrent_shotgun_wave_plus_studio_designer_edit_pl
             None,
             None,
         )
-        .expect("designer live edit");
-    assert!(matches!(designer_commit, ChannelBatchOutcome::Committed { .. }));
+        .unwrap();
+    assert!(matches!(d_commit, ChannelBatchOutcome::Committed { .. }));
 
-    // Wait for all 4 Shotgun workers to complete.
-    let wave_outcome = wave_handle.await.unwrap().expect("shotgun wave succeeds");
+    let wave_outcome = wave_handle.await.unwrap().expect("shotgun wave");
     assert_eq!(wave_outcome.committed_components.len(), 4);
 
-    // Immediately after, external Claude Code saves a new component `ClaudeNotes` on disk!
     let current_app = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
     let claude_disk_pc = format!(
         "{current_app}\n\npublic component ClaudeNotes {{\n  render aside root {{\n    style {{ padding: 12px }}\n    text \"Saved from Claude Code\"\n  }}\n}}\n"
     );
     let disk_out = store
         .ingest_disk_pc_change(&ws_id, "app.pc", &claude_disk_pc, false)
-        .expect("claude disk save");
-    assert!(!disk_out.epoch_bumped, "Claude adding a component must NOT bump epoch!");
-    assert_eq!(disk_out.revoked_lease_count, 0, "Designer lease must remain intact!");
+        .unwrap();
+    assert!(!disk_out.epoch_bumped);
+    assert_eq!(disk_out.revoked_lease_count, 0);
 
-    // Final ground truth: Designer's `padding: 44px`, ALL 4 Shotgun slices, AND Claude's `ClaudeNotes`
-    // ALL coexist cleanly in valid, parseable `app.pc`!
     let final_app = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
-    assert!(final_app.contains("padding: 44px"), "Designer live edit lost:\n{final_app}");
+    assert!(final_app.contains("padding: 44px"), "{final_app}");
     for name in [
         "Hero",
         "MetricStrip",
@@ -431,56 +452,166 @@ async fn shotgun_02_dogfood_concurrent_shotgun_wave_plus_studio_designer_edit_pl
         "ColophonBar",
         "ClaudeNotes",
     ] {
-        assert!(
-            final_app.contains(&format!("public component {name}")),
-            "missing `{name}` after 3-way co-editing:\n{final_app}"
-        );
+        assert!(final_app.contains(&format!("public component {name}")), "{final_app}");
     }
     assert!(paperclip::parse_document(&final_app, "app.pc").is_ok());
 }
 
 #[tokio::test]
-async fn shotgun_03_swiftui_target_and_plan_only_mode() {
-    let designer = Arc::new(MockShotgunDesigner::new(5));
-    let (store, ws_id, _tmp) = make_shotgun_store(designer.clone());
+async fn shotgun_03_zero_llm_ui_slices_api_across_swiftui_brushwork_skin_and_mixed_media() {
+    let designer = Arc::new(MockUniversalDesigner::new(
+        ArchitectMode::StreamingNdjson { line_delay_ms: 0 },
+        0,
+    ));
+    let (store, ws_id, _tmp) = make_store(designer.clone());
 
-    // 1. `--plan-only` returns the Architect blueprint with 0 worker LLM calls!
+    let app = standalone_session_router(store.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+
+    // 1. External agent commits `target swiftui` mounting `ocean.TheBoatAndTheGull` + `target any` token!
+    let r_ios = client
+        .post(format!("http://{addr}/api/dotwork/sessions/{ws_id}/ui-slices"))
+        .json(&json!({
+            "target": "swiftui",
+            "file": "ios.pc",
+            "tokensFile": "tokens.pc",
+            "foundation": {
+                "themeTokens": { "oceanGold": "#e8c47a" },
+                "imports": [{ "path": "./brushwork.pc", "alias": "ocean" }]
+            },
+            "slices": [{
+                "name": "VoyageIOSApp",
+                "frame": [40, 40, 393, 852],
+                "source": {
+                    "dialect": "pc",
+                    "source": "public component VoyageIOSApp {\n  render ZStack {\n    ocean.TheBoatAndTheGull shipStage()\n    Text brand { text \"THE BOAT\" }\n  }\n}\n"
+                }
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_ios.status(), reqwest::StatusCode::OK);
+    let ios_pc = store.read_pc_file(&ws_id, "ios.pc").unwrap().unwrap();
+    assert!(ios_pc.starts_with("target swiftui"), "{ios_pc}");
+    assert!(ios_pc.contains("import \"./brushwork.pc\" as ocean"), "{ios_pc}");
+    assert!(ios_pc.contains("ocean.TheBoatAndTheGull shipStage"), "{ios_pc}");
+
+    // 2. External agent commits `target dotwork/brushwork` + `target dotwork/skin` + mixed-media wrapper!
+    let r_bw = client
+        .post(format!("http://{addr}/api/dotwork/sessions/{ws_id}/ui-slices"))
+        .json(&json!({
+            "target": "dotwork/brushwork",
+            "file": "brushwork.pc",
+            "slices": [{
+                "name": "TheBoatAndTheGull",
+                "source": {
+                    "dialect": "pc",
+                    "source": "public component TheBoatAndTheGull {\n  render Book {\n    Scene boat { }\n  }\n}\n"
+                }
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bw.status(), reqwest::StatusCode::OK);
+
+    let r_mm = client
+        .post(format!("http://{addr}/api/dotwork/sessions/{ws_id}/ui-slices"))
+        .json(&json!({
+            "target": "html",
+            "file": "liquid.pc",
+            "foundation": {
+                "imports": [{ "path": "../engines/liquid-glass/scene.pc", "alias": "fx" }]
+            },
+            "slices": [{
+                "name": "LiquidButton",
+                "frame": [40, 40, 240, 64],
+                "source": {
+                    "dialect": "pc",
+                    "source": "public component LiquidButton {\n  prop label: string = \"Launch\"\n  render fx.LiquidSurface shell(viscosity: 0.45) {\n    button trigger(type: \"button\") { text label }\n  }\n}\n"
+                }
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_mm.status(), reqwest::StatusCode::OK);
+    let mm_pc = store.read_pc_file(&ws_id, "liquid.pc").unwrap().unwrap();
+    assert!(mm_pc.contains("import \"../engines/liquid-glass/scene.pc\" as fx"), "{mm_pc}");
+    assert!(mm_pc.contains("fx.LiquidSurface shell"), "{mm_pc}");
+
+    // ZERO LLM calls occurred — pure deterministic Layer 2 committer!
+    assert_eq!(designer.architect_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(designer.fast_worker_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn shotgun_04_custom_engine_defaults_to_native_pc_dialect_and_plan_only() {
+    let designer = Arc::new(MockUniversalDesigner::new(
+        ArchitectMode::StreamingNdjson { line_delay_ms: 0 },
+        5,
+    ));
+    let (store, ws_id, _tmp) = make_store(designer.clone());
+
     let plan = store
         .run_shotgun(
             &ws_id,
             ShotgunRequest {
-                prompt: "Preview iOS architecture".into(),
-                target: Some("swiftui".into()),
-                file: Some("ios_app.pc".into()),
+                prompt: "Preview custom engine".into(),
+                target: Some("custom/liquid-glass".into()),
+                file: Some("glass.pc".into()),
                 plan_only: true,
                 ..Default::default()
             },
         )
         .await
         .expect("plan_only");
-    assert!(plan.plan_only);
-    assert_eq!(plan.blueprint.slices.len(), 4);
-    assert_eq!(designer.worker_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(plan.dialect, "pc", "non-HTML engine must default to native `.pc` dialect!");
+    assert_eq!(designer.fast_worker_calls.load(Ordering::SeqCst), 0);
 
-    // 2. Full SwiftUI fan-out writes valid `target swiftui` `.pc` components!
     let out = store
         .run_shotgun(
             &ws_id,
             ShotgunRequest {
-                prompt: "Build native iOS SwiftUI dashboard".into(),
-                target: Some("swiftui".into()),
-                file: Some("ios_app.pc".into()),
-                tokens_file: Some("ios_tokens.pc".into()),
+                prompt: "Author liquid glass surface".into(),
+                target: Some("custom/liquid-glass".into()),
+                file: Some("glass.pc".into()),
                 ..Default::default()
             },
         )
         .await
-        .expect("swiftui shotgun");
-    assert_eq!(out.target, "swiftui");
-    assert_eq!(out.committed_components.len(), 4);
+        .expect("custom engine shotgun");
+    assert_eq!(out.dialect, "pc");
+    assert_eq!(out.committed_components, vec!["LiquidSurface"]);
+    let glass_pc = store.read_pc_file(&ws_id, "glass.pc").unwrap().unwrap();
+    assert!(glass_pc.starts_with("target custom/liquid-glass"), "{glass_pc}");
+    assert!(glass_pc.contains("render Surface"), "{glass_pc}");
+}
 
-    let ios_pc = store.read_pc_file(&ws_id, "ios_app.pc").unwrap().unwrap();
-    assert!(ios_pc.starts_with("target swiftui"), "{ios_pc}");
-    let parsed = paperclip::parse_document(&ios_pc, "ios_app.pc").expect("valid swiftui .pc");
-    assert_eq!(parsed.components.len(), 4);
+#[tokio::test]
+async fn shotgun_05_monolithic_json_architect_fallback_works_seamlessly() {
+    let designer = Arc::new(MockUniversalDesigner::new(ArchitectMode::MonolithicJson, 5));
+    let (store, ws_id, _tmp) = make_store(designer);
+
+    let out = store
+        .run_shotgun(
+            &ws_id,
+            ShotgunRequest {
+                prompt: "Fallback monolithic JSON test".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("monolithic fallback succeeds");
+
+    assert!(!out.pipelined);
+    assert_eq!(out.committed_components.len(), 4);
+    let app_after = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
+    assert!(paperclip::parse_document(&app_after, "app.pc").is_ok());
 }
