@@ -2863,6 +2863,40 @@ impl<'a> ComposeCtx<'a> {
                 out.push_str(&format!("{pad}}}\n"));
                 return;
             }
+            "Text" => {
+                // Direct `Text(...)` emission with zero redundant wrapper `Column`.
+                let direct_text = match el.children.as_slice() {
+                    [ChildNode::Text { id, value, styles, .. }] => {
+                        Some((id.as_str(), value.clone(), styles.as_slice()))
+                    }
+                    [] => el
+                        .args
+                        .iter()
+                        .find(|(k, _)| k == "text" || k == "label")
+                        .map(|(_, v)| (el.id.as_str(), v.clone(), &[][..])),
+                    _ => None,
+                };
+                if let Some((text_id, value, extra_styles)) = direct_text {
+                    let mod_opt = if mod_chain != "Modifier" {
+                        Some(mod_chain.as_str())
+                    } else {
+                        None
+                    };
+                    self.emit_text_composable(
+                        file,
+                        comp,
+                        text_id,
+                        &value,
+                        extra_styles,
+                        indent,
+                        &merged_typo,
+                        this_override_field,
+                        mod_opt,
+                        out,
+                    );
+                    return;
+                }
+            }
             _ => {}
         }
 
@@ -2906,7 +2940,7 @@ impl<'a> ComposeCtx<'a> {
         if let Some(ref gap) = resolved_gap {
             if container == "Row" {
                 layout_args.push(format!("horizontalArrangement = Arrangement.spacedBy({gap})"));
-            } else {
+            } else if container == "Column" {
                 layout_args.push(format!("verticalArrangement = Arrangement.spacedBy({gap})"));
             }
         }
@@ -2925,6 +2959,170 @@ impl<'a> ComposeCtx<'a> {
             );
         }
         out.push_str(&format!("{pad}}}\n"));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_text_composable(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        id: &str,
+        value: &Expr,
+        styles: &[StyleBlock],
+        indent: usize,
+        parent_typo: &ResolvedTypography<'_>,
+        parent_override_field: Option<&str>,
+        modifier_override: Option<&str>,
+        out: &mut String,
+    ) {
+        let pad = "    ".repeat(indent);
+        let text_typo = parent_typo.merged_with(&extract_typography(self.graph, file, styles));
+        let prop_match = match value {
+            Expr::Keyword(k) => comp
+                .all_props()
+                .into_iter()
+                .find(|(_, p)| p.name == *k)
+                .map(|(_, p)| p),
+            Expr::Reference(r) if r.segments.len() == 1 => comp
+                .all_props()
+                .into_iter()
+                .find(|(_, p)| p.name == r.segments[0])
+                .map(|(_, p)| p),
+            _ => None,
+        };
+        let (mut expr_s, is_string_expr) = match (value, prop_match) {
+            (_, Some(p)) => {
+                let kt = p
+                    .type_expr
+                    .as_ref()
+                    .map(|te| self.kotlin_type(te))
+                    .unwrap_or_else(|| "String".to_string());
+                if kt == "String" {
+                    (p.name.clone(), true)
+                } else if kt == "String?" {
+                    (format!("({} ?: \"\")", p.name), true)
+                } else if kt.ends_with('?') {
+                    (format!("({}?.toString() ?: \"\")", p.name), false)
+                } else {
+                    (format!("{}.toString()", p.name), false)
+                }
+            }
+            (Expr::Str(s), None) => (format!("\"{}\"", escape_kotlin_str(s)), true),
+            (other, None) => (
+                format!("\"{}\"", escape_kotlin_str(&format_expr(other))),
+                true,
+            ),
+        };
+        if is_string_expr {
+            if let Some(ref tt) = text_typo.text_transform {
+                match tt.as_str() {
+                    "uppercase" => expr_s = format!("({expr_s}).uppercase()"),
+                    "lowercase" => expr_s = format!("({expr_s}).lowercase()"),
+                    _ => {}
+                }
+            }
+        }
+
+        let effective_text = if let Some(field) = parent_override_field {
+            format!("overrides.{field}?.text ?: ({expr_s})")
+        } else {
+            expr_s
+        };
+        let mut text_args = vec![format!("text = {effective_text}")];
+        let mut style_args: Vec<String> = Vec::new();
+        if let Some(ref c) = text_typo.color {
+            let base_c = self.kotlin_style_val(&c.file, comp, c.expr, PrimitiveType::Color);
+            if let Some(field) = parent_override_field {
+                style_args.push(format!(
+                    "color = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.color ?: {base_c}"
+                ));
+            } else {
+                style_args.push(format!("color = {base_c}"));
+            }
+        } else if let Some(field) = parent_override_field {
+            style_args.push(format!(
+                "color = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.color ?: Color.Unspecified"
+            ));
+        }
+        if let Some(sz) = text_typo.font_size_pt {
+            self.require_import("androidx.compose.ui.unit.sp");
+            let base_sz = format!("{}.sp", format_num(sz));
+            if let Some(field) = parent_override_field {
+                style_args.push(format!(
+                    "fontSize = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.fontSize ?: {base_sz}"
+                ));
+            } else {
+                style_args.push(format!("fontSize = {base_sz}"));
+            }
+        } else if let Some(field) = parent_override_field {
+            style_args.push(format!(
+                "fontSize = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.fontSize ?: TextUnit.Unspecified"
+            ));
+        }
+        if let Some(w) = text_typo.font_weight {
+            self.require_import("androidx.compose.ui.text.font.FontWeight");
+            style_args.push(format!("fontWeight = FontWeight.{}", kotlin_font_weight(w)));
+        }
+        if text_typo.italic == Some(true) {
+            self.require_import("androidx.compose.ui.text.font.FontStyle");
+            style_args.push("fontStyle = FontStyle.Italic".to_string());
+        }
+        if let Some(ref fam) = text_typo.font_family {
+            self.require_import("androidx.compose.ui.text.font.FontFamily");
+            let lower = fam.trim().to_ascii_lowercase();
+            let kt_fam = match lower.as_str() {
+                "monospace" | "ui-monospace" | "sf mono" | "menlo" | "courier" => {
+                    "FontFamily.Monospace"
+                }
+                "serif" | "ui-serif" | "georgia" | "new york" => "FontFamily.Serif",
+                _ => "FontFamily.SansSerif",
+            };
+            style_args.push(format!("fontFamily = {kt_fam}"));
+        }
+        if let Some(ls) = text_typo.resolved_letter_spacing_pt() {
+            if ls.abs() > 1e-6 {
+                self.require_import("androidx.compose.ui.unit.sp");
+                style_args.push(format!("letterSpacing = {}.sp", format_num(ls)));
+            }
+        }
+        if let Some(lh_pt) = text_typo.resolved_line_height_pt() {
+            self.require_import("androidx.compose.ui.unit.sp");
+            style_args.push(format!("lineHeight = {}.sp", format_num(lh_pt)));
+        }
+        if let Some(ref al) = text_typo.text_align {
+            self.require_import("androidx.compose.ui.text.style.TextAlign");
+            let kt_al = match al.as_str() {
+                "center" => "TextAlign.Center",
+                "right" | "end" => "TextAlign.End",
+                "justify" => "TextAlign.Justify",
+                _ => "TextAlign.Start",
+            };
+            style_args.push(format!("textAlign = {kt_al}"));
+        }
+        if let Some(ref dec) = text_typo.text_decoration {
+            if dec == "underline" {
+                self.require_import("androidx.compose.ui.text.style.TextDecoration");
+                style_args.push("textDecoration = TextDecoration.Underline".to_string());
+            } else if dec == "line-through" {
+                self.require_import("androidx.compose.ui.text.style.TextDecoration");
+                style_args.push("textDecoration = TextDecoration.LineThrough".to_string());
+            }
+        }
+        if !style_args.is_empty() {
+            self.require_import("androidx.compose.ui.text.TextStyle");
+            text_args.push(format!("style = TextStyle({})", style_args.join(", ")));
+        }
+        if let Some(lines) = text_typo.line_clamp {
+            self.require_import("androidx.compose.ui.text.style.TextOverflow");
+            text_args.push(format!("maxLines = {lines}"));
+            text_args.push("overflow = TextOverflow.Ellipsis".to_string());
+        }
+        if let Some(m) = modifier_override {
+            text_args.push(format!("modifier = {m}"));
+        } else if let Some(prov) = self.provenance_modifier(file, id, false) {
+            text_args.push(format!("modifier = Modifier{prov}"));
+        }
+        out.push_str(&format!("{pad}Text({})\n", text_args.join(", ")));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2953,153 +3151,21 @@ impl<'a> ComposeCtx<'a> {
                 motion_plan,
                 out,
             ),
-            ChildNode::Text { id, value, styles, .. } => {
-                let text_typo =
-                    parent_typo.merged_with(&extract_typography(self.graph, file, styles));
-                let prop_match = match value {
-                    Expr::Keyword(k) => comp
-                        .all_props()
-                        .into_iter()
-                        .find(|(_, p)| p.name == *k)
-                        .map(|(_, p)| p),
-                    Expr::Reference(r) if r.segments.len() == 1 => comp
-                        .all_props()
-                        .into_iter()
-                        .find(|(_, p)| p.name == r.segments[0])
-                        .map(|(_, p)| p),
-                    _ => None,
-                };
-                let (mut expr_s, is_string_expr) = match (value, prop_match) {
-                    (_, Some(p)) => {
-                        let kt = p
-                            .type_expr
-                            .as_ref()
-                            .map(|te| self.kotlin_type(te))
-                            .unwrap_or_else(|| "String".to_string());
-                        if kt == "String" {
-                            (p.name.clone(), true)
-                        } else if kt == "String?" {
-                            (format!("({} ?: \"\")", p.name), true)
-                        } else if kt.ends_with('?') {
-                            (format!("({}?.toString() ?: \"\")", p.name), false)
-                        } else {
-                            (format!("{}.toString()", p.name), false)
-                        }
-                    }
-                    (Expr::Str(s), None) => (format!("\"{}\"", escape_kotlin_str(s)), true),
-                    (other, None) => (
-                        format!("\"{}\"", escape_kotlin_str(&format_expr(other))),
-                        true,
-                    ),
-                };
-                if is_string_expr {
-                    if let Some(ref tt) = text_typo.text_transform {
-                        match tt.as_str() {
-                            "uppercase" => expr_s = format!("({expr_s}).uppercase()"),
-                            "lowercase" => expr_s = format!("({expr_s}).lowercase()"),
-                            _ => {}
-                        }
-                    }
-                }
-
-                let effective_text = if let Some(field) = parent_override_field {
-                    format!("overrides.{field}?.text ?: ({expr_s})")
-                } else {
-                    expr_s
-                };
-                let mut text_args = vec![format!("text = {effective_text}")];
-                let mut style_args: Vec<String> = Vec::new();
-                if let Some(ref c) = text_typo.color {
-                    let base_c = self.kotlin_style_val(&c.file, comp, c.expr, PrimitiveType::Color);
-                    if let Some(field) = parent_override_field {
-                        style_args.push(format!(
-                            "color = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.color ?: {base_c}"
-                        ));
-                    } else {
-                        style_args.push(format!("color = {base_c}"));
-                    }
-                } else if let Some(field) = parent_override_field {
-                    style_args.push(format!(
-                        "color = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.color ?: Color.Unspecified"
-                    ));
-                }
-                if let Some(sz) = text_typo.font_size_pt {
-                    self.require_import("androidx.compose.ui.unit.sp");
-                    let base_sz = format!("{}.sp", format_num(sz));
-                    if let Some(field) = parent_override_field {
-                        style_args.push(format!(
-                            "fontSize = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.fontSize ?: {base_sz}"
-                        ));
-                    } else {
-                        style_args.push(format!("fontSize = {base_sz}"));
-                    }
-                } else if let Some(field) = parent_override_field {
-                    style_args.push(format!(
-                        "fontSize = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.fontSize ?: TextUnit.Unspecified"
-                    ));
-                }
-                if let Some(w) = text_typo.font_weight {
-                    self.require_import("androidx.compose.ui.text.font.FontWeight");
-                    style_args.push(format!("fontWeight = FontWeight.{}", kotlin_font_weight(w)));
-                }
-                if text_typo.italic == Some(true) {
-                    self.require_import("androidx.compose.ui.text.font.FontStyle");
-                    style_args.push("fontStyle = FontStyle.Italic".to_string());
-                }
-                if let Some(ref fam) = text_typo.font_family {
-                    self.require_import("androidx.compose.ui.text.font.FontFamily");
-                    let lower = fam.trim().to_ascii_lowercase();
-                    let kt_fam = match lower.as_str() {
-                        "monospace" | "ui-monospace" | "sf mono" | "menlo" | "courier" => {
-                            "FontFamily.Monospace"
-                        }
-                        "serif" | "ui-serif" | "georgia" | "new york" => "FontFamily.Serif",
-                        _ => "FontFamily.SansSerif",
-                    };
-                    style_args.push(format!("fontFamily = {kt_fam}"));
-                }
-                if let Some(ls) = text_typo.resolved_letter_spacing_pt() {
-                    if ls.abs() > 1e-6 {
-                        self.require_import("androidx.compose.ui.unit.sp");
-                        style_args.push(format!("letterSpacing = {}.sp", format_num(ls)));
-                    }
-                }
-                if let Some(lh_pt) = text_typo.resolved_line_height_pt() {
-                    self.require_import("androidx.compose.ui.unit.sp");
-                    style_args.push(format!("lineHeight = {}.sp", format_num(lh_pt)));
-                }
-                if let Some(ref al) = text_typo.text_align {
-                    self.require_import("androidx.compose.ui.text.style.TextAlign");
-                    let kt_al = match al.as_str() {
-                        "center" => "TextAlign.Center",
-                        "right" | "end" => "TextAlign.End",
-                        "justify" => "TextAlign.Justify",
-                        _ => "TextAlign.Start",
-                    };
-                    style_args.push(format!("textAlign = {kt_al}"));
-                }
-                if let Some(ref dec) = text_typo.text_decoration {
-                    if dec == "underline" {
-                        self.require_import("androidx.compose.ui.text.style.TextDecoration");
-                        style_args.push("textDecoration = TextDecoration.Underline".to_string());
-                    } else if dec == "line-through" {
-                        self.require_import("androidx.compose.ui.text.style.TextDecoration");
-                        style_args.push("textDecoration = TextDecoration.LineThrough".to_string());
-                    }
-                }
-                if !style_args.is_empty() {
-                    self.require_import("androidx.compose.ui.text.TextStyle");
-                    text_args.push(format!("style = TextStyle({})", style_args.join(", ")));
-                }
-                if let Some(lines) = text_typo.line_clamp {
-                    self.require_import("androidx.compose.ui.text.style.TextOverflow");
-                    text_args.push(format!("maxLines = {lines}"));
-                    text_args.push("overflow = TextOverflow.Ellipsis".to_string());
-                }
-                if let Some(prov) = self.provenance_modifier(file, id, false) {
-                    text_args.push(format!("modifier = Modifier{prov}"));
-                }
-                out.push_str(&format!("{pad}Text({})\n", text_args.join(", ")));
+            ChildNode::Text {
+                id, value, styles, ..
+            } => {
+                self.emit_text_composable(
+                    file,
+                    comp,
+                    id,
+                    value,
+                    styles,
+                    indent,
+                    parent_typo,
+                    parent_override_field,
+                    None,
+                    out,
+                );
             }
             ChildNode::Slot { styles, .. } => {
                 let mut ambient_color: Option<String> = None;

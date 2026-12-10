@@ -338,18 +338,20 @@ impl PcGraph {
         (graph, errors)
     }
 
-    /// Filesystem convenience wrapper around [`PcGraph::load_workspace_with`] that resolves
-    /// workspace packages and reads/parses every `.pc` file at most once.
-    pub fn load_workspace_fs(entries: &[PathBuf]) -> (Self, Vec<(String, String)>) {
+    /// Filesystem convenience wrapper around [`PcGraph::load_workspace_with`] that anchors
+    /// workspace package resolution at `project_root` and reads/parses every `.pc` file at most once.
+    pub fn load_workspace_fs(
+        project_root: &Path,
+        entries: &[PathBuf],
+    ) -> (Self, Vec<(String, String)>) {
         let canonical: Vec<PathBuf> = entries
             .iter()
             .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
             .collect();
-        let anchor = canonical
-            .first()
-            .cloned()
-            .unwrap_or_else(|| PathBuf::from("."));
-        let loader = crate::resolver::PackageFileLoader::for_path(&anchor);
+        let root_canon = project_root
+            .canonicalize()
+            .unwrap_or_else(|_| project_root.to_path_buf());
+        let loader = crate::resolver::PackageFileLoader::for_path(&root_canon);
         let entry_strs: Vec<String> = canonical
             .iter()
             .map(|p| p.to_string_lossy().into_owned())

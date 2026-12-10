@@ -800,6 +800,15 @@ pub(crate) fn load_project_schema_registry(root_dir: &Path) -> paperclip::Target
     registry
 }
 
+fn format_diagnostic_line(loc: &str, d: &paperclip::Diagnostic) -> String {
+    match d.hint {
+        Some(ref h) if !h.is_empty() => {
+            format!("{loc}:{}:{}: [{}] {} ({h})", d.line, d.col, d.code, d.message)
+        }
+        _ => format!("{loc}:{}:{}: [{}] {}", d.line, d.col, d.code, d.message),
+    }
+}
+
 /// Load every workspace `.pc` file once into a single [`paperclip::PcGraph`] ($O(N)$), run
 /// schema/type/lint validation once across the whole workspace, and verify per-entry target
 /// lowering using zero-reparse subgraphs.
@@ -809,19 +818,19 @@ fn check_workspace_paperclip(
     files: &[PathBuf],
     relative_labels: bool,
 ) -> (paperclip::PcGraph, Vec<String>, Vec<String>, Vec<String>) {
-    let (workspace_graph, load_errors) = paperclip::PcGraph::load_workspace_fs(files);
+    let (workspace_graph, load_errors) = paperclip::PcGraph::load_workspace_fs(project_root, files);
     let mut problems = Vec::new();
     let mut warnings = Vec::new();
     let mut checked = Vec::with_capacity(files.len());
+    let root_canon = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
 
     let label_for = |raw_path: &str| -> String {
         if !relative_labels {
             return raw_path.to_string();
         }
         let p = Path::new(raw_path);
-        let root_canon = project_root
-            .canonicalize()
-            .unwrap_or_else(|_| project_root.to_path_buf());
         p.strip_prefix(&root_canon)
             .or_else(|_| p.strip_prefix(project_root))
             .map(|r| r.to_string_lossy().replace('\\', "/"))
@@ -843,12 +852,7 @@ fn check_workspace_paperclip(
     );
     for d in report.all_diagnostics() {
         let loc = label_for(&d.file);
-        let msg = match d.hint {
-            Some(ref h) if !h.is_empty() => {
-                format!("{loc}:{}:{}: [{}] {} ({h})", d.line, d.col, d.code, d.message)
-            }
-            _ => format!("{loc}:{}:{}: [{}] {}", d.line, d.col, d.code, d.message),
-        };
+        let msg = format_diagnostic_line(&loc, &d);
         match d.severity {
             paperclip::DiagnosticSeverity::Error => problems.push(msg),
             paperclip::DiagnosticSeverity::Warning => warnings.push(msg),
@@ -949,24 +953,18 @@ pub(crate) fn check_project_targets(start_dir: &Path, explicit_targets: &[String
     let root_canon = project_root
         .canonicalize()
         .unwrap_or_else(|_| project_root.to_path_buf());
-    for finding in &parity.findings {
-        let loc = finding
-            .file
-            .as_deref()
-            .map(|f| {
-                let p = Path::new(f);
-                let rel = p
-                    .strip_prefix(&root_canon)
-                    .or_else(|_| p.strip_prefix(project_root))
-                    .map(|r| r.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_else(|_| f.to_string());
-                format!("{rel}: ")
-            })
-            .unwrap_or_default();
-        let line = format!("[{}] {loc}{}", finding.code, finding.message);
-        match finding.severity {
-            paperclip::TargetParitySeverity::Error => problems.push(line),
-            paperclip::TargetParitySeverity::Warning => warnings.push(line),
+    for d in &parity.diagnostics {
+        let p = Path::new(&d.file);
+        let rel = p
+            .strip_prefix(&root_canon)
+            .or_else(|_| p.strip_prefix(project_root))
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| d.file.clone());
+        let line = format_diagnostic_line(&rel, d);
+        match d.severity {
+            paperclip::DiagnosticSeverity::Error => problems.push(line),
+            paperclip::DiagnosticSeverity::Warning => warnings.push(line),
+            paperclip::DiagnosticSeverity::Info => {}
         }
     }
 
@@ -978,7 +976,7 @@ pub(crate) fn check_project_targets(start_dir: &Path, explicit_targets: &[String
         "files": checked,
         "configuredTargets": parity.configured_targets,
         "contracts": parity.contracts,
-        "findings": parity.findings,
+        "diagnostics": parity.diagnostics,
         "errorCount": parity.error_count,
         "warningCount": parity.warning_count,
         "problems": problems,

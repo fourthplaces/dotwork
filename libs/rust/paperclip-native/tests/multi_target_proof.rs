@@ -1562,6 +1562,9 @@ public component ExploreScreen {
         gap: 12px
       }
       Row itemRow {
+        style {
+          gap: 8px
+        }
         Icon star(name: t.starIcon, contentDescription: "Featured") {
           style {
             color: t.accent
@@ -1621,6 +1624,15 @@ public component ExploreScreen {
             && kt.contains("verticalArrangement = Arrangement.spacedBy(12.dp)")
             && kt.contains("item {"),
         "expected LazyColumn with Arrangement.spacedBy(12.dp):\n{kt}"
+    );
+    assert!(
+        kt.contains("Row(")
+            && kt.contains("horizontalArrangement = Arrangement.spacedBy(8.dp)"),
+        "expected native Row with horizontalArrangement = Arrangement.spacedBy(8.dp):\n{kt}"
+    );
+    assert!(
+        !kt.contains("Column(modifier = Modifier) {\n"),
+        "expected direct Text(...) emission without redundant wrapper Column:\n{kt}"
     );
     assert!(
         kt.contains("Icons.Rounded.Star")
