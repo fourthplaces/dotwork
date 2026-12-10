@@ -120,7 +120,13 @@ pub fn parse_color_expr(expr: &Expr) -> Option<Rgba> {
             match lower.as_str() {
                 "rgb" | "rgba" => parse_rgb_fn(args.iter().map(|a| &a.value).collect()),
                 "hsl" | "hsla" => parse_hsl_fn(args.iter().map(|a| &a.value).collect()),
-                _ => None,
+                _ => {
+                    if let Expr::HexColor(h) = crate::eval::eval_math_expr(expr) {
+                        parse_hex_color(&h)
+                    } else {
+                        None
+                    }
+                }
             }
         }
         Expr::Raw(s) => parse_color_str(s),

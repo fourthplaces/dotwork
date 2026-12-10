@@ -1178,6 +1178,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
                 group: layer.id.clone(),
                 states: state_names,
                 initial,
+                state_triggers: std::collections::BTreeMap::new(),
                 triggers: Vec::new(),
             },
             span: Span::default(),

@@ -233,6 +233,7 @@ impl SessionPcWatcher {
                 None => scan_pc_dir(&target.root_dir, MAX_DEPTH, MAX_ENTRIES),
             };
 
+            let mut target_ingested = 0usize;
             for (rel, full) in files {
                 let Some(sig) = disk_sig(&full) else {
                     continue;
@@ -252,6 +253,7 @@ impl SessionPcWatcher {
                         {
                             Ok(Some(_outcome)) => {
                                 ingested += 1;
+                                target_ingested += 1;
                                 keep.insert(key, sig);
                             }
                             Ok(None) | Err(_) => {
@@ -265,6 +267,9 @@ impl SessionPcWatcher {
                         }
                     }
                 }
+            }
+            if target_ingested > 0 {
+                ingested += sessions.sync_session_pc_files_from_disk(&target.session_id);
             }
 
             // Watch sibling native companion controllers (`*.swift`, `*.kt`) next to watched `.pc`

@@ -494,7 +494,19 @@ fn run_token_file_and_architecture_rules(
         }
     }
 
-    // 3. `incomplete-theme-variant`: check color theme coverage per declared color theme variant.
+    // 3. `incomplete-theme-variant` + `missing-variant-intersection`:
+    //    Check color theme coverage (excluding auto-updating derived `color-mix`/`tint` tokens)
+    //    and flag cross-axis token conflicts missing an explicit `a + b` intersection.
+    let is_derived_color_expr = |expr: &Expr| -> bool {
+        match expr {
+            Expr::FunctionCall { name, .. } => matches!(
+                name.to_ascii_lowercase().as_str(),
+                "color-mix" | "tint" | "darken" | "mix" | "lerp"
+            ),
+            Expr::Reference(_) | Expr::Var(_) => true,
+            _ => false,
+        }
+    };
     for (file, doc) in &graph.documents {
         if doc.token_variants.is_empty() || doc.tokens.is_empty() {
             continue;
@@ -503,6 +515,9 @@ fn run_token_file_and_architecture_rules(
             .tokens
             .iter()
             .filter(|t| {
+                if is_derived_color_expr(&t.value) {
+                    return false;
+                }
                 if let Some(&ti) = tokens.by_key.get(&(file.clone(), t.name.clone())) {
                     tokens.tokens[ti].kind == DesignTokenKind::Color
                 } else {
@@ -513,17 +528,234 @@ fn run_token_file_and_architecture_rules(
         if color_tokens.is_empty() {
             continue;
         }
-        // Only treat variants that override at least 2 color tokens as color themes (excludes `compact` density mode!).
+
+        // Index single-axis and 2-axis `token variant` overrides in this document.
+        let mut single_axis_overrides: BTreeMap<(String, String), (BTreeSet<String>, Span)> =
+            BTreeMap::new();
+        let mut pair_axis_overrides: BTreeMap<((String, String), (String, String)), BTreeSet<String>> =
+            BTreeMap::new();
+        let mut legacy_boolean_blocks: Vec<(String, &TokenVariantBlock)> = Vec::new();
+
         for tv in &doc.token_variants {
-            let Some(vname) = tv.variant_combos.first().and_then(|c| {
-                if c.len() == 1 {
-                    Some(c[0].display())
-                } else {
-                    None
+            for combo in &tv.variant_combos {
+                if combo.len() == 1 {
+                    if let Some((_, _, dv, Some(st))) =
+                        graph.resolve_doc_variant_state(file, &combo[0])
+                    {
+                        let entry = single_axis_overrides
+                            .entry((dv.name.clone(), st))
+                            .or_insert_with(|| (BTreeSet::new(), tv.span));
+                        for ov in &tv.overrides {
+                            entry.0.insert(ov.target.display());
+                        }
+                    } else if let Some(vname) = combo.first().map(RefPath::display) {
+                        legacy_boolean_blocks.push((vname, tv));
+                    }
+                } else if combo.len() == 2 {
+                    if let (
+                        Some((_, _, dv_a, Some(st_a))),
+                        Some((_, _, dv_b, Some(st_b))),
+                    ) = (
+                        graph.resolve_doc_variant_state(file, &combo[0]),
+                        graph.resolve_doc_variant_state(file, &combo[1]),
+                    ) {
+                        let mut k1 = (dv_a.name.clone(), st_a);
+                        let mut k2 = (dv_b.name.clone(), st_b);
+                        if k1 > k2 {
+                            std::mem::swap(&mut k1, &mut k2);
+                        }
+                        let set = pair_axis_overrides.entry((k1, k2)).or_default();
+                        for ov in &tv.overrides {
+                            set.insert(ov.target.display());
+                        }
+                    }
                 }
-            }) else {
+            }
+        }
+
+        // 3a. Exclusive axis coverage audit (majority-sibling for multi-state axes, full palette for 2-state polarity).
+        for dv in &doc.variants {
+            if !dv.is_exclusive() {
                 continue;
-            };
+            }
+            let default_st = dv.default_state().unwrap_or("");
+            let non_default: Vec<&String> = dv
+                .states
+                .iter()
+                .filter(|s| s.as_str() != default_st)
+                .collect();
+            if non_default.is_empty() {
+                continue;
+            }
+            if non_default.len() == 1 {
+                // 2-state axis (e.g. `scheme = light | dark`): audit against all primitive color tokens
+                // if the non-default state overrides >= 2 primitive colors.
+                let st = non_default[0];
+                if let Some((overridden, tv_span)) =
+                    single_axis_overrides.get(&(dv.name.clone(), st.clone()))
+                {
+                    let covered_colors = color_tokens
+                        .iter()
+                        .filter(|t| overridden.contains(&t.name))
+                        .count();
+                    if covered_colors >= 2 {
+                        let vlabel = format!("{}.{st}", dv.name);
+                        metrics
+                            .theme_coverage
+                            .insert(vlabel.clone(), (covered_colors, color_tokens.len()));
+                        for tok in &color_tokens {
+                            if !overridden.contains(&tok.name) {
+                                out.push(RawLintFinding {
+                                    rule_id: "incomplete-theme-variant",
+                                    category: RuleCategory::Tokens,
+                                    file: file.clone(),
+                                    line: tok.span.line,
+                                    col: tok.span.col,
+                                    message: format!(
+                                        "Color token `{}` has no override in `token variant {vlabel}` ({covered_colors}/{} covered).",
+                                        tok.name,
+                                        color_tokens.len()
+                                    ),
+                                    hint: Some(format!(
+                                        "Add `{}: <{vlabel}-color>` inside `token variant {vlabel} {{ ... }}`.",
+                                        tok.name
+                                    )),
+                                    related: vec![DiagnosticSpan {
+                                        file: file.clone(),
+                                        line: tv_span.line,
+                                        col: tv_span.col,
+                                        label: format!("`token variant {vlabel}` block"),
+                                    }],
+                                    fix: None,
+                                    fix_context: Some(json!({
+                                        "tokenName": tok.name,
+                                        "missingVariant": vlabel,
+                                        "variantBlockLine": tv_span.line,
+                                    })),
+                                });
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Multi-state axis (>= 2 non-default states, e.g. `page`, `accent`):
+                // Compute primitive color tokens overridden by >= 50% of active non-default siblings.
+                let active_states: Vec<(&String, &BTreeSet<String>, Span)> = non_default
+                    .iter()
+                    .filter_map(|st| {
+                        single_axis_overrides
+                            .get(&(dv.name.clone(), (*st).clone()))
+                            .map(|(set, sp)| (*st, set, *sp))
+                    })
+                    .collect();
+                if active_states.len() >= 2 {
+                    let majority = active_states.len().div_ceil(2);
+                    let mut token_counts: BTreeMap<&str, usize> = BTreeMap::new();
+                    for (_, set, _) in &active_states {
+                        for tok in &color_tokens {
+                            if set.contains(&tok.name) {
+                                *token_counts.entry(tok.name.as_str()).or_insert(0) += 1;
+                            }
+                        }
+                    }
+                    let expected_tokens: Vec<&TokenDecl> = color_tokens
+                        .iter()
+                        .copied()
+                        .filter(|t| token_counts.get(t.name.as_str()).copied().unwrap_or(0) >= majority)
+                        .collect();
+                    for (st, overridden, tv_span) in &active_states {
+                        let vlabel = format!("{}.{st}", dv.name);
+                        let covered = expected_tokens
+                            .iter()
+                            .filter(|t| overridden.contains(&t.name))
+                            .count();
+                        metrics
+                            .theme_coverage
+                            .insert(vlabel.clone(), (covered, expected_tokens.len()));
+                        for tok in &expected_tokens {
+                            if !overridden.contains(&tok.name) {
+                                out.push(RawLintFinding {
+                                    rule_id: "incomplete-theme-variant",
+                                    category: RuleCategory::Tokens,
+                                    file: file.clone(),
+                                    line: tv_span.line,
+                                    col: tv_span.col,
+                                    message: format!(
+                                        "Color token `{}` is overridden in sibling `{}.*` states but missing in `token variant {vlabel}`.",
+                                        tok.name, dv.name
+                                    ),
+                                    hint: Some(format!(
+                                        "Add `{}: <{vlabel}-color>` inside `token variant {vlabel} {{ ... }}`.",
+                                        tok.name
+                                    )),
+                                    related: vec![DiagnosticSpan {
+                                        file: file.clone(),
+                                        line: tok.span.line,
+                                        col: tok.span.col,
+                                        label: format!("base token `{}`", tok.name),
+                                    }],
+                                    fix: None,
+                                    fix_context: Some(json!({
+                                        "tokenName": tok.name,
+                                        "missingVariant": vlabel,
+                                        "variantBlockLine": tv_span.line,
+                                    })),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3b. `missing-variant-intersection`: if two distinct exclusive axes both override the
+        //     same primitive token `tok`, warn when their `a + b` intersection block is missing!
+        let single_keys: Vec<(&(String, String), &(BTreeSet<String>, Span))> =
+            single_axis_overrides.iter().collect();
+        for i in 0..single_keys.len() {
+            for j in (i + 1)..single_keys.len() {
+                let ((ax_a, st_a), (ov_a, sp_a)) = single_keys[i];
+                let ((ax_b, st_b), (ov_b, sp_b)) = single_keys[j];
+                if ax_a == ax_b {
+                    continue;
+                }
+                let mut k1 = (ax_a.clone(), st_a.clone());
+                let mut k2 = (ax_b.clone(), st_b.clone());
+                if k1 > k2 {
+                    std::mem::swap(&mut k1, &mut k2);
+                }
+                let pair_ov = pair_axis_overrides.get(&(k1, k2));
+                for tok in ov_a.intersection(ov_b) {
+                    if pair_ov.is_some_and(|p| p.contains(tok)) {
+                        continue;
+                    }
+                    out.push(RawLintFinding {
+                        rule_id: "missing-variant-intersection",
+                        category: RuleCategory::Tokens,
+                        file: file.clone(),
+                        line: sp_b.line,
+                        col: sp_b.col,
+                        message: format!(
+                            "Both `{ax_a}.{st_a}` and `{ax_b}.{st_b}` override `{tok}` without a `token variant {ax_a}.{st_a} + {ax_b}.{st_b}` intersection."
+                        ),
+                        hint: Some(format!(
+                            "Add `token variant {ax_a}.{st_a} + {ax_b}.{st_b} {{ {tok}: ... }}` to resolve the cross-axis overlap deterministically."
+                        )),
+                        related: vec![DiagnosticSpan {
+                            file: file.clone(),
+                            line: sp_a.line,
+                            col: sp_a.col,
+                            label: format!("conflicting override in `{ax_a}.{st_a}`"),
+                        }],
+                        fix: None,
+                        fix_context: None,
+                    });
+                }
+            }
+        }
+
+        // 3c. Legacy flat boolean theme variants (preserved for 100% backwards compatibility).
+        for (vname, tv) in legacy_boolean_blocks {
             let overridden: BTreeSet<String> =
                 tv.overrides.iter().map(|o| o.target.display()).collect();
             let covered_colors = color_tokens
@@ -533,9 +765,21 @@ fn run_token_file_and_architecture_rules(
             if covered_colors < 2 {
                 continue;
             }
+            let vname_lower = vname
+                .rsplit('.')
+                .next()
+                .unwrap_or(&vname)
+                .to_ascii_lowercase();
+            let is_full_polarity_theme = matches!(
+                vname_lower.as_str(),
+                "dark" | "light" | "dim" | "amoled" | "highcontrast" | "high_contrast" | "high-contrast"
+            );
+            if !is_full_polarity_theme && covered_colors * 2 < color_tokens.len() {
+                continue;
+            }
             metrics
                 .theme_coverage
-                .insert(vname.clone(), (covered_colors, color_tokens.len()));
+                .insert(vname.to_string(), (covered_colors, color_tokens.len()));
             for tok in &color_tokens {
                 if !overridden.contains(&tok.name) {
                     out.push(RawLintFinding {
@@ -742,7 +986,9 @@ fn check_component_state(
                     if st == initial {
                         continue; // Default arm uses base style.
                     }
-                    if !used_variants.contains(st) {
+                    if !used_variants.contains(st)
+                        && !used_variants.contains(&format!("{group}.{st}"))
+                    {
                         out.push(RawLintFinding {
                             rule_id: "unstyled-variant-arm",
                             category: RuleCategory::State,
@@ -2640,14 +2886,17 @@ fn validate_frame_annotation(
     let line = span.line.max(1);
     let col = span.col.max(1);
 
-    if let Some((x, y, width, height)) = ann.frame_bounds() {
-        if width <= 0.0 || height <= 0.0 {
-            let bad_dim = if width <= 0.0 && height <= 0.0 {
-                format!("width `{}` and height `{}`", format_number(width), format_number(height))
-            } else if width <= 0.0 {
+    if let Some((x, y, width, opt_height)) = ann.frame_spec() {
+        let bad_w = width <= 0.0;
+        let bad_h = opt_height.is_some_and(|h| h <= 0.0);
+        if bad_w || bad_h {
+            let h_val = opt_height.unwrap_or(0.0);
+            let bad_dim = if bad_w && bad_h {
+                format!("width `{}` and height `{}`", format_number(width), format_number(h_val))
+            } else if bad_w {
                 format!("width `{}`", format_number(width))
             } else {
-                format!("height `{}`", format_number(height))
+                format!("height `{}`", format_number(h_val))
             };
             out.push(RawLintFinding {
                 rule_id: "invalid-frame-bounds",
@@ -2659,7 +2908,7 @@ fn validate_frame_annotation(
                     "Canvas frame `{owner_name}` has non-positive `@frame` dimension: {bad_dim}."
                 ),
                 hint: Some(
-                    "Set positive `width` and `height` values in `@frame(x: ..., y: ..., width: ..., height: ...)`."
+                    "Set positive `width` (and positive `height` or `height: auto`) in `@frame(x: ..., y: ..., width: ..., height: ...)`."
                         .to_string(),
                 ),
                 related: Vec::new(),
@@ -2669,11 +2918,13 @@ fn validate_frame_annotation(
                     "x": x,
                     "y": y,
                     "width": width,
-                    "height": height,
+                    "height": opt_height,
                 })),
             });
             return None;
         }
+        // Auto-height frames are valid; skip static overlap math when height is dynamic.
+        let height = opt_height?;
         return Some(CanvasFrameRect {
             name: owner_name.to_string(),
             x,

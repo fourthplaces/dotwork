@@ -924,8 +924,12 @@ impl SessionStore {
             None => {
                 if !has_inline_bytes {
                     if let Some(ref src_path) = input.source_path {
-                        if let Some(existing) = self.find_session_by_source_path(src_path) {
-                            return Ok(existing);
+                        if let Some((sid, rev, snap)) = self.find_session_by_source_path(src_path) {
+                            let _ = self.sync_session_pc_files_from_disk(&sid);
+                            if let Ok((fresh_rev, fresh_snap)) = self.snapshot(&sid) {
+                                return Ok((sid, fresh_rev, fresh_snap));
+                            }
+                            return Ok((sid, rev, snap));
                         }
                     }
                 }

@@ -2,6 +2,8 @@
 //! typed `[a, b]` lists and `{ k: v }` maps, `docco` comments (`/** @... */`), exclusive
 //! `variant group = a | b`, `transition`, `blend`, `override`, `slot`/`insert`, and `Scene extends`.
 
+use std::collections::BTreeMap;
+
 use crate::ast::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1429,7 +1431,40 @@ impl<'a> Parser<'a> {
     ) -> Result<DocVariantDecl, ParseError> {
         let name = self.parse_ident()?;
         self.skip_ws_and_comments();
-        let triggers = if self.eat_keyword("trigger") {
+        let mut states = Vec::new();
+        let mut initial = None;
+        let mut state_triggers: BTreeMap<String, Vec<Vec<TriggerAtom>>> = BTreeMap::new();
+        let triggers = if self.peek() == Some('=') {
+            self.advance();
+            loop {
+                let st = self.parse_ident()?;
+                self.skip_ws_and_comments();
+                if self.eat_keyword("trigger") {
+                    let tr = self.parse_trigger_body()?;
+                    if !tr.is_empty() {
+                        state_triggers.insert(st.clone(), tr);
+                    }
+                    self.skip_ws_and_comments();
+                }
+                states.push(st);
+                if self.peek() == Some('|') {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+            initial = if self.eat_keyword("default") {
+                Some(self.parse_ident()?)
+            } else {
+                states.first().cloned()
+            };
+            self.skip_ws_and_comments();
+            if self.eat_keyword("trigger") {
+                self.parse_trigger_body()?
+            } else {
+                Vec::new()
+            }
+        } else if self.eat_keyword("trigger") {
             self.parse_trigger_body()?
         } else {
             Vec::new()
@@ -1441,6 +1476,9 @@ impl<'a> Parser<'a> {
             id: self.alloc_id("dvar"),
             is_public,
             name,
+            states,
+            initial,
+            state_triggers,
             triggers,
             doc,
             span: self.span_from(start),
@@ -1994,9 +2032,18 @@ impl<'a> Parser<'a> {
         if self.peek() == Some('=') {
             self.advance();
             let mut states = Vec::new();
+            let mut state_triggers: BTreeMap<String, Vec<Vec<TriggerAtom>>> = BTreeMap::new();
             loop {
-                states.push(self.parse_ident()?);
+                let st = self.parse_ident()?;
                 self.skip_ws_and_comments();
+                if self.eat_keyword("trigger") {
+                    let tr = self.parse_trigger_body()?;
+                    if !tr.is_empty() {
+                        state_triggers.insert(st.clone(), tr);
+                    }
+                    self.skip_ws_and_comments();
+                }
+                states.push(st);
                 if self.peek() == Some('|') {
                     self.advance();
                     continue;
@@ -2008,6 +2055,7 @@ impl<'a> Parser<'a> {
             } else {
                 states.first().cloned().unwrap_or_default()
             };
+            self.skip_ws_and_comments();
             let triggers = if self.eat_keyword("trigger") {
                 self.parse_trigger_body()?
             } else {
@@ -2019,6 +2067,7 @@ impl<'a> Parser<'a> {
                     group: name,
                     states,
                     initial,
+                    state_triggers,
                     triggers,
                 },
                 span: self.span_from(start),
@@ -2550,14 +2599,60 @@ impl<'a> Parser<'a> {
     }
 
     /// Returns `true` when `text` at the cursor starts an element (such as SVG `<text>`)
-    /// rather than a Paperclip `ChildNode::Text`: `text(x: "4", y: "8") { ... }` or `text { ... }`.
+    /// rather than a Paperclip `ChildNode::Text`:
+    /// - `text(x: "4", y: "8") { ... }` or `text { ... }`
+    /// - `text label(x: "4", y: "8") { ... }` or `text label() { ... }` (named SVG `<text>` element;
+    ///   disambiguated from `text fnCall(arg)` by requiring `)` or `<key>:` inside `(...)`).
     fn peek_is_text_element(&self) -> bool {
         if !self.peek_keyword("text") {
             return false;
         }
         let rest = &self.src[self.pos + "text".len()..];
         let trimmed = rest.trim_start_matches([' ', '\t', '\r', '\n']);
-        trimmed.starts_with('(') || trimmed.starts_with('{')
+        if trimmed.starts_with('(') || trimmed.starts_with('{') {
+            return true;
+        }
+        // Check same-line named element form: `text <ident>(<key>: ...)` or `text <ident>()`
+        let same_line = rest.trim_start_matches([' ', '\t']);
+        let mut chars = same_line.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !is_ident_start(first) {
+            return false;
+        }
+        let ident_len = first.len_utf8()
+            + chars
+                .take_while(|c| is_ident_continue(*c))
+                .map(char::len_utf8)
+                .sum::<usize>();
+        let ident = &same_line[..ident_len];
+        if ident == "as" || ident == "extends" {
+            return false;
+        }
+        let after_ident = same_line[ident_len..].trim_start_matches([' ', '\t']);
+        if !after_ident.starts_with('(') {
+            return false;
+        }
+        let inside = after_ident[1..].trim_start_matches([' ', '\t', '\r', '\n']);
+        if inside.starts_with(')') {
+            return true;
+        }
+        // Check for named argument `<key>:` (element attrs always use `k: v`)
+        let mut kchars = inside.chars();
+        let Some(kfirst) = kchars.next() else {
+            return false;
+        };
+        if !is_ident_start(kfirst) {
+            return false;
+        }
+        let klen = kfirst.len_utf8()
+            + kchars
+                .take_while(|c| is_ident_continue(*c) || *c == '-' || *c == '.')
+                .map(char::len_utf8)
+                .sum::<usize>();
+        let after_key = inside[klen..].trim_start_matches([' ', '\t']);
+        after_key.starts_with(':')
     }
 
     fn parse_text(&mut self, start: Span) -> Result<ChildNode, ParseError> {

@@ -1,0 +1,27 @@
+target swiftui
+
+import "./kit.pc" as kit
+// SwiftUI Native — Phone Templates (1 boards)
+
+/**
+ * SwiftUI Native — Phone: Phone (template-phone)
+ * @frame(x: 40, y: 40, width: 393, height: 852)
+ */
+public component PhoneBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Phone",
+      sectionName: "Phone",
+      blurb: "One local news app on a phone: feed, story, filters, ask",
+      k1: "TRANSIT",
+      k2: "LIBRARIES",
+      h1: "Council backs bus lanes on Mill Road after a two-hour hearing",
+      h2: "East branch library opens on Sundays from January",
+      h3: "Water bills rise 4 percent in July, the first rise since 2022",
+      d1: "The 5 to 2 vote paints the lanes by March. Shop owners asked for loading zones; staff will bring a plan in January.",
+      m1: "3 / 2",
+      m2: "+18%"
+    )
+  }
+}
+

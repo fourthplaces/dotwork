@@ -179,6 +179,7 @@ export {
   type EntityStatesScope,
   type EntityStateOption,
   type PreviewEnvOption,
+  type PreviewEnvVariantGroup,
   type PreviewEnvProps,
 } from './views/panels/StatesSection.tsx';
 export {

@@ -1,0 +1,986 @@
+target html
+
+import "./news.pc" as news
+import "./reading.pc" as reading
+import "./numbers.pc" as numbers
+import "./study.pc" as study
+import "./audio.pc" as audio
+import "./tools.pc" as tools
+import "./notes.pc" as notes
+import "./phone.pc" as phone
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBold {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BoldCond.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifItalic {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-RegularItalic.woff2")
+  weight: "400"
+  style: "italic"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSerifTitleRegular {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifTitleMedium {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifTitleBold {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+// Master Wall: All 59 Exact 1:1 Prism UI Template Boards (full page heights, grouped in 8 rows)
+
+// ── Row: News (15 boards) ──
+/**
+ * News: News
+ * @frame(x: 40, y: 40, width: 1280, height: 926)
+ */
+public component NewsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.NewsBoard
+  }
+}
+
+/**
+ * News: Broadsheet
+ * @frame(x: 1560, y: 40, width: 1280, height: 3544)
+ */
+public component BroadsheetBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.BroadsheetBoard
+  }
+}
+
+/**
+ * News: Broadsheet by time
+ * @frame(x: 3080, y: 40, width: 1280, height: 5848)
+ */
+public component BroadsheetByTimeBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.BroadsheetByTimeBoard
+  }
+}
+
+/**
+ * News: Front page
+ * @frame(x: 4600, y: 40, width: 1280, height: 1138)
+ */
+public component FrontPageBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.FrontPageBoard
+  }
+}
+
+/**
+ * News: Story front
+ * @frame(x: 6120, y: 40, width: 1280, height: 1908)
+ */
+public component StoryFrontBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.StoryFrontBoard
+  }
+}
+
+/**
+ * News: News reader
+ * @frame(x: 7640, y: 40, width: 1280, height: 4983)
+ */
+public component NewsReaderBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.NewsReaderBoard
+  }
+}
+
+/**
+ * News: News reader, in columns
+ * @frame(x: 9160, y: 40, width: 1280, height: 3966)
+ */
+public component NewsColumnsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.NewsColumnsBoard
+  }
+}
+
+/**
+ * News: Vertical stories
+ * @frame(x: 10680, y: 40, width: 1280, height: 520)
+ */
+public component StoriesBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.StoriesBoard
+  }
+}
+
+/**
+ * News: Live blog
+ * @frame(x: 12200, y: 40, width: 1280, height: 2110)
+ */
+public component LiveBlogBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.LiveBlogBoard
+  }
+}
+
+/**
+ * News: Examined claim
+ * @frame(x: 13720, y: 40, width: 1280, height: 4700)
+ */
+public component ExaminedClaimBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.ExaminedClaimBoard
+  }
+}
+
+/**
+ * News: Two accounts
+ * @frame(x: 15240, y: 40, width: 1280, height: 1593)
+ */
+public component TwoAccountsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.TwoAccountsBoard
+  }
+}
+
+/**
+ * News: Where sources stand
+ * @frame(x: 16760, y: 40, width: 1280, height: 1163)
+ */
+public component WhereSourcesStandBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.WhereSourcesStandBoard
+  }
+}
+
+/**
+ * News: Debate
+ * @frame(x: 18280, y: 40, width: 1280, height: 1638)
+ */
+public component DebateBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.DebateBoard
+  }
+}
+
+/**
+ * News: Timelines
+ * @frame(x: 19800, y: 40, width: 1280, height: 2190)
+ */
+public component TimelinesBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.TimelinesBoard
+  }
+}
+
+/**
+ * News: Entity index
+ * @frame(x: 21320, y: 40, width: 1280, height: 1218)
+ */
+public component EntityIndexBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.EntityIndexBoard
+  }
+}
+
+// ── Row: Reading (14 boards) ──
+/**
+ * Reading: Article
+ * @frame(x: 40, y: 6448, width: 1280, height: 3659)
+ */
+public component ArticleBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ArticleBoard
+  }
+}
+
+/**
+ * Reading: Long read
+ * @frame(x: 1560, y: 6448, width: 1280, height: 6272)
+ */
+public component LongReadBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.LongReadBoard
+  }
+}
+
+/**
+ * Reading: Explainer
+ * @frame(x: 3080, y: 6448, width: 1280, height: 3314)
+ */
+public component ExplainerBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ExplainerBoard
+  }
+}
+
+/**
+ * Reading: A letter
+ * @frame(x: 4600, y: 6448, width: 1280, height: 1601)
+ */
+public component LetterBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.LetterBoard
+  }
+}
+
+/**
+ * Reading: Chapter book
+ * @frame(x: 6120, y: 6448, width: 1280, height: 4608)
+ */
+public component ChapterBookBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ChapterBookBoard
+  }
+}
+
+/**
+ * Reading: Annotated essay
+ * @frame(x: 7640, y: 6448, width: 1280, height: 2151)
+ */
+public component AnnotatedEssayBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.AnnotatedEssayBoard
+  }
+}
+
+/**
+ * Reading: Focus reading
+ * @frame(x: 9160, y: 6448, width: 1280, height: 4670)
+ */
+public component FocusReadingBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.FocusReadingBoard
+  }
+}
+
+/**
+ * Reading: Highlight and keep
+ * @frame(x: 10680, y: 6448, width: 1280, height: 3316)
+ */
+public component HighlightsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.HighlightsBoard
+  }
+}
+
+/**
+ * Reading: Clippings
+ * @frame(x: 12200, y: 6448, width: 1280, height: 2458)
+ */
+public component ClippingsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ClippingsBoard
+  }
+}
+
+/**
+ * Reading: Reading room
+ * @frame(x: 13720, y: 6448, width: 1280, height: 2644)
+ */
+public component ReadingRoomBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ReadingRoomBoard
+  }
+}
+
+/**
+ * Reading: Keyboard reader
+ * @frame(x: 15240, y: 6448, width: 1280, height: 3448)
+ */
+public component KeyboardReaderBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.KeyboardReaderBoard
+  }
+}
+
+/**
+ * Reading: Read aloud
+ * @frame(x: 16760, y: 6448, width: 1280, height: 2325)
+ */
+public component ReadAloudBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ReadAloudBoard
+  }
+}
+
+/**
+ * Reading: The story so far
+ * @frame(x: 18280, y: 6448, width: 1280, height: 1801)
+ */
+public component StorySoFarBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.StorySoFarBoard
+  }
+}
+
+/**
+ * Reading: Biography
+ * @frame(x: 19800, y: 6448, width: 1280, height: 3812)
+ */
+public component BiographyBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.BiographyBoard
+  }
+}
+
+// ── Row: Numbers (6 boards) ──
+/**
+ * Numbers: Data report
+ * @frame(x: 40, y: 13280, width: 1280, height: 4893)
+ */
+public component DataReportBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.DataReportBoard
+  }
+}
+
+/**
+ * Numbers: What changed
+ * @frame(x: 1560, y: 13280, width: 1280, height: 2575)
+ */
+public component WhatChangedBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.WhatChangedBoard
+  }
+}
+
+/**
+ * Numbers: The numbers
+ * @frame(x: 3080, y: 13280, width: 1280, height: 1985)
+ */
+public component TheNumbersBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.TheNumbersBoard
+  }
+}
+
+/**
+ * Numbers: Financials
+ * @frame(x: 4600, y: 13280, width: 1280, height: 1147)
+ */
+public component FinancialsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.FinancialsBoard
+  }
+}
+
+/**
+ * Numbers: Cohorts
+ * @frame(x: 6120, y: 13280, width: 1280, height: 881)
+ */
+public component CohortsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.CohortsBoard
+  }
+}
+
+/**
+ * Numbers: Guess the numbers
+ * @frame(x: 7640, y: 13280, width: 1280, height: 1724)
+ */
+public component GuessTheNumbersBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.GuessTheNumbersBoard
+  }
+}
+
+// ── Row: Study (4 boards) ──
+/**
+ * Study: Study guide
+ * @frame(x: 40, y: 18733, width: 1280, height: 1645)
+ */
+public component StudyGuideBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    study.StudyGuideBoard
+  }
+}
+
+/**
+ * Study: Study lesson
+ * @frame(x: 1560, y: 18733, width: 1280, height: 1639)
+ */
+public component StudyLessonBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    study.StudyLessonBoard
+  }
+}
+
+/**
+ * Study: Flashcards
+ * @frame(x: 3080, y: 18733, width: 1280, height: 876)
+ */
+public component FlashcardsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    study.FlashcardsBoard
+  }
+}
+
+/**
+ * Study: Practice log
+ * @frame(x: 4600, y: 18733, width: 1280, height: 1146)
+ */
+public component PracticeLogBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    study.PracticeLogBoard
+  }
+}
+
+// ── Row: Audio (3 boards) ──
+/**
+ * Audio: Podcasts
+ * @frame(x: 40, y: 20938, width: 1280, height: 879)
+ */
+public component PodcastsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    audio.PodcastsBoard
+  }
+}
+
+/**
+ * Audio: Podcast show
+ * @frame(x: 1560, y: 20938, width: 1280, height: 1697)
+ */
+public component PodcastShowBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    audio.PodcastShowBoard
+  }
+}
+
+/**
+ * Audio: Mentions
+ * @frame(x: 3080, y: 20938, width: 1280, height: 1884)
+ */
+public component MentionsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    audio.MentionsBoard
+  }
+}
+
+// ── Row: Tools (5 boards) ──
+/**
+ * Tools: Research desk
+ * @frame(x: 40, y: 23382, width: 1280, height: 1852)
+ */
+public component ResearchDeskBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.ResearchDeskBoard
+  }
+}
+
+/**
+ * Tools: Code docs
+ * @frame(x: 1560, y: 23382, width: 1280, height: 3946)
+ */
+public component CodeDocsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.CodeDocsBoard
+  }
+}
+
+/**
+ * Tools: Vault
+ * @frame(x: 3080, y: 23382, width: 1280, height: 851)
+ */
+public component VaultBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.VaultBoard
+  }
+}
+
+/**
+ * Tools: How-to
+ * @frame(x: 4600, y: 23382, width: 1280, height: 4477)
+ */
+public component HowToBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.HowToBoard
+  }
+}
+
+/**
+ * Tools: Persona
+ * @frame(x: 6120, y: 23382, width: 1280, height: 1044)
+ */
+public component PersonaBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.PersonaBoard
+  }
+}
+
+// ── Row: Notes (11 boards) ──
+/**
+ * Notes: Workspace
+ * @frame(x: 40, y: 28419, width: 1280, height: 879)
+ */
+public component WorkspaceBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.WorkspaceBoard
+  }
+}
+
+/**
+ * Notes: Editor
+ * @frame(x: 1560, y: 28419, width: 1280, height: 1397)
+ */
+public component EditorBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.EditorBoard
+  }
+}
+
+/**
+ * Notes: File page
+ * @frame(x: 3080, y: 28419, width: 1280, height: 808)
+ */
+public component FilePageBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.FilePageBoard
+  }
+}
+
+/**
+ * Notes: Type settings
+ * @frame(x: 4600, y: 28419, width: 1280, height: 1790)
+ */
+public component TypeSettingsBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.TypeSettingsBoard
+  }
+}
+
+/**
+ * Notes: Tasks
+ * @frame(x: 6120, y: 28419, width: 1280, height: 634)
+ */
+public component TasksBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.TasksBoard
+  }
+}
+
+/**
+ * Notes: Calendar
+ * @frame(x: 7640, y: 28419, width: 1280, height: 520)
+ */
+public component CalendarBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.CalendarBoard
+  }
+}
+
+/**
+ * Notes: Links
+ * @frame(x: 9160, y: 28419, width: 1280, height: 1343)
+ */
+public component LinksBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.LinksBoard
+  }
+}
+
+/**
+ * Notes: Type dashboard
+ * @frame(x: 10680, y: 28419, width: 1280, height: 1208)
+ */
+public component TypeDashboardBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.TypeDashboardBoard
+  }
+}
+
+/**
+ * Notes: Tag page
+ * @frame(x: 12200, y: 28419, width: 1280, height: 755)
+ */
+public component TagPageBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.TagPageBoard
+  }
+}
+
+/**
+ * Notes: Query
+ * @frame(x: 13720, y: 28419, width: 1280, height: 807)
+ */
+public component QueryBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.QueryBoard
+  }
+}
+
+/**
+ * Notes: Reading
+ * @frame(x: 15240, y: 28419, width: 1280, height: 3438)
+ */
+public component ReadingBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.ReadingBoard
+  }
+}
+
+// ── Row: Phone (1 boards) ──
+/**
+ * Phone: Phone
+ * @frame(x: 40, y: 32417, width: 430, height: 1368)
+ */
+public component PhoneBoard {
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    phone.PhoneBoard
+  }
+}
+

@@ -2157,6 +2157,7 @@ const CORE_CSS_PROPS: &[&str] = &[
     "will-change",
     "white-space",
     "letter-spacing",
+    "list-style",
     "vertical-align",
     "direction",
     "unicode-bidi",

@@ -1,0 +1,15 @@
+[paperclip]
+dirs = ["pc"]
+tokens_entry = "pc/tokens.pc"
+
+[[paperclip.targets]]
+name = "ios"
+emit = ["swiftui"]
+fallback = []
+out_dir = "Sources/PrismPlaygroundApp/Generated"
+
+[[paperclip.targets]]
+name = "web"
+emit = ["react.tsx", "css"]
+fallback = []
+out_dir = "web/src/generated"

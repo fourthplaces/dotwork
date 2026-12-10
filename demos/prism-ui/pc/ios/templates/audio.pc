@@ -1,0 +1,71 @@
+target swiftui
+
+import "./kit.pc" as kit
+// SwiftUI Native — Audio Templates (3 boards)
+
+/**
+ * SwiftUI Native — Audio: Podcasts (template-podcasts)
+ * @frame(x: 40, y: 40, width: 560, height: 760)
+ */
+public component PodcastsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Podcasts",
+      sectionName: "Audio",
+      blurb: "A catalog of podcasts to browse",
+      k1: "HOST",
+      k2: "GUEST",
+      h1: "Week of Aug 17, 2026 to Aug 21, 2026",
+      h2: "Week of Aug 10, 2026 to Aug 16, 2026",
+      h3: "Week of Aug 3, 2026 to Aug 9, 2026",
+      d1: "Search podcasts and episodes",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Audio: Podcast show (template-podcast-show)
+ * @frame(x: 700, y: 40, width: 560, height: 760)
+ */
+public component PodcastShowBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Podcast show",
+      sectionName: "Audio",
+      blurb: "One show: its art, hosts, topics, and episodes",
+      k1: "HOST",
+      k2: "GUEST",
+      h1: "Week of Aug 17, 2026 to Aug 21, 2026",
+      h2: "Week of Aug 10, 2026 to Aug 16, 2026",
+      h3: "Week of Aug 3, 2026 to Aug 9, 2026",
+      d1: "Placeholder Economics Radio",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Audio: Mentions (template-mentions)
+ * @frame(x: 1360, y: 40, width: 560, height: 760)
+ */
+public component MentionsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Mentions",
+      sectionName: "Audio",
+      blurb: "Where a film is mentioned across podcasts",
+      k1: "HOST",
+      k2: "GUEST",
+      h1: "Week of Aug 17, 2026 to Aug 21, 2026",
+      h2: "Week of Aug 10, 2026 to Aug 16, 2026",
+      h3: "Week of Aug 3, 2026 to Aug 9, 2026",
+      d1: "The Paper Lantern",
+      m1: "12m",
+      m2: "75k"
+    )
+  }
+}
+

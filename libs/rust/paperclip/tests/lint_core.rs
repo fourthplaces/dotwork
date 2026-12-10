@@ -1021,3 +1021,326 @@ public component FrameC {
         "expected ZERO overlaps after single-pass --fix:\n{fixed}"
     );
 }
+
+#[test]
+fn named_svg_text_elements_orthogonal_variants_transitive_modes_and_auto_height_frames() {
+    // 1. Named SVG `<text>` elements (`text axisLabel(x: "4", y: "8")`) parse as ElementNode,
+    //    while `text format(count)` remains a ChildNode::Text expression.
+    let svg_src = r#"target html
+
+/** @frame(x: 40, y: 40, width: 640) */
+public component Chart {
+  render svg root(viewBox: "0 0 200 100") {
+    text axisLabel(x: "10", y: "20") {
+      text "2025"
+    }
+    text(x: "50", y: "20") {
+      text "2026"
+    }
+  }
+}
+
+/** @frame(x: 720, y: 40, width: 640, height: auto) */
+public component AutoHeightCard {
+  render div root {
+    text "Auto-sized frame"
+  }
+}
+"#;
+    let doc = paperclip::parse_document(svg_src, "chart.pc").expect("parse named svg text + auto frame");
+    let chart_root = doc.components[0].render.as_ref().unwrap();
+    assert_eq!(chart_root.children.len(), 2);
+    match &chart_root.children[0] {
+        paperclip::ast::ChildNode::Element(el) => {
+            assert_eq!(el.tag, "text");
+            assert_eq!(el.name.as_deref(), Some("axisLabel"));
+            assert_eq!(el.args.len(), 2);
+        }
+        other => panic!("expected ElementNode for named SVG <text>, got {other:?}"),
+    }
+    // Auto-height frames (both omitted height and `height: auto`) must pass `invalid-frame-bounds`!
+    let frame_report = lint_mem(&[("chart.pc", svg_src)], "chart.pc", &LintConfig::strict());
+    assert!(
+        !frame_report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "invalid-frame-bounds"),
+        "auto-height @frame should not fail invalid-frame-bounds: {:?}",
+        frame_report.findings
+    );
+
+    // 2. Orthogonal facet token variant (`accentAlmond` overriding 2/6 colors) must NOT trigger
+    //    `incomplete-theme-variant`, while full polarity `dark` missing a token MUST trigger it.
+    let tokens_pc = r#"public variant dark
+public variant accentAlmond
+
+public token ground: color = #faf9f7
+public token raised: color = #ffffff
+public token text: color = #1b1917
+public token muted: color = #66615b
+public token accent: color = #8b4513
+public token accentTint: color = #f6ebe4
+
+token variant accentAlmond {
+  accent: #6d4c41
+  accentTint: #efe5de
+}
+
+token variant dark {
+  ground: #141312
+  raised: #1c1a18
+  text: #f5f2ed
+  accent: #d99b66
+  accentTint: #2a211b
+}
+"#;
+    let tok_report = lint_mem(&[("tokens.pc", tokens_pc)], "tokens.pc", &LintConfig::strict());
+    let inc: Vec<_> = tok_report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "incomplete-theme-variant")
+        .collect();
+    assert!(
+        !inc.iter().any(|f| f.diagnostic.message.contains("accentAlmond")),
+        "orthogonal accent facet must not trigger incomplete-theme-variant: {inc:?}"
+    );
+    assert!(
+        inc.iter().any(|f| {
+            f.diagnostic.message.contains("dark") && f.diagnostic.message.contains("muted")
+        }),
+        "dark polarity theme missing `muted` must still trigger incomplete-theme-variant: {inc:?}"
+    );
+
+    // 3. Transitive `doc_variants`: `wall.pc` -> `cat.pc` -> `tokens.pc` surfaces `dark` and
+    //    `accentAlmond` in `GraphInterface.doc_variants` WITHOUT an unused direct import in `wall.pc`!
+    let cat_pc = r#"target html
+import "./tokens.pc" as t
+
+public component Card {
+  render div root {
+    style { background: t.ground }
+    text "Hello"
+  }
+}
+"#;
+    let wall_pc = r#"target html
+import "./cat.pc" as cat
+
+public component Wall {
+  render div root {
+    cat.Card
+  }
+}
+"#;
+    let mut mem = paperclip::MemoryFileLoader::default();
+    mem.files.insert("tokens.pc".to_string(), tokens_pc.to_string());
+    mem.files.insert("cat.pc".to_string(), cat_pc.to_string());
+    mem.files.insert("wall.pc".to_string(), wall_pc.to_string());
+    let graph = paperclip::PcGraph::load("wall.pc", &mem).expect("load transitive graph");
+    let iface = paperclip::infer::infer_graph_interface(&graph).expect("infer graph interface");
+    let vnames: Vec<&str> = iface.doc_variants.iter().map(|v| v.name.as_str()).collect();
+    assert!(
+        vnames.contains(&"dark") && vnames.contains(&"accentAlmond"),
+        "expected transitive doc_variants to include dark + accentAlmond: {vnames:?}"
+    );
+}
+
+#[test]
+fn exclusive_doc_variant_axes_derived_color_mix_and_schema_lints() {
+    let tokens_pc = r#"/** @label("Appearance") */
+public variant scheme = light | dark trigger { system.colorScheme == "dark" }
+/** @label("Page") */
+public variant page = coconut | almond | sand | peach
+/** @label("Viewport") */
+public variant viewportSize = wide | medium trigger { viewport.width < 1024px } | compact trigger { viewport.width < 640px }
+
+public token ground: color = #ffffff
+public token raised: color = #faf8f5
+public token ink: color = #141210
+public token surfaceTint: color = color-mix(in oklab, ground 85%, ink)
+
+token variant scheme.dark {
+  ground: #141312
+  raised: #1e1c1a
+  ink: #f5f2ed
+}
+
+token variant page.sand {
+  ground: #ede6da
+  raised: #f4eee4
+}
+
+token variant page.peach {
+  ground: #f5e2d8
+  raised: #faece5
+}
+
+token variant page.almond {
+  ground: #f5efe6
+}
+
+token variant scheme.dark + page.sand {
+  ground: #231f1a
+  raised: #2d2822
+}
+"#;
+
+    // 1. Parse + lossless serialization round-trip preserves states, default, and per-state triggers.
+    let parsed = paperclip::parse_document(tokens_pc, "tokens.pc").expect("parse exclusive axes");
+    let serialized = paperclip::serialize_document(&parsed);
+    let reparsed = paperclip::parse_document(&serialized, "tokens.pc").expect("reparse serialized");
+    assert_eq!(parsed.variants.len(), 3);
+    assert_eq!(reparsed.variants.len(), 3);
+    assert_eq!(reparsed.variants[0].name, "scheme");
+    assert_eq!(reparsed.variants[0].states, vec!["light", "dark"]);
+    assert!(reparsed.variants[0].state_triggers.contains_key("dark"));
+    assert_eq!(
+        reparsed.variants[2].states,
+        vec!["wide", "medium", "compact"]
+    );
+    assert!(reparsed.variants[2].state_triggers.contains_key("medium"));
+    assert!(reparsed.variants[2].state_triggers.contains_key("compact"));
+
+    // 2. Semantic graph loads cleanly with zero schema errors.
+    let mut mem = paperclip::MemoryFileLoader::default();
+    mem.files.insert("tokens.pc".to_string(), tokens_pc.to_string());
+    let graph = paperclip::PcGraph::load("tokens.pc", &mem).expect("load tokens.pc");
+    let reg = paperclip::TargetSchemaRegistry::new();
+    let schema_errs: Vec<_> = paperclip::validate_graph(&graph, &reg)
+        .into_iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(schema_errs.is_empty(), "unexpected schema errors: {schema_errs:#?}");
+
+    // 3. Derived `color-mix(in oklab, ground 85%, ink)` evaluates dynamically per active variant set.
+    let tint_ref = paperclip::ast::RefPath {
+        segments: vec!["surfaceTint".to_string()],
+    };
+    let resolve_tint = |modes: &[&str]| {
+        let active: std::collections::BTreeSet<String> =
+            modes.iter().map(|s| (*s).to_string()).collect();
+        graph
+            .resolve_token_value_for_variants("tokens.pc", &tint_ref, &active)
+            .and_then(|(_, e)| paperclip::lint::color::parse_color_expr(&e))
+            .expect("evaluate surfaceTint")
+    };
+    let base_tint = resolve_tint(&[]);
+    let dark_tint = resolve_tint(&["scheme--dark"]);
+    let sand_tint = resolve_tint(&["page--sand"]);
+    let dark_sand_tint = resolve_tint(&["scheme--dark", "page--sand"]);
+    assert!(
+        base_tint.relative_luminance() > dark_tint.relative_luminance(),
+        "light surfaceTint ({base_tint:?}) must be lighter than dark surfaceTint ({dark_tint:?})"
+    );
+    assert_ne!(base_tint, sand_tint);
+    assert_ne!(dark_tint, dark_sand_tint);
+
+    // 4. `GraphInterface.doc_variant_groups` exposes labels, system triggers, defaults, and live swatches.
+    let iface = paperclip::infer::infer_graph_interface(&graph).expect("infer graph interface");
+    let scheme_g = iface
+        .doc_variant_groups
+        .iter()
+        .find(|g| g.name == "scheme")
+        .expect("scheme group in GraphInterface");
+    assert_eq!(scheme_g.label, "Appearance");
+    assert_eq!(scheme_g.default_state, "light");
+    assert!(scheme_g.has_system_trigger);
+    assert_eq!(scheme_g.states.len(), 2);
+    assert_eq!(scheme_g.states[1].id, "scheme--dark");
+    assert!(
+        scheme_g.states[1].swatch_color.is_some(),
+        "expected live swatch color on scheme.dark: {scheme_g:?}"
+    );
+    let page_g = iface
+        .doc_variant_groups
+        .iter()
+        .find(|g| g.name == "page")
+        .expect("page group in GraphInterface");
+    assert_eq!(page_g.label, "Page");
+    assert_eq!(page_g.states.len(), 4);
+    assert_eq!(
+        page_g.states[2].swatch_color.as_deref(),
+        Some("#ede6da"),
+        "expected page.sand swatch color to sample #ede6da: {page_g:?}"
+    );
+
+    // 5. Lints: `missing-variant-intersection` catches `scheme.dark` + `page.peach` (unhandled),
+    //    skips `scheme.dark + page.sand` (handled), and `incomplete-theme-variant` ignores derived
+    //    `surfaceTint` while catching `page.almond` missing `raised` (majority-sibling rule).
+    let report = lint_mem(&[("tokens.pc", tokens_pc)], "tokens.pc", &LintConfig::strict());
+    let intersections: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "missing-variant-intersection")
+        .collect();
+    assert!(
+        intersections
+            .iter()
+            .any(|f| f.diagnostic.message.contains("page.peach")),
+        "expected missing-variant-intersection for scheme.dark + page.peach: {intersections:#?}"
+    );
+    assert!(
+        !intersections
+            .iter()
+            .any(|f| f.diagnostic.message.contains("page.sand")),
+        "handled scheme.dark + page.sand must NOT fire missing-variant-intersection: {intersections:#?}"
+    );
+    let incomplete: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "incomplete-theme-variant")
+        .collect();
+    assert!(
+        !incomplete
+            .iter()
+            .any(|f| f.diagnostic.message.contains("surfaceTint")),
+        "derived color-mix token must NOT fire incomplete-theme-variant: {incomplete:#?}"
+    );
+    assert!(
+        incomplete
+            .iter()
+            .any(|f| f.diagnostic.message.contains("page.almond")
+                && f.diagnostic.message.contains("raised")),
+        "page.almond missing majority-sibling token `raised` should fire incomplete-theme-variant: {incomplete:#?}"
+    );
+
+    // 6. Schema rejects bare exclusive group, same-axis combos, duplicate states, and invalid default.
+    let bad_pc = r#"public variant page = coconut | sand | peach
+public variant dup = a | a
+public variant badDefault = x | y default z
+
+public token ground: color = #ffffff
+
+token variant page {
+  ground: #eeeeee
+}
+
+token variant page.sand + page.peach {
+  ground: #dddddd
+}
+"#;
+    let mut bad_mem = paperclip::MemoryFileLoader::default();
+    bad_mem.files.insert("bad.pc".to_string(), bad_pc.to_string());
+    let bad_graph = paperclip::PcGraph::load("bad.pc", &bad_mem).expect("load bad.pc");
+    let bad_codes: Vec<String> = paperclip::validate_graph(&bad_graph, &reg)
+        .into_iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .map(|d| d.code)
+        .collect();
+    assert!(
+        bad_codes.iter().any(|c| c == "pc.variant_group_requires_state"),
+        "expected pc.variant_group_requires_state in {bad_codes:?}"
+    );
+    assert!(
+        bad_codes.iter().any(|c| c == "pc.mutually_exclusive_variant"),
+        "expected pc.mutually_exclusive_variant in {bad_codes:?}"
+    );
+    assert!(
+        bad_codes.iter().any(|c| c == "pc.duplicate_variant_state"),
+        "expected pc.duplicate_variant_state in {bad_codes:?}"
+    );
+    assert!(
+        bad_codes.iter().any(|c| c == "pc.unknown_variant_default"),
+        "expected pc.unknown_variant_default in {bad_codes:?}"
+    );
+}

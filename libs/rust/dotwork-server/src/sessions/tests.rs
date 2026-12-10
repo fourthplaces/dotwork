@@ -825,4 +825,60 @@ public component StatusBadge {
 
         let _ = std::fs::remove_dir_all(&allowed_dir);
     }
+
+    #[test]
+    fn reopen_session_by_source_path_syncs_external_transitive_pc_edits() {
+        let dir = std::env::temp_dir().join(format!(
+            "dw-reopen-sync-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let child_path = dir.join("child.pc");
+        let entry_path = dir.join("entry.pc");
+        std::fs::write(
+            &child_path,
+            "target html\npublic component Box {\n  render div root {\n    text \"V1\"\n  }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &entry_path,
+            "target html\nimport \"./child.pc\" as child\npublic component Wall {\n  render div root {\n    child.Box\n  }\n}\n",
+        )
+        .unwrap();
+
+        let store = test_session_store();
+        let (sid1, rev1, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(entry_path.clone()),
+                ..OpenSessionInput::default()
+            })
+            .expect("initial open");
+
+        // External tool rewrites transitively imported `child.pc` on disk
+        std::fs::write(
+            &child_path,
+            "target html\npublic component Box {\n  render div root {\n    text \"V2_SYNCED\"\n  }\n}\n",
+        )
+        .unwrap();
+
+        // Re-opening the same `entry.pc` reuses the session AND syncs `child.pc` from disk immediately!
+        let (sid2, rev2, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(entry_path.clone()),
+                ..OpenSessionInput::default()
+            })
+            .expect("reopen after external edit");
+        assert_eq!(sid1, sid2);
+        assert!(rev2 > rev1, "expected rev bump on disk sync ({rev1} -> {rev2})");
+        let synced_child = store.read_pc_file(&sid2, "child.pc").unwrap().unwrap();
+        assert!(
+            synced_child.contains("V2_SYNCED"),
+            "expected synced child.pc content: {synced_child}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

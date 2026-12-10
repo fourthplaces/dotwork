@@ -1,0 +1,6469 @@
+target html
+
+import "../../tokens.pc" as t
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBold {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BoldCond.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifItalic {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-RegularItalic.woff2")
+  weight: "400"
+  style: "italic"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSerifTitleRegular {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifTitleMedium {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifTitleBold {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+// Exact 1:1 Captured Prism UI Templates — Study (4 boards)
+
+style s0 {
+  boxSizing: border-box
+  width: 100%
+  minHeight: 1645px
+  margin: -32px
+  background: t.ground
+  color: t.text
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s1 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 40px
+  columnGap: 40px
+  maxWidth: 1120px
+  padding: 48px 32px
+  margin: 0px 80px
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s2 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 12px
+  columnGap: 12px
+  maxWidth: 640px
+}
+style s3 {
+  boxSizing: border-box
+  color: t.textSecondary
+}
+style s4 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 52px
+  lineHeight: 54.6px
+  letterSpacing: -1.04px
+}
+style s5 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 8px
+  columnGap: 8px
+  maxWidth: 420px
+  margin: 12px 0px 0px
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s6 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: baseline
+  justifyContent: space-between
+  columnGap: 12px
+}
+style s7 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: baseline
+  rowGap: 2px
+  columnGap: 8px
+}
+style s8 {
+  boxSizing: border-box
+}
+style s9 {
+  boxSizing: border-box
+  color: t.textSecondary
+  fontVariantNumeric: tabular-nums
+}
+style s10 {
+  display: inline
+  position: relative
+  boxSizing: border-box
+  fontVariantNumeric: tabular-nums
+}
+style s11 {
+  position: absolute
+  top: -1px
+  left: 0px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+  overflow: hidden
+}
+style s12 {
+  display: inline-block
+  position: relative
+  boxSizing: border-box
+  fontVariantNumeric: tabular-nums
+}
+style s13 {
+  position: relative
+  boxSizing: border-box
+}
+style s14 {
+  display: flex
+  boxSizing: border-box
+  borderRadius: 9999px
+  background: t.blockWell
+  overflow: hidden
+}
+style s15 {
+  boxSizing: border-box
+  flexShrink: 0
+  width: 252px
+  height: 8px
+  background: #b65a18
+  backgroundImage: linear-gradient(to right, oklab(0.763417 0.0364658 0.0448641), oklch(0.569908 0.139467 50.2823))
+}
+style s16 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 688px 320px
+  gridTemplateAreas: "now side" "lessons side" "sofar side"
+  gridTemplateRows: 132.797px 725.938px 331.188px
+  alignItems: start
+  rowGap: 40px
+  columnGap: 48px
+}
+style s17 {
+  display: flex
+  boxSizing: border-box
+  gridColumn: now
+  gridRow: now
+  alignItems: center
+  justifyContent: space-between
+  rowGap: 16px
+  columnGap: 24px
+  padding: 24px
+  borderRadius: 13px
+  background: t.blockBg
+}
+style s18 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 4px
+  columnGap: 4px
+}
+style s19 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 32px
+  lineHeight: 36.8px
+  letterSpacing: -0.32px
+}
+style s20 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 0px 8px
+  borderRadius: 6.5px
+  background: t.accentSolid
+  color: t.onAccentSolid
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+  whiteSpace: nowrap
+}
+style s21 {
+  boxSizing: border-box
+  padding: 0px 2px
+  whiteSpace: nowrap
+}
+style s22 {
+  display: inline
+  position: relative
+  boxSizing: border-box
+  whiteSpace: nowrap
+}
+style s23 {
+  display: flex
+  boxSizing: border-box
+  gridColumn: side
+  gridRow: side
+  flexDirection: column
+  rowGap: 16px
+  columnGap: 16px
+}
+style s24 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 12px
+  columnGap: 12px
+  margin: 0px 0px 16px
+}
+style s25 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 26px
+  lineHeight: 31.2px
+  letterSpacing: -0.26px
+}
+style s26 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 12px
+  columnGap: 12px
+}
+style s27 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 88px 220px
+  alignItems: baseline
+  rowGap: 12px
+  columnGap: 12px
+}
+style s28 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+}
+style s29 {
+  boxSizing: border-box
+  borderRadius: 4.5px
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 15px
+  fontWeight: 500
+  lineHeight: 20px
+  textDecoration: underline
+  textUnderlineOffset: 3px
+  textDecorationThickness: 2px
+  textDecorationColor: rgba(27, 24, 22, 0.451)
+  boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
+}
+style s30 {
+  display: inline-block
+  width: 14px
+  height: 14px
+  color: t.text
+}
+style s31 {
+  position: absolute
+  top: 330.781px
+  left: 1126.55px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  fontWeight: 500
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s32 {
+  position: absolute
+  top: 382.781px
+  left: 1037.67px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  fontWeight: 500
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s33 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 12px
+  columnGap: 12px
+  padding: 16px
+  borderRadius: 18px
+  background: t.blockBg
+}
+style s34 {
+  display: flex
+  boxSizing: border-box
+  alignItems: baseline
+  justifyContent: space-between
+  rowGap: 12px
+  columnGap: 12px
+}
+style s35 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  flexGrow: 1
+  rowGap: 2px
+  columnGap: 2px
+}
+style s36 {
+  boxSizing: border-box
+  padding: 4px 0px 0px
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 15px
+  fontWeight: 600
+  lineHeight: 20px
+  whiteSpace: nowrap
+  overflow: hidden
+  textOverflow: ellipsis
+  minWidth: 0px
+}
+style s37 {
+  display: inline
+  boxSizing: border-box
+  borderRadius: 6.5px
+  fontWeight: 600
+  whiteSpace: nowrap
+}
+style s38 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 16px
+  columnGap: 16px
+}
+style s39 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 4px
+  columnGap: 4px
+  maxWidth: 100%
+  overflow: hidden
+}
+style s40 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 12px 12px 12px 12px 12px 12px 12px 12px
+  columnGap: 3px
+}
+style s41 {
+  boxSizing: border-box
+  color: t.textSecondary
+  whiteSpace: nowrap
+}
+style s42 {
+  boxSizing: border-box
+  justifySelf: end
+  color: t.textSecondary
+  whiteSpace: nowrap
+}
+style s43 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 12px 12px 12px 12px 12px 12px 12px 12px
+  rowGap: 3px
+  columnGap: 3px
+}
+style s44 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 1
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s45 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 2
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #bd7449
+}
+style s46 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 3
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s47 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 4
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s48 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 5
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s49 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 6
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s50 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 7
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s51 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 1
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s52 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 2
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s53 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 3
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s54 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 4
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s55 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 5
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s56 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 6
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s57 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 7
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s58 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 1
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s59 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 2
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s60 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 3
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #bd7449
+}
+style s61 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 4
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s62 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 5
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s63 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 6
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #bd7449
+}
+style s64 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 7
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s65 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 1
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s66 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 2
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #bd7449
+}
+style s67 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 3
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s68 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 4
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s69 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 5
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #bd7449
+}
+style s70 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 6
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s71 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 7
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s72 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 1
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s73 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 2
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s74 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 3
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s75 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 4
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s76 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 5
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s77 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 6
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s78 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 7
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s79 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 1
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s80 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 2
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s81 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 3
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s82 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 4
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s83 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 5
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s84 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 6
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s85 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 7
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s86 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 1
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s87 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 2
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c9aa98
+}
+style s88 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 3
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s89 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 4
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #bd7449
+}
+style s90 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 5
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #bd7449
+}
+style s91 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 6
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s92 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 7
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s93 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 1
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #cccbc9
+}
+style s94 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 2
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s95 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 3
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s96 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 4
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s97 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 5
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #bd7449
+}
+style s98 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 6
+  width: 12px
+  height: 12px
+  borderRadius: 3px
+  background: #c48e70
+}
+style s99 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 7
+  borderRadius: 3px
+}
+style s100 {
+  display: flex
+  boxSizing: border-box
+  gridColumn: lessons
+  gridRow: lessons
+  flexDirection: column
+  rowGap: 12px
+  columnGap: 12px
+}
+style s101 {
+  display: list-item
+  boxSizing: border-box
+  padding: 4px 0px
+}
+style s102 {
+  display: flex
+  boxSizing: border-box
+  alignItems: flex-start
+  columnGap: 12px
+  padding: 12px
+  borderRadius: 9px
+}
+style s103 {
+  boxSizing: border-box
+  flexShrink: 0
+  minWidth: 12.92px
+  margin: 28px 0px 0px
+  color: t.textTertiary
+  fontFamily: "Fabric Serif", serif
+  fontSize: 20px
+  lineHeight: 26px
+  fontVariantNumeric: tabular-nums
+}
+style s104 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  rowGap: 8px
+  columnGap: 8px
+}
+style s105 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: #cfe0cd
+  color: #1e4119
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s106 {
+  position: relative
+  boxSizing: border-box
+  fontWeight: 500
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s107 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: t.blockBg
+  color: t.textSecondary
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s108 {
+  flexShrink: 0
+  width: 14px
+  height: 14px
+  color: t.textSecondary
+}
+style s109 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 20px
+  lineHeight: 26px
+  letterSpacing: -0.2px
+}
+style s110 {
+  display: inline
+  boxSizing: border-box
+  borderRadius: 4.5px
+  letterSpacing: -0.2px
+  boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
+}
+style s111 {
+  position: absolute
+  top: 577.578px
+  left: 148.906px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s112 {
+  boxSizing: border-box
+  color: t.textSecondary
+  fontFamily: "Fabric Serif", serif
+  fontSize: 15px
+  lineHeight: 21.75px
+}
+style s113 {
+  display: list-item
+  boxSizing: border-box
+  padding: 4px 0px
+  borderTopWidth: 1px
+  borderTopStyle: solid
+  borderTopColor: t.borderSubtle
+}
+style s114 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: t.accentTint
+  color: #7a442d
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s115 {
+  position: absolute
+  top: 714.328px
+  left: 148.906px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s116 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: t.blockWell
+  color: #1a3536
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s117 {
+  position: absolute
+  top: 851.078px
+  left: 148.906px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s118 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: #f5e1f2
+  color: #6c4268
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s119 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 20px
+  fontWeight: 700
+  lineHeight: 26px
+  letterSpacing: -0.2px
+}
+style s120 {
+  display: inline
+  boxSizing: border-box
+  borderRadius: 4.5px
+  fontWeight: 700
+  letterSpacing: -0.2px
+  boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
+}
+style s121 {
+  position: absolute
+  top: 987.828px
+  left: 148.906px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s122 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: #e6ebd3
+  color: #505620
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s123 {
+  position: absolute
+  top: 1124.58px
+  left: 148.906px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s124 {
+  display: flex
+  boxSizing: border-box
+  gridColumn: sofar
+  gridRow: sofar
+  flexDirection: column
+  rowGap: 16px
+  columnGap: 16px
+}
+style s125 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 22px 654px
+  columnGap: 12px
+  padding: 0px 0px 16px
+}
+style s126 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  justifyContent: center
+  borderRadius: 9999px
+  background: t.blockBg
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 600
+  lineHeight: 14px
+  fontVariantNumeric: tabular-nums
+}
+style s127 {
+  boxSizing: border-box
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 17px
+  fontWeight: 600
+  lineHeight: 22px
+}
+style s128 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 17px
+  lineHeight: 28px
+}
+style s129 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 22px 654px
+  columnGap: 12px
+  padding: 16px 0px
+  borderTopWidth: 1px
+  borderTopStyle: solid
+  borderTopColor: t.borderSubtle
+}
+style s130 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 22px 654px
+  columnGap: 12px
+  padding: 16px 0px 0px
+  borderTopWidth: 1px
+  borderTopStyle: solid
+  borderTopColor: t.borderSubtle
+}
+style s131 {
+  display: inline
+  boxSizing: border-box
+  borderRadius: 4.5px
+  color: t.textSecondary
+  textDecoration: underline
+  textUnderlineOffset: 2.8px
+  textDecorationThickness: 2px
+  textDecorationColor: rgba(75, 73, 71, 0.451)
+  boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
+}
+style s132 {
+  display: inline-block
+  width: 13px
+  height: 13px
+  color: t.textSecondary
+}
+style s133 {
+  position: absolute
+  top: 1597.52px
+  left: 281.594px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s134 {
+  boxSizing: border-box
+  width: 100%
+  minHeight: 1639px
+  margin: -32px
+  background: t.ground
+  color: t.text
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s135 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  maxWidth: 760px
+  padding: 40px 32px 48px
+  margin: 0px 260px
+}
+style s136 {
+  boxSizing: border-box
+  maxWidth: 612px
+  margin: 0px 42px
+  fontFamily: "Fabric Serif", serif
+  fontSize: 17px
+  lineHeight: 28px
+}
+style s137 {
+  boxSizing: border-box
+  margin: 0px 0px 32px
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s138 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: center
+  rowGap: 8px
+  columnGap: 8px
+  margin: 0px 0px 12px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s139 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 40px
+  fontWeight: 700
+  lineHeight: 46px
+  letterSpacing: -0.6px
+}
+style s140 {
+  boxSizing: border-box
+  margin: 8px 0px 0px
+  color: t.textSecondary
+  fontFamily: "Fabric Serif", serif
+  fontSize: 20px
+  lineHeight: 28px
+}
+style s141 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: baseline
+  rowGap: 4px
+  columnGap: 8px
+  margin: 16px 0px 0px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s142 {
+  display: flex
+  boxSizing: border-box
+  rowGap: 8px
+  columnGap: 8px
+  whiteSpace: nowrap
+}
+style s143 {
+  boxSizing: border-box
+  whiteSpace: nowrap
+}
+style s144 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 4px
+  columnGap: 4px
+  padding: 20px 24px
+  margin: 24px 0px
+  borderRadius: 13px
+  background: t.blockBg
+}
+style s145 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 24px
+  lineHeight: 31.2px
+  letterSpacing: -0.24px
+}
+style s146 {
+  boxSizing: border-box
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s147 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: center
+  rowGap: 12px
+  columnGap: 20px
+  margin: 12px 0px 0px
+}
+style s148 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  flexGrow: 1
+  rowGap: 8px
+  columnGap: 8px
+  minWidth: 160px
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 17px
+  lineHeight: 28px
+}
+style s149 {
+  position: absolute
+  top: 14px
+  left: 0px
+  boxSizing: border-box
+  width: 222px
+  height: 6px
+  margin: -3px 0px 0px
+  borderRadius: 9999px
+  background: #cccbc9
+}
+style s150 {
+  position: absolute
+  top: 14px
+  left: 0px
+  boxSizing: border-box
+  width: 111px
+  height: 6px
+  margin: -3px 0px 0px
+  borderRadius: 9999px
+  background: #b65a18
+  backgroundImage: linear-gradient(to right, oklab(0.733361 0.0358399 0.0446949), oklch(0.569908 0.139467 50.2823))
+}
+style s151 {
+  position: absolute
+  top: 14px
+  left: 111.188px
+  boxSizing: border-box
+  transform: matrix(1, 0, 0, 1, -18, -12)
+  width: 36px
+  borderRadius: 9999px
+  background: t.raised
+  boxShadow: rgba(0, 0, 0, 0.08) 0px 0px 0px 0.5px, rgba(0, 0, 0, 0.14) 0px 1px 3px 0px
+}
+style s152 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s153 {
+  display: inline-block
+  boxSizing: border-box
+  width: 129px
+  height: 16px
+  margin: 2px
+  background: t.raised
+  color: #101010
+  fontFamily: Arial
+  fontSize: 13.3333px
+  whiteSpace: nowrap
+}
+style s154 {
+  boxSizing: border-box
+  minWidth: 103.36px
+  fontFamily: "Fabric Serif", serif
+  fontSize: 32px
+  lineHeight: 32px
+  letterSpacing: -0.64px
+  textAlign: end
+  fontVariantNumeric: tabular-nums
+}
+style s155 {
+  display: inline
+  boxSizing: border-box
+  margin: 0px 0px 0px 4px
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 15px
+  lineHeight: 15px
+  textAlign: end
+  fontVariantNumeric: tabular-nums
+}
+style s156 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 1px 8px
+  borderRadius: 6.5px
+  background: t.accentSolid
+  color: t.onAccentSolid
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s157 {
+  boxSizing: border-box
+  padding: 0px 2px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s158 {
+  display: inline
+  position: relative
+  boxSizing: border-box
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s159 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 1px 8px
+  borderRadius: 6.5px
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s160 {
+  boxSizing: border-box
+  margin: 32px 0px
+}
+style s161 {
+  boxSizing: border-box
+  width: 612px
+  height: 306px
+  aspectRatio: 2 / 1
+  borderRadius: 13px
+  background: t.blockBg
+  overflow: clip
+}
+style s162 {
+  boxSizing: border-box
+  margin: 8px 0px 0px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s163 {
+  boxSizing: border-box
+  margin: 40px 0px 12px
+  fontFamily: "Fabric Serif", serif
+  fontSize: 22px
+  fontWeight: 500
+  lineHeight: 28px
+  letterSpacing: -0.22px
+}
+style s164 {
+  boxSizing: border-box
+  margin: 16px 0px 0px
+}
+style s165 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 20px
+  columnGap: 20px
+  margin: 40px 0px 0px
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 17px
+  lineHeight: 28px
+}
+style s166 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexDirection: column
+  flexGrow: 1
+  rowGap: 2px
+  columnGap: 2px
+  padding: 22px 0px 0px
+}
+style s167 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 580px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  overflow: hidden
+  textOverflow: ellipsis
+  minWidth: 0px
+}
+style s168 {
+  boxSizing: border-box
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 15px
+  fontWeight: 600
+  lineHeight: 20px
+  whiteSpace: nowrap
+  overflow: hidden
+  textOverflow: ellipsis
+  minWidth: 0px
+}
+style s169 {
+  boxSizing: border-box
+  alignSelf: flex-start
+  borderRadius: 4.5px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 28px
+  textDecoration: underline
+  textUnderlineOffset: 2.8px
+  textDecorationThickness: 2px
+  textDecorationColor: rgba(75, 73, 71, 0.451)
+  boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
+}
+style s170 {
+  boxSizing: border-box
+  width: 100%
+  minHeight: 876px
+  margin: -32px
+  background: t.ground
+  color: t.text
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s171 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  alignItems: center
+  rowGap: 32px
+  columnGap: 32px
+  maxWidth: 1180px
+  padding: 48px 32px
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s172 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  alignItems: center
+  rowGap: 8px
+  columnGap: 8px
+  textAlign: center
+}
+style s173 {
+  boxSizing: border-box
+  color: t.textSecondary
+  textAlign: center
+}
+style s174 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 44px
+  lineHeight: 47.52px
+  letterSpacing: -0.88px
+  textAlign: center
+}
+style s175 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexDirection: column
+  alignSelf: stretch
+}
+style s176 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  rowGap: 4px
+  columnGap: 4px
+  maxWidth: 100%
+  margin: 0px 177px 18px
+}
+style s177 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexGrow: 1.8
+  alignItems: center
+  color: #000000
+  fontFamily: Arial
+  fontSize: 13.3333px
+  textAlign: center
+}
+style s178 {
+  boxSizing: border-box
+  width: 150px
+  height: 8px
+  borderRadius: 9999px
+  background: t.text
+  textAlign: center
+}
+style s179 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexGrow: 1
+  alignItems: center
+  color: #000000
+  fontFamily: Arial
+  fontSize: 13.3333px
+  textAlign: center
+}
+style s180 {
+  boxSizing: border-box
+  width: 83px
+  height: 4px
+  borderRadius: 9999px
+  background: #4c4a48
+  textAlign: center
+}
+style s181 {
+  boxSizing: border-box
+  width: 83px
+  height: 4px
+  borderRadius: 9999px
+  backgroundImage: radial-gradient(circle closest-side, rgb(147, 65, 0) calc(100% - 0.5px), rgba(0, 0, 0, 0))
+  backgroundSize: 7px 100%
+  backgroundPosition: 50% 50%
+  backgroundRepeat: space no-repeat
+  textAlign: center
+}
+style s182 {
+  boxSizing: border-box
+  width: 83px
+  height: 4px
+  borderRadius: 9999px
+  background: t.blockWell
+  textAlign: center
+}
+style s183 {
+  position: relative
+  boxSizing: border-box
+  overflow: clip visible
+}
+style s184 {
+  position: absolute
+  top: 0px
+  left: 558px
+  zIndex: 40
+  boxSizing: border-box
+  width: 762px
+  margin: 0px 0px 0px -381px
+}
+style s185 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 762px
+}
+style s186 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 762px
+  padding: 40px 40px 24px
+  borderRadius: 18px
+  background: t.raised
+}
+style s187 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  justifyContent: space-between
+  rowGap: 8px
+  columnGap: 8px
+  minHeight: 24px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 16px
+}
+style s188 {
+  boxSizing: border-box
+  fontWeight: 500
+}
+style s189 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 0px 10px 0px 7px
+  borderRadius: 9999px
+  background: t.blockBg
+  color: t.text
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 14px
+}
+style s190 {
+  width: 16px
+  height: 16px
+  color: t.text
+}
+style s191 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  flexGrow: 1
+  justifyContent: center
+  rowGap: 10px
+  columnGap: 10px
+}
+style s192 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 42px
+  lineHeight: 50.4px
+  letterSpacing: -0.42px
+}
+style s193 {
+  display: inline
+  boxSizing: border-box
+  borderRadius: 4.5px
+  letterSpacing: -0.42px
+  boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
+}
+style s194 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  rowGap: 8px
+  columnGap: 8px
+  minHeight: 24px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 14px
+}
+style s195 {
+  display: grid
+  position: relative
+  boxSizing: border-box
+  gridTemplateColumns: 24px
+  flexShrink: 0
+  alignItems: center
+}
+style s196 {
+  width: 24px
+  height: 24px
+  color: t.textSecondary
+}
+style s197 {
+  width: 14px
+  height: 14px
+  color: t.textSecondary
+}
+style s198 {
+  display: inline
+  boxSizing: border-box
+}
+style s199 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  transform: matrix3d(-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1)
+  width: 762px
+  padding: 40px 40px 24px
+  borderRadius: 18px
+  background: t.blockBg
+}
+style s200 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  rowGap: 6px
+  columnGap: 6px
+  fontWeight: 500
+}
+style s201 {
+  display: flow-root
+  boxSizing: border-box
+  color: t.textSecondary
+  fontFamily: "Fabric Serif", serif
+  fontSize: 18px
+  lineHeight: 24.3px
+  overflow: hidden
+}
+style s202 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 44px
+  fontWeight: 500
+  lineHeight: 50.6px
+  letterSpacing: -0.44px
+}
+style s203 {
+  display: inline
+  boxSizing: border-box
+  borderRadius: 4.5px
+  fontWeight: 500
+  letterSpacing: -0.44px
+  boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
+}
+style s204 {
+  boxSizing: border-box
+  maxWidth: 542.64px
+  color: t.textSecondary
+  fontFamily: "Fabric Serif", serif
+  fontSize: 21px
+  lineHeight: 30.45px
+}
+style s205 {
+  position: absolute
+  top: 0px
+  left: 558px
+  zIndex: 39
+  boxSizing: border-box
+  transform: matrix(0.95, 0, 0, 0.95, 0, 18)
+  width: 724px
+  margin: 0px 0px 0px -381px
+}
+style s206 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 724px
+}
+style s207 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 724px
+  padding: 40px 40px 24px
+  borderRadius: 18px
+  background: t.raised
+}
+style s208 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  transform: matrix3d(-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1)
+  width: 724px
+  padding: 40px 40px 24px
+  borderRadius: 18px
+  background: t.blockBg
+}
+style s209 {
+  position: absolute
+  top: 0px
+  left: 558px
+  zIndex: 38
+  boxSizing: border-box
+  transform: matrix(0.9, 0, 0, 0.9, 0, 36)
+  width: 686px
+  margin: 0px 0px 0px -381px
+}
+style s210 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 686px
+}
+style s211 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 686px
+  padding: 40px 40px 24px
+  borderRadius: 18px
+  background: t.raised
+}
+style s212 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  transform: matrix3d(-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1)
+  width: 686px
+  padding: 40px 40px 24px
+  borderRadius: 18px
+  background: t.blockBg
+}
+style s213 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: center
+  justifyContent: space-between
+  rowGap: 8px
+  columnGap: 12px
+  maxWidth: 100%
+  margin: 14px 177px 0px
+}
+style s214 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  rowGap: 4px
+  columnGap: 4px
+}
+style s215 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 1px 0px
+  borderRadius: 6.5px
+  background: t.blockBg
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+  textAlign: center
+  whiteSpace: nowrap
+  opacity: 0.45
+}
+style s216 {
+  flexShrink: 0
+  width: 18px
+  height: 18px
+  color: t.text
+}
+style s217 {
+  display: flex
+  boxSizing: border-box
+  justifyContent: center
+  minWidth: 64px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 14px
+  fontVariantNumeric: tabular-nums
+}
+style s218 {
+  position: relative
+  boxSizing: border-box
+  fontWeight: 500
+  fontVariantNumeric: tabular-nums
+}
+style s219 {
+  position: absolute
+  top: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  fontWeight: 500
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+  overflow: hidden
+}
+style s220 {
+  display: inline-block
+  position: relative
+  boxSizing: border-box
+  fontWeight: 500
+  fontVariantNumeric: tabular-nums
+}
+style s221 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 1px 0px
+  borderRadius: 6.5px
+  background: t.blockBg
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s222 {
+  display: flex
+  boxSizing: border-box
+  rowGap: 6px
+  columnGap: 6px
+  margin: 0px 0px 0px 398.062px
+}
+style s223 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  alignItems: center
+  justifyContent: center
+  rowGap: 6px
+  columnGap: 6px
+  padding: 1px 8px 1px 10px
+  borderRadius: 9px
+  background: t.blockBg
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s224 {
+  width: 18px
+  height: 18px
+  color: t.text
+}
+style s225 {
+  boxSizing: border-box
+  padding: 0px 2px 0px 0px
+  fontWeight: 500
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s226 {
+  display: inline
+  position: relative
+  boxSizing: border-box
+  fontWeight: 500
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s227 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  justifyContent: center
+  minWidth: 18px
+  padding: 0px 4px
+  borderRadius: 6.5px
+  background: rgba(25, 25, 25, 0.122)
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 14px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s228 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  alignItems: center
+  justifyContent: center
+  rowGap: 6px
+  columnGap: 6px
+  padding: 1px 8px 1px 10px
+  borderRadius: 9px
+  background: t.text
+  color: t.onAccentSolid
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s229 {
+  width: 18px
+  height: 18px
+  color: t.onAccentSolid
+}
+style s230 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  justifyContent: center
+  minWidth: 18px
+  padding: 0px 4px
+  borderRadius: 6.5px
+  background: rgba(255, 247, 247, 0.122)
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 14px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s231 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: center
+  justifyContent: center
+  rowGap: 8px
+  columnGap: 24px
+  color: t.textSecondary
+}
+style s232 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  rowGap: 3px
+  columnGap: 3px
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+  verticalAlign: middle
+}
+style s233 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  minWidth: 20px
+  padding: 1px 4px 0px
+  borderTopWidth: 1px
+  borderTopStyle: solid
+  borderTopColor: t.borderSubtle
+  borderRightWidth: 1px
+  borderRightStyle: solid
+  borderRightColor: t.borderSubtle
+  borderBottomWidth: 2px
+  borderBottomStyle: solid
+  borderBottomColor: t.borderStrong
+  borderLeftWidth: 1px
+  borderLeftStyle: solid
+  borderLeftColor: t.borderSubtle
+  borderRadius: 6px
+  background: t.raised
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 14px
+  whiteSpace: nowrap
+  verticalAlign: middle
+}
+style s234 {
+  boxSizing: border-box
+  width: 100%
+  minHeight: 1146px
+  margin: -32px
+  background: t.ground
+  color: t.text
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s235 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 40px
+  columnGap: 40px
+  maxWidth: 1180px
+  padding: 40px 32px 48px
+  margin: 0px 50px
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s236 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 8px
+  columnGap: 8px
+}
+style s237 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: end
+  rowGap: 24px
+  columnGap: 48px
+}
+style s238 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 18px 18px 18px 18px 18px 18px 18px 18px 18px 18px 18px 18px 18px
+  columnGap: 3px
+}
+style s239 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 18px 18px 18px 18px 18px 18px 18px 18px 18px 18px 18px 18px 18px
+  rowGap: 3px
+  columnGap: 3px
+}
+style s240 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s241 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s242 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s243 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s244 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s245 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #d5b5a3
+}
+style s246 {
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s247 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s248 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s249 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s250 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s251 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s252 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s253 {
+  boxSizing: border-box
+  gridColumn: 2
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s254 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s255 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s256 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s257 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s258 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s259 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s260 {
+  boxSizing: border-box
+  gridColumn: 3
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #d5b5a3
+}
+style s261 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s262 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s263 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s264 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s265 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s266 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #d5b5a3
+}
+style s267 {
+  boxSizing: border-box
+  gridColumn: 4
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s268 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s269 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s270 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s271 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #d5b5a3
+}
+style s272 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s273 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s274 {
+  boxSizing: border-box
+  gridColumn: 5
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s275 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s276 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s277 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s278 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s279 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s280 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s281 {
+  boxSizing: border-box
+  gridColumn: 6
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s282 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s283 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s284 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s285 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s286 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s287 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s288 {
+  boxSizing: border-box
+  gridColumn: 7
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s289 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s290 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s291 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s292 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s293 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s294 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s295 {
+  boxSizing: border-box
+  gridColumn: 8
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s296 {
+  boxSizing: border-box
+  gridColumn: 9
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s297 {
+  boxSizing: border-box
+  gridColumn: 9
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s298 {
+  boxSizing: border-box
+  gridColumn: 9
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s299 {
+  boxSizing: border-box
+  gridColumn: 9
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s300 {
+  boxSizing: border-box
+  gridColumn: 9
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s301 {
+  boxSizing: border-box
+  gridColumn: 9
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s302 {
+  boxSizing: border-box
+  gridColumn: 9
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s303 {
+  boxSizing: border-box
+  gridColumn: 10
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s304 {
+  boxSizing: border-box
+  gridColumn: 10
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s305 {
+  boxSizing: border-box
+  gridColumn: 10
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s306 {
+  boxSizing: border-box
+  gridColumn: 10
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s307 {
+  boxSizing: border-box
+  gridColumn: 10
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s308 {
+  boxSizing: border-box
+  gridColumn: 10
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s309 {
+  boxSizing: border-box
+  gridColumn: 10
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s310 {
+  boxSizing: border-box
+  gridColumn: 11
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s311 {
+  boxSizing: border-box
+  gridColumn: 11
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s312 {
+  boxSizing: border-box
+  gridColumn: 11
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s313 {
+  boxSizing: border-box
+  gridColumn: 11
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s314 {
+  boxSizing: border-box
+  gridColumn: 11
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s315 {
+  boxSizing: border-box
+  gridColumn: 11
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s316 {
+  boxSizing: border-box
+  gridColumn: 11
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s317 {
+  boxSizing: border-box
+  gridColumn: 12
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s318 {
+  boxSizing: border-box
+  gridColumn: 12
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #d5b5a3
+}
+style s319 {
+  boxSizing: border-box
+  gridColumn: 12
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s320 {
+  boxSizing: border-box
+  gridColumn: 12
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s321 {
+  boxSizing: border-box
+  gridColumn: 12
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s322 {
+  boxSizing: border-box
+  gridColumn: 12
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s323 {
+  boxSizing: border-box
+  gridColumn: 12
+  gridRow: 7
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s324 {
+  boxSizing: border-box
+  gridColumn: 13
+  gridRow: 1
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: t.blockWell
+}
+style s325 {
+  boxSizing: border-box
+  gridColumn: 13
+  gridRow: 2
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s326 {
+  boxSizing: border-box
+  gridColumn: 13
+  gridRow: 3
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s327 {
+  boxSizing: border-box
+  gridColumn: 13
+  gridRow: 4
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #b65a18
+}
+style s328 {
+  boxSizing: border-box
+  gridColumn: 13
+  gridRow: 5
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #c1784c
+}
+style s329 {
+  boxSizing: border-box
+  gridColumn: 13
+  gridRow: 6
+  width: 18px
+  height: 18px
+  borderRadius: 3px
+  background: #cb9577
+}
+style s330 {
+  boxSizing: border-box
+  gridColumn: 13
+  gridRow: 7
+  borderRadius: 3px
+}
+style s331 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  rowGap: 16px
+  columnGap: 40px
+}
+style s332 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column-reverse
+  rowGap: 4px
+  columnGap: 4px
+}
+style s333 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 36px
+  lineHeight: 37.8px
+  letterSpacing: -0.54px
+  fontVariantNumeric: tabular-nums
+}
+style s334 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 748px 320px
+  alignItems: start
+  rowGap: 40px
+  columnGap: 48px
+}
+style s335 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: baseline
+  rowGap: 4px
+  columnGap: 12px
+}
+style s336 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 34px
+  lineHeight: 40.8px
+  letterSpacing: -0.51px
+}
+style s337 {
+  display: inline
+  position: relative
+  boxSizing: border-box
+  letterSpacing: -0.51px
+}
+style s338 {
+  position: absolute
+  top: 1px
+  left: 0px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  letterSpacing: -0.51px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s339 {
+  display: inline-block
+  position: relative
+  boxSizing: border-box
+  letterSpacing: -0.51px
+  fontVariantNumeric: tabular-nums
+}
+style s340 {
+  display: flex
+  boxSizing: border-box
+  alignSelf: center
+  rowGap: 4px
+  columnGap: 4px
+  margin: 0px 0px 0px 302.875px
+}
+style s341 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 1px 0px
+  borderRadius: 9px
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s342 {
+  flexShrink: 0
+  width: 20px
+  height: 20px
+  color: t.text
+}
+style s343 {
+  display: flex
+  position: relative
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 1px 0px
+  borderRadius: 9px
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+  textAlign: center
+  whiteSpace: nowrap
+  opacity: 0.45
+}
+style s344 {
+  display: table
+  boxSizing: border-box
+  margin: 0px -4px
+}
+style s345 {
+  display: table-header-group
+  boxSizing: border-box
+  verticalAlign: middle
+}
+style s346 {
+  display: table-row
+  boxSizing: border-box
+  verticalAlign: middle
+}
+style s347 {
+  display: table-cell
+  boxSizing: border-box
+  padding: 1px 1px 1px 8px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  verticalAlign: middle
+  overflow: hidden
+}
+style s348 {
+  display: table-row-group
+  boxSizing: border-box
+  verticalAlign: middle
+}
+style s349 {
+  display: table-cell
+  boxSizing: border-box
+  padding: 12px
+  borderRadius: 9px
+  verticalAlign: top
+}
+style s350 {
+  position: absolute
+  top: 518.391px
+  left: 94px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s351 {
+  boxSizing: border-box
+  alignSelf: start
+  minWidth: 28px
+  padding: 0px 4px
+  margin: 0px 0px 0px -4px
+  borderRadius: 9999px
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 17px
+  fontWeight: 500
+  lineHeight: 28px
+  textAlign: center
+  fontVariantNumeric: tabular-nums
+}
+style s352 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 3px
+  columnGap: 3px
+  margin: 56px 0px 0px
+}
+style s353 {
+  display: table-cell
+  boxSizing: border-box
+  padding: 12px
+  borderRadius: 9px
+  background: t.blockBg
+  verticalAlign: top
+}
+style s354 {
+  position: absolute
+  top: 518.391px
+  left: 201.422px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s355 {
+  display: flex
+  boxSizing: border-box
+  flexWrap: wrap
+  alignItems: center
+  rowGap: 3px
+  columnGap: 3px
+}
+style s356 {
+  boxSizing: border-box
+  width: 8px
+  height: 8px
+  borderRadius: 9999px
+  background: #b65a18
+}
+style s357 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 3px
+  columnGap: 3px
+  margin: 18.5px 0px 0px
+}
+style s358 {
+  boxSizing: border-box
+  color: t.textSecondary
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 15px
+  lineHeight: 16.5px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+  overflow: hidden
+  textOverflow: ellipsis
+  minWidth: 0px
+}
+style s359 {
+  boxSizing: border-box
+  borderRadius: 9999px
+  background: t.blockWell
+  overflow: hidden
+}
+style s360 {
+  boxSizing: border-box
+  width: 35px
+  height: 6px
+  borderRadius: 9999px
+  background: #b65a18
+}
+style s361 {
+  position: absolute
+  top: 518.391px
+  left: 308.844px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s362 {
+  boxSizing: border-box
+  width: 32px
+  height: 6px
+  borderRadius: 9999px
+  background: #b65a18
+}
+style s363 {
+  position: absolute
+  top: 518.391px
+  left: 416.266px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s364 {
+  boxSizing: border-box
+  width: 79px
+  height: 6px
+  borderRadius: 9999px
+  background: #b65a18
+}
+style s365 {
+  position: absolute
+  top: 518.391px
+  left: 523.688px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s366 {
+  boxSizing: border-box
+  width: 60px
+  height: 6px
+  borderRadius: 9999px
+  background: #b65a18
+}
+style s367 {
+  position: absolute
+  top: 518.391px
+  left: 631.109px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s368 {
+  boxSizing: border-box
+  alignSelf: start
+  minWidth: 28px
+  padding: 0px 4px
+  margin: 0px 0px 0px -4px
+  borderRadius: 9999px
+  background: t.accentSolid
+  color: t.onAccentSolid
+  fontFamily: "Fabric Sans", system-ui, sans-serif
+  fontSize: 17px
+  fontWeight: 600
+  lineHeight: 28px
+  textAlign: center
+  fontVariantNumeric: tabular-nums
+}
+style s369 {
+  boxSizing: border-box
+  width: 44px
+  height: 6px
+  borderRadius: 9999px
+  background: #b65a18
+}
+style s370 {
+  position: absolute
+  top: 518.391px
+  left: 738.531px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s371 {
+  position: absolute
+  top: 634.391px
+  left: 94px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s372 {
+  position: absolute
+  top: 634.391px
+  left: 201.422px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s373 {
+  position: absolute
+  top: 634.391px
+  left: 308.844px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s374 {
+  position: absolute
+  top: 634.391px
+  left: 416.266px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s375 {
+  position: absolute
+  top: 634.391px
+  left: 523.688px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s376 {
+  position: absolute
+  top: 634.391px
+  left: 631.109px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s377 {
+  position: absolute
+  top: 634.391px
+  left: 738.531px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s378 {
+  position: absolute
+  top: 750.391px
+  left: 94px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s379 {
+  position: absolute
+  top: 750.391px
+  left: 201.422px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s380 {
+  position: absolute
+  top: 750.391px
+  left: 308.844px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s381 {
+  position: absolute
+  top: 750.391px
+  left: 416.266px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s382 {
+  position: absolute
+  top: 750.391px
+  left: 523.688px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s383 {
+  position: absolute
+  top: 750.391px
+  left: 631.109px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s384 {
+  position: absolute
+  top: 750.391px
+  left: 738.531px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s385 {
+  position: absolute
+  top: 866.391px
+  left: 94px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s386 {
+  position: absolute
+  top: 866.391px
+  left: 201.422px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s387 {
+  position: absolute
+  top: 866.391px
+  left: 308.844px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s388 {
+  position: absolute
+  top: 866.391px
+  left: 416.266px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s389 {
+  position: absolute
+  top: 866.391px
+  left: 523.688px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s390 {
+  position: absolute
+  top: 866.391px
+  left: 631.109px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s391 {
+  position: absolute
+  top: 866.391px
+  left: 738.531px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s392 {
+  position: absolute
+  top: 982.391px
+  left: 94px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s393 {
+  position: absolute
+  top: 982.391px
+  left: 201.422px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s394 {
+  display: table-cell
+  boxSizing: border-box
+  padding: 12px
+  borderRadius: 9px
+  verticalAlign: top
+  opacity: 0.4
+}
+style s395 {
+  position: absolute
+  top: 982.391px
+  left: 308.844px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s396 {
+  position: absolute
+  top: 982.391px
+  left: 416.266px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s397 {
+  position: absolute
+  top: 982.391px
+  left: 523.688px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s398 {
+  position: absolute
+  top: 982.391px
+  left: 631.109px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s399 {
+  position: absolute
+  top: 982.391px
+  left: 738.531px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s400 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 20px
+  columnGap: 20px
+}
+style s401 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 28px
+  lineHeight: 33.6px
+  letterSpacing: -0.28px
+}
+style s402 {
+  display: inline
+  position: relative
+  boxSizing: border-box
+  letterSpacing: -0.28px
+}
+style s403 {
+  position: absolute
+  top: 1px
+  left: 0px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  letterSpacing: -0.28px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s404 {
+  display: inline-block
+  position: relative
+  boxSizing: border-box
+  letterSpacing: -0.28px
+  fontVariantNumeric: tabular-nums
+}
+style s405 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 24px
+  columnGap: 24px
+}
+style s406 {
+  display: inline
+  boxSizing: border-box
+  fontVariantNumeric: tabular-nums
+}
+style s407 {
+  boxSizing: border-box
+  maxWidth: 697.68px
+  fontFamily: "Fabric Serif", serif
+  fontSize: 18px
+  lineHeight: 27px
+}
+
+/**
+ * 1:1 Prism UI — Study: Study guide (template-study-guide)
+ * @frame(x: 40, y: 40, width: 1280, height: 1645)
+ */
+public component StudyGuideBoard {
+  render div frameRoot {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    div n0 {
+      style extends s0 {}
+      article n1 {
+        style extends s1 {}
+        header n2 {
+          style extends s2 {}
+          p n3 {
+            style extends s3 {}
+            text "Field Biology 204 · Unit 3"
+          }
+          h1 n4 {
+            style extends s4 {}
+            text "The lumen moth migration"
+          }
+          div n5 {
+            style extends s5 {}
+            div n6 {
+              style extends s6 {}
+              span n7 {
+                style extends s7 {}
+                span n8 {
+                  style extends s8 {}
+                  text "Unit 3"
+                }
+              }
+              span n9 {
+                style extends s9 {}
+                span n10 {
+                  style extends s10 {}
+                  span n11 {
+                    style extends s11 {}
+                    text "3 of 5 lessons"
+                  }
+                  span n12 {
+                    style extends s12 {}
+                    text "3 of 5 lessons"
+                  }
+                }
+              }
+            }
+            div n13 {
+              style extends s13 {}
+              div n14 {
+                style extends s14 {}
+                span n15 {
+                  style extends s15 {}
+                }
+              }
+            }
+          }
+        }
+        div n16 {
+          style extends s16 {}
+          section n17 {
+            style extends s17 {}
+            div n18 {
+              style extends s18 {}
+              p n19 {
+                style extends s3 {}
+                text "Lesson 4 of 5"
+              }
+              h2 n20 {
+                style extends s19 {}
+                text "Counting in the dark"
+              }
+              p n21 {
+                style extends s9 {}
+                text "1 of 3 sections · 5 min left"
+              }
+            }
+            div n22 {
+              style extends s20 {}
+              span n23 {
+                style extends s21 {}
+                span n24 {
+                  style extends s22 {}
+                  text "Continue"
+                }
+              }
+            }
+          }
+          aside n25 {
+            style extends s23 {}
+            section n26 {
+              style extends s24 {}
+              h2 n27 {
+                style extends s25 {}
+                text "Due"
+              }
+              div n28 {
+                style extends s26 {}
+                div n29 {
+                  style extends s27 {}
+                  span n30 {
+                    style extends s9 {}
+                    text "Mon, Nov 9"
+                  }
+                  div n31 {
+                    style extends s28 {}
+                    div n32 {
+                      style extends s29 {}
+                      text "Field notes: a ridge trap"
+                      svg n33(width: "14", height: "14", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                        style extends s30 {}
+                        path n34(d: "M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h240q17 0 28.5 11.5T480-800q0 17-11.5 28.5T440-760H200v560h560v-240q0-17 11.5-28.5T800-480q17 0 28.5 11.5T840-440v240q0 33-23.5 56.5T760-120H200Zm560-584L416-360q-11 11-28 11t-28-11q-11-11-11-28t11-28l344-344H600q-17 0-28.5-11.5T560-800q0-17 11.5-28.5T600-840h200q17 0 28.5 11.5T840-800v200q0 17-11.5 28.5T800-560q-17 0-28.5-11.5T760-600v-104Z")
+                      }
+                      span n35 {
+                        style extends s31 {}
+                        text "(opens in a new tab)"
+                      }
+                    }
+                    span n36 {
+                      style extends s3 {}
+                      text "One page"
+                    }
+                  }
+                }
+                div n37 {
+                  style extends s27 {}
+                  span n38 {
+                    style extends s9 {}
+                    text "Thu, Nov 12"
+                  }
+                  div n39 {
+                    style extends s28 {}
+                    div n40 {
+                      style extends s29 {}
+                      text "Unit 3 quiz"
+                      svg n41(width: "14", height: "14", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                        style extends s30 {}
+                        path n42(d: "M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h240q17 0 28.5 11.5T480-800q0 17-11.5 28.5T440-760H200v560h560v-240q0-17 11.5-28.5T800-480q17 0 28.5 11.5T840-440v240q0 33-23.5 56.5T760-120H200Zm560-584L416-360q-11 11-28 11t-28-11q-11-11-11-28t11-28l344-344H600q-17 0-28.5-11.5T560-800q0-17 11.5-28.5T600-840h200q17 0 28.5 11.5T840-800v200q0 17-11.5 28.5T800-560q-17 0-28.5-11.5T760-600v-104Z")
+                      }
+                      span n43 {
+                        style extends s32 {}
+                        text "(opens in a new tab)"
+                      }
+                    }
+                    span n44 {
+                      style extends s3 {}
+                      text "Lessons 1–5"
+                    }
+                  }
+                }
+              }
+            }
+            div n45 {
+              style extends s33 {}
+              div n46 {
+                style extends s34 {}
+                div n47 {
+                  style extends s35 {}
+                  h2 n48 {
+                    style extends s36 {}
+                    span n49 {
+                      style extends s37 {}
+                      text "Cards"
+                    }
+                  }
+                  p n50 {
+                    style extends s3 {}
+                    text "8 cards · 2 Known · 1 Again"
+                  }
+                }
+              }
+            }
+            div n51 {
+              style extends s33 {}
+              div n52 {
+                style extends s38 {}
+                div n53 {
+                  style extends s34 {}
+                  div n54 {
+                    style extends s35 {}
+                    h2 n55 {
+                      style extends s36 {}
+                      span n56 {
+                        style extends s37 {}
+                        text "Study log"
+                      }
+                    }
+                    p n57 {
+                      style extends s3 {}
+                      text "This week: 5 days · 80 min"
+                    }
+                  }
+                }
+                div n58 {
+                  style extends s39 {}
+                  span n59 {
+                    style extends s40 {}
+                    span n60 {
+                      style extends s41 {}
+                    }
+                    span n61 {
+                      style extends s41 {}
+                    }
+                    span n62 {
+                      style extends s41 {}
+                      text "Oct"
+                    }
+                    span n63 {
+                      style extends s41 {}
+                    }
+                    span n64 {
+                      style extends s41 {}
+                    }
+                    span n65 {
+                      style extends s41 {}
+                    }
+                    span n66 {
+                      style extends s41 {}
+                    }
+                    span n67 {
+                      style extends s42 {}
+                      text "Nov"
+                    }
+                  }
+                  span n68 {
+                    style extends s43 {}
+                    span n69 {
+                      style extends s44 {}
+                    }
+                    span n70 {
+                      style extends s45 {}
+                    }
+                    span n71 {
+                      style extends s46 {}
+                    }
+                    span n72 {
+                      style extends s47 {}
+                    }
+                    span n73 {
+                      style extends s48 {}
+                    }
+                    span n74 {
+                      style extends s49 {}
+                    }
+                    span n75 {
+                      style extends s50 {}
+                    }
+                    span n76 {
+                      style extends s51 {}
+                    }
+                    span n77 {
+                      style extends s52 {}
+                    }
+                    span n78 {
+                      style extends s53 {}
+                    }
+                    span n79 {
+                      style extends s54 {}
+                    }
+                    span n80 {
+                      style extends s55 {}
+                    }
+                    span n81 {
+                      style extends s56 {}
+                    }
+                    span n82 {
+                      style extends s57 {}
+                    }
+                    span n83 {
+                      style extends s58 {}
+                    }
+                    span n84 {
+                      style extends s59 {}
+                    }
+                    span n85 {
+                      style extends s60 {}
+                    }
+                    span n86 {
+                      style extends s61 {}
+                    }
+                    span n87 {
+                      style extends s62 {}
+                    }
+                    span n88 {
+                      style extends s63 {}
+                    }
+                    span n89 {
+                      style extends s64 {}
+                    }
+                    span n90 {
+                      style extends s65 {}
+                    }
+                    span n91 {
+                      style extends s66 {}
+                    }
+                    span n92 {
+                      style extends s67 {}
+                    }
+                    span n93 {
+                      style extends s68 {}
+                    }
+                    span n94 {
+                      style extends s69 {}
+                    }
+                    span n95 {
+                      style extends s70 {}
+                    }
+                    span n96 {
+                      style extends s71 {}
+                    }
+                    span n97 {
+                      style extends s72 {}
+                    }
+                    span n98 {
+                      style extends s73 {}
+                    }
+                    span n99 {
+                      style extends s74 {}
+                    }
+                    span n100 {
+                      style extends s75 {}
+                    }
+                    span n101 {
+                      style extends s76 {}
+                    }
+                    span n102 {
+                      style extends s77 {}
+                    }
+                    span n103 {
+                      style extends s78 {}
+                    }
+                    span n104 {
+                      style extends s79 {}
+                    }
+                    span n105 {
+                      style extends s80 {}
+                    }
+                    span n106 {
+                      style extends s81 {}
+                    }
+                    span n107 {
+                      style extends s82 {}
+                    }
+                    span n108 {
+                      style extends s83 {}
+                    }
+                    span n109 {
+                      style extends s84 {}
+                    }
+                    span n110 {
+                      style extends s85 {}
+                    }
+                    span n111 {
+                      style extends s86 {}
+                    }
+                    span n112 {
+                      style extends s87 {}
+                    }
+                    span n113 {
+                      style extends s88 {}
+                    }
+                    span n114 {
+                      style extends s89 {}
+                    }
+                    span n115 {
+                      style extends s90 {}
+                    }
+                    span n116 {
+                      style extends s91 {}
+                    }
+                    span n117 {
+                      style extends s92 {}
+                    }
+                    span n118 {
+                      style extends s93 {}
+                    }
+                    span n119 {
+                      style extends s94 {}
+                    }
+                    span n120 {
+                      style extends s95 {}
+                    }
+                    span n121 {
+                      style extends s96 {}
+                    }
+                    span n122 {
+                      style extends s97 {}
+                    }
+                    span n123 {
+                      style extends s98 {}
+                    }
+                    span n124 {
+                      style extends s99 {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+          section n125 {
+            style extends s100 {}
+            h2 n126 {
+              style extends s25 {}
+              text "Lessons"
+            }
+            div n127 {
+              style extends s28 {}
+              div n128 {
+                style extends s101 {}
+                div n129 {
+                  style extends s102 {}
+                  span n130 {
+                    style extends s103 {}
+                    text "1"
+                  }
+                  span n131 {
+                    style extends s18 {}
+                    span n132 {
+                      style extends s104 {}
+                      span n133 {
+                        style extends s105 {}
+                        span n134 {
+                          style extends s106 {}
+                          text "Behavior"
+                        }
+                      }
+                      span n135 {
+                        style extends s107 {}
+                        svg n136(width: "14", height: "14", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          style extends s108 {}
+                          path n137(d: "m429-438-60-59q-11-11-25-11t-25 11q-11 11-11 25.5t11 25.5l85 85q11 11 25 11t25-11l187-187q11-11 11-25.5T641-599q-11-11-25-11t-25 11L429-438Zm51 342q-79 0-149-30t-122.5-82.5Q156-261 126-331T96-480q0-80 30-149.5t82.5-122Q261-804 331-834t149-30q80 0 149.5 30t122 82.5Q804-699 834-629.5T864-480q0 79-30 149t-82.5 122.5Q699-156 629.5-126T480-96Z")
+                        }
+                        span n138 {
+                          style extends s106 {}
+                          text "Read"
+                        }
+                      }
+                    }
+                    span n139 {
+                      style extends s109 {}
+                      span n140 {
+                        style extends s110 {}
+                        text "Leaving the valley"
+                      }
+                    }
+                    span n141 {
+                      style extends s18 {}
+                      span n142 {
+                        style extends s111 {}
+                        text "Lesson 1, Behavior, Read."
+                      }
+                      span n143 {
+                        style extends s112 {}
+                        text "Where the moths go each autumn, and the route over the pass."
+                      }
+                      span n144 {
+                        style extends s9 {}
+                        text "5 min"
+                      }
+                    }
+                  }
+                }
+              }
+              div n145 {
+                style extends s113 {}
+                div n146 {
+                  style extends s102 {}
+                  span n147 {
+                    style extends s103 {}
+                    text "2"
+                  }
+                  span n148 {
+                    style extends s18 {}
+                    span n149 {
+                      style extends s104 {}
+                      span n150 {
+                        style extends s114 {}
+                        span n151 {
+                          style extends s106 {}
+                          text "Senses"
+                        }
+                      }
+                      span n152 {
+                        style extends s107 {}
+                        svg n153(width: "14", height: "14", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          style extends s108 {}
+                          path n154(d: "m429-438-60-59q-11-11-25-11t-25 11q-11 11-11 25.5t11 25.5l85 85q11 11 25 11t25-11l187-187q11-11 11-25.5T641-599q-11-11-25-11t-25 11L429-438Zm51 342q-79 0-149-30t-122.5-82.5Q156-261 126-331T96-480q0-80 30-149.5t82.5-122Q261-804 331-834t149-30q80 0 149.5 30t122 82.5Q804-699 834-629.5T864-480q0 79-30 149t-82.5 122.5Q699-156 629.5-126T480-96Z")
+                        }
+                        span n155 {
+                          style extends s106 {}
+                          text "Read"
+                        }
+                      }
+                    }
+                    span n156 {
+                      style extends s109 {}
+                      span n157 {
+                        style extends s110 {}
+                        text "Steering by lichen glow"
+                      }
+                    }
+                    span n158 {
+                      style extends s18 {}
+                      span n159 {
+                        style extends s115 {}
+                        text "Lesson 2, Senses, Read."
+                      }
+                      span n160 {
+                        style extends s112 {}
+                        text "How a moth finds its way over a ridge at night."
+                      }
+                      span n161 {
+                        style extends s9 {}
+                        text "6 min"
+                      }
+                    }
+                  }
+                }
+              }
+              div n162 {
+                style extends s113 {}
+                div n163 {
+                  style extends s102 {}
+                  span n164 {
+                    style extends s103 {}
+                    text "3"
+                  }
+                  span n165 {
+                    style extends s18 {}
+                    span n166 {
+                      style extends s104 {}
+                      span n167 {
+                        style extends s116 {}
+                        span n168 {
+                          style extends s106 {}
+                          text "Weather"
+                        }
+                      }
+                      span n169 {
+                        style extends s107 {}
+                        svg n170(width: "14", height: "14", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          style extends s108 {}
+                          path n171(d: "m429-438-60-59q-11-11-25-11t-25 11q-11 11-11 25.5t11 25.5l85 85q11 11 25 11t25-11l187-187q11-11 11-25.5T641-599q-11-11-25-11t-25 11L429-438Zm51 342q-79 0-149-30t-122.5-82.5Q156-261 126-331T96-480q0-80 30-149.5t82.5-122Q261-804 331-834t149-30q80 0 149.5 30t122 82.5Q804-699 834-629.5T864-480q0 79-30 149t-82.5 122.5Q699-156 629.5-126T480-96Z")
+                        }
+                        span n172 {
+                          style extends s106 {}
+                          text "Read"
+                        }
+                      }
+                    }
+                    span n173 {
+                      style extends s109 {}
+                      span n174 {
+                        style extends s110 {}
+                        text "The two still nights"
+                      }
+                    }
+                    span n175 {
+                      style extends s18 {}
+                      span n176 {
+                        style extends s117 {}
+                        text "Lesson 3, Weather, Read."
+                      }
+                      span n177 {
+                        style extends s112 {}
+                        text "Why most moths wait for the first frost."
+                      }
+                      span n178 {
+                        style extends s9 {}
+                        text "5 min"
+                      }
+                    }
+                  }
+                }
+              }
+              div n179 {
+                style extends s113 {}
+                div n180 {
+                  style extends s102 {}
+                  span n181 {
+                    style extends s103 {}
+                    text "4"
+                  }
+                  span n182 {
+                    style extends s18 {}
+                    span n183 {
+                      style extends s104 {}
+                      span n184 {
+                        style extends s118 {}
+                        span n185 {
+                          style extends s106 {}
+                          text "Method"
+                        }
+                      }
+                      span n186 {
+                        style extends s107 {}
+                        svg n187(width: "14", height: "14", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          style extends s108 {}
+                          path n188(d: "M480-240q100 0 170-70t70-170q0-88-56.5-153.5T520-716q-16-2-28 9t-12 27v200L338-338q-11 11-10.5 27t13.5 26q29 23 65 34t74 11Zm0 144q-79 0-149-30t-122.5-82.5Q156-261 126-331T96-480q0-80 30-149.5t82.5-122Q261-804 331-834t149-30q80 0 149.5 30t122 82.5Q804-699 834-629.5T864-480q0 79-30 149t-82.5 122.5Q699-156 629.5-126T480-96Z")
+                        }
+                        span n189 {
+                          style extends s106 {}
+                          text "In progress"
+                        }
+                      }
+                    }
+                    span n190 {
+                      style extends s119 {}
+                      span n191 {
+                        style extends s120 {}
+                        text "Counting in the dark"
+                      }
+                    }
+                    span n192 {
+                      style extends s18 {}
+                      span n193 {
+                        style extends s121 {}
+                        text "Lesson 4, Method, In progress."
+                      }
+                      span n194 {
+                        style extends s112 {}
+                        text "How field teams count a crossing nobody can see."
+                      }
+                      span n195 {
+                        style extends s9 {}
+                        text "7 min · 1 of 3 sections"
+                      }
+                    }
+                  }
+                }
+              }
+              div n196 {
+                style extends s113 {}
+                div n197 {
+                  style extends s102 {}
+                  span n198 {
+                    style extends s103 {}
+                    text "5"
+                  }
+                  span n199 {
+                    style extends s18 {}
+                    span n200 {
+                      style extends s104 {}
+                      span n201 {
+                        style extends s122 {}
+                        span n202 {
+                          style extends s106 {}
+                          text "Climate"
+                        }
+                      }
+                      span n203 {
+                        style extends s107 {}
+                        svg n204(width: "14", height: "14", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          style extends s108 {}
+                          path n205(d: "m486-444-32 32q-11 11-10.5 25t11.5 25q11 11 25.5 11t25.5-11l93.24-93.24Q610-466 610-480.18q0-14.18-11-24.82l-94-94q-11-11-25-11t-25 11q-11 11-11 25.5t11 25.5l31 32H371.71q-15.17 0-25.44 10.29Q336-495.42 336-480.21t10.27 25.71q10.27 10.5 25.44 10.5H486Zm-5.72 348Q401-96 331-126t-122.5-82.5Q156-261 126-330.96t-30-149.5Q96-560 126-629.5q30-69.5 82.5-122T330.96-834q69.96-30 149.5-30t149.04 30q69.5 30 122 82.5T834-629.28q30 69.73 30 149Q864-401 834-331t-82.5 122.5Q699-156 629.28-126q-69.73 30-149 30Zm-.28-72q130 0 221-91t91-221q0-130-91-221t-221-91q-130 0-221 91t-91 221q0 130 91 221t221 91Zm0-312Z")
+                        }
+                        span n206 {
+                          style extends s106 {}
+                          text "Next"
+                        }
+                      }
+                    }
+                    span n207 {
+                      style extends s119 {}
+                      span n208 {
+                        style extends s120 {}
+                        text "A warm autumn"
+                      }
+                    }
+                    span n209 {
+                      style extends s18 {}
+                      span n210 {
+                        style extends s123 {}
+                        text "Lesson 5, Climate, Next."
+                      }
+                      span n211 {
+                        style extends s112 {}
+                        text "What a late first frost changes."
+                      }
+                      span n212 {
+                        style extends s9 {}
+                        text "4 min"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          section n213 {
+            style extends s124 {}
+            h2 n214 {
+              style extends s25 {}
+              text "So far"
+            }
+            div n215 {
+              style extends s8 {}
+              div n216 {
+                style extends s125 {}
+                span n217 {
+                  style extends s126 {}
+                  text "1"
+                }
+                div n218 {
+                  style extends s18 {}
+                  div n219 {
+                    style extends s127 {}
+                    text "Southern slopes"
+                  }
+                  p n220 {
+                    style extends s128 {}
+                    text "Each autumn the moths leave the valley floor and cross the Ostry Pass to winter on the southern slopes."
+                  }
+                }
+              }
+              div n221 {
+                style extends s129 {}
+                span n222 {
+                  style extends s126 {}
+                  text "2"
+                }
+                div n223 {
+                  style extends s18 {}
+                  div n224 {
+                    style extends s127 {}
+                    text "Lichen glow"
+                  }
+                  p n225 {
+                    style extends s128 {}
+                    text "They fly at night, low over the scree, and steer by the faint glow of the ridge lichen."
+                  }
+                }
+              }
+              div n226 {
+                style extends s130 {}
+                span n227 {
+                  style extends s126 {}
+                  text "3"
+                }
+                div n228 {
+                  style extends s18 {}
+                  div n229 {
+                    style extends s127 {}
+                    text "After the first frost"
+                  }
+                  p n230 {
+                    style extends s128 {}
+                    text "Most cross on the two still nights after the first frost, when the air over the ridge is calm."
+                  }
+                }
+              }
+            }
+          }
+        }
+        footer n231 {
+          style extends s8 {}
+          div n232 {
+            style extends s131 {}
+            text "Unit 3 on the course site"
+            svg n233(width: "13", height: "13", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+              style extends s132 {}
+              path n234(d: "M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h240q17 0 28.5 11.5T480-800q0 17-11.5 28.5T440-760H200v560h560v-240q0-17 11.5-28.5T800-480q17 0 28.5 11.5T840-440v240q0 33-23.5 56.5T760-120H200Zm560-584L416-360q-11 11-28 11t-28-11q-11-11-11-28t11-28l344-344H600q-17 0-28.5-11.5T560-800q0-17 11.5-28.5T600-840h200q17 0 28.5 11.5T840-800v200q0 17-11.5 28.5T800-560q-17 0-28.5-11.5T760-600v-104Z")
+            }
+            span n235 {
+              style extends s133 {}
+              text "(opens in a new tab)"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 1:1 Prism UI — Study: Study lesson (template-study-lesson)
+ * @frame(x: 1560, y: 40, width: 1280, height: 1639)
+ */
+public component StudyLessonBoard {
+  render div frameRoot {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    div n236 {
+      style extends s134 {}
+      div n237 {
+        style extends s135 {}
+        article n238 {
+          style extends s136 {}
+          nav n239 {
+            style extends s137 {}
+            div n240 {
+              style extends s131 {}
+              text "Unit 3: The lumen moth migration"
+            }
+          }
+          p n241 {
+            style extends s138 {}
+            span n242 {
+              style extends s118 {}
+              span n243 {
+                style extends s106 {}
+                text "Method"
+              }
+            }
+            span n244 {
+              style extends s8 {}
+              text "Lesson 4 of 5"
+            }
+          }
+          h1 n245 {
+            style extends s139 {}
+            text "Counting in the dark"
+          }
+          p n246 {
+            style extends s140 {}
+            text "How field teams count a crossing nobody can see."
+          }
+          p n247 {
+            style extends s141 {}
+            span n248 {
+              style extends s142 {}
+              span n249 {
+                style extends s143 {}
+                text "7 min read"
+              }
+            }
+          }
+          div n250 {
+            style extends s144 {}
+            p n251 {
+              style extends s145 {}
+              text "How many lumen moths cross the Ostry Pass each autumn?"
+            }
+            p n252 {
+              style extends s146 {}
+              text "Guess the figure: moths crossing in a season"
+            }
+            div n253 {
+              style extends s147 {}
+              div n254 {
+                style extends s148 {}
+                div n255 {
+                  style extends s13 {}
+                  span n256 {
+                    style extends s149 {}
+                  }
+                  span n257 {
+                    style extends s150 {}
+                  }
+                  div n258 {
+                    style extends s151 {}
+                    div n259 {
+                      style extends s152 {}
+                      div n260 {
+                        style extends s153 {}
+                        text "3"
+                      }
+                    }
+                  }
+                }
+              }
+              output n261 {
+                style extends s154 {}
+                text "3.0"
+                span n262 {
+                  style extends s155 {}
+                  text "million"
+                }
+              }
+              div n263 {
+                style extends s104 {}
+                div n264 {
+                  style extends s156 {}
+                  span n265 {
+                    style extends s157 {}
+                    span n266 {
+                      style extends s158 {}
+                      text "Guess"
+                    }
+                  }
+                }
+                div n267 {
+                  style extends s159 {}
+                  span n268 {
+                    style extends s157 {}
+                    span n269 {
+                      style extends s158 {}
+                      text "Show the answer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+          figure n270 {
+            style extends s160 {}
+            div n271 {
+              style extends s161 {}
+              svg phn271(viewBox: "0 0 300 200", preserveAspectRatio: "none") {
+                style {
+                  width: 100%
+                  height: 100%
+                  display: block
+                }
+                line l1(x1: "0", y1: "0", x2: "300", y2: "200", stroke: "currentColor", strokeOpacity: "0.22", strokeWidth: "1")
+                line l2(x1: "300", y1: "0", x2: "0", y2: "200", stroke: "currentColor", strokeOpacity: "0.22", strokeWidth: "1")
+              }
+            }
+            figcaption n272 {
+              style extends s162 {}
+              text "Figure 3.4 A ridge trap on the Ostry Pass."
+            }
+          }
+          h2 n273 {
+            style extends s163 {}
+            text "Not by eye"
+          }
+          p n274 {
+            style extends s164 {}
+            text "Nearly nine in ten moths cross after dark, low over the scree. Nobody can count them by eye."
+          }
+          h2 n275 {
+            style extends s163 {}
+            text "Ridge traps"
+          }
+          p n276 {
+            style extends s164 {}
+            text "Field teams set traps along the ridge, on the lichen line, where the moths fly lowest. The traps run for six nights around the first frost."
+          }
+          p n277 {
+            style extends s164 {}
+            text "Each morning the team counts the catch, marks the moths, and lets them go on the southern side."
+          }
+          h2 n278 {
+            style extends s163 {}
+            text "Scaling up"
+          }
+          p n279 {
+            style extends s164 {}
+            text "The traps cover a known share of the ridge. The team scales the catch up by that share to estimate the whole crossing."
+          }
+          p n280 {
+            style extends s164 {}
+            text "The last count came to about 2.4 million. It misses moths that turn back before the ridge, so more set out than the count says."
+          }
+          footer n281 {
+            style extends s165 {}
+            div n282 {
+              style extends s33 {}
+              div n283 {
+                style extends s34 {}
+                div n284 {
+                  style extends s166 {}
+                  span n285 {
+                    style extends s167 {}
+                    text "Next lesson"
+                  }
+                  h2 n286 {
+                    style extends s168 {}
+                    span n287 {
+                      style extends s37 {}
+                      text "A warm autumn"
+                    }
+                  }
+                  p n288 {
+                    style extends s146 {}
+                    text "Lesson 5 · 4 min"
+                  }
+                }
+              }
+            }
+            div n289 {
+              style extends s169 {}
+              text "Back to Unit 3"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 1:1 Prism UI — Study: Flashcards (template-flashcards)
+ * @frame(x: 3080, y: 40, width: 1280, height: 876)
+ */
+public component FlashcardsBoard {
+  render div frameRoot {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    div n290 {
+      style extends s170 {}
+      article n291 {
+        style extends s171 {}
+        header n292 {
+          style extends s172 {}
+          p n293 {
+            style extends s173 {}
+            text "Field Biology 204 · Unit 3 · Cards"
+          }
+          h1 n294 {
+            style extends s174 {}
+            text "The lumen moth migration"
+          }
+        }
+        div n295 {
+          style extends s175 {}
+          div n296 {
+            style extends s176 {}
+            div n297 {
+              style extends s177 {}
+              span n298 {
+                style extends s178 {}
+              }
+            }
+            div n299 {
+              style extends s179 {}
+              span n300 {
+                style extends s180 {}
+              }
+            }
+            div n301 {
+              style extends s179 {}
+              span n302 {
+                style extends s181 {}
+              }
+            }
+            div n303 {
+              style extends s179 {}
+              span n304 {
+                style extends s182 {}
+              }
+            }
+            div n305 {
+              style extends s179 {}
+              span n306 {
+                style extends s182 {}
+              }
+            }
+            div n307 {
+              style extends s179 {}
+              span n308 {
+                style extends s182 {}
+              }
+            }
+            div n309 {
+              style extends s179 {}
+              span n310 {
+                style extends s182 {}
+              }
+            }
+            div n311 {
+              style extends s179 {}
+              span n312 {
+                style extends s182 {}
+              }
+            }
+          }
+          div n313 {
+            style extends s183 {}
+            div n314 {
+              style extends s184 {}
+              div n315 {
+                style extends s185 {}
+                div n316 {
+                  style extends s186 {}
+                  div n317 {
+                    style extends s26 {}
+                    div n318 {
+                      style extends s187 {}
+                      span n319 {
+                        style extends s188 {}
+                        text "Question"
+                      }
+                      span n320 {
+                        style extends s189 {}
+                        svg n321(width: "16", height: "16", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          style extends s190 {}
+                          path n322(d: "m389-369 299-299q10.91-11 25.45-11Q728-679 739-668t11 25.58q0 14.58-10.61 25.19L415-292q-10.91 11-25.45 11Q375-281 364-292L221-435q-11-11-11-25.5t11-25.5q11-11 25.67-11 14.66 0 25.33 11l117 117Z")
+                        }
+                        text "Known"
+                      }
+                    }
+                    div n323 {
+                      style extends s191 {}
+                      div n324 {
+                        style extends s192 {}
+                        span n325 {
+                          style extends s193 {}
+                          text "Where do lumen moths spend the winter?"
+                        }
+                      }
+                    }
+                    div n326 {
+                      style extends s194 {}
+                      span n327 {
+                        style extends s195 {}
+                        svg n328(viewBox: "0 0 24 24", width: "24", height: "24") {
+                          style extends s196 {}
+                          circle n329(cx: "12", cy: "12", r: "11")
+                          circle n330(cx: "12", cy: "12", r: "11", pathLength: "1")
+                        }
+                        svg n331(width: "14", height: "14", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          style extends s197 {}
+                          path n332(d: "M412-48q-21.95 0-40.98-9Q352-66 338-83L68.15-408.7Q59-420 59.92-434q.93-14 11.08-24l4-4q17-17 41.5-20.5T162-473l126 74v-381q0-15.3 10.29-25.65Q308.58-816 323.79-816t25.71 10.35Q360-795.3 360-780v300h80v-396q0-15.3 10.29-25.65Q460.58-912 475.79-912t25.71 10.35Q512-891.3 512-876v396h80v-348q0-15.3 10.29-25.65Q612.58-864 627.79-864t25.71 10.35Q664-843.3 664-828v348h80v-252q0-15.3 10.29-25.65Q764.58-768 779.79-768t25.71 10.35Q816-747.3 816-732v540q0 60-42 102T672-48H412Z")
+                        }
+                      }
+                      span n333 {
+                        style extends s8 {}
+                        span n334 {
+                          style extends s198 {}
+                          text "Click to flip, hold to peek"
+                        }
+                      }
+                    }
+                  }
+                }
+                div n335 {
+                  style extends s199 {}
+                  div n336 {
+                    style extends s26 {}
+                    div n337 {
+                      style extends s187 {}
+                      span n338 {
+                        style extends s200 {}
+                        text "Answer"
+                      }
+                      span n339 {
+                        style extends s189 {}
+                        svg n340(width: "16", height: "16", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          style extends s190 {}
+                          path n341(d: "m389-369 299-299q10.91-11 25.45-11Q728-679 739-668t11 25.58q0 14.58-10.61 25.19L415-292q-10.91 11-25.45 11Q375-281 364-292L221-435q-11-11-11-25.5t11-25.5q11-11 25.67-11 14.66 0 25.33 11l117 117Z")
+                        }
+                        text "Known"
+                      }
+                    }
+                    div n342 {
+                      style extends s201 {}
+                      text "Where do lumen moths spend the winter?"
+                    }
+                    div n343 {
+                      style extends s191 {}
+                      div n344 {
+                        style extends s202 {}
+                        span n345 {
+                          style extends s203 {}
+                          text "The southern slopes"
+                        }
+                      }
+                      div n346 {
+                        style extends s204 {}
+                        text "They cross the Ostry Pass from the valley floor each autumn."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            div n347 {
+              style extends s205 {}
+              div n348 {
+                style extends s206 {}
+                div n349 {
+                  style extends s207 {}
+                }
+                div n350 {
+                  style extends s208 {}
+                }
+              }
+            }
+            div n351 {
+              style extends s209 {}
+              div n352 {
+                style extends s210 {}
+                div n353 {
+                  style extends s211 {}
+                }
+                div n354 {
+                  style extends s212 {}
+                }
+              }
+            }
+          }
+          div n355 {
+            style extends s213 {}
+            div n356 {
+              style extends s214 {}
+              div n357 {
+                style extends s215 {}
+                svg n358(width: "18", height: "18", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                  style extends s216 {}
+                  path n359(d: "m438-480 164 164q11 11 11 25.5T602-265q-11 11-25.5 11t-25.84-11.34L361-455q-5-5.4-7.5-11.7-2.5-6.3-2.5-13.5t2.5-13.5Q356-500 361-505l189.66-189.66Q562-706 576.5-706t25.5 11q11 11 11 25.5T602-644L438-480Z")
+                }
+              }
+              span n360 {
+                style extends s217 {}
+                span n361 {
+                  style extends s218 {}
+                  span n362 {
+                    style extends s219 {}
+                    text "1 of 8"
+                  }
+                  span n363 {
+                    style extends s220 {}
+                    text "1 of 8"
+                  }
+                }
+              }
+              div n364 {
+                style extends s221 {}
+                svg n365(width: "18", height: "18", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                  style extends s216 {}
+                  path n366(d: "M522-480 358-644q-11-11-11-25.5t11-25.5q11-11 25.5-11t25.84 11.34L599-505q5 5.4 7.5 11.7 2.5 6.3 2.5 13.5t-2.5 13.5Q604-460 599-455L409.34-265.34Q398-254 384-254.5T359-266q-11-11-11-25.5t11-25.5l163-163Z")
+                }
+              }
+            }
+            div n367 {
+              style extends s222 {}
+              div n368 {
+                style extends s223 {}
+                svg n369(width: "18", height: "18", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                  style extends s224 {}
+                  path n370(d: "M401-155q-93-25-151-100t-58-171q0-51 15-98.5t47-85.5q10-11 25-10.5t26 11.5q10 10 10 24.5t-9 25.5q-22 29-32 63.5T264-425q0 71 42.5 126.5T417-223q12 4 19.5 13t7.5 21q0 17-13 28t-30 6Zm157 1q-16 5-29-6.5T516-189q0-12 8-21t19-13q69-21 111-78.5T696-431q0-90-63.5-152.5T478-646h-3l16 16q11 11 10 25t-12 25q-11 11-25.5 11T439-580l-77-76q-5-5-7.5-12.5T352-684q0-7 3-13.5t8-11.5l78-78q11-11 25-11t25 11q11 11 10.5 25.5T491-736l-16 18h3q121 0 205.5 83.5T768-431q0 97-58 174T558-154Z")
+                }
+                span n371 {
+                  style extends s225 {}
+                  span n372 {
+                    style extends s226 {}
+                    text "Again"
+                  }
+                }
+                span n373 {
+                  style extends s227 {}
+                  text "A"
+                }
+              }
+              div n374 {
+                style extends s228 {}
+                svg n375(width: "18", height: "18", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                  style extends s229 {}
+                  path n376(d: "m389-369 299-299q10.91-11 25.45-11Q728-679 739-668t11 25.58q0 14.58-10.61 25.19L415-292q-10.91 11-25.45 11Q375-281 364-292L221-435q-11-11-11-25.5t11-25.5q11-11 25.67-11 14.66 0 25.33 11l117 117Z")
+                }
+                span n377 {
+                  style extends s225 {}
+                  span n378 {
+                    style extends s226 {}
+                    text "Known"
+                  }
+                }
+                span n379 {
+                  style extends s230 {}
+                  text "K"
+                }
+              }
+            }
+          }
+          div n380 {
+            style extends s152 {}
+            text "Card 1 of 8, marked known. Question: Where do lumen moths spend the winter?"
+          }
+        }
+        p n381 {
+          style extends s231 {}
+          span n382 {
+            style extends s214 {}
+            span n383 {
+              style extends s232 {}
+              span n384 {
+                style extends s233 {}
+                text "←"
+              }
+            }
+            span n385 {
+              style extends s232 {}
+              span n386 {
+                style extends s233 {}
+                text "→"
+              }
+            }
+            text "Move"
+          }
+          span n387 {
+            style extends s214 {}
+            span n388 {
+              style extends s232 {}
+              span n389 {
+                style extends s233 {}
+                text "Space"
+              }
+            }
+            text "Flip"
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 1:1 Prism UI — Study: Practice log (template-practice-log)
+ * @frame(x: 40, y: 2105, width: 1280, height: 1146)
+ */
+public component PracticeLogBoard {
+  render div frameRoot {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    div n390 {
+      style extends s234 {}
+      article n391 {
+        style extends s235 {}
+        header n392 {
+          style extends s236 {}
+          p n393 {
+            style extends s3 {}
+            text "Field Biology 204 · Autumn term"
+          }
+          h1 n394 {
+            style extends s4 {}
+            text "Rafi’s study log"
+          }
+        }
+        section n395 {
+          style extends s237 {}
+          div n396 {
+            style extends s39 {}
+            span n397 {
+              style extends s238 {}
+              span n398 {
+                style extends s41 {}
+                text "Aug"
+              }
+              span n399 {
+                style extends s41 {}
+              }
+              span n400 {
+                style extends s41 {}
+              }
+              span n401 {
+                style extends s41 {}
+                text "Sep"
+              }
+              span n402 {
+                style extends s41 {}
+              }
+              span n403 {
+                style extends s41 {}
+              }
+              span n404 {
+                style extends s41 {}
+              }
+              span n405 {
+                style extends s41 {}
+                text "Oct"
+              }
+              span n406 {
+                style extends s41 {}
+              }
+              span n407 {
+                style extends s41 {}
+              }
+              span n408 {
+                style extends s41 {}
+              }
+              span n409 {
+                style extends s41 {}
+              }
+              span n410 {
+                style extends s42 {}
+                text "Nov"
+              }
+            }
+            span n411 {
+              style extends s239 {}
+              span n412 {
+                style extends s240 {}
+              }
+              span n413 {
+                style extends s241 {}
+              }
+              span n414 {
+                style extends s242 {}
+              }
+              span n415 {
+                style extends s243 {}
+              }
+              span n416 {
+                style extends s244 {}
+              }
+              span n417 {
+                style extends s245 {}
+              }
+              span n418 {
+                style extends s246 {}
+              }
+              span n419 {
+                style extends s247 {}
+              }
+              span n420 {
+                style extends s248 {}
+              }
+              span n421 {
+                style extends s249 {}
+              }
+              span n422 {
+                style extends s250 {}
+              }
+              span n423 {
+                style extends s251 {}
+              }
+              span n424 {
+                style extends s252 {}
+              }
+              span n425 {
+                style extends s253 {}
+              }
+              span n426 {
+                style extends s254 {}
+              }
+              span n427 {
+                style extends s255 {}
+              }
+              span n428 {
+                style extends s256 {}
+              }
+              span n429 {
+                style extends s257 {}
+              }
+              span n430 {
+                style extends s258 {}
+              }
+              span n431 {
+                style extends s259 {}
+              }
+              span n432 {
+                style extends s260 {}
+              }
+              span n433 {
+                style extends s261 {}
+              }
+              span n434 {
+                style extends s262 {}
+              }
+              span n435 {
+                style extends s263 {}
+              }
+              span n436 {
+                style extends s264 {}
+              }
+              span n437 {
+                style extends s265 {}
+              }
+              span n438 {
+                style extends s266 {}
+              }
+              span n439 {
+                style extends s267 {}
+              }
+              span n440 {
+                style extends s268 {}
+              }
+              span n441 {
+                style extends s269 {}
+              }
+              span n442 {
+                style extends s270 {}
+              }
+              span n443 {
+                style extends s271 {}
+              }
+              span n444 {
+                style extends s272 {}
+              }
+              span n445 {
+                style extends s273 {}
+              }
+              span n446 {
+                style extends s274 {}
+              }
+              span n447 {
+                style extends s275 {}
+              }
+              span n448 {
+                style extends s276 {}
+              }
+              span n449 {
+                style extends s277 {}
+              }
+              span n450 {
+                style extends s278 {}
+              }
+              span n451 {
+                style extends s279 {}
+              }
+              span n452 {
+                style extends s280 {}
+              }
+              span n453 {
+                style extends s281 {}
+              }
+              span n454 {
+                style extends s282 {}
+              }
+              span n455 {
+                style extends s283 {}
+              }
+              span n456 {
+                style extends s284 {}
+              }
+              span n457 {
+                style extends s285 {}
+              }
+              span n458 {
+                style extends s286 {}
+              }
+              span n459 {
+                style extends s287 {}
+              }
+              span n460 {
+                style extends s288 {}
+              }
+              span n461 {
+                style extends s289 {}
+              }
+              span n462 {
+                style extends s290 {}
+              }
+              span n463 {
+                style extends s291 {}
+              }
+              span n464 {
+                style extends s292 {}
+              }
+              span n465 {
+                style extends s293 {}
+              }
+              span n466 {
+                style extends s294 {}
+              }
+              span n467 {
+                style extends s295 {}
+              }
+              span n468 {
+                style extends s296 {}
+              }
+              span n469 {
+                style extends s297 {}
+              }
+              span n470 {
+                style extends s298 {}
+              }
+              span n471 {
+                style extends s299 {}
+              }
+              span n472 {
+                style extends s300 {}
+              }
+              span n473 {
+                style extends s301 {}
+              }
+              span n474 {
+                style extends s302 {}
+              }
+              span n475 {
+                style extends s303 {}
+              }
+              span n476 {
+                style extends s304 {}
+              }
+              span n477 {
+                style extends s305 {}
+              }
+              span n478 {
+                style extends s306 {}
+              }
+              span n479 {
+                style extends s307 {}
+              }
+              span n480 {
+                style extends s308 {}
+              }
+              span n481 {
+                style extends s309 {}
+              }
+              span n482 {
+                style extends s310 {}
+              }
+              span n483 {
+                style extends s311 {}
+              }
+              span n484 {
+                style extends s312 {}
+              }
+              span n485 {
+                style extends s313 {}
+              }
+              span n486 {
+                style extends s314 {}
+              }
+              span n487 {
+                style extends s315 {}
+              }
+              span n488 {
+                style extends s316 {}
+              }
+              span n489 {
+                style extends s317 {}
+              }
+              span n490 {
+                style extends s318 {}
+              }
+              span n491 {
+                style extends s319 {}
+              }
+              span n492 {
+                style extends s320 {}
+              }
+              span n493 {
+                style extends s321 {}
+              }
+              span n494 {
+                style extends s322 {}
+              }
+              span n495 {
+                style extends s323 {}
+              }
+              span n496 {
+                style extends s324 {}
+              }
+              span n497 {
+                style extends s325 {}
+              }
+              span n498 {
+                style extends s326 {}
+              }
+              span n499 {
+                style extends s327 {}
+              }
+              span n500 {
+                style extends s328 {}
+              }
+              span n501 {
+                style extends s329 {}
+              }
+              span n502 {
+                style extends s330 {}
+              }
+            }
+          }
+          dl n503 {
+            style extends s331 {}
+            div n504 {
+              style extends s332 {}
+              dt n505 {
+                style extends s3 {}
+                text "days logged"
+              }
+              dd n506 {
+                style extends s333 {}
+                text "58"
+              }
+            }
+            div n507 {
+              style extends s332 {}
+              dt n508 {
+                style extends s3 {}
+                text "minutes"
+              }
+              dd n509 {
+                style extends s333 {}
+                text "1,190"
+              }
+            }
+            div n510 {
+              style extends s332 {}
+              dt n511 {
+                style extends s3 {}
+                text "longest run"
+              }
+              dd n512 {
+                style extends s333 {}
+                text "6 days"
+              }
+            }
+          }
+        }
+        div n513 {
+          style extends s334 {}
+          section n514 {
+            style extends s26 {}
+            div n515 {
+              style extends s26 {}
+              div n516 {
+                style extends s335 {}
+                div n517 {
+                  style extends s336 {}
+                  div n518 {
+                    style extends s337 {}
+                    span n519 {
+                      style extends s338 {}
+                      text "November 2026"
+                    }
+                    div n520 {
+                      style extends s339 {}
+                      text "November 2026"
+                    }
+                  }
+                }
+                span n521 {
+                  style extends s3 {}
+                  text "5 days · 80 min"
+                }
+                div n522 {
+                  style extends s340 {}
+                  div n523 {
+                    style extends s341 {}
+                    svg n524(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                      style extends s342 {}
+                      path n525(d: "m432-480 156 156q11 11 11 28t-11 28q-11 11-28 11t-28-11L348-452q-6-6-8.5-13t-2.5-15q0-8 2.5-15t8.5-13l184-184q11-11 28-11t28 11q11 11 11 28t-11 28L432-480Z")
+                    }
+                  }
+                  div n526 {
+                    style extends s343 {}
+                    svg n527(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                      style extends s342 {}
+                      path n528(d: "M504-480 348-636q-11-11-11-28t11-28q11-11 28-11t28 11l184 184q6 6 8.5 13t2.5 15q0 8-2.5 15t-8.5 13L404-268q-11 11-28 11t-28-11q-11-11-11-28t11-28l156-156Z")
+                    }
+                  }
+                }
+              }
+              table n529 {
+                style extends s344 {}
+                thead n530 {
+                  style extends s345 {}
+                  tr n531 {
+                    style extends s346 {}
+                    th n532 {
+                      style extends s347 {}
+                      text "Sun"
+                    }
+                    th n533 {
+                      style extends s347 {}
+                      text "Mon"
+                    }
+                    th n534 {
+                      style extends s347 {}
+                      text "Tue"
+                    }
+                    th n535 {
+                      style extends s347 {}
+                      text "Wed"
+                    }
+                    th n536 {
+                      style extends s347 {}
+                      text "Thu"
+                    }
+                    th n537 {
+                      style extends s347 {}
+                      text "Fri"
+                    }
+                    th n538 {
+                      style extends s347 {}
+                      text "Sat"
+                    }
+                  }
+                }
+                tbody n539 {
+                  style extends s348 {}
+                  tr n540 {
+                    style extends s346 {}
+                    td n541 {
+                      style extends s349 {}
+                      span n542 {
+                        style extends s350 {}
+                        text "Sunday, November 1"
+                      }
+                      span n543 {
+                        style extends s18 {}
+                        span n544 {
+                          style extends s351 {}
+                          text "1"
+                        }
+                        span n545 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n546 {
+                      style extends s353 {}
+                      span n547 {
+                        style extends s354 {}
+                        text "Monday, November 2: 11 min, 2 steps"
+                      }
+                      span n548 {
+                        style extends s18 {}
+                        span n549 {
+                          style extends s351 {}
+                          text "2"
+                        }
+                        span n550 {
+                          style extends s355 {}
+                          span n551 {
+                            style extends s356 {}
+                          }
+                          span n552 {
+                            style extends s356 {}
+                          }
+                        }
+                        span n553 {
+                          style extends s357 {}
+                          span n554 {
+                            style extends s358 {}
+                            text "11 min"
+                          }
+                          span n555 {
+                            style extends s359 {}
+                            span n556 {
+                              style extends s360 {}
+                            }
+                          }
+                        }
+                      }
+                    }
+                    td n557 {
+                      style extends s353 {}
+                      span n558 {
+                        style extends s361 {}
+                        text "Tuesday, November 3: 10 min, 3 steps"
+                      }
+                      span n559 {
+                        style extends s18 {}
+                        span n560 {
+                          style extends s351 {}
+                          text "3"
+                        }
+                        span n561 {
+                          style extends s355 {}
+                          span n562 {
+                            style extends s356 {}
+                          }
+                          span n563 {
+                            style extends s356 {}
+                          }
+                          span n564 {
+                            style extends s356 {}
+                          }
+                        }
+                        span n565 {
+                          style extends s357 {}
+                          span n566 {
+                            style extends s358 {}
+                            text "10 min"
+                          }
+                          span n567 {
+                            style extends s359 {}
+                            span n568 {
+                              style extends s362 {}
+                            }
+                          }
+                        }
+                      }
+                    }
+                    td n569 {
+                      style extends s353 {}
+                      span n570 {
+                        style extends s363 {}
+                        text "Wednesday, November 4: 26 min, 3 steps"
+                      }
+                      span n571 {
+                        style extends s18 {}
+                        span n572 {
+                          style extends s351 {}
+                          text "4"
+                        }
+                        span n573 {
+                          style extends s355 {}
+                          span n574 {
+                            style extends s356 {}
+                          }
+                          span n575 {
+                            style extends s356 {}
+                          }
+                          span n576 {
+                            style extends s356 {}
+                          }
+                        }
+                        span n577 {
+                          style extends s357 {}
+                          span n578 {
+                            style extends s358 {}
+                            text "26 min"
+                          }
+                          span n579 {
+                            style extends s359 {}
+                            span n580 {
+                              style extends s364 {}
+                            }
+                          }
+                        }
+                      }
+                    }
+                    td n581 {
+                      style extends s353 {}
+                      span n582 {
+                        style extends s365 {}
+                        text "Thursday, November 5: 19 min, 2 steps"
+                      }
+                      span n583 {
+                        style extends s18 {}
+                        span n584 {
+                          style extends s351 {}
+                          text "5"
+                        }
+                        span n585 {
+                          style extends s355 {}
+                          span n586 {
+                            style extends s356 {}
+                          }
+                          span n587 {
+                            style extends s356 {}
+                          }
+                        }
+                        span n588 {
+                          style extends s357 {}
+                          span n589 {
+                            style extends s358 {}
+                            text "19 min"
+                          }
+                          span n590 {
+                            style extends s359 {}
+                            span n591 {
+                              style extends s366 {}
+                            }
+                          }
+                        }
+                      }
+                    }
+                    td n592 {
+                      style extends s353 {}
+                      span n593 {
+                        style extends s367 {}
+                        text "Friday, November 6, today: 14 min, 2 steps"
+                      }
+                      span n594 {
+                        style extends s18 {}
+                        span n595 {
+                          style extends s368 {}
+                          text "6"
+                        }
+                        span n596 {
+                          style extends s355 {}
+                          span n597 {
+                            style extends s356 {}
+                          }
+                          span n598 {
+                            style extends s356 {}
+                          }
+                        }
+                        span n599 {
+                          style extends s357 {}
+                          span n600 {
+                            style extends s358 {}
+                            text "14 min"
+                          }
+                          span n601 {
+                            style extends s359 {}
+                            span n602 {
+                              style extends s369 {}
+                            }
+                          }
+                        }
+                      }
+                    }
+                    td n603 {
+                      style extends s349 {}
+                      span n604 {
+                        style extends s370 {}
+                        text "Saturday, November 7"
+                      }
+                      span n605 {
+                        style extends s18 {}
+                        span n606 {
+                          style extends s351 {}
+                          text "7"
+                        }
+                        span n607 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                  }
+                  tr n608 {
+                    style extends s346 {}
+                    td n609 {
+                      style extends s349 {}
+                      span n610 {
+                        style extends s371 {}
+                        text "Sunday, November 8"
+                      }
+                      span n611 {
+                        style extends s18 {}
+                        span n612 {
+                          style extends s351 {}
+                          text "8"
+                        }
+                        span n613 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n614 {
+                      style extends s349 {}
+                      span n615 {
+                        style extends s372 {}
+                        text "Monday, November 9"
+                      }
+                      span n616 {
+                        style extends s18 {}
+                        span n617 {
+                          style extends s351 {}
+                          text "9"
+                        }
+                        span n618 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n619 {
+                      style extends s349 {}
+                      span n620 {
+                        style extends s373 {}
+                        text "Tuesday, November 10"
+                      }
+                      span n621 {
+                        style extends s18 {}
+                        span n622 {
+                          style extends s351 {}
+                          text "10"
+                        }
+                        span n623 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n624 {
+                      style extends s349 {}
+                      span n625 {
+                        style extends s374 {}
+                        text "Wednesday, November 11"
+                      }
+                      span n626 {
+                        style extends s18 {}
+                        span n627 {
+                          style extends s351 {}
+                          text "11"
+                        }
+                        span n628 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n629 {
+                      style extends s349 {}
+                      span n630 {
+                        style extends s375 {}
+                        text "Thursday, November 12"
+                      }
+                      span n631 {
+                        style extends s18 {}
+                        span n632 {
+                          style extends s351 {}
+                          text "12"
+                        }
+                        span n633 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n634 {
+                      style extends s349 {}
+                      span n635 {
+                        style extends s376 {}
+                        text "Friday, November 13"
+                      }
+                      span n636 {
+                        style extends s18 {}
+                        span n637 {
+                          style extends s351 {}
+                          text "13"
+                        }
+                        span n638 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n639 {
+                      style extends s349 {}
+                      span n640 {
+                        style extends s377 {}
+                        text "Saturday, November 14"
+                      }
+                      span n641 {
+                        style extends s18 {}
+                        span n642 {
+                          style extends s351 {}
+                          text "14"
+                        }
+                        span n643 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                  }
+                  tr n644 {
+                    style extends s346 {}
+                    td n645 {
+                      style extends s349 {}
+                      span n646 {
+                        style extends s378 {}
+                        text "Sunday, November 15"
+                      }
+                      span n647 {
+                        style extends s18 {}
+                        span n648 {
+                          style extends s351 {}
+                          text "15"
+                        }
+                        span n649 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n650 {
+                      style extends s349 {}
+                      span n651 {
+                        style extends s379 {}
+                        text "Monday, November 16"
+                      }
+                      span n652 {
+                        style extends s18 {}
+                        span n653 {
+                          style extends s351 {}
+                          text "16"
+                        }
+                        span n654 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n655 {
+                      style extends s349 {}
+                      span n656 {
+                        style extends s380 {}
+                        text "Tuesday, November 17"
+                      }
+                      span n657 {
+                        style extends s18 {}
+                        span n658 {
+                          style extends s351 {}
+                          text "17"
+                        }
+                        span n659 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n660 {
+                      style extends s349 {}
+                      span n661 {
+                        style extends s381 {}
+                        text "Wednesday, November 18"
+                      }
+                      span n662 {
+                        style extends s18 {}
+                        span n663 {
+                          style extends s351 {}
+                          text "18"
+                        }
+                        span n664 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n665 {
+                      style extends s349 {}
+                      span n666 {
+                        style extends s382 {}
+                        text "Thursday, November 19"
+                      }
+                      span n667 {
+                        style extends s18 {}
+                        span n668 {
+                          style extends s351 {}
+                          text "19"
+                        }
+                        span n669 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n670 {
+                      style extends s349 {}
+                      span n671 {
+                        style extends s383 {}
+                        text "Friday, November 20"
+                      }
+                      span n672 {
+                        style extends s18 {}
+                        span n673 {
+                          style extends s351 {}
+                          text "20"
+                        }
+                        span n674 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n675 {
+                      style extends s349 {}
+                      span n676 {
+                        style extends s384 {}
+                        text "Saturday, November 21"
+                      }
+                      span n677 {
+                        style extends s18 {}
+                        span n678 {
+                          style extends s351 {}
+                          text "21"
+                        }
+                        span n679 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                  }
+                  tr n680 {
+                    style extends s346 {}
+                    td n681 {
+                      style extends s349 {}
+                      span n682 {
+                        style extends s385 {}
+                        text "Sunday, November 22"
+                      }
+                      span n683 {
+                        style extends s18 {}
+                        span n684 {
+                          style extends s351 {}
+                          text "22"
+                        }
+                        span n685 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n686 {
+                      style extends s349 {}
+                      span n687 {
+                        style extends s386 {}
+                        text "Monday, November 23"
+                      }
+                      span n688 {
+                        style extends s18 {}
+                        span n689 {
+                          style extends s351 {}
+                          text "23"
+                        }
+                        span n690 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n691 {
+                      style extends s349 {}
+                      span n692 {
+                        style extends s387 {}
+                        text "Tuesday, November 24"
+                      }
+                      span n693 {
+                        style extends s18 {}
+                        span n694 {
+                          style extends s351 {}
+                          text "24"
+                        }
+                        span n695 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n696 {
+                      style extends s349 {}
+                      span n697 {
+                        style extends s388 {}
+                        text "Wednesday, November 25"
+                      }
+                      span n698 {
+                        style extends s18 {}
+                        span n699 {
+                          style extends s351 {}
+                          text "25"
+                        }
+                        span n700 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n701 {
+                      style extends s349 {}
+                      span n702 {
+                        style extends s389 {}
+                        text "Thursday, November 26"
+                      }
+                      span n703 {
+                        style extends s18 {}
+                        span n704 {
+                          style extends s351 {}
+                          text "26"
+                        }
+                        span n705 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n706 {
+                      style extends s349 {}
+                      span n707 {
+                        style extends s390 {}
+                        text "Friday, November 27"
+                      }
+                      span n708 {
+                        style extends s18 {}
+                        span n709 {
+                          style extends s351 {}
+                          text "27"
+                        }
+                        span n710 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n711 {
+                      style extends s349 {}
+                      span n712 {
+                        style extends s391 {}
+                        text "Saturday, November 28"
+                      }
+                      span n713 {
+                        style extends s18 {}
+                        span n714 {
+                          style extends s351 {}
+                          text "28"
+                        }
+                        span n715 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                  }
+                  tr n716 {
+                    style extends s346 {}
+                    td n717 {
+                      style extends s349 {}
+                      span n718 {
+                        style extends s392 {}
+                        text "Sunday, November 29"
+                      }
+                      span n719 {
+                        style extends s18 {}
+                        span n720 {
+                          style extends s351 {}
+                          text "29"
+                        }
+                        span n721 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n722 {
+                      style extends s349 {}
+                      span n723 {
+                        style extends s393 {}
+                        text "Monday, November 30"
+                      }
+                      span n724 {
+                        style extends s18 {}
+                        span n725 {
+                          style extends s351 {}
+                          text "30"
+                        }
+                        span n726 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n727 {
+                      style extends s394 {}
+                      span n728 {
+                        style extends s395 {}
+                        text "Tuesday, December 1"
+                      }
+                      span n729 {
+                        style extends s18 {}
+                        span n730 {
+                          style extends s351 {}
+                          text "1"
+                        }
+                        span n731 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n732 {
+                      style extends s394 {}
+                      span n733 {
+                        style extends s396 {}
+                        text "Wednesday, December 2"
+                      }
+                      span n734 {
+                        style extends s18 {}
+                        span n735 {
+                          style extends s351 {}
+                          text "2"
+                        }
+                        span n736 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n737 {
+                      style extends s394 {}
+                      span n738 {
+                        style extends s397 {}
+                        text "Thursday, December 3"
+                      }
+                      span n739 {
+                        style extends s18 {}
+                        span n740 {
+                          style extends s351 {}
+                          text "3"
+                        }
+                        span n741 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n742 {
+                      style extends s394 {}
+                      span n743 {
+                        style extends s398 {}
+                        text "Friday, December 4"
+                      }
+                      span n744 {
+                        style extends s18 {}
+                        span n745 {
+                          style extends s351 {}
+                          text "4"
+                        }
+                        span n746 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                    td n747 {
+                      style extends s394 {}
+                      span n748 {
+                        style extends s399 {}
+                        text "Saturday, December 5"
+                      }
+                      span n749 {
+                        style extends s18 {}
+                        span n750 {
+                          style extends s351 {}
+                          text "5"
+                        }
+                        span n751 {
+                          style extends s352 {}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            p n752 {
+              style extends s3 {}
+              text "A bar for the minutes against the 25-minute goal; a dot for each step done."
+            }
+          }
+          section n753 {
+            style extends s400 {}
+            h2 n754 {
+              style extends s401 {}
+              span n755 {
+                style extends s402 {}
+                span n756 {
+                  style extends s403 {}
+                  text "Notes in November"
+                }
+                span n757 {
+                  style extends s404 {}
+                  text "Notes in November"
+                }
+              }
+            }
+            div n758 {
+              style extends s405 {}
+              div n759 {
+                style extends s18 {}
+                p n760 {
+                  style extends s9 {}
+                  span n761 {
+                    style extends s406 {}
+                    text "Today"
+                  }
+                  text " · 14 min"
+                }
+                p n762 {
+                  style extends s407 {}
+                  text "Guessed 1.5 million before reading. It’s 2.4."
+                }
+              }
+              div n763 {
+                style extends s18 {}
+                p n764 {
+                  style extends s9 {}
+                  span n765 {
+                    style extends s406 {}
+                    text "Thursday, November 5"
+                  }
+                  text " · 19 min"
+                }
+                p n766 {
+                  style extends s407 {}
+                  text "The 38 km card slipped again. I said 30."
+                }
+              }
+              div n767 {
+                style extends s18 {}
+                p n768 {
+                  style extends s9 {}
+                  span n769 {
+                    style extends s406 {}
+                    text "Wednesday, November 4"
+                  }
+                  text " · 26 min"
+                }
+                p n770 {
+                  style extends s407 {}
+                  text "Read the count section aloud. Nearly nine in ten cross after dark: that’s why nobody counts by eye."
+                }
+              }
+              div n771 {
+                style extends s18 {}
+                p n772 {
+                  style extends s9 {}
+                  span n773 {
+                    style extends s406 {}
+                    text "Monday, November 2"
+                  }
+                  text " · 11 min"
+                }
+                p n774 {
+                  style extends s407 {}
+                  text "Short one on the bus. Five cards, all Known."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

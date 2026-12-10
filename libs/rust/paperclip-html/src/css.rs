@@ -34,6 +34,11 @@ pub struct FrameBounds {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// When `true`, Studio sizes the frame wrapper vertically to its rendered content
+    /// (`height: auto`) rather than clipping/fixing it to `height` (`@frame(..., height: auto)`
+    /// or omitted `height`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_height: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -480,6 +485,7 @@ pub fn lower_html_css_with_options(
         emitted_component_css: BTreeSet::new(),
         component_dynamic_vars: BTreeMap::new(),
         instance_stack: Vec::new(),
+        derived_token_deps: BTreeMap::new(),
     };
 
     // Collect deduplicated fonts from project config + reachable `.pc` `font` declarations.
@@ -511,9 +517,44 @@ pub fn lower_html_css_with_options(
     // Emit `:root` CSS custom properties using canonical file-owned token names so global
     // `token variant` overrides switch every consumer regardless of local import aliases.
     // Cross-file CSS custom property collisions are a hard build error.
+    let raw_token_map = collect_raw_canonical_tokens(graph, options.token_prefix);
+    let polarity_axis = detect_color_scheme_polarity_axis(graph);
+    let mut light_dark_root_overrides: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(ref pol) = polarity_axis {
+        // Collect single-state `scheme.dark` `<color>` overrides to collapse into `light-dark(L, D)` on `:root`.
+        for (owner_file, block) in graph.collect_all_token_variants() {
+            if !options.emit_imported_tokens && owner_file != graph.entry {
+                continue;
+            }
+            let is_only_dark = block.variant_combos.len() == 1
+                && block.variant_combos[0].len() == 1
+                && graph
+                    .resolve_doc_variant_state(&owner_file, &block.variant_combos[0][0])
+                    .is_some_and(|(_, cid, _, _)| cid == pol.dark_id);
+            if !is_only_dark {
+                continue;
+            }
+            for ov in &block.overrides {
+                if let Some((tok_owner, canonical_var, tok_decl)) =
+                    graph.resolve_token_canonical(&owner_file, &ov.target)
+                {
+                    let eff_prefix = graph.effective_token_prefix(&tok_owner, options.token_prefix);
+                    let css_var = format!("--{}", format_token_css_var(eff_prefix, &canonical_var));
+                    let dark_resolved = graph.resolve_expr(&owner_file, &ov.value);
+                    if is_concrete_color_token(tok_decl, &dark_resolved) {
+                        light_dark_root_overrides.insert(css_var, format_css_value(&dark_resolved));
+                    }
+                }
+            }
+        }
+    }
+
     let canonical_tokens = graph.collect_canonical_tokens();
-    if !canonical_tokens.is_empty() {
+    if !canonical_tokens.is_empty() || polarity_axis.is_some() {
         let mut decls = Vec::new();
+        if polarity_axis.is_some() {
+            decls.push(("color-scheme".to_string(), "light dark".to_string()));
+        }
         let mut seen_owners: BTreeMap<String, String> = BTreeMap::new();
         for (owner_file, var_key_raw, v) in canonical_tokens {
             let eff_prefix = graph.effective_token_prefix(&owner_file, options.token_prefix);
@@ -528,15 +569,40 @@ pub fn lower_html_css_with_options(
             }
             seen_owners.insert(var_key.clone(), owner_file.clone());
             if options.emit_imported_tokens || owner_file == graph.entry {
+                // Preserve live `color-mix(..., var(--dw-a) ..., var(--dw-b))` for derived tokens!
+                if let Some((raw_owner, raw_expr)) = raw_token_map.get(&var_key) {
+                    if let Some((live_css, deps)) =
+                        ctx.try_format_live_derived_token(raw_owner, raw_expr)
+                    {
+                        for dep in deps {
+                            let list = ctx.derived_token_deps.entry(dep).or_default();
+                            if !list.iter().any(|(k, _)| k == &var_key) {
+                                list.push((var_key.clone(), live_css.clone()));
+                            }
+                        }
+                        decls.push((var_key, live_css));
+                        continue;
+                    }
+                }
                 let chain = ctx.effective_target_chain();
                 let picked = paperclip::resolve_select_expr(&v, &chain);
-                decls.push((var_key, format_css_value(&picked)));
+                let base_css = format_css_value(&picked);
+                if let Some(dark_css) = light_dark_root_overrides.get(&var_key) {
+                    decls.push((var_key, format!("light-dark({base_css}, {dark_css})")));
+                } else {
+                    decls.push((var_key, base_css));
+                }
             }
         }
         if !decls.is_empty() {
+            let base_layer = if !ctx.derived_token_deps.is_empty() {
+                Some("pc.base".to_string())
+            } else {
+                None
+            };
             ctx.rules.push(CssRule {
                 selector: ":root".to_string(),
-                layer: None,
+                layer: base_layer,
                 media: None,
                 container: None,
                 supports: None,
@@ -545,6 +611,39 @@ pub fn lower_html_css_with_options(
                 declarations: decls,
             });
         }
+    }
+    if let Some(ref pol) = polarity_axis {
+        let light_clean = sanitize_variant_attr_token(&pol.light_id);
+        let dark_clean = sanitize_variant_attr_token(&pol.dark_id);
+        let scheme_layer = if !ctx.derived_token_deps.is_empty() {
+            Some("pc.override".to_string())
+        } else {
+            None
+        };
+        ctx.rules.push(CssRule {
+            selector: format!(
+                ":root[data-pc-variant~=\"{light_clean}\"], :host([data-pc-variant~=\"{light_clean}\"]), [data-pc-variant~=\"{light_clean}\"]"
+            ),
+            layer: scheme_layer.clone(),
+            media: None,
+            container: None,
+            supports: None,
+            starting_style: false,
+            position_try: None,
+            declarations: vec![("color-scheme".to_string(), "light".to_string())],
+        });
+        ctx.rules.push(CssRule {
+            selector: format!(
+                ":root[data-pc-variant~=\"{dark_clean}\"], :host([data-pc-variant~=\"{dark_clean}\"]), [data-pc-variant~=\"{dark_clean}\"]"
+            ),
+            layer: scheme_layer,
+            media: None,
+            container: None,
+            supports: None,
+            starting_style: false,
+            position_try: None,
+            declarations: vec![("color-scheme".to_string(), "dark".to_string())],
+        });
     }
 
     // Emit CSS `@property` registrations for explicitly typed animatable design tokens
@@ -1020,6 +1119,7 @@ pub fn lower_html_css_with_options(
                 y: 32.0,
                 width: 820.0,
                 height: 480.0,
+                auto_height: false,
             }),
             board_node,
         ));
@@ -1202,6 +1302,9 @@ struct CssLowerCtx<'a> {
     emitted_component_css: BTreeSet<(String, String)>,
     component_dynamic_vars: BTreeMap<(String, String), Vec<(String, String)>>,
     instance_stack: Vec<String>,
+    /// Dependency map `primitive_css_var -> [(derived_css_var, live_css_expr)]` for `color-mix(...)`
+    /// tokens so variant override scopes auto-re-emit dependent derived vars in `@layer pc.derived`.
+    derived_token_deps: BTreeMap<String, Vec<(String, String)>>,
 }
 
 impl<'a> CssLowerCtx<'a> {
@@ -2560,16 +2663,11 @@ impl<'a> CssLowerCtx<'a> {
             if k == "mode" {
                 for res in self.graph.resolve_mode_arg(file, v) {
                     if let Ok((canonical, _)) = res {
-                        let clean = sanitize_ident(&canonical);
+                        let clean = sanitize_variant_attr_token(&canonical);
                         if !clean.is_empty() {
                             attrs
                                 .entry("data-pc-variant".to_string())
-                                .and_modify(|existing| {
-                                    if !existing.split_whitespace().any(|t| t == clean) {
-                                        existing.push(' ');
-                                        existing.push_str(&clean);
-                                    }
-                                })
+                                .and_modify(|existing| merge_axis_variant_token(existing, &clean))
                                 .or_insert(clean);
                         }
                     }
@@ -2580,7 +2678,7 @@ impl<'a> CssLowerCtx<'a> {
                 let resolved = self.graph.resolve_expr(file, v);
                 let surf = expr_to_plain_text(&resolved).trim().to_string();
                 if !surf.is_empty() {
-                    let clean = sanitize_ident(&surf);
+                    let clean = sanitize_variant_attr_token(&surf);
                     attrs
                         .entry("data-pc-variant".to_string())
                         .and_modify(|existing| {
@@ -3642,30 +3740,111 @@ impl<'a> CssLowerCtx<'a> {
     /// Emit CSS custom-property override rules for every `token variant <combo> { ... }` block
     /// across the loaded graph (both manual `[data-pc-variant~="..."]` global modes AND
     /// trigger-backed `@media` / `@container` / `@supports` global variants).
+    ///
+    /// When a 2-state `system.colorScheme` polarity axis is present, `<color>` overrides in
+    /// `scheme.dark` and `scheme.dark + axis.state` are collapsed into CSS `light-dark(L, D)` so
+    /// arbitrary nesting depth works natively without compound ancestor selectors, while non-color
+    /// tokens (shadows, opacity, lengths) keep standard `[data-pc-variant~="..."]` + guarded `@media`.
+    /// When derived `color-mix(...)` tokens exist, explicit overrides emit in `@layer pc.override`
+    /// and dependent derived tokens auto-re-emit in `@layer pc.derived`.
     fn emit_token_variant_rules(&mut self) {
+        let polarity_axis = detect_color_scheme_polarity_axis(self.graph);
+        let has_derived = !self.derived_token_deps.is_empty();
         let blocks = self.graph.collect_all_token_variants();
+
+        // Pre-index `<color>` overrides for `scheme.dark + single_other_state` so we can collapse them
+        // into `light-dark(light_val, dark_val)` on `single_other_state`.
+        let mut dark_pair_colors: BTreeMap<(String, String), String> = BTreeMap::new();
+        if let Some(ref pol) = polarity_axis {
+            for (owner_file, block) in &blocks {
+                if !self.emit_imported_tokens && owner_file != &self.graph.entry {
+                    continue;
+                }
+                if block.variant_combos.len() != 1 || block.variant_combos[0].len() != 2 {
+                    continue;
+                }
+                let r0 = self
+                    .graph
+                    .resolve_doc_variant_state(owner_file, &block.variant_combos[0][0]);
+                let r1 = self
+                    .graph
+                    .resolve_doc_variant_state(owner_file, &block.variant_combos[0][1]);
+                let other_cid = match (r0, r1) {
+                    (Some((_, c0, _, _)), Some((_, c1, _, _))) if c0 == pol.dark_id => Some(c1),
+                    (Some((_, c0, _, _)), Some((_, c1, _, _))) if c1 == pol.dark_id => Some(c0),
+                    _ => None,
+                };
+                let Some(other_cid) = other_cid else {
+                    continue;
+                };
+                for ov in &block.overrides {
+                    if let Some((tok_owner, canonical_var, tok_decl)) =
+                        self.graph.resolve_token_canonical(owner_file, &ov.target)
+                    {
+                        let css_var = format!("--{}", self.token_css_var(&tok_owner, &canonical_var));
+                        let resolved = self.graph.resolve_expr(owner_file, &ov.value);
+                        if is_concrete_color_token(tok_decl, &resolved) {
+                            dark_pair_colors
+                                .insert((other_cid.clone(), css_var), format_css_value(&resolved));
+                        }
+                    }
+                }
+            }
+        }
+
         for (owner_file, block) in blocks {
             if !self.emit_imported_tokens && owner_file != self.graph.entry {
                 continue;
             }
+            // Identify if this block is a single-state override (to check `light-dark()` folding)
+            // or a `scheme.dark` / `scheme.dark + single` block whose `<color>` entries were folded.
+            let single_cid: Option<String> = if block.variant_combos.len() == 1
+                && block.variant_combos[0].len() == 1
+            {
+                self.graph
+                    .resolve_doc_variant_state(&owner_file, &block.variant_combos[0][0])
+                    .map(|(_, cid, _, _)| cid)
+            } else {
+                None
+            };
+            let is_folded_dark_single = polarity_axis
+                .as_ref()
+                .is_some_and(|pol| single_cid.as_deref() == Some(pol.dark_id.as_str()));
+            let is_folded_dark_pair = polarity_axis.as_ref().is_some_and(|pol| {
+                block.variant_combos.len() == 1
+                    && block.variant_combos[0].len() == 2
+                    && block.variant_combos[0].iter().any(|vp| {
+                        self.graph
+                            .resolve_doc_variant_state(&owner_file, vp)
+                            .is_some_and(|(_, cid, _, _)| cid == pol.dark_id)
+                    })
+            });
+
             let mut declarations: Vec<(String, String)> = Vec::new();
+            let mut overridden_vars: BTreeSet<String> = BTreeSet::new();
             for ov in &block.overrides {
-                if let Some((tok_owner, canonical_var, _)) =
+                if let Some((tok_owner, canonical_var, tok_decl)) =
                     self.graph.resolve_token_canonical(&owner_file, &ov.target)
                 {
-                    let val_css = match &ov.value {
+                    let css_var = format!("--{}", self.token_css_var(&tok_owner, &canonical_var));
+                    let resolved = self.graph.resolve_expr(&owner_file, &ov.value);
+                    let is_color = is_concrete_color_token(tok_decl, &resolved);
+                    // Skip `<color>` entries already folded into `light-dark()` on `:root` or sibling axis.
+                    if is_color && (is_folded_dark_single || is_folded_dark_pair) {
+                        continue;
+                    }
+                    let mut val_css = match &ov.value {
                         Expr::Var(p) | Expr::Reference(p) => {
                             if let Some((ref_owner, ref_var, _)) =
                                 self.graph.resolve_token_canonical(&owner_file, p)
                             {
-                                let fallback = self.graph.resolve_expr(&owner_file, &ov.value);
                                 format!(
                                     "var(--{}, {})",
                                     self.token_css_var(&ref_owner, &ref_var),
-                                    format_css_value(&fallback)
+                                    format_css_value(&resolved)
                                 )
                             } else {
-                                format_css_value(&self.graph.resolve_expr(&owner_file, &ov.value))
+                                format_css_value(&resolved)
                             }
                         }
                         Expr::Keyword(word) => {
@@ -3673,26 +3852,46 @@ impl<'a> CssLowerCtx<'a> {
                             if let Some((ref_owner, ref_var, _)) =
                                 self.graph.resolve_token_canonical(&owner_file, &single)
                             {
-                                let fallback = self.graph.resolve_expr(&owner_file, &ov.value);
                                 format!(
                                     "var(--{}, {})",
                                     self.token_css_var(&ref_owner, &ref_var),
-                                    format_css_value(&fallback)
+                                    format_css_value(&resolved)
                                 )
                             } else {
-                                format_css_value(&self.graph.resolve_expr(&owner_file, &ov.value))
+                                format_css_value(&resolved)
                             }
                         }
-                        _ => format_css_value(&self.graph.resolve_expr(&owner_file, &ov.value)),
+                        _ => format_css_value(&resolved),
                     };
-                    declarations.push((
-                        format!("--{}", self.token_css_var(&tok_owner, &canonical_var)),
-                        val_css,
-                    ));
+                    if is_color {
+                        if let Some(ref scid) = single_cid {
+                            if let Some(dark_val) = dark_pair_colors.get(&(scid.clone(), css_var.clone()))
+                            {
+                                val_css = format!("light-dark({val_css}, {dark_val})");
+                            }
+                        }
+                    }
+                    overridden_vars.insert(css_var.clone());
+                    declarations.push((css_var, val_css));
                 }
             }
             if declarations.is_empty() {
                 continue;
+            }
+
+            // Collect dependent derived `color-mix(...)` vars that need re-evaluation on this scope!
+            let mut derived_reemit: Vec<(String, String)> = Vec::new();
+            if has_derived {
+                let mut seen_derived = BTreeSet::new();
+                for var_name in &overridden_vars {
+                    if let Some(deps) = self.derived_token_deps.get(var_name) {
+                        for (dvar, dexpr) in deps {
+                            if !overridden_vars.contains(dvar) && seen_derived.insert(dvar.clone()) {
+                                derived_reemit.push((dvar.clone(), dexpr.clone()));
+                            }
+                        }
+                    }
+                }
             }
 
             // Expand DNF combos across all document variants in `block.variant_combos`
@@ -3746,10 +3945,24 @@ impl<'a> CssLowerCtx<'a> {
                 }
             }
 
+            let override_layer = has_derived.then(|| "pc.override".to_string());
             for ((media, container, supports), selectors) in grouped {
+                let sel_str = selectors.join(", ");
+                if !derived_reemit.is_empty() {
+                    self.rules.push(CssRule {
+                        selector: sel_str.clone(),
+                        layer: Some("pc.derived".to_string()),
+                        media: media.clone(),
+                        container: container.clone(),
+                        supports: supports.clone(),
+                        starting_style: false,
+                        position_try: None,
+                        declarations: derived_reemit.clone(),
+                    });
+                }
                 self.rules.push(CssRule {
-                    selector: selectors.join(", "),
-                    layer: None,
+                    selector: sel_str,
+                    layer: override_layer.clone(),
                     media,
                     container,
                     supports,
@@ -3758,6 +3971,73 @@ impl<'a> CssLowerCtx<'a> {
                     declarations: declarations.clone(),
                 });
             }
+        }
+    }
+
+    /// Format a `color-mix(...)` token expression with live `var(--dw-...)` references so derived
+    /// color tokens re-evaluate dynamically across multi-axis theme scopes.
+    fn try_format_live_derived_token(
+        &self,
+        owner_file: &str,
+        expr: &Expr,
+    ) -> Option<(String, Vec<String>)> {
+        let Expr::FunctionCall { name, args } = expr else {
+            return None;
+        };
+        if !name.eq_ignore_ascii_case("color-mix") || args.len() != 3 {
+            return None;
+        }
+        let mut deps = Vec::new();
+        let mut rendered_args = Vec::with_capacity(3);
+        for arg in args {
+            rendered_args.push(self.format_live_token_subexpr(owner_file, &arg.value, &mut deps));
+        }
+        if deps.is_empty() {
+            return None;
+        }
+        Some((format!("color-mix({})", rendered_args.join(", ")), deps))
+    }
+
+    fn format_live_token_subexpr(
+        &self,
+        owner_file: &str,
+        expr: &Expr,
+        deps: &mut Vec<String>,
+    ) -> String {
+        match expr {
+            Expr::Reference(p) | Expr::Var(p) => {
+                if let Some((ref_owner, ref_var, _)) =
+                    self.graph.resolve_token_canonical(owner_file, p)
+                {
+                    let css_var = format!("--{}", self.token_css_var(&ref_owner, &ref_var));
+                    if !deps.contains(&css_var) {
+                        deps.push(css_var.clone());
+                    }
+                    format!("var({css_var})")
+                } else {
+                    format_css_value(&self.graph.resolve_expr(owner_file, expr))
+                }
+            }
+            Expr::Keyword(word) => {
+                let single = RefPath::single(word.as_str());
+                if let Some((ref_owner, ref_var, _)) =
+                    self.graph.resolve_token_canonical(owner_file, &single)
+                {
+                    let css_var = format!("--{}", self.token_css_var(&ref_owner, &ref_var));
+                    if !deps.contains(&css_var) {
+                        deps.push(css_var.clone());
+                    }
+                    format!("var({css_var})")
+                } else {
+                    word.clone()
+                }
+            }
+            Expr::List(items) | Expr::Spaced(items) => items
+                .iter()
+                .map(|it| self.format_live_token_subexpr(owner_file, it, deps))
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => format_css_value(&self.graph.resolve_expr(owner_file, expr)),
         }
     }
 
@@ -3792,9 +4072,14 @@ impl<'a> CssLowerCtx<'a> {
                 if !seen.insert(css_var.clone()) {
                     continue;
                 }
-                let resolved = self.graph.resolve_expr(owner_file, &tok.value);
+                let resolved = paperclip::eval::eval_math_expr(
+                    &self.graph.resolve_expr(owner_file, &tok.value),
+                );
                 let initial = format_css_value(&resolved);
-                if initial.trim().is_empty() || initial.contains("var(") {
+                if initial.trim().is_empty()
+                    || initial.contains("var(")
+                    || initial.contains("color-mix(")
+                {
                     continue;
                 }
                 self.property_rules.push(format!(
@@ -4033,42 +4318,105 @@ impl<'a> CssLowerCtx<'a> {
     }
 
     fn expand_doc_variant_for_tokens(&self, file: &str, vpath: &RefPath) -> Vec<CssTriggerBranch> {
-        let resolved = self.graph.resolve_doc_variant_canonical(file, vpath);
+        let resolved = self.graph.resolve_doc_variant_state(file, vpath);
         let canonical_name = resolved
             .as_ref()
-            .map(|(_, cid, _)| cid.as_str())
+            .map(|(_, cid, _, _)| cid.as_str())
             .unwrap_or_else(|| vpath.segments.last().map(String::as_str).unwrap_or("mode"));
-        let attr = format!("[data-pc-variant~=\"{}\"]", sanitize_ident(canonical_name));
+        let attr = format!(
+            "[data-pc-variant~=\"{}\"]",
+            sanitize_variant_attr_token(canonical_name)
+        );
         let mut out = vec![CssTriggerBranch {
             pseudos: vec![attr],
             always_on: false,
             ..CssTriggerBranch::default()
         }];
-        if let Some((owner_file, _, dv)) = resolved {
+        if let Some((owner_file, _, dv, state)) = resolved {
             let mut visited = BTreeSet::new();
             for combo in &dv.triggers {
                 out.extend(self.expand_trigger_combo(&owner_file, combo, &mut visited));
+            }
+            if let Some(ref st) = state {
+                let mut state_branches = Vec::new();
+                for combo in dv.triggers_for_state(st) {
+                    state_branches.extend(self.expand_trigger_combo(&owner_file, combo, &mut visited));
+                }
+                if !state_branches.is_empty() {
+                    // Add forced-state `:not([data-pc-variant~="<other>"])` guards + disjoint viewport ranges!
+                    let sibling_nots: Vec<String> = dv
+                        .states
+                        .iter()
+                        .filter(|s| s.as_str() != st.as_str())
+                        .map(|s| {
+                            let other_id = self.graph.canonical_doc_variant_state_id(
+                                &owner_file,
+                                &[],
+                                &dv.name,
+                                s,
+                            );
+                            format!(
+                                ":not([data-pc-variant~=\"{}\"])",
+                                sanitize_variant_attr_token(&other_id)
+                            )
+                        })
+                        .collect();
+                    let lower_width_bound = compute_disjoint_lower_width_bound(dv, st);
+                    for mut b in state_branches {
+                        if let Some((min_px, is_container)) = lower_width_bound {
+                            let min_clause = format!("(width >= {}px)", format_number(min_px));
+                            if is_container {
+                                b.container.insert(0, min_clause);
+                            } else {
+                                b.media.insert(0, min_clause);
+                            }
+                        }
+                        b.pseudos.extend(sibling_nots.clone());
+                        out.push(b);
+                    }
+                }
             }
         }
         out
     }
 
     /// Expand one variant name into all its CSS DNF activation branches:
-    /// - For component-local variants: `.v-<name>` + its local `trigger { ... }` branches.
-    /// - For document-level / imported global variants (e.g. `theme.light`, `web.mobile`):
-    ///   `:host([data-pc-variant~="<canonical_id>"]) &` + `[data-pc-variant~="<canonical_id>"] &` + any triggers!
+    /// - For component-local variants: `.v-<name>` + its local `trigger { ... }` branches (supporting
+    ///   both bare `hovered` and qualified `interaction.hovered` + `:not(...)` exclusivity guards).
+    /// - For document-level / imported global variants (e.g. `t.scheme.dark`, `t.page.peach`):
+    ///   `:host([data-pc-variant~="<canonical_id>"]) &` + `[data-pc-variant~="<canonical_id>"] &` + triggers!
     fn expand_variant_to_css_branches(
         &self,
         file: &str,
         owner_comp: &ComponentDecl,
         vname: &str,
     ) -> Vec<CssTriggerBranch> {
-        let is_local = owner_comp.variants.iter().any(|vdecl| match &vdecl.kind {
-            VariantKind::Boolean { name, .. } => name == vname,
-            VariantKind::Exclusive { states, .. } => states.iter().any(|s| s == vname),
-        });
+        let local_match: Option<(String, Option<(String, String)>)> = {
+            let mut found = None;
+            for vdecl in &owner_comp.variants {
+                match &vdecl.kind {
+                    VariantKind::Boolean { name, .. } if name == vname => {
+                        found = Some((name.clone(), None));
+                        break;
+                    }
+                    VariantKind::Exclusive { group, states, .. } => {
+                        if let Some((g, st)) = vname.split_once('.') {
+                            if g == group && states.iter().any(|s| s == st) {
+                                found = Some((st.to_string(), Some((group.clone(), st.to_string()))));
+                                break;
+                            }
+                        } else if states.iter().any(|s| s == vname) {
+                            found = Some((vname.to_string(), Some((group.clone(), vname.to_string()))));
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            found
+        };
 
-        if !is_local {
+        if local_match.is_none() {
             // Built-in lifecycle `enter` pose: when paired with `transition enter -> <to>`,
             // emit `@starting-style` on `<to>`'s trigger branches PLUS `.v-enter` for Studio preview!
             if vname == "enter" {
@@ -4102,10 +4450,10 @@ impl<'a> CssLowerCtx<'a> {
             let vpath = RefPath {
                 segments: vname.split('.').map(str::to_string).collect(),
             };
-            if let Some((owner_file, canonical_id, dv)) =
-                self.graph.resolve_doc_variant_canonical(file, &vpath)
+            if let Some((owner_file, canonical_id, dv, state)) =
+                self.graph.resolve_doc_variant_state(file, &vpath)
             {
-                let clean = sanitize_ident(&canonical_id);
+                let clean = sanitize_variant_attr_token(&canonical_id);
                 let mut out = vec![
                     CssTriggerBranch {
                         ancestors: vec![format!(":host([data-pc-variant~=\"{clean}\"]) &")],
@@ -4121,6 +4469,45 @@ impl<'a> CssLowerCtx<'a> {
                 let mut visited = BTreeSet::new();
                 for combo in &dv.triggers {
                     out.extend(self.expand_trigger_combo(&owner_file, combo, &mut visited));
+                }
+                if let Some(ref st) = state {
+                    let mut st_branches = Vec::new();
+                    for combo in dv.triggers_for_state(st) {
+                        st_branches.extend(self.expand_trigger_combo(&owner_file, combo, &mut visited));
+                    }
+                    let lower_width_bound = compute_disjoint_lower_width_bound(dv, st);
+                    let sibling_nots: Vec<String> = dv
+                        .states
+                        .iter()
+                        .filter(|s| s.as_str() != st.as_str())
+                        .map(|s| {
+                            let other_id = self.graph.canonical_doc_variant_state_id(
+                                &owner_file,
+                                &[],
+                                &dv.name,
+                                s,
+                            );
+                            format!(
+                                ":not([data-pc-variant~=\"{}\"])",
+                                sanitize_variant_attr_token(&other_id)
+                            )
+                        })
+                        .collect();
+                    for mut b in st_branches {
+                        if let Some((min_px, is_container)) = lower_width_bound {
+                            let min_clause = format!("(width >= {}px)", format_number(min_px));
+                            if is_container {
+                                b.container.insert(0, min_clause);
+                            } else {
+                                b.media.insert(0, min_clause);
+                            }
+                        }
+                        if !sibling_nots.is_empty() {
+                            let guard = sibling_nots.join("");
+                            b.ancestors.push(format!(":root{guard} &"));
+                        }
+                        out.push(b);
+                    }
                 }
                 return out;
             }
@@ -4140,19 +4527,65 @@ impl<'a> CssLowerCtx<'a> {
             }
         }
 
+        let (resolved_state, excl_pair) = local_match.unwrap_or_else(|| (vname.to_string(), None));
         let mut trigger_branches = Vec::new();
         for vdecl in &owner_comp.variants {
-            let triggers = match &vdecl.kind {
-                VariantKind::Boolean { name, triggers } if name == vname => triggers,
+            match &vdecl.kind {
+                VariantKind::Boolean { name, triggers } if name == &resolved_state => {
+                    let mut visited = BTreeSet::new();
+                    for combo in triggers {
+                        trigger_branches.extend(self.expand_trigger_combo(file, combo, &mut visited));
+                    }
+                }
                 VariantKind::Exclusive {
-                    states, triggers, ..
-                } if states.contains(&vname.to_string()) => triggers,
-                _ => continue,
-            };
-            let mut visited = BTreeSet::new();
-            for combo in triggers {
-                let branches = self.expand_trigger_combo(file, combo, &mut visited);
-                trigger_branches.extend(branches);
+                    group,
+                    states,
+                    state_triggers,
+                    triggers,
+                    ..
+                } if states.iter().any(|s| s == &resolved_state)
+                    && excl_pair
+                        .as_ref()
+                        .is_none_or(|(g, _)| g == group) =>
+                {
+                    let mut visited = BTreeSet::new();
+                    for combo in triggers {
+                        trigger_branches.extend(self.expand_trigger_combo(file, combo, &mut visited));
+                    }
+                    if let Some(st_trigs) = state_triggers.get(&resolved_state) {
+                        let st_idx = states.iter().position(|s| s == &resolved_state).unwrap_or(0);
+                        // Collect pseudo-class triggers of LATER states (last-match-wins exclusivity, e.g. `:hover:not(:active)`).
+                        let mut later_pseudos: Vec<String> = Vec::new();
+                        for later_st in states.iter().skip(st_idx + 1) {
+                            if let Some(ltr) = state_triggers.get(later_st) {
+                                for lc in ltr {
+                                    for lb in self.expand_trigger_combo(file, lc, &mut visited) {
+                                        for p in lb.pseudos {
+                                            if p.starts_with(':') && !p.starts_with(":not(") && !later_pseudos.contains(&p) {
+                                                later_pseudos.push(p);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let forced_other_nots: Vec<String> = states
+                            .iter()
+                            .filter(|s| s.as_str() != resolved_state.as_str())
+                            .map(|s| format!(":not(.v-{})", sanitize_ident(s)))
+                            .collect();
+                        for combo in st_trigs {
+                            for mut b in self.expand_trigger_combo(file, combo, &mut visited) {
+                                for lp in &later_pseudos {
+                                    b.pseudos.push(format!(":not({lp})"));
+                                }
+                                b.pseudos.extend(forced_other_nots.clone());
+                                trigger_branches.push(b);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         let pure_pseudo_element = !trigger_branches.is_empty()
@@ -4165,7 +4598,7 @@ impl<'a> CssLowerCtx<'a> {
         let mut out = Vec::new();
         if !pure_pseudo_element {
             out.push(CssTriggerBranch {
-                classes: vec![format!(".v-{}", sanitize_ident(vname))],
+                classes: vec![format!(".v-{}", sanitize_ident(&resolved_state))],
                 always_on: false,
                 ..CssTriggerBranch::default()
             });
@@ -5312,23 +5745,54 @@ pub fn extract_frame_bounds(doc: Option<&DocComment>) -> Option<FrameBounds> {
     let mut x = 0.0;
     let mut y = 0.0;
     let mut width = 320.0;
-    let mut height = 240.0;
-    for arg in &ann.args {
+    let mut height = 0.0;
+    let mut has_numeric_height = false;
+    let mut explicit_auto = false;
+    for (idx, arg) in ann.args.iter().enumerate() {
+        let is_height_slot =
+            matches!(arg.name.as_deref(), Some("height")) || (arg.name.is_none() && idx == 3);
+        if is_height_slot
+            && arg
+                .value
+                .as_str_like()
+                .is_some_and(|s| s.eq_ignore_ascii_case("auto"))
+        {
+            explicit_auto = true;
+            has_numeric_height = false;
+            continue;
+        }
         if let Some(v) = arg.value.as_f64() {
             match arg.name.as_deref() {
                 Some("x") => x = v,
                 Some("y") => y = v,
                 Some("width") => width = v,
-                Some("height") => height = v,
+                Some("height") => {
+                    height = v;
+                    has_numeric_height = true;
+                    explicit_auto = false;
+                }
+                None => match idx {
+                    0 => x = v,
+                    1 => y = v,
+                    2 => width = v,
+                    3 => {
+                        height = v;
+                        has_numeric_height = true;
+                        explicit_auto = false;
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
     }
+    let auto_height = explicit_auto || !has_numeric_height;
     Some(FrameBounds {
         x,
         y,
         width,
         height,
+        auto_height,
     })
 }
 
@@ -5805,6 +6269,20 @@ fn scoped_class(comp: &str, tag: &str, id: &str) -> String {
 fn sanitize_ident(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// Sanitize a token placed inside `[data-pc-variant~="..."]` attributes, preserving `-` so
+/// canonical exclusive axis IDs like `scheme--dark` and `page--sand` match GraphInterface & Studio.
+fn sanitize_variant_attr_token(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -6319,8 +6797,145 @@ fn render_single_css_rule(out: &mut String, rule: &CssRule) {
     out.push('\n');
 }
 
+struct ColorSchemePolarityAxis {
+    light_id: String,
+    dark_id: String,
+}
+
+fn detect_color_scheme_polarity_axis(graph: &PcGraph) -> Option<ColorSchemePolarityAxis> {
+    for (_, owner_file, dv) in graph.collect_graph_doc_variants(&graph.entry) {
+        if !dv.is_exclusive() || dv.states.len() != 2 {
+            continue;
+        }
+        let light_st = dv.states.iter().find(|s| s.eq_ignore_ascii_case("light"))?;
+        let dark_st = dv.states.iter().find(|s| s.eq_ignore_ascii_case("dark"))?;
+        let dark_has_cs_trigger = dv
+            .triggers_for_state(dark_st)
+            .iter()
+            .flatten()
+            .any(|a| match a {
+                TriggerAtom::Compare { left, .. } => {
+                    left.segments.first().map(String::as_str) == Some("system")
+                }
+                TriggerAtom::Reference(p) => {
+                    p.segments.first().map(String::as_str) == Some("system")
+                }
+                TriggerAtom::Str(s) => s.contains("prefers-color-scheme"),
+                _ => false,
+            });
+        if dark_has_cs_trigger {
+            let light_id = graph.canonical_doc_variant_state_id(&owner_file, &[], &dv.name, light_st);
+            let dark_id = graph.canonical_doc_variant_state_id(&owner_file, &[], &dv.name, dark_st);
+            return Some(ColorSchemePolarityAxis { light_id, dark_id });
+        }
+    }
+    None
+}
+
+fn collect_raw_canonical_tokens(
+    graph: &PcGraph,
+    token_prefix: Option<&str>,
+) -> BTreeMap<String, (String, Expr)> {
+    let mut out = BTreeMap::new();
+    for (owner_file, doc) in &graph.documents {
+        let eff_prefix = graph.effective_token_prefix(owner_file, token_prefix);
+        for (ns, tok) in paperclip::lower::collect_doc_tokens(doc) {
+            let raw_key = match ns {
+                Some(n) => format!("{n}-{}", tok.name),
+                None => tok.name.clone(),
+            };
+            let css_var = format!("--{}", format_token_css_var(eff_prefix, &raw_key));
+            out.insert(css_var, (owner_file.clone(), tok.value.clone()));
+        }
+    }
+    out
+}
+
+fn is_concrete_color_token(tok: &TokenDecl, resolved: &Expr) -> bool {
+    if matches!(
+        tok.type_expr,
+        Some(TypeExpr::Primitive {
+            primitive: PrimitiveType::Color
+        })
+    ) {
+        return true;
+    }
+    paperclip::lint::color::parse_color_expr(resolved).is_some()
+}
+
+/// Axis-aware merge onto a space-separated `data-pc-variant` attribute:
+/// if `clean` is an exclusive axis state (`<axis>--<state>`), replaces any previous state
+/// from the same `<axis>--` instead of leaving two conflicting states on one element.
+fn merge_axis_variant_token(existing: &mut String, clean: &str) {
+    if let Some((axis, _)) = clean.split_once("--") {
+        let prefix = format!("{axis}--");
+        let mut kept: Vec<&str> = existing
+            .split_whitespace()
+            .filter(|t| !t.starts_with(&prefix) && *t != clean)
+            .collect();
+        kept.push(clean);
+        *existing = kept.join(" ");
+        return;
+    }
+    if !existing.split_whitespace().any(|t| t == clean) {
+        if !existing.is_empty() {
+            existing.push(' ');
+        }
+        existing.push_str(clean);
+    }
+}
+
+/// For exclusive axes using numeric `viewport.width < N` / `container.width < N` triggers
+/// (last-match-wins cascade, e.g. `wide | medium trigger { viewport.width < 1024px } | compact trigger { viewport.width < 640px }`),
+/// find the tightest `< M` threshold among states declared *after* `state` so `medium` emits
+/// a disjoint range `(width >= 640px) and (width < 1024px)`.
+fn compute_disjoint_lower_width_bound(dv: &DocVariantDecl, state: &str) -> Option<(f64, bool)> {
+    let extract_lt_width = |combos: &[Vec<TriggerAtom>]| -> Option<(f64, bool)> {
+        for combo in combos {
+            for atom in combo {
+                match paperclip::parse_universal_query_atom(atom) {
+                    Some(paperclip::UniversalQuery::ViewportWidth { op, value_px })
+                        if matches!(css_cmp_op(&op), "<" | "<=") =>
+                    {
+                        return Some((value_px, false))
+                    }
+                    Some(paperclip::UniversalQuery::ContainerWidth { op, value_px })
+                        if matches!(css_cmp_op(&op), "<" | "<=") =>
+                    {
+                        return Some((value_px, true))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    };
+    let (my_max, my_is_container) = extract_lt_width(dv.triggers_for_state(state))?;
+    let my_idx = dv.states.iter().position(|s| s == state)?;
+    let mut best_lower: Option<f64> = None;
+    for later in dv.states.iter().skip(my_idx + 1) {
+        if let Some((later_max, later_is_container)) =
+            extract_lt_width(dv.triggers_for_state(later))
+        {
+            if later_is_container == my_is_container && later_max < my_max {
+                best_lower = Some(best_lower.map_or(later_max, |b| b.max(later_max)));
+            }
+        }
+    }
+    best_lower.map(|px| (px, my_is_container))
+}
+
 fn render_css(property_rules: &[String], rules: &[CssRule], keyframes: &[String]) -> String {
     let mut out = String::new();
+    let uses_derived_layers = rules.iter().any(|r| {
+        matches!(
+            r.layer.as_deref(),
+            Some("pc.derived" | "pc.override")
+        )
+    });
+    if uses_derived_layers {
+        out.push_str("@layer pc.base, pc.derived, pc.override;\n\n");
+    }
     for pr in property_rules {
         out.push_str(pr);
         out.push_str("\n\n");
@@ -8108,7 +8723,7 @@ fn write_jsx_node(
                     )
                 }
             } else {
-                escape_jsx_text(value)
+                format_jsx_text(value)
             };
             if let Some(cls) = class_name {
                 out.push_str(&format!("{pad}<span className=\"{cls}\">{content}</span>\n"));
@@ -8494,6 +9109,24 @@ fn escape_jsx_text(s: &str) -> String {
     escape_html(s)
         .replace('{', "&#123;")
         .replace('}', "&#125;")
+}
+
+/// Format a literal text node for JSX emission. Preserves whitespace-only nodes (e.g. `" "`)
+/// and leading/trailing spaces (e.g. `" The leaves..."`) via a JSX string expression `{" "}`
+/// so React's JSX whitespace trimming never drops spaces between adjacent inline elements.
+fn format_jsx_text(s: &str) -> String {
+    if !s.is_empty()
+        && (s.trim().is_empty()
+            || s.starts_with(char::is_whitespace)
+            || s.ends_with(char::is_whitespace))
+    {
+        format!(
+            "{{{}}}",
+            serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+        )
+    } else {
+        escape_jsx_text(s)
+    }
 }
 
 fn is_safe_js_ident(s: &str) -> bool {

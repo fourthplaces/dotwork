@@ -1,0 +1,682 @@
+target html
+
+import "../tokens.pc" as t
+import "../../../../examples/paperclip/currents.pc" as currents
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+component PhotoPlaceholder {
+  prop caption: string = "A placeholder for a photograph."
+  prop credit: string = "PRISM SAMPLE"
+
+  render figure root {
+    style {
+      margin: 0px
+      marginBottom: 16px
+      display: flex
+      flexDirection: column
+      gap: 8px
+      width: 100%
+    }
+    div frame {
+      style {
+        width: 100%
+        aspectRatio: 3 / 2
+        background: t.blockBg
+        borderStyle: solid
+        borderWidth: hairline
+        borderColor: t.borderSubtle
+        display: flex
+        alignItems: center
+        justifyContent: center
+      }
+      span label {
+        style {
+          fontSize: 11px
+          letterSpacing: 0.08em
+          textTransform: uppercase
+          color: t.textTertiary
+        }
+        text "PRISM PHOTOGRAPH SLOT · 3:2"
+      }
+    }
+    figcaption cap {
+      style {
+        fontSize: 13px
+        lineHeight: 1.4
+        color: t.textSecondary
+      }
+      text caption
+    }
+  }
+}
+
+component StoryCard {
+  prop kicker: string = "COMMUNITY"
+  prop timestamp: string = ""
+  prop title: string = "Story headline"
+  prop deck: string = ""
+  prop facts: string = ""
+  prop cta: string = ""
+  prop titleSize: string = "26px"
+
+  variant panel
+  variant ruled
+
+  render article root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 10px
+      minWidth: 0px
+    }
+    style variant panel {
+      background: t.blockBg
+      borderRadius: t.radiusXs
+      padding: 18px
+    }
+    style variant ruled {
+      borderTopStyle: solid
+      borderTopWidth: 1px
+      borderTopColor: t.borderSubtle
+      paddingTop: 22px
+    }
+    div kickerRow {
+      style {
+        display: flex
+        justifyContent: space-between
+        alignItems: baseline
+        gap: 10px
+        fontSize: 12px
+        fontWeight: 600
+        letterSpacing: 0.06em
+        textTransform: uppercase
+      }
+      span kickerText {
+        style {
+          color: t.accentInk
+        }
+        text kicker
+      }
+      span timeText {
+        style {
+          color: t.textSecondary
+        }
+        text timestamp
+      }
+    }
+    h3 headline {
+      style {
+        margin: 0px
+        fontFamily: "Fabric Serif", "New York", Georgia, serif
+        fontSize: 24px
+        fontWeight: 700
+        lineHeight: 1.18
+        letterSpacing: -0.01em
+        color: t.text
+      }
+      text title
+    }
+    p deckText {
+      style {
+        margin: 0px
+        fontSize: 15px
+        lineHeight: 1.42
+        color: t.textSecondary
+      }
+      text deck
+    }
+    p factsText {
+      style {
+        margin: 0px
+        fontSize: 12px
+        fontWeight: 600
+        letterSpacing: 0.06em
+        textTransform: uppercase
+        color: t.textSecondary
+      }
+      text facts
+    }
+    span ctaText {
+      style {
+        fontSize: 13px
+        fontWeight: 600
+        color: t.text
+      }
+      text cta
+    }
+  }
+}
+
+component EventStoryCard {
+  prop month: string = "SEP"
+  prop day: string = "19"
+  prop kicker: string = "ARTS"
+  prop title: string = "Youth Mural Workshop Opens Its Doors to New Painters"
+  prop deck: string = "A sample hands-on workshop invites teenagers to help develop a neighborhood mural concept."
+  prop facts: string = "SAT, SEP 19, 10:00 AM · MINNEAPOLIS · EXAMPLE: FREE"
+
+  render article root {
+    style {
+      display: flex
+      flexDirection: row
+      alignItems: flex-start
+      gap: 14px
+      minWidth: 0px
+    }
+    div dateLeaf {
+      style {
+        display: flex
+        flexDirection: column
+        minWidth: 52px
+        color: t.accentInk
+      }
+      span monthLabel {
+        style {
+          fontSize: 12px
+          fontWeight: 600
+          letterSpacing: 0.06em
+          textTransform: uppercase
+        }
+        text month
+      }
+      strong dayLabel {
+        style {
+          fontFamily: "Fabric Sans Display Condensed", "Arial Narrow", sans-serif
+          fontSize: 42px
+          fontWeight: 800
+          lineHeight: 0.88
+          letterSpacing: -0.03em
+        }
+        text day
+      }
+    }
+    div bodyCol {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 8px
+        flex: 1
+        minWidth: 0px
+      }
+      span kickerText {
+        style {
+          fontSize: 12px
+          fontWeight: 600
+          letterSpacing: 0.06em
+          textTransform: uppercase
+          color: t.accentInk
+        }
+        text kicker
+      }
+      h3 headline {
+        style {
+          margin: 0px
+          fontFamily: "Fabric Serif", "New York", Georgia, serif
+          fontSize: 25px
+          fontWeight: 700
+          lineHeight: 1.18
+          letterSpacing: -0.01em
+          color: t.text
+        }
+        text title
+      }
+      p deckText {
+        style {
+          margin: 0px
+          fontSize: 15px
+          lineHeight: 1.42
+          color: t.textSecondary
+        }
+        text deck
+      }
+      p factsText {
+        style {
+          margin: 0px
+          fontSize: 12px
+          fontWeight: 600
+          letterSpacing: 0.06em
+          textTransform: uppercase
+          color: t.textSecondary
+        }
+        text facts
+      }
+    }
+  }
+}
+
+/**
+ * Full 1:1 MN Together Broadsheet Edition artboard for Dotwork Studio.
+ * @frame(x: -349, y: 40, width: 1669, height: 2672)
+ */
+public component BroadsheetEdition {
+  render div page {
+    style {
+      background: t.ground
+      color: t.text
+      fontFamily: "Fabric Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif
+      padding: 24px 64px 56px 64px
+      width: 100%
+      minHeight: 100%
+      boxSizing: border-box
+      display: flex
+      flexDirection: column
+      gap: 0px
+    }
+    header masthead {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 0px
+      }
+      div utilityBar {
+        style {
+          display: flex
+          justifyContent: space-between
+          fontSize: 12px
+          fontWeight: 600
+          letterSpacing: 0.06em
+          textTransform: uppercase
+          color: t.textSecondary
+        }
+        span leftUtil {
+          text "Independent community notes for Minnesota"
+        }
+        span rightUtil {
+          text "Example weekly edition"
+        }
+      }
+      h1 nameplate {
+        style {
+          margin: 14px 0px 0px 0px
+          fontFamily: "Fabric Sans Display Condensed", "Arial Narrow", sans-serif
+          fontSize: 130px
+          fontWeight: 500
+          letterSpacing: -0.035em
+          lineHeight: 0.86
+          textTransform: uppercase
+          whiteSpace: nowrap
+          color: t.text
+        }
+        text "MINNESOTA, TOGETHER."
+      }
+      div dateline {
+        style {
+          display: flex
+          gap: 16px
+          paddingTop: 16px
+          paddingBottom: 18px
+          fontSize: 13px
+          fontWeight: 600
+          letterSpacing: 0.06em
+          textTransform: uppercase
+          color: t.textSecondary
+        }
+        span dateStr {
+          style {
+            color: t.text
+          }
+          text "MONDAY, SEPTEMBER 14, 2026"
+        }
+        span sep1 {
+          text "·"
+        }
+        span volStr {
+          text "TWIN CITIES · VOL. 1, NO. 3"
+        }
+        span sep2 {
+          text "·"
+        }
+        span sampleStr {
+          text "EXAMPLE CONTENT THROUGHOUT"
+        }
+      }
+      nav sectionNav {
+        style {
+          display: flex
+          gap: 24px
+          alignItems: center
+          minHeight: 50px
+          fontSize: 15px
+          fontWeight: 700
+          color: t.text
+          borderTopStyle: solid
+          borderTopWidth: 1px
+          borderTopColor: t.borderSubtle
+          borderBottomStyle: solid
+          borderBottomWidth: 1px
+          borderBottomColor: t.borderSubtle
+        }
+        span s1 {
+          text "Community"
+        }
+        span s2 {
+          text "Housing"
+        }
+        span s3 {
+          text "Food"
+        }
+        span s4 {
+          text "Events"
+        }
+        span s5 {
+          text "Getting Around"
+        }
+        span s6 {
+          text "Resources"
+        }
+      }
+    }
+    section leadBand {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 22px
+        paddingTop: 32px
+        paddingBottom: 38px
+        borderBottomStyle: solid
+        borderBottomWidth: 1px
+        borderBottomColor: t.borderSubtle
+      }
+      h2 bandTitle {
+        style {
+          margin: 0px
+          fontSize: 13px
+          fontWeight: 600
+          letterSpacing: 0.06em
+          textTransform: uppercase
+          color: t.textSecondary
+        }
+        text "THE WEEK IN MINNESOTA"
+      }
+      div leadGrid {
+        style {
+          display: grid
+          gridTemplateColumns: minmax(0, 6fr) minmax(0, 3fr) minmax(0, 3fr)
+          gap: 36px
+          alignItems: start
+        }
+        article leadCol {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 12px
+          }
+          div leadGpuFrame {
+            style {
+              width: 100%
+              height: 360px
+              overflow: hidden
+              borderStyle: solid
+              borderWidth: hairline
+              borderColor: t.borderSubtle
+            }
+            currents.Currents leadArt(flow.lines: 132, ink.lines: t.text)
+          }
+          span leadCaption {
+            style {
+              fontSize: 13px
+              color: t.textSecondary
+              marginBottom: 6px
+            }
+            text "Live Dotwork WGSL surface harmonized with the active Prism OKLCH theme. DOTWORK GPU"
+          }
+          span leadKicker {
+            style {
+              fontSize: 13px
+              fontWeight: 600
+              letterSpacing: 0.06em
+              textTransform: uppercase
+              color: t.accentInk
+            }
+            text "COMMUNITY"
+          }
+          h2 leadHeadline {
+            style {
+              margin: 0px
+              fontFamily: "Fabric Serif", "New York", Georgia, serif
+              fontSize: 36px
+              fontWeight: 700
+              lineHeight: 1.15
+              letterSpacing: -0.015em
+              color: t.text
+            }
+            text "The Neighbors Who Keep Showing Up, One Grocery Box at a Time"
+          }
+          p leadDeck {
+            style {
+              margin: 0px
+              fontSize: 17px
+              lineHeight: 1.42
+              color: t.textSecondary
+            }
+            text "A neighborhood delivery network pairs familiar faces with a dependable weekly route, bringing groceries and a little company to people who cannot easily get out."
+          }
+          p leadBody {
+            style {
+              margin: 0px
+              fontSize: 16px
+              lineHeight: 1.5
+              color: t.text
+            }
+            text "The work begins with a folding table, a stack of boxes, and a list of neighbors. Before the first car leaves, volunteers check the route together: who needs a call, who has stairs, and who might welcome a few minutes of conversation."
+          }
+          span leadCity {
+            style {
+              fontSize: 13px
+              fontWeight: 600
+              letterSpacing: 0.06em
+              textTransform: uppercase
+              color: t.textSecondary
+            }
+            text "MINNEAPOLIS"
+          }
+        }
+        div midCol {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 24px
+            borderLeftStyle: solid
+            borderLeftWidth: 1px
+            borderLeftColor: t.borderSubtle
+            paddingLeft: 20px
+          }
+          div libBlock {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 0px
+            }
+            PhotoPlaceholder(caption: "A placeholder for a photograph. PRISM SAMPLE")
+            StoryCard(kicker: "PUBLIC LIFE", title: "Three Libraries Test Later Weeknight Hours", deck: "The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through December.", facts: "SAINT PAUL")
+          }
+          StoryCard(ruled: true, kicker: "NEIGHBOR TO NEIGHBOR", title: "A Block Club’s Tool Library Makes Repairs a Shared Affair", deck: "A shared garage of tools helps renters and homeowners finish small repairs while trading practical knowledge across generations.", facts: "MINNEAPOLIS")
+        }
+        div railCol {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 24px
+            borderLeftStyle: solid
+            borderLeftWidth: 1px
+            borderLeftColor: t.borderSubtle
+            paddingLeft: 20px
+          }
+          StoryCard(kicker: "EXPLAINER", timestamp: "SEP. 12, 2026", title: "How to Read the Fall School-Meal Map", deck: "A plain-language guide to the fields families should check before choosing a meal site.", cta: "Read guide →")
+          StoryCard(ruled: true, kicker: "ENVIRONMENT", timestamp: "SEP. 11, 2026", title: "What the River Cleanup Crew Found After the Rain", deck: "A volunteer team’s careful tally changed how it plans the next cleanup.", facts: "SAINT PAUL", cta: "Read story →")
+          StoryCard(ruled: true, kicker: "IN BRIEF", timestamp: "SEP. 11, 2026", title: "The Weekend Community Notebook", deck: "Five sample gatherings worth knowing about this weekend.", cta: "Open notebook →")
+        }
+      }
+    }
+    section aroundBand {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 28px
+        paddingTop: 34px
+        paddingBottom: 38px
+        borderBottomStyle: solid
+        borderBottomWidth: 1px
+        borderBottomColor: t.borderSubtle
+      }
+      h2 aroundTitle {
+        style {
+          margin: 0px
+          fontFamily: "Fabric Serif", "New York", Georgia, serif
+          fontSize: 38px
+          fontWeight: 500
+          letterSpacing: -0.02em
+          color: t.text
+        }
+        text "Around the neighborhood"
+      }
+      div trioRow1 {
+        style {
+          display: grid
+          gridTemplateColumns: repeat(3, minmax(0, 1fr))
+          gap: 32px
+          alignItems: start
+        }
+        EventStoryCard(month: "SEP", day: "19", kicker: "ARTS", title: "Youth Mural Workshop Opens Its Doors to New Painters", deck: "A sample hands-on workshop invites teenagers to help develop a neighborhood mural concept.", facts: "SAT, SEP 19, 10:00 AM · MINNEAPOLIS · EXAMPLE: FREE")
+        StoryCard(kicker: "GETTING AROUND", title: "The Long Campaign for Five More Bus-Stop Benches", deck: "Residents made the case for seating with patient observation, public testimony, and a map of the people each stop serves.", facts: "SAINT PAUL")
+        StoryCard(panel: true, kicker: "HOUSING HELP", title: "Tenant Letter Clinic Offers Help Organizing Repair Requests", deck: "A sample drop-in clinic focuses on documenting maintenance problems clearly and keeping copies.", facts: "TUE, SEP 22, 5:30 PM · MINNEAPOLIS · EXAMPLE: FREE")
+      }
+      div trioRow2 {
+        style {
+          display: grid
+          gridTemplateColumns: repeat(3, minmax(0, 1fr))
+          gap: 32px
+          alignItems: start
+          borderTopStyle: solid
+          borderTopWidth: 1px
+          borderTopColor: t.borderSubtle
+          paddingTop: 28px
+        }
+        EventStoryCard(month: "SEP", day: "26", kicker: "SATURDAY", title: "Garden Harvest Table and Seed Swap", deck: "A sample all-ages harvest table pairs a produce exchange with seed-saving demonstrations.", facts: "SAT, SEP 26, 9:00 AM · SAINT PAUL · EXAMPLE: FREE")
+        StoryCard(kicker: "REPAIR", title: "Open Bench Hours for Basic Bicycle Repairs", deck: "A sample open shop provides tools and guidance for flats, brakes, and fit checks.", facts: "MINNEAPOLIS · EXAMPLE LISTING")
+        EventStoryCard(month: "SEP", day: "24", kicker: "LEARNING", title: "Newcomer Language Tables Begin a Six-Week Session", deck: "A sample series makes room for English practice through ordinary conversation and shared meals.", facts: "THU, SEP 24, 6:00 PM · SAINT PAUL · EXAMPLE: FREE")
+      }
+    }
+    section ledgerBand {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 24px
+        paddingTop: 34px
+        paddingBottom: 38px
+        borderBottomStyle: solid
+        borderBottomWidth: 1px
+        borderBottomColor: t.borderSubtle
+      }
+      h2 ledgerTitle {
+        style {
+          margin: 0px
+          fontFamily: "Fabric Serif", "New York", Georgia, serif
+          fontSize: 38px
+          fontWeight: 500
+          letterSpacing: -0.02em
+          color: t.text
+        }
+        text "Help & ways to take part"
+      }
+      div ledgerGrid {
+        style {
+          display: grid
+          gridTemplateColumns: repeat(2, minmax(0, 1fr))
+          gap: 32px
+          alignItems: start
+        }
+        StoryCard(panel: true, kicker: "MONEY", timestamp: "SEP. 3, 2026", title: "Free Tax-Preparation Orientation for First-Time Filers", deck: "A sample orientation helps first-time filers assemble documents before an appointment.", facts: "SAT, OCT 3, 11:00 AM · SAINT PAUL · EXAMPLE: FREE", cta: "View details →")
+        StoryCard(ruled: true, kicker: "GIVE TIME", timestamp: "SEP. 3, 2026", title: "Coat-Sorting Shift Needs Careful Labelers", deck: "A sample two-hour shift prepares winter clothing for distribution.", facts: "SUN, SEP 27, 1:00 PM · MINNEAPOLIS · EXAMPLE NEED", cta: "View details →")
+        StoryCard(ruled: true, kicker: "VOLUNTEER NEED", timestamp: "SEP. 2, 2026", title: "After-School Reading Partners Requested for Tuesdays", deck: "A prototype listing clearly states the weekly commitment for prospective reading partners.", facts: "TUE, SEP 29, 3:30 PM · SAINT PAUL · EXAMPLE NEED", cta: "View details →")
+        StoryCard(panel: true, kicker: "KNOW BEFORE YOU GO", timestamp: "SEP. 2, 2026", title: "Before You Go: Understanding Sample Food-Shelf Eligibility Notes", deck: "A sample checklist keeps eligibility details visible before a trip.", facts: "TWIN CITIES · EXAMPLE GUIDE", cta: "Read guide →")
+      }
+    }
+    footer paperFooter {
+      style {
+        display: flex
+        justifyContent: space-between
+        alignItems: baseline
+        paddingTop: 28px
+        fontSize: 14px
+        color: t.textSecondary
+      }
+      span footerWordmark {
+        style {
+          fontFamily: "Fabric Sans Display Condensed", "Arial Narrow", sans-serif
+          fontSize: 22px
+          fontWeight: 800
+          textTransform: uppercase
+          color: t.text
+        }
+        text "MN TOGETHER"
+      }
+      span footerNote {
+        text "This layout study uses fictional example content. It does not publish or verify services."
+      }
+      span footerLink {
+        style {
+          fontWeight: 700
+          color: t.text
+          textDecoration: underline
+        }
+        text "Browse sample resources"
+      }
+    }
+  }
+}

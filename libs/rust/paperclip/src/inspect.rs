@@ -439,13 +439,25 @@ fn collect_available_modes(graph: &PcGraph, file: &str) -> Vec<AvailableModeOpti
         }
     }
     let mut out = Vec::new();
-    for (ref_path, owner_file, dv) in graph.collect_visible_doc_variants(file) {
+    for (ref_path, owner_file, dv) in graph.collect_graph_doc_variants(file) {
+        if dv.is_exclusive() {
+            for st in &dv.states {
+                let state_ref = format!("{ref_path}.{st}");
+                let canonical = graph.canonical_doc_variant_state_id(&owner_file, &[], &dv.name, st);
+                out.push(AvailableModeOption {
+                    ref_path: state_ref,
+                    name: canonical,
+                    label: format!("{}: {}", format_mode_label(&dv.name), format_mode_label(st)),
+                    file: owner_file.clone(),
+                });
+            }
+            continue;
+        }
         if !dv.triggers.is_empty() {
             continue;
         }
         let is_backed = token_backed.contains(&(owner_file.clone(), dv.name.clone()));
-        // Also allow default sibling variants (e.g. `pageCoconut` / `accentCoconut`) when their
-        // file owns at least one `token variant` block.
+        // Legacy fallback for flat boolean sibling variants (e.g. `pageCoconut` / `accentCoconut`).
         let file_has_token_variants = token_backed.iter().any(|(f, _)| f == &owner_file);
         if is_backed || (file_has_token_variants && (dv.name.starts_with("page") || dv.name.starts_with("accent"))) {
             out.push(AvailableModeOption {

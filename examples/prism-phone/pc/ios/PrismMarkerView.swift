@@ -410,7 +410,7 @@ public struct PrismMarker<Label: View>: View {
     }
 }
 
-private struct PrismMarkerCanvas: View, Animatable {
+private struct PrismMarkerCanvas: View, @MainActor Animatable {
     let variant: PrismMarkerVariant
     let color: Color
     let seed: String

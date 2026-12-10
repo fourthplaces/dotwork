@@ -482,10 +482,24 @@ export function RightPanel(props: {
     .filter((dv) => /^accent[A-Z]/.test(dv.name) && dv.name !== 'accentWhite')
     .map((dv) => ({ id: dv.name, label: stripPrefixLabel(dv.name, 'accent') }));
   const hasDarkDocVariant = docVariants.some((dv) => dv.name === 'dark');
+  const docVariantGroups = pcInterface?.docVariantGroups ?? [];
   const isPaperclipTarget = Boolean(pcInterface || pcPages.length > 0);
   const previewEnv: PreviewEnvProps | null = isPaperclipTarget
     ? {
         activeDocVariants,
+        variantGroups: docVariantGroups.map((g) => ({
+          name: g.name,
+          label: g.label,
+          defaultState: g.defaultState,
+          hasTriggers: g.hasTriggers,
+          hasSystemTrigger: g.hasSystemTrigger,
+          states: g.states.map((st) => ({
+            id: st.id,
+            label: st.label,
+            swatchColor: st.swatchColor,
+            isDefault: st.isDefault,
+          })),
+        })),
         hasDarkVariant: hasDarkDocVariant,
         pageVariants: pageDocVariants,
         accentVariants: accentDocVariants,

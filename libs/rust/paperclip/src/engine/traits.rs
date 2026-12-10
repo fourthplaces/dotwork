@@ -217,11 +217,22 @@ fn build_token_matrix(graph: &PcGraph) -> BTreeMap<String, BTreeMap<String, Valu
     if !base.is_empty() {
         matrix.insert(String::new(), base);
     }
-    for (display_name, owner_file, dv) in graph.collect_visible_doc_variants(&graph.entry) {
+    let entry_import_aliases: BTreeSet<&str> = graph
+        .documents
+        .get(&graph.entry)
+        .map(|d| d.imports.iter().map(|i| i.namespace.as_str()).collect())
+        .unwrap_or_default();
+    for (display_name, owner_file, dv) in graph.collect_graph_doc_variants(&graph.entry) {
         let segs: Vec<String> = display_name.split('.').map(ToOwned::to_owned).collect();
         let ns_prefix = if segs.len() > 1 {
-            // Strip import alias when owner_file != entry
-            let start = if owner_file != graph.entry { 1 } else { 0 };
+            // Strip direct import alias prefix when owner_file != entry and segs[0] is an import alias
+            let start = if owner_file != graph.entry
+                && entry_import_aliases.contains(segs[0].as_str())
+            {
+                1
+            } else {
+                0
+            };
             if segs.len() > start + 1 {
                 &segs[start..segs.len() - 1]
             } else {
@@ -230,6 +241,23 @@ fn build_token_matrix(graph: &PcGraph) -> BTreeMap<String, BTreeMap<String, Valu
         } else {
             &[]
         };
+        if dv.is_exclusive() {
+            for st in &dv.states {
+                let canonical_id =
+                    graph.canonical_doc_variant_state_id(&owner_file, ns_prefix, &dv.name, st);
+                let mut active = BTreeSet::new();
+                active.insert(canonical_id.clone());
+                let resolved: BTreeMap<String, Value> = graph
+                    .collect_canonical_tokens_for_variants(&active)
+                    .into_iter()
+                    .map(|(k, expr)| (k, expr_to_json_value(&expr)))
+                    .collect();
+                if !resolved.is_empty() {
+                    matrix.insert(canonical_id, resolved);
+                }
+            }
+            continue;
+        }
         let canonical_id = graph.canonical_doc_variant_id(&owner_file, ns_prefix, &dv.name);
         let mut active = BTreeSet::new();
         active.insert(canonical_id.clone());

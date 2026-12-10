@@ -1,0 +1,156 @@
+target swiftui
+
+import "../../tokens.pc" as t
+
+public component PrismTemplateBoard {
+  prop boardTitle: string = "Broadsheet"
+  prop sectionName: string = "News"
+  prop blurb: string = ""
+  prop k1: string = "COMMUNITY"
+  prop k2: string = "CONTEXT"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop d1: string = ""
+  prop m1: string = "14"
+  prop m2: string = "38"
+
+  render VStack root(alignment: leading, spacing: 14) {
+    style {
+      background: t.ground
+      padding: 20px
+      width: 100%
+    }
+    HStack headerRow(spacing: 12) {
+      Text sectionBadge {
+        style {
+          fontSize: 11px
+          fontWeight: 700
+          color: t.accentInk
+        }
+        text sectionName
+      }
+      Spacer
+      Text figureBadge {
+        style {
+          fontSize: 18px
+          fontWeight: 700
+          fontDesign: serif
+          color: t.accentInk
+        }
+        text m1
+      }
+    }
+    Text titleLabel {
+      style {
+        fontSize: 28px
+        fontWeight: 700
+        fontDesign: serif
+        color: t.text
+      }
+      text boardTitle
+    }
+    Text blurbLabel {
+      style {
+        fontSize: 13px
+        color: t.textSecondary
+      }
+      text blurb
+    }
+    Rectangle dividerRule {
+      style {
+        width: 100%
+        height: 1px
+        background: t.borderSubtle
+      }
+    }
+    VStack leadCard(alignment: leading, spacing: 8, mode: t.block) {
+      style {
+        background: t.blockBg
+        borderRadius: t.radiusMd
+        padding: 16px
+        width: 100%
+      }
+      Text leadKicker {
+        style {
+          fontSize: 11px
+          fontWeight: 700
+          color: t.accentInk
+        }
+        text k1
+      }
+      Text leadHeadline {
+        style {
+          fontSize: 21px
+          fontWeight: 700
+          fontDesign: serif
+          color: t.text
+        }
+        text h1
+      }
+      Text leadDeck {
+        style {
+          fontSize: 14px
+          color: t.textSecondary
+        }
+        text d1
+      }
+    }
+    HStack bottomPair(alignment: top, spacing: 12) {
+      VStack leftItem(alignment: leading, spacing: 6) {
+        style {
+          padding: 12px
+          borderRadius: t.radiusSm
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderSubtle
+          width: 100%
+        }
+        Text k2Label {
+          style {
+            fontSize: 10px
+            fontWeight: 700
+            color: t.accentInk
+          }
+          text k2
+        }
+        Text h2Label {
+          style {
+            fontSize: 16px
+            fontWeight: 700
+            fontDesign: serif
+            color: t.text
+          }
+          text h2
+        }
+      }
+      VStack rightItem(alignment: leading, spacing: 6) {
+        style {
+          padding: 12px
+          borderRadius: t.radiusSm
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderSubtle
+          width: 100%
+        }
+        Text m2Label {
+          style {
+            fontSize: 10px
+            fontWeight: 700
+            color: t.accentInk
+          }
+          text m2
+        }
+        Text h3Label {
+          style {
+            fontSize: 16px
+            fontWeight: 700
+            fontDesign: serif
+            color: t.text
+          }
+          text h3
+        }
+      }
+    }
+  }
+}

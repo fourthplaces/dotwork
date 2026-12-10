@@ -554,6 +554,14 @@ pub const ALL_RULES: &[RuleMeta] = &[
         description: "Require base color tokens to define overrides for every declared theme variant.",
     },
     RuleMeta {
+        id: "missing-variant-intersection",
+        category: RuleCategory::Tokens,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Warn when two separate exclusive variant axes override the same token without an explicit `a + b` intersection.",
+    },
+    RuleMeta {
         id: "wcag-contrast",
         category: RuleCategory::Tokens,
         relaxed: LintLevel::Off,
@@ -671,7 +679,7 @@ pub const ALL_RULES: &[RuleMeta] = &[
         id: "css-sticky-trap",
         category: RuleCategory::Css,
         relaxed: LintLevel::Warn,
-        recommended: LintLevel::Error,
+        recommended: LintLevel::Warn,
         strict: LintLevel::Error,
         description: "Catch `position: sticky` missing inset or trapped inside an `overflow: hidden` ancestor.",
     },

@@ -1111,17 +1111,33 @@ fn complete_variants(
     }
 
     for (qname, _, dv) in graph.collect_visible_doc_variants(file) {
-        items.push(CompletionItem {
-            label: qname,
-            kind: completion_kind::ENUM_MEMBER,
-            detail: Some("document variant".to_string()),
-            documentation: dv
-                .doc
-                .as_ref()
-                .map(|d| MarkupContent::markdown(d.text.clone())),
-            insert_text: None,
-            sort_text: None,
-        });
+        if dv.is_exclusive() {
+            for st in &dv.states {
+                items.push(CompletionItem {
+                    label: format!("{qname}.{st}"),
+                    kind: completion_kind::ENUM_MEMBER,
+                    detail: Some(format!("document variant axis `{qname}`")),
+                    documentation: dv
+                        .doc
+                        .as_ref()
+                        .map(|d| MarkupContent::markdown(d.text.clone())),
+                    insert_text: None,
+                    sort_text: None,
+                });
+            }
+        } else {
+            items.push(CompletionItem {
+                label: qname,
+                kind: completion_kind::ENUM_MEMBER,
+                detail: Some("document variant".to_string()),
+                documentation: dv
+                    .doc
+                    .as_ref()
+                    .map(|d| MarkupContent::markdown(d.text.clone())),
+                insert_text: None,
+                sort_text: None,
+            });
+        }
     }
 
     for (name, desc) in PORTABLE_TRIGGER_DOCS {

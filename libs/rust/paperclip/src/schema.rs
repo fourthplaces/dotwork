@@ -251,6 +251,11 @@ pub struct TargetSchema {
     pub instance_layout: Vec<InstanceFieldSpec>,
     #[serde(default)]
     pub allow_unknown_elements: bool,
+    /// When `true`, PascalCase tags not listed in `elements` are accepted as native/companion
+    /// views (e.g. SwiftUI `Chart`, `Map`, custom `PencilCanvas`) while lowercase raw HTML tags
+    /// (`div`, `span`, `button`) remain strictly rejected.
+    #[serde(default)]
+    pub allow_pascal_case_elements: bool,
     /// Whether this target can mount components authored for a different target engine.
     #[serde(default)]
     pub supports_child_mounts: bool,
@@ -442,6 +447,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
             validate_token_variant_blocks(
                 graph,
                 file,
+                &doc.variants,
                 &doc.token_variants,
                 &doc.namespaces,
                 &known_prefixes,
@@ -523,6 +529,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
         validate_token_variant_blocks(
             graph,
             file,
+            &doc.variants,
             &doc.token_variants,
             &doc.namespaces,
             &known_prefixes,
@@ -685,9 +692,10 @@ fn collect_declared_variants(comp: &ComponentDecl) -> BTreeSet<String> {
             VariantKind::Boolean { name, .. } => {
                 set.insert(name.clone());
             }
-            VariantKind::Exclusive { states, .. } => {
+            VariantKind::Exclusive { group, states, .. } => {
                 for s in states {
                     set.insert(s.clone());
+                    set.insert(format!("{group}.{s}"));
                 }
             }
         }
@@ -1185,6 +1193,7 @@ fn validate_element(
             }
         }
     } else if !schema.allow_unknown_elements
+        && !(schema.allow_pascal_case_elements && is_pascal_case(&el.tag))
         && !doc.components.iter().any(|c| c.name == el.tag)
     {
         let mut all_candidates: Vec<String> =
@@ -1712,21 +1721,137 @@ fn validate_token_file_purity(
 fn validate_token_variant_blocks(
     graph: &PcGraph,
     file: &str,
+    doc_variants: &[DocVariantDecl],
     blocks: &[TokenVariantBlock],
     namespaces: &[NamespaceDecl],
     known_prefixes: &BTreeSet<String>,
     used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
+    // Validate exclusive document variant declarations (no duplicate states, valid default, no namespace collision).
+    let ns_names: BTreeSet<&str> = namespaces.iter().map(|n| n.name.as_str()).collect();
+    for dv in doc_variants {
+        if !dv.is_exclusive() {
+            continue;
+        }
+        if ns_names.contains(dv.name.as_str()) {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Graph,
+                file: file.to_string(),
+                line: dv.span.line,
+                col: dv.span.col,
+                code: "pc.duplicate_symbol".to_string(),
+                message: format!(
+                    "Exclusive variant `{}` collides with `namespace {}` in the same file.",
+                    dv.name, dv.name
+                ),
+                hint: Some("Rename either the namespace or the exclusive variant axis.".to_string()),
+            });
+        }
+        let mut seen_states = BTreeSet::new();
+        for st in &dv.states {
+            if !seen_states.insert(st.as_str()) {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Graph,
+                    file: file.to_string(),
+                    line: dv.span.line,
+                    col: dv.span.col,
+                    code: "pc.duplicate_variant_state".to_string(),
+                    message: format!("Duplicate state `{st}` in exclusive variant `{}`.", dv.name),
+                    hint: Some("Each state in an exclusive variant axis must be unique.".to_string()),
+                });
+            }
+        }
+        if let Some(ref init) = dv.initial {
+            if !dv.states.iter().any(|s| s == init) {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Graph,
+                    file: file.to_string(),
+                    line: dv.span.line,
+                    col: dv.span.col,
+                    code: "pc.unknown_variant_default".to_string(),
+                    message: format!(
+                        "Default state `{init}` is not listed in `variant {} = {}`.",
+                        dv.name,
+                        dv.states.join(" | ")
+                    ),
+                    hint: Some(format!(
+                        "Pick one of: {}.",
+                        dv.states.join(", ")
+                    )),
+                });
+            }
+        }
+    }
+
     for block in blocks {
         for and_group in &block.variant_combos {
+            let mut axes_in_combo: BTreeMap<(String, String), String> = BTreeMap::new();
             for vpath in and_group {
                 if let Some(first) = vpath.segments.first() {
                     if vpath.segments.len() >= 2 {
                         used_imports.insert(first.clone());
                     }
                 }
-                if graph.resolve_doc_variant(file, vpath).is_none() {
+                if let Some((owner_file, _, dv, state)) =
+                    graph.resolve_doc_variant_state(file, vpath)
+                {
+                    if let Some(st) = state {
+                        let axis_key = (owner_file, dv.name.clone());
+                        if let Some(prev_st) = axes_in_combo.insert(axis_key, st.clone()) {
+                            if prev_st != st {
+                                diags.push(Diagnostic {
+                                    severity: DiagnosticSeverity::Error,
+                                    altitude: DiagnosticAltitude::Graph,
+                                    file: file.to_string(),
+                                    line: block.span.line,
+                                    col: block.span.col,
+                                    code: "pc.mutually_exclusive_variant".to_string(),
+                                    message: format!(
+                                        "Cannot combine mutually exclusive states `{}.{prev_st}` and `{}.{st}` in the same `+` combo.",
+                                        dv.name, dv.name
+                                    ),
+                                    hint: Some("Use `,` (OR) instead of `+` (AND) to match either state.".to_string()),
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    // Check if the author wrote a bare exclusive group name (e.g. `token variant page`).
+                    let bare_group = vpath.segments.last().and_then(|last| {
+                        doc_variants
+                            .iter()
+                            .find(|v| v.is_exclusive() && v.name == *last)
+                    });
+                    if let Some(grp) = bare_group {
+                        let sample = grp
+                            .states
+                            .get(1)
+                            .or_else(|| grp.states.first())
+                            .map(String::as_str)
+                            .unwrap_or("state");
+                        diags.push(Diagnostic {
+                            severity: DiagnosticSeverity::Error,
+                            altitude: DiagnosticAltitude::Graph,
+                            file: file.to_string(),
+                            line: block.span.line,
+                            col: block.span.col,
+                            code: "pc.variant_group_requires_state".to_string(),
+                            message: format!(
+                                "`token variant {}` references exclusive axis `{}` without selecting a state.",
+                                vpath.display(),
+                                grp.name
+                            ),
+                            hint: Some(format!(
+                                "Select a state from `{}` such as `{}.{sample}`.",
+                                grp.name, grp.name
+                            )),
+                        });
+                        continue;
+                    }
                     let available = graph.available_doc_variants(file, None);
                     let dym = did_you_mean_suffix(&vpath.display(), &available);
                     let hint = if available.is_empty() {
@@ -1786,6 +1911,7 @@ fn validate_token_variant_blocks(
         validate_token_variant_blocks(
             graph,
             file,
+            &ns.variants,
             &ns.token_variants,
             &ns.namespaces,
             known_prefixes,

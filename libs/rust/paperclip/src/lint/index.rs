@@ -351,6 +351,19 @@ impl TokenMatrixIndex {
     ) -> Option<Rgba> {
         match expr {
             Expr::Reference(path) | Expr::Var(path) => {
+                if let Some(v) = variant {
+                    let mut active = BTreeSet::new();
+                    active.insert(v.to_string());
+                    if v.contains('.') {
+                        active.insert(v.replace('.', "--"));
+                    }
+                    if let Some((_, val)) = graph.resolve_token_value_for_variants(file, path, &active)
+                    {
+                        if let Some(rgba) = parse_color_expr(&val) {
+                            return Some(rgba);
+                        }
+                    }
+                }
                 if let Some((owner_file, tok)) = graph.resolve_token(file, path) {
                     if let Some(&ti) = self.by_key.get(&(owner_file, tok.name.clone())) {
                         let entry = &self.tokens[ti];
