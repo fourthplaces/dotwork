@@ -1327,8 +1327,8 @@ Explore turning Dotwork + Paperclip (`.pc`) + Tinker Tank's `.machine` circuit b
 
 ---
 
-## T65 — Paperclip Native Template Boundary Exploration (`each`, Named Native `insert`/`slot`s, Interactive Previews & Native Craft) `[exploration]`
-**Priority:** High (P1 — Native Ergonomics & DSL Design) · **Size:** M *(Builds on `0cd47c2` Unconstrained Native Core & `T63`)*  
+## T65 — Paperclip Native Template Boundary Exploration (`each`, Named Native `insert`/`slot`s, Interactive Previews & Native Craft) `[experiment]`
+**Priority:** Low (P3) · **Size:** M · **Tags:** `experiment`, `priority: low` *(Builds on `0cd47c2` Unconstrained Native Core & `T63`)*  
 **Scope:** `docs/`, `libs/rust/paperclip`, `libs/rust/paperclip-native`, `libs/rust/paperclip-html`, `libs/rust/paperclip-lsp`, `libs/studio`
 
 ### Goal
