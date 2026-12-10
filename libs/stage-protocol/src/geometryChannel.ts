@@ -314,7 +314,7 @@ export function createStageGeometryChannel(
             surfaceId: request.surfaceId,
             mountPath: [],
             runtimeId: node.nodeId,
-            virtId: node.sourceId,
+            virtId: node.nodeId,
             sourceId: node.sourceId,
           },
           label: node.label ?? node.sourceId,
