@@ -1871,13 +1871,31 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                     .and_then(Value::as_array)
                     .is_some_and(|a| !a.is_empty())
         });
-        let chat_route = classify_studio_chat_route(
+        let raw_route = classify_studio_chat_route(
             prompt,
             brief_target,
             has_doodles,
             !frames_base64.is_empty(),
             has_selection,
         );
+        // Never hijack interactive-pipeline engines (e.g. Brushwork layer-slicing / ai_image or
+        // custom engines declaring `intakeQuestions`) into text-only Shotgun fan-out.
+        let target_requires_interactive = brief
+            .get("pipelines")
+            .and_then(Value::as_array)
+            .is_some_and(|pipes| {
+                pipes.iter().any(|p| {
+                    p.get("targetId").and_then(Value::as_str) == Some(brief_target)
+                        && super::shotgun::pipeline_json_requires_interactive(p)
+                })
+            });
+        let chat_route = if target_requires_interactive
+            && matches!(raw_route, StudioChatRoute::Shotgun)
+        {
+            StudioChatRoute::FullAgent
+        } else {
+            raw_route
+        };
 
         // Register cooperative SteeringMailbox + Cancellation handle for this turn BEFORE any
         // fast-path execution (including parallel Shotgun) so Studio's Stop button cancels cleanly

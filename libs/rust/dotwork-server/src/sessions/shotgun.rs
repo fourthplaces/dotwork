@@ -7,7 +7,7 @@
 //!
 //! Zero polling loops, zero hand-rolled HTML parsers, zero preview overwrite races, zero leaked knobs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, watch, Semaphore};
 
 use crate::designer::TokenDeltaCallback;
 
@@ -70,6 +70,10 @@ pub struct ShotgunSlicePlan {
     pub name: String,
     #[serde(default)]
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     #[serde(default)]
     pub implements: Option<String>,
     #[serde(default)]
@@ -105,6 +109,10 @@ pub struct ShotgunBlueprint {
 #[serde(rename_all = "camelCase")]
 pub struct ShotgunSliceOutcome {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     pub status: String,
     pub elapsed_ms: u64,
     pub warning_count: usize,
@@ -394,6 +402,16 @@ fn parse_slice_plan(val: &Value) -> Option<ShotgunSlicePlan> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        target: obj
+            .get("target")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        file: obj
+            .get("file")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
         implements: obj
             .get("implements")
             .and_then(Value::as_str)
@@ -474,23 +492,144 @@ fn summarize_target_schema(
     }
 }
 
-/// Compact one-line summary of installed mixed-media (`custom/*`, `dotwork/*`) engines so the
-/// Shotgun Architect knows what rich engines exist in this workspace.
-fn summarize_installed_mixed_media_engines(
-    engine_files: &BTreeMap<String, String>,
-) -> String {
-    let reg = session_engine_registry(engine_files);
-    let mut parts = Vec::new();
-    for cap in reg.capabilities_list() {
-        if cap.target_id.starts_with("custom/") || cap.target_id.starts_with("dotwork/") {
-            parts.push(format!("{} ({})", cap.target_id, cap.label));
+/// Pure capability predicate: returns `true` when an engine's declared [`EnginePipelineSpec`]
+/// requires an interactive or multimodal pipeline (image generation, layer slicing, vision critique,
+/// or intake Q&A) rather than fast declarative `.pc` authoring. Zero hardcoded engine names.
+pub(crate) fn engine_requires_interactive_pipeline(
+    spec: &crate::synthesis::EnginePipelineSpec,
+) -> bool {
+    spec.supports_layer_slicing
+        || spec.stages.iter().any(|st| {
+            matches!(
+                st.host_capability.as_deref(),
+                Some("ai_image" | "vision")
+            )
+        })
+}
+
+/// JSON-level equivalent of [`engine_requires_interactive_pipeline`] for `brief["pipelines"]`
+/// (also forward-compatible with custom `schema.json` `intakeQuestions`).
+pub(crate) fn pipeline_json_requires_interactive(p: &Value) -> bool {
+    if p.get("supportsLayerSlicing").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if p.get("intakeQuestions")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+    {
+        return true;
+    }
+    p.get("stages")
+        .and_then(Value::as_array)
+        .is_some_and(|stages| {
+            stages.iter().any(|st| {
+                matches!(
+                    st.get("hostCapability").and_then(Value::as_str),
+                    Some("ai_image" | "vision")
+                )
+            })
+        })
+}
+
+fn sanitize_child_pc_file(raw: Option<&str>, comp_name: &str) -> String {
+    if let Some(r) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        let cleaned = r
+            .trim_start_matches('/')
+            .trim_start_matches("./")
+            .trim_start_matches("pc/");
+        if !cleaned.is_empty() && !cleaned.contains("..") && !cleaned.contains('\\') {
+            return if cleaned.ends_with(".pc") {
+                cleaned.to_string()
+            } else {
+                format!("{cleaned}.pc")
+            };
         }
     }
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!("Installed mixed-media engines: {}", parts.join(", "))
+    let mut snake = String::new();
+    for (i, ch) in comp_name.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 && !snake.ends_with('_') {
+                snake.push('_');
+            }
+            snake.push(ch.to_ascii_lowercase());
+        } else if ch.is_ascii_alphanumeric() {
+            snake.push(ch);
+        } else if !snake.is_empty() && !snake.ends_with('_') {
+            snake.push('_');
+        }
     }
+    let stem = snake.trim_matches('_');
+    if stem.is_empty() {
+        "child_slice.pc".to_string()
+    } else {
+        format!("{stem}.pc")
+    }
+}
+
+fn collect_existing_mountables(
+    pc_files: &BTreeMap<String, String>,
+    parent_target: &str,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (rel, src) in pc_files {
+        let Ok(doc) = paperclip::parse_document(src, rel) else {
+            continue;
+        };
+        let doc_target = doc.target.as_deref().unwrap_or("html");
+        if doc_target == "any" || doc_target == parent_target {
+            continue;
+        }
+        for comp in doc.components.iter().filter(|c| c.is_public) {
+            out.push((comp.name.clone(), format!("./{rel}")));
+        }
+    }
+    out
+}
+
+/// Summarize installed mixed-media engines for the Shotgun Architect, cleanly separating
+/// declarative mountable targets (which parallel Shotgun workers can author directly into sibling
+/// `.pc` files) from interactive-pipeline engines (which stay owned by the interactive pipeline).
+fn summarize_installed_mixed_media_engines(
+    engine_files: &BTreeMap<String, String>,
+    pipeline_interactive: &BTreeMap<String, bool>,
+    parent_supports_child_mounts: bool,
+) -> (String, BTreeSet<String>) {
+    let reg = session_engine_registry(engine_files);
+    let mut declarative_parts = Vec::new();
+    let mut interactive_parts = Vec::new();
+    let mut declarative_targets = BTreeSet::new();
+    for cap in reg.capabilities_list() {
+        if !cap.target_id.starts_with("custom/") && !cap.target_id.starts_with("dotwork/") {
+            continue;
+        }
+        let is_mountable = cap.composition.as_ref().is_some_and(|c| c.mountable);
+        let is_interactive = pipeline_interactive
+            .get(&cap.target_id)
+            .copied()
+            .unwrap_or(false);
+        if is_interactive {
+            interactive_parts.push(format!("{} ({})", cap.target_id, cap.label));
+        } else {
+            declarative_parts.push(format!("{} ({})", cap.target_id, cap.label));
+            if parent_supports_child_mounts && is_mountable {
+                declarative_targets.insert(cap.target_id.clone());
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    if !declarative_parts.is_empty() {
+        lines.push(format!(
+            "Installed mixed-media engines: {}",
+            declarative_parts.join(", ")
+        ));
+    }
+    if !interactive_parts.is_empty() {
+        lines.push(format!(
+            "Interactive-pipeline engines (leave a clean placeholder slot; do NOT author raw .pc): {}",
+            interactive_parts.join(", ")
+        ));
+    }
+    (lines.join("\n"), declarative_targets)
 }
 
 fn format_token_expr(expr: &paperclip::Expr) -> String {
@@ -752,13 +891,13 @@ fn place_non_overlapping_frame(desired: [f64; 4], occupied: &mut Vec<[f64; 4]>) 
     candidate
 }
 
-/// RAII guard that immediately cleans up any lingering ghost/streaming slice previews belonging to
-/// this Shotgun wave if `run_shotgun` is cancelled (e.g. user hits Stop in Studio Chat) or exits
+/// RAII guard that immediately cleans up any lingering ghost/streaming slice previews across ALL
+/// files touched by this Shotgun wave if `run_shotgun` is cancelled (e.g. Stop button) or exits
 /// early — zero 30s TTL ghost leftovers!
 struct ShotgunStreamCleanupGuard<'a> {
     store: &'a SessionStore,
     session_id: String,
-    target_file: String,
+    tracked_files: Arc<Mutex<BTreeSet<String>>>,
     stream_prefix: String,
     armed: bool,
 }
@@ -781,15 +920,46 @@ impl Drop for ShotgunStreamCleanupGuard<'_> {
                 })
                 .unwrap_or_default()
         };
+        let files: Vec<String> = self.tracked_files.lock().iter().cloned().collect();
         let actor = Actor::new(
             "agent:shotgun-cleanup",
             ParticipantKind::Agent,
             "Shotgun Cleanup",
         );
         for sid in stale_ids {
-            self.store
-                .abort_ui_slice_preview(&self.session_id, &self.target_file, actor.clone(), &sid);
+            // Stream IDs have the format `shotgun:{run_id}:{file}:{comp}` — abort on the matching file
+            // (or fallback across tracked files).
+            let matched = files
+                .iter()
+                .find(|f| sid.starts_with(&format!("{}{f}:", self.stream_prefix)));
+            if let Some(f) = matched {
+                self.store
+                    .abort_ui_slice_preview(&self.session_id, f, actor.clone(), &sid);
+            } else {
+                for f in &files {
+                    self.store
+                        .abort_ui_slice_preview(&self.session_id, f, actor.clone(), &sid);
+                }
+            }
         }
+    }
+}
+
+/// RAII signal fired when a child mixed-media slice finishes (committed OR failed/cancelled) so
+/// parallel parent slices waiting before commit never deadlock and never miss a wakeup.
+struct ChildCommitGuard(Option<watch::Sender<bool>>);
+
+impl ChildCommitGuard {
+    fn signal(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+impl Drop for ChildCommitGuard {
+    fn drop(&mut self) {
+        self.signal();
     }
 }
 
@@ -800,23 +970,89 @@ struct WaveDispatchState<'a> {
     tokens_file: &'a str,
     target_kw: &'a str,
     dialect: &'a str,
+    engine_files: &'a BTreeMap<String, String>,
+    declarative_mountable_targets: &'a BTreeSet<String>,
     existing_tokens: &'a BTreeMap<String, String>,
     schema_summary: &'a str,
     components_summary: &'a str,
     local_example: &'a str,
     conversation_context: &'a str,
+    existing_mountables: &'a [(String, String)],
     plan_only: bool,
     start_rev: u64,
     semaphore: Arc<Semaphore>,
-    occupied_frames: Vec<[f64; 4]>,
+    tracked_files: Arc<Mutex<BTreeSet<String>>>,
+    occupied_frames_by_file: BTreeMap<String, Vec<[f64; 4]>>,
     blueprint: ShotgunBlueprint,
-    shared_sys: Option<Arc<String>>,
+    shared_sys_by_target: BTreeMap<(String, String), Arc<String>>,
+    child_signals: Vec<(String, String, watch::Receiver<bool>)>,
+    foundation_applied: bool,
     wave_rev: Option<u64>,
     fanout_t0: Option<Instant>,
     pipelined: bool,
 }
 
 impl SessionStore {
+    fn collect_engine_pipeline_interactive_map(
+        &self,
+        engine_files: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, bool> {
+        let mut out = BTreeMap::new();
+        for p in self.synthesizers.describe_pipelines(&[]) {
+            out.insert(
+                p.target_id.clone(),
+                engine_requires_interactive_pipeline(&p),
+            );
+        }
+        for (rel, content) in engine_files {
+            if !rel.ends_with("/schema.json") && rel != "schema.json" {
+                continue;
+            }
+            if let Some(p) = crate::synthesis::parse_custom_engine_pipeline(content) {
+                let mut interactive = engine_requires_interactive_pipeline(&p);
+                // Also honor forward-compatible `pipeline.intakeQuestions` in schema.json.
+                if !interactive {
+                    if let Ok(val) = serde_json::from_str::<Value>(content) {
+                        if let Some(pipe_v) = val.get("pipeline") {
+                            interactive = pipeline_json_requires_interactive(pipe_v);
+                        }
+                    }
+                }
+                out.insert(p.target_id, interactive);
+            }
+        }
+        out
+    }
+
+    fn ensure_worker_prompt_for(
+        st: &mut WaveDispatchState<'_>,
+        slice_target: &str,
+        slice_dialect: &str,
+    ) -> Arc<String> {
+        let key = (slice_target.to_string(), slice_dialect.to_string());
+        if let Some(cached) = st.shared_sys_by_target.get(&key) {
+            return cached.clone();
+        }
+        let token_summary =
+            format_merged_token_summary(st.existing_tokens, &st.blueprint.theme_tokens);
+        let (schema_sum, local_ex) = if slice_target == st.target_kw {
+            (st.schema_summary.to_string(), st.local_example)
+        } else {
+            (summarize_target_schema(slice_target, st.engine_files), "")
+        };
+        let prompt = Arc::new(build_shared_worker_prompt(
+            slice_target,
+            slice_dialect,
+            &token_summary,
+            &schema_sum,
+            st.components_summary,
+            local_ex,
+            st.conversation_context,
+        ));
+        st.shared_sys_by_target.insert(key, prompt.clone());
+        prompt
+    }
+
     fn dispatch_plan_line<'a>(
         &'a self,
         ev: PlanLine,
@@ -859,31 +1095,52 @@ impl SessionStore {
                             "Shotgun Architect",
                         ),
                     );
+                    st.foundation_applied = true;
                     if st.wave_rev.is_none() {
                         st.wave_rev = self.sessions.read().get(st.session_id).map(|s| s.rev);
                     }
-                    let token_summary = format_merged_token_summary(
-                        st.existing_tokens,
-                        &st.blueprint.theme_tokens,
-                    );
-                    st.shared_sys = Some(Arc::new(build_shared_worker_prompt(
-                        st.target_kw,
-                        st.dialect,
-                        &token_summary,
-                        st.schema_summary,
-                        st.components_summary,
-                        st.local_example,
-                        st.conversation_context,
-                    )));
+                    // Pre-populate primary target KV-cached worker prompt with merged tokens.
+                    st.shared_sys_by_target.clear();
+                    let _ = Self::ensure_worker_prompt_for(st, st.target_kw, st.dialect);
                 }
             }
             PlanLine::Slice(mut slice) => {
                 let idx = st.blueprint.slices.len();
-                // Guarantee zero overlapping frames against existing artboards & sibling slices!
+                // Resolve per-slice target/file: honor declarative mountable mixed-media child
+                // engines (`custom/lottie`, `custom/liquid-glass`, `custom/marker`, `dotwork/skin`,
+                // etc.) into clean sibling `.pc` files; fall back safely to the wave's primary target.
+                let requested_child_target = slice
+                    .target
+                    .as_deref()
+                    .filter(|t| *t != st.target_kw && st.declarative_mountable_targets.contains(*t))
+                    .map(str::to_string);
+                let (t_kw, t_file, w_dialect, is_child_slice) =
+                    if let Some(child_t) = requested_child_target {
+                        let child_f = sanitize_child_pc_file(slice.file.as_deref(), &slice.name);
+                        let child_d = resolve_worker_dialect(&child_t, None);
+                        slice.target = Some(child_t.clone());
+                        slice.file = Some(child_f.clone());
+                        (child_t, child_f, child_d, true)
+                    } else {
+                        slice.target = Some(st.target_kw.to_string());
+                        slice.file = Some(st.target_file.to_string());
+                        (
+                            st.target_kw.to_string(),
+                            st.target_file.to_string(),
+                            st.dialect.to_string(),
+                            false,
+                        )
+                    };
+
+                // Guarantee zero overlapping frames per file against existing artboards & sibling slices!
                 let desired = slice
                     .frame
                     .unwrap_or([40.0 + (idx % 3) as f64 * 460.0, 40.0, 400.0, 300.0]);
-                slice.frame = Some(place_non_overlapping_frame(desired, &mut st.occupied_frames));
+                let occ = st
+                    .occupied_frames_by_file
+                    .entry(t_file.clone())
+                    .or_default();
+                slice.frame = Some(place_non_overlapping_frame(desired, occ));
                 st.blueprint.slices.push(slice.clone());
                 if st.plan_only {
                     return;
@@ -894,7 +1151,7 @@ impl SessionStore {
                         st.pipelined = true;
                     }
                 }
-                if st.shared_sys.is_none() {
+                if !st.foundation_applied {
                     let _ = self.apply_ui_foundation(
                         st.session_id,
                         st.target_file,
@@ -908,28 +1165,57 @@ impl SessionStore {
                             "Shotgun Architect",
                         ),
                     );
+                    st.foundation_applied = true;
                     if st.wave_rev.is_none() {
                         st.wave_rev = self.sessions.read().get(st.session_id).map(|s| s.rev);
                     }
-                    let token_summary =
-                        format_merged_token_summary(st.existing_tokens, &BTreeMap::new());
-                    st.shared_sys = Some(Arc::new(build_shared_worker_prompt(
-                        st.target_kw,
-                        st.dialect,
-                        &token_summary,
-                        st.schema_summary,
-                        st.components_summary,
-                        st.local_example,
-                        st.conversation_context,
-                    )));
                 }
-                let sys = st.shared_sys.as_ref().unwrap().clone();
-                let w_rev = st.wave_rev.unwrap_or(st.start_rev);
+
+                st.tracked_files.lock().insert(t_file.clone());
+                let sys = Self::ensure_worker_prompt_for(st, &t_kw, &w_dialect);
+
+                // Zero-deadlock parallel synchronization: child engine slices create a watch signal;
+                // parent slices stream in parallel and await only previously-dispatched children
+                // right before committing (after dropping the semaphore permit!).
+                let (mut child_guard, pending_children, mount_hint) = if is_child_slice {
+                    let (tx, rx) = watch::channel(false);
+                    st.child_signals
+                        .push((slice.name.clone(), t_file.clone(), rx));
+                    (Some(ChildCommitGuard(Some(tx))), Vec::new(), String::new())
+                } else {
+                    let mut mount_entries: Vec<String> = st
+                        .existing_mountables
+                        .iter()
+                        .map(|(n, p)| format!("{n} ({p})"))
+                        .collect();
+                    let mut pending = Vec::new();
+                    for (cn, cf, rx) in &st.child_signals {
+                        mount_entries.push(format!("{cn} (./{cf})"));
+                        pending.push(rx.clone());
+                    }
+                    let hint = if mount_entries.is_empty() {
+                        String::new()
+                    } else if w_dialect == "html" {
+                        format!(
+                            "\nAvailable mountable components (embed directly with Tailwind sizing, e.g. `<Name class=\"w-48 h-48 rounded-xl\" />`): {}",
+                            mount_entries.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "\nAvailable mountable components: {}",
+                            mount_entries.join(", ")
+                        )
+                    };
+                    (None, pending, hint)
+                };
+
+                let w_rev = if is_child_slice {
+                    None
+                } else {
+                    Some(st.wave_rev.unwrap_or(st.start_rev))
+                };
                 let sem = st.semaphore.clone();
-                let t_file = st.target_file.to_string();
                 let tok_file = st.tokens_file.to_string();
-                let t_kw = st.target_kw.to_string();
-                let w_dialect = st.dialect.to_string();
                 let rid = st.run_id.to_string();
                 let sid = st.session_id.to_string();
                 let worker_actor = Actor::new(
@@ -956,68 +1242,74 @@ impl SessionStore {
                 };
 
                 workers.push(Box::pin(async move {
-                    let _permit = sem.acquire_owned().await.ok();
                     let wt0 = Instant::now();
                     let user_prompt = format!(
-                        "Build component `{}` (role: {}).\nProps: {:?}\nVariants: {:?}\nDesign brief: {}",
-                        slice.name, slice.role, slice.props, slice.variants, slice.brief
+                        "Build component `{}` (role: {}).\nProps: {:?}\nVariants: {:?}\nDesign brief: {}{}",
+                        slice.name, slice.role, slice.props, slice.variants, slice.brief, mount_hint
                     );
                     let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
                     let on_delta: TokenDeltaCallback = Arc::new(move |chunk: &str| {
                         let _ = delta_tx.send(chunk.to_string());
                     });
-                    let mut stream_fut =
-                        self.designer.fast_text_stream(&sys, &user_prompt, on_delta);
-                    let mut partial_buf = String::new();
-                    let mut last_preview: Option<Instant> = None;
-                    let mut streamed_any = ghost_streamed;
-                    let mut rx_open = true;
 
-                    let raw_res = loop {
-                        tokio::select! {
-                            biased;
+                    // Hold semaphore permit strictly during the LLM stream — drop BEFORE awaiting
+                    // any child commit signals so even `max_workers == 1` can NEVER deadlock!
+                    let (raw_res, streamed_any) = {
+                        let _permit = sem.clone().acquire_owned().await.ok();
+                        let mut stream_fut =
+                            self.designer.fast_text_stream(&sys, &user_prompt, on_delta);
+                        let mut partial_buf = String::new();
+                        let mut last_preview: Option<Instant> = None;
+                        let mut streamed_any = ghost_streamed;
+                        let mut rx_open = true;
 
-                            maybe_chunk = delta_rx.recv(), if rx_open => {
-                                match maybe_chunk {
-                                    Some(chunk) => {
-                                        partial_buf.push_str(&chunk);
-                                        let due = last_preview.is_none_or(|t| {
-                                            t.elapsed() >= std::time::Duration::from_millis(33)
-                                        });
-                                        if due {
-                                            let preview_source = infer_slice_source(
-                                                &partial_buf,
-                                                if w_dialect == "pc" { Some("pc") } else { None },
-                                            );
-                                            let preview_spec = UiSliceSpec {
-                                                name: slice.name.clone(),
-                                                target: t_kw.clone(),
-                                                source: preview_source,
-                                                frame: slice.frame,
-                                                implements: slice.implements.clone(),
-                                                props: slice.props.clone(),
-                                                variants: slice.variants.clone(),
-                                                imports: slice.imports.clone(),
-                                            };
-                                            if let Ok(true) = self.stream_ui_slice_preview(
-                                                &sid,
-                                                &t_file,
-                                                Some(&tok_file),
-                                                &preview_spec,
-                                                worker_actor.clone(),
-                                                &stream_id,
-                                            ) {
-                                                streamed_any = true;
-                                                last_preview = Some(Instant::now());
+                        let res = loop {
+                            tokio::select! {
+                                biased;
+
+                                maybe_chunk = delta_rx.recv(), if rx_open => {
+                                    match maybe_chunk {
+                                        Some(chunk) => {
+                                            partial_buf.push_str(&chunk);
+                                            let due = last_preview.is_none_or(|t| {
+                                                t.elapsed() >= std::time::Duration::from_millis(33)
+                                            });
+                                            if due {
+                                                let preview_source = infer_slice_source(
+                                                    &partial_buf,
+                                                    if w_dialect == "pc" { Some("pc") } else { None },
+                                                );
+                                                let preview_spec = UiSliceSpec {
+                                                    name: slice.name.clone(),
+                                                    target: t_kw.clone(),
+                                                    source: preview_source,
+                                                    frame: slice.frame,
+                                                    implements: slice.implements.clone(),
+                                                    props: slice.props.clone(),
+                                                    variants: slice.variants.clone(),
+                                                    imports: slice.imports.clone(),
+                                                };
+                                                if let Ok(true) = self.stream_ui_slice_preview(
+                                                    &sid,
+                                                    &t_file,
+                                                    Some(&tok_file),
+                                                    &preview_spec,
+                                                    worker_actor.clone(),
+                                                    &stream_id,
+                                                ) {
+                                                    streamed_any = true;
+                                                    last_preview = Some(Instant::now());
+                                                }
                                             }
                                         }
+                                        None => rx_open = false,
                                     }
-                                    None => rx_open = false,
                                 }
-                            }
 
-                            res = &mut stream_fut => break res,
-                        }
+                                res = &mut stream_fut => break res,
+                            }
+                        };
+                        (res, streamed_any)
                     };
 
                     let raw = match raw_res {
@@ -1033,6 +1325,8 @@ impl SessionStore {
                             }
                             return ShotgunSliceOutcome {
                                 name: slice.name,
+                                target: Some(t_kw),
+                                file: Some(t_file),
                                 status: "failed".to_string(),
                                 elapsed_ms: wt0.elapsed().as_millis() as u64,
                                 warning_count: 0,
@@ -1040,6 +1334,12 @@ impl SessionStore {
                             };
                         }
                     };
+
+                    // Wait for wave-created child engine slices to finish committing so parent
+                    // slices see them in `workspace_files` when auto-wiring mounted imports.
+                    for mut rx in pending_children {
+                        let _ = rx.wait_for(|&done| done).await;
+                    }
 
                     if streamed_any {
                         self.clear_streaming_preview(&sid, &stream_id);
@@ -1066,7 +1366,7 @@ impl SessionStore {
                                 variants: slice.variants.clone(),
                                 imports: slice.imports.clone(),
                             }],
-                            base_rev: Some(w_rev),
+                            base_rev: w_rev,
                         },
                         worker_actor.clone(),
                     );
@@ -1087,11 +1387,13 @@ impl SessionStore {
                             slice.name
                         );
                         let noop: TokenDeltaCallback = Arc::new(|_| {});
-                        if let Ok(fixed_raw) = self
-                            .designer
-                            .fast_text_stream(&sys, &repair_prompt, noop)
-                            .await
-                        {
+                        let fixed_res = {
+                            let _permit = sem.clone().acquire_owned().await.ok();
+                            self.designer
+                                .fast_text_stream(&sys, &repair_prompt, noop)
+                                .await
+                        };
+                        if let Ok(fixed_raw) = fixed_res {
                             source = infer_slice_source(
                                 &fixed_raw,
                                 if w_dialect == "pc" { Some("pc") } else { Some("html") },
@@ -1099,7 +1401,7 @@ impl SessionStore {
                             commit = self.upsert_ui_slices(
                                 &sid,
                                 UpsertUiSlicesRequest {
-                                    target: Some(t_kw),
+                                    target: Some(t_kw.clone()),
                                     file: Some(t_file.clone()),
                                     tokens_file: Some(tok_file),
                                     foundation: None,
@@ -1113,11 +1415,16 @@ impl SessionStore {
                                         variants: slice.variants,
                                         imports: slice.imports,
                                     }],
-                                    base_rev: Some(w_rev),
+                                    base_rev: w_rev,
                                 },
                                 worker_actor.clone(),
                             );
                         }
+                    }
+
+                    // Signal waiting parent slices immediately now that the child file is committed!
+                    if let Some(ref mut g) = child_guard {
+                        g.signal();
                     }
 
                     let elapsed_ms = wt0.elapsed().as_millis() as u64;
@@ -1132,6 +1439,7 @@ impl SessionStore {
                                         json!({
                                             "runId": rid,
                                             "name": first.name,
+                                            "target": t_kw,
                                             "file": t_file,
                                             "elapsedMs": elapsed_ms,
                                             "warningCount": first.warning_count,
@@ -1147,6 +1455,8 @@ impl SessionStore {
                                 }
                                 ShotgunSliceOutcome {
                                     name: first.name,
+                                    target: Some(t_kw),
+                                    file: Some(t_file),
                                     status: first.status,
                                     elapsed_ms,
                                     warning_count: first.warning_count,
@@ -1163,6 +1473,8 @@ impl SessionStore {
                                 }
                                 ShotgunSliceOutcome {
                                     name: slice.name,
+                                    target: Some(t_kw),
+                                    file: Some(t_file),
                                     status: "failed".to_string(),
                                     elapsed_ms,
                                     warning_count: 0,
@@ -1181,6 +1493,8 @@ impl SessionStore {
                             }
                             ShotgunSliceOutcome {
                                 name: slice.name,
+                                target: Some(t_kw),
+                                file: Some(t_file),
                                 status: "failed".to_string(),
                                 elapsed_ms,
                                 warning_count: 0,
@@ -1241,7 +1555,25 @@ impl SessionStore {
             .map(|s| s.workspace.text_map_under("engines/"))
             .unwrap_or_default();
         let schema_summary = summarize_target_schema(&target_kw, &engine_files);
-        let installed_engines_line = summarize_installed_mixed_media_engines(&engine_files);
+        let pipeline_interactive = self.collect_engine_pipeline_interactive_map(&engine_files);
+        let parent_supports_child_mounts = {
+            let reg = session_engine_registry(&engine_files);
+            reg.capabilities_list()
+                .into_iter()
+                .find(|c| c.target_id == target_kw)
+                .is_some_and(|c| c.supports_child_mounts)
+        };
+        let (installed_engines_line, declarative_mountable_targets) =
+            summarize_installed_mixed_media_engines(
+                &engine_files,
+                &pipeline_interactive,
+                parent_supports_child_mounts,
+            );
+        let existing_mountables = if parent_supports_child_mounts {
+            collect_existing_mountables(&pc_files, &target_kw)
+        } else {
+            Vec::new()
+        };
         let local_example: String = pc_files
             .get(&target_file)
             .map(|src| src.chars().take(600).collect())
@@ -1276,15 +1608,26 @@ impl SessionStore {
 
         // Stage 1 ⇄ Stage 2: Pipelined NDJSON Architect stream + zero-wait fast-tier workers
         let plan_t0 = Instant::now();
-        let architect_sys = "You are the Dotwork Shotgun UI Architect. Decompose the user request \
-            into independent component slices for parallel workers.\n\
-            Emit ULTRA-COMPACT STRICT NDJSON (one JSON object per line, NO fences, NO prose):\n\
-            Line 1 (omit empty fields): {\"kind\":\"tokens\",\"summary\":\"<=8 words\",\"themeTokens\":{flatCamel:cssValue}}\n\
-            Lines 2+: {\"kind\":\"slice\",\"name\":\"PascalCase\",\"role\":\"<=4 words\",\"props\":{k:\"default\"},\"frame\":[x,y,w,h],\"brief\":\"<=12 words\"}\n\
-            Rules: Keep every line minimal so workers start fast. Omit `darkOverrides`, `contracts`, \
-            `variants`, and `imports` unless explicitly needed. NEVER self-import the target file, \
-            NEVER re-import existing tokens, use `./` for relative `.pc` imports, and NEVER put \
-            dotted namespace names (`palette.ink`) in `themeTokens`.";
+        let mixed_media_rule = if declarative_mountable_targets.is_empty() {
+            String::new()
+        } else {
+            "\nMixed-media mounts: For any slice using an installed declarative mixed-media engine \
+             (e.g. custom/lottie, custom/liquid-glass, custom/marker, dotwork/skin), emit that child \
+             slice FIRST with `\"target\":\"<engineId>\",\"file\":\"<snake>.pc\"`, then emit parent \
+             layout slices referencing `<ChildName class=\"w-48 h-48\" />`."
+                .to_string()
+        };
+        let architect_sys = format!(
+            "You are the Dotwork Shotgun UI Architect. Decompose the user request \
+             into independent component slices for parallel workers.\n\
+             Emit ULTRA-COMPACT STRICT NDJSON (one JSON object per line, NO fences, NO prose):\n\
+             Line 1 (omit empty fields): {{\"kind\":\"tokens\",\"summary\":\"<=8 words\",\"themeTokens\":{{flatCamel:cssValue}}}}\n\
+             Lines 2+: {{\"kind\":\"slice\",\"name\":\"PascalCase\",\"role\":\"<=4 words\",\"props\":{{k:\"default\"}},\"frame\":[x,y,w,h],\"brief\":\"<=12 words\"}}\n\
+             Rules: Keep every line minimal so workers start fast. Omit `darkOverrides`, `contracts`, \
+             `variants`, `imports`, `target`, and `file` unless needed. NEVER self-import the target file, \
+             NEVER re-import existing tokens, use `./` for relative `.pc` imports, and NEVER put \
+             dotted namespace names (`palette.ink`) in `themeTokens`.{mixed_media_rule}"
+        );
         let context_block = if conversation_context.is_empty() {
             String::new()
         } else {
@@ -1312,23 +1655,32 @@ impl SessionStore {
 
         let mut architect_fut = self
             .designer
-            .vision_text_stream(architect_sys, &architect_user, &[], on_arch_delta);
+            .vision_text_stream(&architect_sys, &architect_user, &[], on_arch_delta);
         let mut architect_done = false;
         let mut plan_ms = 0u64;
         let mut active_workers: FuturesUnordered<
             Pin<Box<dyn Future<Output = ShotgunSliceOutcome> + Send + '_>>,
         > = FuturesUnordered::new();
         let mut slice_outcomes = Vec::new();
+        let tracked_files = Arc::new(Mutex::new({
+            let mut set = BTreeSet::new();
+            set.insert(target_file.clone());
+            set
+        }));
         let mut cleanup_guard = ShotgunStreamCleanupGuard {
             store: self,
             session_id: session_id.to_string(),
-            target_file: target_file.clone(),
+            tracked_files: tracked_files.clone(),
             stream_prefix: format!("shotgun:{run_id}:"),
             armed: !req.plan_only,
         };
-        let occupied_frames = collect_existing_frames(
-            pc_files.get(&target_file).map(String::as_str),
-            &target_file,
+        let mut occupied_frames_by_file = BTreeMap::new();
+        occupied_frames_by_file.insert(
+            target_file.clone(),
+            collect_existing_frames(
+                pc_files.get(&target_file).map(String::as_str),
+                &target_file,
+            ),
         );
         let mut st = WaveDispatchState {
             session_id,
@@ -1337,17 +1689,23 @@ impl SessionStore {
             tokens_file: &tokens_file,
             target_kw: &target_kw,
             dialect: &dialect,
+            engine_files: &engine_files,
+            declarative_mountable_targets: &declarative_mountable_targets,
             existing_tokens: &existing_tokens,
             schema_summary: &schema_summary,
             components_summary: &components_summary,
             local_example: &local_example,
             conversation_context: &conversation_context,
+            existing_mountables: &existing_mountables,
             plan_only: req.plan_only,
             start_rev,
             semaphore: Arc::new(Semaphore::new(max_workers)),
-            occupied_frames,
+            tracked_files,
+            occupied_frames_by_file,
             blueprint: ShotgunBlueprint::default(),
-            shared_sys: None,
+            shared_sys_by_target: BTreeMap::new(),
+            child_signals: Vec::new(),
+            foundation_applied: false,
             wave_rev: req.base_rev,
             fanout_t0: None,
             pipelined: false,

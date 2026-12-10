@@ -73,10 +73,17 @@ impl SessionStore {
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         let pc_files = s.workspace.text_map_under("pc/");
+        let is_token_entry = |e: &PcEntrypoint| {
+            e.target.eq_ignore_ascii_case("any")
+                || e.path.ends_with("tokens.pc")
+                || e.path.ends_with("theme.pc")
+        };
         let active_entry = s
             .pc_entries
             .iter()
-            .find(|e| e.active)
+            .find(|e| e.active && !is_token_entry(e))
+            .or_else(|| s.pc_entries.iter().find(|e| !is_token_entry(e)))
+            .or_else(|| s.pc_entries.iter().find(|e| e.active))
             .or_else(|| s.pc_entries.first());
         let target = req_target
             .map(|t| t.trim().to_string())
@@ -201,7 +208,7 @@ impl SessionStore {
             .flat_map(|s| s.imports.iter().cloned())
             .collect();
 
-        let (foundation_updated, imports_updated) = self.apply_ui_foundation(
+        let (foundation_updated, mut imports_updated) = self.apply_ui_foundation(
             session_id,
             &target_file,
             &tokens_file,
@@ -219,6 +226,17 @@ impl SessionStore {
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             (s.workspace.text_map_under("pc/"), req.base_rev.unwrap_or(s.rev))
         };
+
+        let existing_target_imports: Vec<(String, String)> = workspace_files
+            .get(&target_file)
+            .and_then(|src| paperclip::parse_document(src, &target_file).ok())
+            .map(|doc| {
+                doc.imports
+                    .into_iter()
+                    .map(|i| (i.namespace, i.path))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let mut results = Vec::with_capacity(req.slices.len());
         let mut committed_components = Vec::new();
@@ -248,15 +266,35 @@ impl SessionStore {
 
             let warning_count = compiled.warnings.len();
             let comp_name = compiled.name.clone();
+            // Commit any newly discovered slice imports atomically via field-scoped `EnsureImport`
+            // (`pc/<file>/import/<ns>`) in the EXACT SAME batch as `UpsertComponentSource` —
+            // zero whole-file write, so sibling parallel workers NEVER conflict!
+            let mut batch_ops = Vec::with_capacity(compiled.required_imports.len() + 1);
+            for imp in &compiled.required_imports {
+                let already = existing_target_imports
+                    .iter()
+                    .any(|(ns, p)| ns == &imp.alias || p == &imp.path);
+                if !already {
+                    batch_ops.push(StateOp::Pc {
+                        path: target_file.clone(),
+                        op: paperclip::MutationOp::EnsureImport {
+                            path: imp.path.clone(),
+                            namespace: imp.alias.clone(),
+                        },
+                    });
+                    imports_updated = true;
+                }
+            }
+            batch_ops.push(StateOp::Pc {
+                path: target_file.clone(),
+                op: compiled.op,
+            });
             let commit = self.reconcile_batch(
                 session_id,
                 actor.clone(),
                 &format!("Upsert slice {comp_name}"),
                 Some(effective_base_rev),
-                vec![StateOp::Pc {
-                    path: target_file.clone(),
-                    op: compiled.op,
-                }],
+                batch_ops,
                 ConflictPolicy::RejectOnConflict,
             );
             match commit {

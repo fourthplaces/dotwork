@@ -83,6 +83,9 @@ pub struct CompiledUiSlice {
     pub name: String,
     pub op: MutationOp,
     pub warnings: Vec<String>,
+    /// File-level imports discovered while compiling this slice (e.g. mounted sibling components
+    /// or `styles.pc` mixins lowered from HTML dialect) so the caller can merge them cleanly.
+    pub required_imports: Vec<UiImportSpec>,
 }
 
 pub fn sanitize_component_name(raw: &str, fallback_idx: usize) -> String {
@@ -403,6 +406,15 @@ pub fn compile_ui_slice(
         stamp_frame_if_missing(&mut comp, x, y, w, h);
     }
 
+    let required_imports: Vec<UiImportSpec> = doc
+        .imports
+        .iter()
+        .filter(|imp| !imp.path.trim().is_empty() && !imp.namespace.trim().is_empty())
+        .map(|imp| UiImportSpec {
+            path: imp.path.clone(),
+            alias: imp.namespace.clone(),
+        })
+        .collect();
     let single_src = serialize_single_component(&doc, &comp);
     Ok(CompiledUiSlice {
         name: comp_name.clone(),
@@ -411,6 +423,7 @@ pub fn compile_ui_slice(
             source: single_src,
         },
         warnings,
+        required_imports,
     })
 }
 

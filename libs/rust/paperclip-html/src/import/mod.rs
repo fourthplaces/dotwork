@@ -1093,6 +1093,29 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
             attrs.insert(k.clone(), v.clone());
         }
 
+        let mut base_styles = BTreeMap::new();
+        let mut variant_styles = BTreeMap::new();
+        let class_list: Vec<String> = el
+            .attr("class")
+            .or_else(|| el.attr("className"))
+            .unwrap_or("")
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        for raw_cls in &class_list {
+            apply_tailwind_class(raw_cls, &mut base_styles, &mut variant_styles, ctx);
+        }
+        if let Some(inline_style) = el.attr("style") {
+            for (prop, val) in parse_css_declarations(inline_style) {
+                if prop.starts_with("--") || prop.starts_with("-webkit-") || prop.starts_with("-moz-") {
+                    continue;
+                }
+                let pc_prop = to_camel_case(&prop);
+                let snapped = snap_css_value(&pc_prop, &val, &prop, ctx);
+                base_styles.insert(pc_prop, snapped);
+            }
+        }
+
         let mut children = Vec::new();
         for child in &el.children {
             match child {
@@ -1112,8 +1135,8 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
             name: inst_name,
             attrs,
             extends_styles: Vec::new(),
-            base_styles: BTreeMap::new(),
-            variant_styles: BTreeMap::new(),
+            base_styles,
+            variant_styles,
             children,
         };
     }
