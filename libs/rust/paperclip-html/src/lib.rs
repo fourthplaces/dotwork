@@ -30,8 +30,9 @@ pub use diff::{
 };
 pub use engine::{html_capabilities, HtmlTargetEngine};
 pub use import::{
-    import_css_tokens_to_pc, import_html_to_pc, ColorRoleHint, ImportDiagnostic, ImportOptions,
-    ImportResult, ImportTarget, ProposedToken, SnappedToken, TokenCatalog, TokenEntry, TokenKind,
+    import_css_tokens_to_pc, import_html_to_pc, ColorRoleHint, ComponentImportEntry,
+    ContractBinding, ImportDiagnostic, ImportOptions, ImportResult, ImportTarget, ProposedToken,
+    SnappedToken, StyleMixinCatalog, StyleMixinEntry, TokenCatalog, TokenEntry, TokenKind,
 };
 pub use lens::{
     apply_html_lens_to_pc, project_pc_to_html_lens, LensApplyResult, LensDiffSummary,

@@ -1063,9 +1063,23 @@ fn project_decls_to_tailwind(
 }
 
 fn decl_to_tailwind(prop: &str, val: &str) -> Option<String> {
+    let is_valid_ident = |s: &str| -> bool {
+        !s.is_empty()
+            && !s.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
     let tok_kebab = |v: &str| -> Option<String> {
-        let (_, name) = v.split_once('.')?;
-        Some(to_kebab_case(name))
+        let (ns, name) = v.split_once('.')?;
+        if is_valid_ident(ns) && is_valid_ident(name) {
+            Some(to_kebab_case(name))
+        } else {
+            None
+        }
+    };
+    // Complex CSS values with spaces/parens/commas (`rgba(...)`, `linear-gradient(...)`, `0 8px 24px ...`)
+    // belong cleanly in inline `style="..."` rather than malformed bracketed Tailwind classes!
+    let bracket_safe = |v: &str| -> bool {
+        !v.contains(' ') && !v.contains(',') && !v.contains('(') && !v.contains(')')
     };
 
     match (prop, val) {
@@ -1121,34 +1135,34 @@ fn decl_to_tailwind(prop: &str, val: &str) -> Option<String> {
         ("borderColor", "transparent") => Some("border-transparent".into()),
         ("background", v) => tok_kebab(v)
             .map(|k| format!("bg-{k}"))
-            .or_else(|| Some(format!("bg-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("bg-[{v}]"))),
         ("color", v) => tok_kebab(v)
             .map(|k| format!("text-{k}"))
-            .or_else(|| Some(format!("text-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("text-[{v}]"))),
         ("borderColor", v) => tok_kebab(v)
             .map(|k| format!("border-{k}"))
-            .or_else(|| Some(format!("border-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("border-[{v}]"))),
         ("outlineColor", v) => tok_kebab(v)
             .map(|k| format!("ring-{k}"))
-            .or_else(|| Some(format!("ring-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("ring-[{v}]"))),
         ("padding", v) => tok_kebab(v)
             .map(|k| format!("p-{k}"))
-            .or_else(|| Some(format!("p-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("p-[{v}]"))),
         ("paddingInline", v) => tok_kebab(v)
             .map(|k| format!("px-{k}"))
-            .or_else(|| Some(format!("px-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("px-[{v}]"))),
         ("paddingBlock", v) => tok_kebab(v)
             .map(|k| format!("py-{k}"))
-            .or_else(|| Some(format!("py-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("py-[{v}]"))),
         ("gap", v) => tok_kebab(v)
             .map(|k| format!("gap-{k}"))
-            .or_else(|| Some(format!("gap-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("gap-[{v}]"))),
         ("borderRadius", v) => tok_kebab(v)
             .map(|k| format!("rounded-{k}"))
-            .or_else(|| Some(format!("rounded-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("rounded-[{v}]"))),
         ("fontSize", v) => tok_kebab(v)
             .map(|k| format!("text-{k}"))
-            .or_else(|| Some(format!("text-[{v}]"))),
+            .or_else(|| bracket_safe(v).then(|| format!("text-[{v}]"))),
         ("opacity", v) => tok_kebab(v)
             .map(|k| format!("opacity-{k}"))
             .or_else(|| {

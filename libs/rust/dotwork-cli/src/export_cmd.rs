@@ -582,6 +582,11 @@ fn render_export_html_node(
             if let Some(scene) = params.get("scene").and_then(Value::as_str) {
                 out.push_str(&format!(" scene=\"{}\"", escape_export_html(scene)));
             }
+            if !params.is_empty() {
+                if let Ok(params_json) = serde_json::to_string(params) {
+                    out.push_str(&format!(" data-pc-params=\"{}\"", escape_export_html(&params_json)));
+                }
+            }
             out.push_str("></dotwork-canvas>");
         }
     }
@@ -605,10 +610,20 @@ fn execute_html_web_export(args: &ExportArgs, input: HtmlWebExportInput) -> Resu
     let mut compiled_bundles: Vec<String> = Vec::new();
     let mut bundle_by_mount: BTreeMap<(String, String), String> = BTreeMap::new();
 
-    // 1. Copy dotwork-player.js
+    // 1. Copy dotwork-player.js + sibling player_wasm_bg.wasm (required by portable-gpu `dotwork/skin` shaders!)
     write_atomic(&args.to.join("dotwork-player.js"), &player_js)
         .map_err(|e| format!("write dotwork-player.js: {e}"))?;
     written_files.push("dotwork-player.js".to_string());
+    if let Some(player_dir) = player_path.parent() {
+        let wasm_src = player_dir.join("player_wasm_bg.wasm");
+        if wasm_src.is_file() {
+            let wasm_bytes = std::fs::read(&wasm_src)
+                .map_err(|e| format!("failed to read {}: {e}", wasm_src.display()))?;
+            write_atomic(&args.to.join("player_wasm_bg.wasm"), &wasm_bytes)
+                .map_err(|e| format!("write player_wasm_bg.wasm: {e}"))?;
+            written_files.push("player_wasm_bg.wasm".to_string());
+        }
+    }
 
     // 2. Compile every mounted cross-target child (.pc) into a standalone `.dotwork` bundle
     let mut mounts = Vec::new();
@@ -760,6 +775,21 @@ fn execute_html_web_export(args: &ExportArgs, input: HtmlWebExportInput) -> Resu
              case 'calm': el.getPlayer?.()?.setCalm?.(Boolean(control.calm)); return true;\n\
              default: return false;\n\
            }\n\
+         }\n\n\
+         // Apply declarative Paperclip mount param overrides (`data-pc-params`) once `<dotwork-canvas>` boots.\n\
+         for (const el of document.querySelectorAll('dotwork-canvas[data-pc-params]')) {\n\
+           let parsed = null;\n\
+           try { parsed = JSON.parse(el.getAttribute('data-pc-params') || 'null'); } catch {}\n\
+           if (!parsed || typeof parsed !== 'object') continue;\n\
+           const applyParams = () => {\n\
+             for (const [k, v] of Object.entries(parsed)) {\n\
+               if (k === 'scene' && typeof v === 'string') el.goToScene?.(v);\n\
+               else if (k === 'calm') el.getPlayer?.()?.setCalm?.(Boolean(v));\n\
+               else el.setParam?.(k, v);\n\
+             }\n\
+           };\n\
+           el.addEventListener('dotwork:ready', applyParams, { once: true });\n\
+           applyParams();\n\
          }\n\n",
     );
     for (idx, (_, rel_js)) in exported_scripts.iter().enumerate() {

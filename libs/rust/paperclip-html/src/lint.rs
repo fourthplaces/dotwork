@@ -934,8 +934,11 @@ fn lint_element_layout_rules(
     }
 
     // 3. Inert sizing on default-inline tags (`span`, `a`, `strong`, `em`, `small`, `label`).
+    // CSS blockifies direct children of flex/grid containers and absolutely/fixed positioned elements.
     if matches!(tag, "span" | "a" | "strong" | "em" | "small" | "label")
         && matches!(display.as_deref(), None | Some("inline"))
+        && !ancestors.parent_is_flex_or_grid
+        && !is_positioned
     {
         for prop in ["width", "height", "margin-top", "margin-bottom"] {
             if let Some((_, raw_name, _, sp, from_mixin)) = view.get(prop) {
