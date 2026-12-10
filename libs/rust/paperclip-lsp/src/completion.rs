@@ -102,6 +102,7 @@ const CSS_PROPERTIES: &[(&str, &str)] = &[
     ("borderColor", "Border color"),
     ("border-radius", "Corner radius"),
     ("borderRadius", "Corner radius"),
+    ("cornerShape", "CSS Borders 4 corner curve (`squircle` | `round`)"),
     ("radius", "Paperclip corner radius shorthand"),
     ("box-shadow", "Box shadow"),
     ("boxShadow", "Box shadow"),
@@ -344,6 +345,36 @@ pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<Comple
                 )),
                 insert_text: Some("prefer(".to_string()),
                 sort_text: Some("0_prefer".to_string()),
+            });
+            items.push(CompletionItem {
+                label: "select()".to_string(),
+                kind: completion_kind::FUNCTION,
+                detail: Some("Target-keyed value selection (`select(swiftui: ..., html: ..., fallback: ...)`)".to_string()),
+                documentation: Some(MarkupContent::markdown(
+                    "Target-agnostic token/value selector walking the target fallback chain (`swiftui`, `compose`, `html`, `fallback`).",
+                )),
+                insert_text: Some("select(".to_string()),
+                sort_text: Some("0_select".to_string()),
+            });
+            items.push(CompletionItem {
+                label: "glass()".to_string(),
+                kind: completion_kind::FUNCTION,
+                detail: Some("Translucent glass material (`glass(blur: 20px, fallback: t.overlay)`)".to_string()),
+                documentation: Some(MarkupContent::markdown(
+                    "Lowers to `backdrop-filter` + `@media (prefers-reduced-transparency: reduce)` on Web and iOS 26 `.glassEffect()` / `.ultraThinMaterial` on SwiftUI.",
+                )),
+                insert_text: Some("glass(fallback: ".to_string()),
+                sort_text: Some("0_glass".to_string()),
+            });
+            items.push(CompletionItem {
+                label: "hairline".to_string(),
+                kind: completion_kind::VALUE,
+                detail: Some("Physical 1px Retina hairline (`borderWidth: hairline`)".to_string()),
+                documentation: Some(MarkupContent::markdown(
+                    "Lowers to `1 / displayScale` on SwiftUI, `Dp.Hairline` on Compose, and `0.5px` at `2dppx` on Web.",
+                )),
+                insert_text: Some("hairline".to_string()),
+                sort_text: Some("1_hairline".to_string()),
             });
             return dedup_completions(items);
         }

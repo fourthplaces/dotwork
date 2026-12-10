@@ -1,0 +1,24 @@
+{
+  "name": "@dotwork/vite",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Batteries-included dev-only Vite plugin for the Embedded Dotwork Live Design Bar, direct/aliased .pc compilation, and zero-disk-write Draft Take HMR.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@dotwork/bundler-core": "workspace:*"
+  },
+  "peerDependencies": {
+    "vite": "^5.0.0 || ^6.0.0 || ^7.0.0"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  }
+}

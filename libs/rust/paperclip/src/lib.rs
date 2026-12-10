@@ -32,6 +32,7 @@ pub mod resolver;
 pub mod schema;
 pub mod semantic;
 pub mod serialize;
+pub mod source_map;
 pub mod spec;
 pub mod suggest;
 pub mod tokens_export;
@@ -45,13 +46,13 @@ pub use assets::{
 };
 pub use ast::{
     expr_to_json_value, expr_to_seconds, is_lifecycle_variant_name, is_portable_trigger_name,
+    is_universal_query_atom, is_universal_trigger_combos, parse_universal_query_atom,
     validate_global_style_target, validate_style_pseudo, BlendDecl, BlendStopDecl, CallArg,
-    ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment,
-    DocVariantDecl, Document, ElementNode, Expr, FontDecl, ImportDecl, LintAllowDirective,
-    NamespaceDecl, OverrideNode, PcFileKind, PrimitiveType, PropDecl, PropNamespaceDecl, RefPath,
-    ScriptDecl, Span, StyleBlock, TokenDecl, TokenVariantBlock, TokenVariantOverride,
-    TransitionDecl, TriggerAtom, TriggerDecl, TypeDecl, TypeExpr, TypeField, TypeLiteral,
-    VariantDecl, VariantKind,
+    ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment, DocVariantDecl, Document,
+    ElementNode, Expr, FontDecl, ImportDecl, LintAllowDirective, NamespaceDecl, OverrideNode,
+    PcFileKind, PrimitiveType, PropDecl, PropNamespaceDecl, RefPath, ScriptDecl, Span, StyleBlock,
+    TokenDecl, TokenVariantBlock, TokenVariantOverride, TransitionDecl, TriggerAtom, TriggerDecl,
+    TypeDecl, TypeExpr, TypeField, TypeLiteral, UniversalQuery, VariantDecl, VariantKind,
 };
 pub use lint::{
     apply_safe_fixes, lint_graph, lookup_rule_meta, validate_graph_with_lint, ActiveAllowance,
@@ -70,8 +71,9 @@ pub use doc_diff::{
 };
 pub use eval::{
     eval_derived_variants, eval_expr_with_props, eval_math_expr, eval_prop_triggers,
-    evaluate_component, evaluate_node_by_id, resolve_expr_member_path, shaded_palette_hex,
-    EvalContext, EvaluatedNode, EvaluatedValue, PropertyOrigin,
+    evaluate_component, evaluate_node_by_id, resolve_expr_member_path, resolve_prefer_fallback,
+    resolve_select_expr, shaded_palette_hex, EvalContext, EvaluatedNode, EvaluatedValue,
+    PropertyOrigin,
 };
 pub use overrides::{
     collect_overridable_parts, resolve_instance_overrides, resolve_variant_activations,

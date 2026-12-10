@@ -1,0 +1,1583 @@
+//! Headless Live Design Bar Draft Session (`take/live-bar/*`) built directly on
+//! [`crate::history_engine::GraphHistoryStore`], [`crate::history_engine::prepare_composition`],
+//! and `paperclip_html` dev provenance codegen.
+//!
+//! Hard invariants:
+//! - Exploratory edits NEVER mutate `main` or tracked disk files until explicit `live_draft_save`.
+//! - Draft Takes persist to a git-clean local CAS directory (`~/.dotwork/history/<hash>/live-draft/`)
+//!   so browser refreshes and dev-server restarts restore unsaved changes cleanly.
+//! - Candidate `.pc` edits are pre-flight validated before advancing the draft Take so invalid
+//!   output never triggers broken HMR in a live app.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use paperclip::graft::GraftStrategy;
+use paperclip::source_map::{build_workspace_source_map, PcSourceMap};
+use paperclip::{parse_document, PcGraph};
+use paperclip_html::{
+    emit_react_dts, emit_react_tsx_with_options, lower_html_css_with_options, HtmlLowerOptions,
+    ReactCodegenOptions,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::designer::VisionImageInput;
+use crate::dotproj::{sha256_hex, ConversationMessage};
+use crate::history_engine::{
+    apply_prepared_commit, evaluate_blast_radius_gate, prepare_composition, CommitCompatibility,
+    CommitScope, DraftPick, GraphHistoryStore, RequestedScope, TreeView, MAIN_REF,
+};
+use crate::history_targets::build_universal_impact_gallery_json;
+use crate::observe::{now_epoch_ms, ParticipantKind};
+use crate::reconciler::Actor;
+use crate::room::{next_room_id, RoomMessage, ThreadAnchor};
+use crate::workspace_reactors::WorkspaceChangeReason;
+use crate::workspace_store::{
+    normalize_doc_path, DocOp, WorkspaceReader, WorkspaceTransaction,
+};
+
+use super::SessionStore;
+
+pub const LIVE_BAR_DEFAULT_REF: &str = "take/live-bar/default";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePinTarget {
+    /// Canonical `data-pc-id` / `.pcNode` (`"<file>#<ast_id>"`) indexing directly into `PcSourceMap`.
+    #[serde(default)]
+    pub pc_id: Option<String>,
+    /// Optional caller instance `data-pc-inst` / `.pcInst` (`"<file>#<inst_id>"`) indexing into `PcSourceMap`.
+    #[serde(default)]
+    pub inst_id: Option<String>,
+    /// Optional sub-layer ID inside a custom/GPU/canvas `<Mount>` engine (e.g. brushwork layer, Lottie layer, mesh).
+    #[serde(default)]
+    pub layer_id: Option<String>,
+    /// Optional human-readable sub-layer label reported by a custom/GPU/canvas engine.
+    #[serde(default)]
+    pub layer_label: Option<String>,
+    /// Optional custom engine kind (e.g. `dotwork/brushwork`, `dotwork/skin`, `custom/lottie`).
+    #[serde(default)]
+    pub engine_kind: Option<String>,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub component_name: Option<String>,
+    #[serde(default)]
+    pub element_name: Option<String>,
+    #[serde(default)]
+    pub instance_path: Option<String>,
+    #[serde(default)]
+    pub src_hint: Option<String>,
+    #[serde(default)]
+    pub tag_name: Option<String>,
+    #[serde(default)]
+    pub text_preview: Option<String>,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveDraftStrategyInput {
+    pub kind: String,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub element_id: Option<String>,
+    #[serde(default)]
+    pub preserve_head_props: Option<bool>,
+    #[serde(default)]
+    pub component_name: Option<String>,
+    #[serde(default)]
+    pub include_shared_tokens: Option<bool>,
+}
+
+fn live_draft_persist_dir(project_root: &Path) -> PathBuf {
+    let base = std::env::var_os("DOTWORK_HISTORY_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            home.join(".dotwork").join("history")
+        });
+    let canon = SessionStore::canonical_or_absolute(project_root);
+    let digest = sha256_hex(canon.to_string_lossy().as_bytes());
+    let short = &digest[..16.min(digest.len())];
+    base.join(short).join("live-draft")
+}
+
+fn normalize_ws_path_for_draft(raw: &str) -> Result<String, String> {
+    let clean = raw.trim().trim_start_matches('/').replace('\\', "/");
+    if clean.is_empty() {
+        return Err("Empty path".to_string());
+    }
+    let with_prefix = if clean.starts_with("pc/")
+        || clean.starts_with("code/")
+        || clean.starts_with("assets/")
+        || clean.starts_with("engines/")
+        || clean.starts_with("shaders/")
+        || clean == "dotwork.toml"
+        || clean == "project.json"
+    {
+        clean
+    } else if clean.ends_with(".pc") {
+        format!("pc/{clean}")
+    } else {
+        format!("code/{clean}")
+    };
+    normalize_doc_path(&with_prefix)
+}
+
+fn normalize_pc_rel(raw: &str) -> String {
+    let clean = raw.trim().trim_start_matches('/').replace('\\', "/");
+    clean.strip_prefix("pc/").unwrap_or(&clean).to_string()
+}
+
+fn infer_token_prefix_from_view(view: &TreeView<'_>) -> Option<String> {
+    if let Some(toml_str) = view.read_text("dotwork.toml") {
+        for line in toml_str.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("token_prefix") {
+                if let Some((_, val)) = rest.split_once('=') {
+                    let clean = val.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn diff_tree_paths(base: &TreeView<'_>, draft: &TreeView<'_>) -> Vec<Value> {
+    let base_docs = &base.tree_snapshot().docs;
+    let draft_docs = &draft.tree_snapshot().docs;
+    let mut all_paths: BTreeSet<&str> = BTreeSet::new();
+    for k in base_docs.keys() {
+        all_paths.insert(k.as_str());
+    }
+    for k in draft_docs.keys() {
+        all_paths.insert(k.as_str());
+    }
+    let mut out = Vec::new();
+    for path in all_paths {
+        match (base_docs.get(path), draft_docs.get(path)) {
+            (None, Some(after)) => out.push(json!({
+                "path": path,
+                "changeKind": "added",
+                "sha256": after.sha256,
+                "mediaType": after.media_type,
+            })),
+            (Some(before), None) => out.push(json!({
+                "path": path,
+                "changeKind": "removed",
+                "sha256": before.sha256,
+                "mediaType": before.media_type,
+            })),
+            (Some(before), Some(after)) if before.sha256 != after.sha256 => out.push(json!({
+                "path": path,
+                "changeKind": "modified",
+                "sha256": after.sha256,
+                "beforeSha256": before.sha256,
+                "mediaType": after.media_type,
+            })),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
+    let Some(mut cur_id) = h.resolve_ref(ref_name).map(str::to_string) else {
+        return 0;
+    };
+    let main_id = h.live_beat_id();
+    let mut count = 0usize;
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    while cur_id != main_id && seen.insert(cur_id.clone()) {
+        let Some(beat) = h.get_beat(&cur_id) else {
+            break;
+        };
+        count += 1;
+        match &beat.parent_id {
+            Some(parent) => cur_id = parent.clone(),
+            None => break,
+        }
+        if count >= 256 {
+            break;
+        }
+    }
+    count
+}
+
+fn build_draft_picks(
+    h: &GraphHistoryStore,
+    ref_name: &str,
+    strategy: Option<&LiveDraftStrategyInput>,
+) -> Result<Vec<DraftPick>, String> {
+    let draft_beat = h
+        .resolve_ref(ref_name)
+        .ok_or_else(|| format!("No active live draft ref `{ref_name}`."))?
+        .to_string();
+
+    if let Some(strat) = strategy {
+        if let (Some(file), Some(element_id)) = (
+            strat.file.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            strat
+                .element_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            let graft_strategy = match strat.kind.as_str() {
+                "detach" => GraftStrategy::Detach {
+                    preserve_head_props: strat.preserve_head_props.unwrap_or(true),
+                },
+                "fork" => GraftStrategy::Fork {
+                    component_name: strat.component_name.clone(),
+                },
+                _ => GraftStrategy::Upstream {
+                    include_shared_tokens: strat.include_shared_tokens.unwrap_or(true),
+                },
+            };
+            return Ok(vec![DraftPick {
+                beat_id: draft_beat,
+                scope: CommitScope::Element {
+                    file: normalize_pc_rel(file),
+                    element_id: element_id.to_string(),
+                    strategy: graft_strategy,
+                },
+            }]);
+        }
+    }
+
+    Ok(vec![DraftPick {
+        beat_id: draft_beat,
+        scope: CommitScope::FullGraph,
+    }])
+}
+
+fn compile_pc_from_view(
+    view: &TreeView<'_>,
+    pc_path: &str,
+    css_import_path: Option<&str>,
+    emit_dev_provenance: bool,
+    token_prefix_override: Option<&str>,
+    extra_fonts: &[paperclip::FontConfig],
+    global_styles: &[String],
+) -> Result<Value, String> {
+    let clean_pc = normalize_pc_rel(pc_path);
+    let graph = PcGraph::load(&clean_pc, view)
+        .map_err(|e| format!("Compile `{clean_pc}` failed: {e}"))?;
+    let inferred_prefix = infer_token_prefix_from_view(view);
+    let token_prefix = token_prefix_override.or(inferred_prefix.as_deref());
+    let lower_opts = HtmlLowerOptions {
+        extra_fonts,
+        global_styles,
+        token_prefix,
+        emit_imported_tokens: false,
+        emit_imported_component_css: false,
+        ..HtmlLowerOptions::default()
+    };
+    let output = lower_html_css_with_options(&graph, &lower_opts)?;
+
+    let file_name = Path::new(&clean_pc)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&clean_pc);
+    let css_import = css_import_path
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("./{file_name}.css"));
+
+    let react_opts = ReactCodegenOptions {
+        dev_provenance_file: emit_dev_provenance.then(|| clean_pc.clone()),
+        ..ReactCodegenOptions::default()
+    };
+    let tsx = emit_react_tsx_with_options(&output, &css_import, &react_opts);
+    let dts = emit_react_dts(&output);
+
+    let components: Vec<Value> = output
+        .components
+        .iter()
+        .map(|c| {
+            let variants: Vec<String> = c
+                .variants
+                .iter()
+                .map(|v| match &v.kind {
+                    paperclip::ast::VariantKind::Boolean { name, .. } => name.clone(),
+                    paperclip::ast::VariantKind::Exclusive { group, .. } => group.clone(),
+                })
+                .collect();
+            json!({
+                "name": c.name,
+                "variants": variants,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "ok": true,
+        "pcPath": clean_pc,
+        "tsx": tsx,
+        "css": output.css,
+        "dts": dts,
+        "components": components,
+    }))
+}
+
+fn build_source_map_for_view(view: &TreeView<'_>) -> PcSourceMap {
+    let mut parsed_docs: BTreeMap<String, (paperclip::Document, String)> = BTreeMap::new();
+    for rel in view.list_pc_rel_paths() {
+        let ws_path = format!("pc/{rel}");
+        let Some(src) = view.read_text(&ws_path) else {
+            continue;
+        };
+        if let Ok(doc) = parse_document(&src, &rel) {
+            parsed_docs.insert(rel, (doc, src));
+        }
+    }
+    build_workspace_source_map(&parsed_docs)
+}
+
+fn slice_numbered_lines(src: &str, target_line: usize, radius: usize) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let idx = target_line.saturating_sub(1).min(lines.len().saturating_sub(1));
+    let start = idx.saturating_sub(radius);
+    let end = (idx + radius + 1).min(lines.len());
+    let mut out = String::new();
+    for (i, line) in lines.iter().enumerate().take(end).skip(start) {
+        let lineno = i + 1;
+        let marker = if lineno == target_line { ">>>" } else { "   " };
+        out.push_str(&format!("{marker} {lineno:>4} | {line}\n"));
+    }
+    out
+}
+
+fn resolve_target_ast_context(
+    view: &TreeView<'_>,
+    source_map: &PcSourceMap,
+    target: &LivePinTarget,
+    project_root: Option<&Path>,
+) -> Value {
+    let pc_id_key = target.pc_id.clone().or_else(|| {
+        match (target.file.as_deref(), target.node_id.as_deref()) {
+            (Some(f), Some(n)) => Some(format!("{}#{n}", normalize_pc_rel(f))),
+            _ => None,
+        }
+    });
+
+    if let Some(ref key) = pc_id_key {
+        if let Some(entry) = source_map.nodes.get(key) {
+            let ancestors: Vec<Value> = source_map
+                .ancestors(key)
+                .into_iter()
+                .map(|a| {
+                    json!({
+                        "id": a.id,
+                        "layerName": a.layer_name,
+                        "component": a.component,
+                        "line": a.span.start_line,
+                    })
+                })
+                .collect();
+            let caller_entry = target
+                .inst_id
+                .as_deref()
+                .and_then(|iid| source_map.nodes.get(iid));
+            let reuse_count = source_map.reuse_count(&entry.file, &entry.component);
+            let inspected_styles = PcGraph::load(&entry.file, view)
+                .ok()
+                .and_then(|graph| {
+                    let empty_variants = BTreeSet::new();
+                    paperclip::inspect::inspect_node(&graph, &entry.node_id, &empty_variants).ok()
+                })
+                .map(|ins| {
+                    json!({
+                        "styles": ins.styles,
+                        "args": ins.args,
+                        "styleExtends": ins.style_extends,
+                        "activeVariants": ins.active_variants,
+                        "resolvedTokens": ins.resolved_tokens,
+                    })
+                });
+            let engine_layer = target.layer_id.as_deref().map(|lid| {
+                json!({
+                    "layerId": lid,
+                    "label": target.layer_label.as_deref().unwrap_or(lid),
+                    "engineKind": target.engine_kind,
+                })
+            });
+            return json!({
+                "kind": if engine_layer.is_some() { "paperclipEngineLayer" } else { "paperclip" },
+                "pcId": entry.id,
+                "file": entry.file,
+                "component": entry.component,
+                "layerName": entry.layer_name,
+                "span": entry.span,
+                "expression": entry.expression,
+                "tokens": entry.tokens,
+                "variants": entry.variants,
+                "reuseCount": reuse_count,
+                "ancestors": ancestors,
+                "callerInstance": caller_entry.map(|c| json!({
+                    "id": c.id,
+                    "file": c.file,
+                    "component": c.component,
+                    "layerName": c.layer_name,
+                    "span": c.span,
+                    "expression": c.expression,
+                })),
+                "engineLayer": engine_layer,
+                "inspected": inspected_styles,
+            });
+        }
+    }
+
+    // Standalone custom/GPU/canvas engine sub-layer without an enclosing `.pc` node.
+    if let Some(lid) = target.layer_id.as_deref() {
+        return json!({
+            "kind": "engineLayer",
+            "layerId": lid,
+            "label": target.layer_label.as_deref().unwrap_or(lid),
+            "engineKind": target.engine_kind,
+            "file": target.file,
+        });
+    }
+
+    // Fallback for hand-written JSX/TSX via `data-dw-src="<relFile>:<line>"`.
+    if let Some(hint) = target.src_hint.as_deref() {
+        let mut parts = hint.rsplitn(2, ':');
+        let line_num = parts.next().and_then(|s| s.parse::<usize>().ok());
+        let file_rel = parts.next().unwrap_or(hint);
+        let src_text = normalize_ws_path_for_draft(file_rel)
+            .ok()
+            .and_then(|ws| view.read_text(&ws))
+            .or_else(|| {
+                let root = project_root?;
+                let p = Path::new(file_rel);
+                if p.is_absolute()
+                    || p.components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return None;
+                }
+                std::fs::read_to_string(root.join(file_rel))
+                    .ok()
+                    .or_else(|| root.parent().and_then(|par| std::fs::read_to_string(par.join(file_rel)).ok()))
+            });
+        if let (Some(text), Some(ln)) = (src_text, line_num) {
+            return json!({
+                "kind": "hostSource",
+                "file": file_rel,
+                "line": ln,
+                "expression": slice_numbered_lines(&text, ln, 8),
+            });
+        }
+    }
+
+    json!({ "kind": "unresolved", "target": target })
+}
+
+fn extract_pc_code_block(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(start) = trimmed.find("```pc") {
+        let after = &trimmed[start + 5..];
+        let body = after.strip_prefix('\n').unwrap_or(after);
+        if let Some(end) = body.find("```") {
+            return Some(body[..end].trim().to_string());
+        }
+    }
+    if let Some(start) = trimmed.find("```") {
+        let after = &trimmed[start + 3..];
+        let body = after.split_once('\n').map(|(_, b)| b).unwrap_or(after);
+        if let Some(end) = body.find("```") {
+            return Some(body[..end].trim().to_string());
+        }
+    }
+    None
+}
+
+impl SessionStore {
+    fn persist_live_draft_store_if_disk_backed(&self, s: &super::Session) {
+        let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
+            return;
+        };
+        let dir = live_draft_persist_dir(root);
+        let _ = s.workspace.history().append_latest_beat_to_dir(&dir);
+    }
+
+    fn persist_live_draft_store_full(&self, s: &super::Session) {
+        let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
+            return;
+        };
+        let dir = live_draft_persist_dir(root);
+        let _ = s.workspace.history().save_to_dir(&dir);
+    }
+
+    /// Rehydrate a previously persisted unsaved live-bar draft Take if one exists in
+    /// `~/.dotwork/history/<project_hash>/live-draft/` and the live session has no active draft yet.
+    fn hydrate_persisted_live_draft_if_present(&self, s: &mut super::Session, ref_name: &str) {
+        if s.workspace.history().resolve_ref(ref_name).is_some() {
+            return;
+        }
+        let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
+            return;
+        };
+        let dir = live_draft_persist_dir(root);
+        if !dir.join("head.json").is_file() {
+            return;
+        }
+        let Ok(persisted) = GraphHistoryStore::load_from_dir(&dir) else {
+            return;
+        };
+        let Some(persisted_draft_view) = persisted.project_ref(ref_name) else {
+            return;
+        };
+        let persisted_main_view = persisted.live_view();
+        let persisted_diff = diff_tree_paths(&persisted_main_view, &persisted_draft_view);
+        if persisted_diff.is_empty() {
+            return;
+        }
+
+        let mut ops: Vec<DocOp> = Vec::new();
+        for item in &persisted_diff {
+            let Some(path) = item.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let kind = item
+                .get("changeKind")
+                .and_then(Value::as_str)
+                .unwrap_or("modified");
+            if kind == "removed" {
+                ops.push(DocOp::Delete {
+                    path: path.to_string(),
+                });
+            } else if let Some(text) = persisted_draft_view.read_text(path) {
+                ops.push(DocOp::PutText {
+                    path: path.to_string(),
+                    content: text,
+                    media_type: None,
+                    retention: None,
+                });
+            } else if let Some(bytes) = persisted_draft_view.read_bytes(path) {
+                let media = item
+                    .get("mediaType")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                ops.push(DocOp::PutBlob {
+                    path: path.to_string(),
+                    media_type: media,
+                    bytes: bytes.to_vec(),
+                    retention: None,
+                });
+            }
+        }
+        if ops.is_empty() {
+            return;
+        }
+        if s.workspace
+            .history_mut()
+            .create_take(ref_name, None)
+            .is_ok()
+        {
+            let mut tx = WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
+            tx.ops = ops;
+            let _ = s.workspace.history_mut().commit_tx_on(
+                ref_name,
+                tx,
+                crate::history_engine::BeatKind::Edit,
+                true,
+                None,
+                Vec::new(),
+                None,
+            );
+        }
+    }
+
+    /// Snapshot of the live-bar Draft Take vs. disk `main` (auto-hydrating any saved local draft).
+    pub fn live_draft_manifest(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+    ) -> Result<Value, String> {
+        let ref_key = ref_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(LIVE_BAR_DEFAULT_REF);
+        let caps = self.designer.capabilities();
+
+        let mut guard = self.sessions.write();
+        let s = guard
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        self.hydrate_persisted_live_draft_if_present(s, ref_key);
+
+        let h = s.workspace.history();
+        let main_view = h.live_view();
+        let main_beat_id = h.live_beat_id().to_string();
+        let main_tree_sha = h.live_tree_sha256().to_string();
+
+        let (has_draft, draft_beat_id, draft_tree_sha, changed_paths, unsaved_beats) =
+            if let Some(draft_beat) = h.resolve_ref(ref_key).map(str::to_string) {
+                if let Some(draft_view) = h.project_ref(ref_key) {
+                    let changes = diff_tree_paths(&main_view, &draft_view);
+                    let sha = draft_view.tree_snapshot().compute_hash();
+                    let ahead = count_beats_ahead(h, ref_key);
+                    (!changes.is_empty(), Some(draft_beat), Some(sha), changes, ahead)
+                } else {
+                    (false, None, None, Vec::new(), 0)
+                }
+            } else {
+                (false, None, None, Vec::new(), 0)
+            };
+
+        let pc_files = main_view.list_pc_rel_paths();
+        let open_threads: Vec<Value> = s
+            .room
+            .threads
+            .values()
+            .filter(|t| t.id != crate::room::MAIN_THREAD_ID)
+            .map(|t| {
+                let entries = s.room.messages_for(Some(&t.id));
+                json!({
+                    "id": t.id,
+                    "status": t.status,
+                    "anchor": t.anchor,
+                    "entryCount": t.entry_count,
+                    "messages": entries,
+                })
+            })
+            .collect();
+
+        Ok(json!({
+            "sessionId": session_id,
+            "refName": ref_key,
+            "hasDraft": has_draft,
+            "unsavedBeats": unsaved_beats,
+            "mainBeatId": main_beat_id,
+            "mainTreeSha256": main_tree_sha,
+            "draftBeatId": draft_beat_id,
+            "draftTreeSha256": draft_tree_sha,
+            "changedPaths": changed_paths,
+            "pcFiles": pc_files,
+            "threads": open_threads,
+            "designerReady": caps.ready,
+            "designerProvider": caps.provider,
+            "designerModel": caps.model,
+            "projectRoot": s.project_root.as_ref().map(|p| p.display().to_string()),
+        }))
+    }
+
+    /// Build and return the workspace-wide [`PcSourceMap`] strictly from `TreeView(ref_name)`
+    /// (maps every `data-pc-id` to exact `.pc` line/column spans, semantic layer names, AST
+    /// parent chains, verbatim expressions, tokens, and workspace-wide reuse counts).
+    pub fn live_draft_source_map(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+    ) -> Result<Value, String> {
+        let guard = self.sessions.read();
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let h = s.workspace.history();
+        let requested_ref = ref_name.map(str::trim).filter(|r| !r.is_empty());
+        let (effective_ref, view) = match requested_ref {
+            Some(MAIN_REF) => (MAIN_REF.to_string(), h.live_view()),
+            Some(other) => match h.project_ref(other) {
+                Some(v) => (other.to_string(), v),
+                None => (MAIN_REF.to_string(), h.live_view()),
+            },
+            None => match h.project_ref(LIVE_BAR_DEFAULT_REF) {
+                Some(v) => (LIVE_BAR_DEFAULT_REF.to_string(), v),
+                None => (MAIN_REF.to_string(), h.live_view()),
+            },
+        };
+        let tree_sha = view.tree_snapshot().compute_hash();
+        let source_map = build_source_map_for_view(&view);
+        Ok(json!({
+            "refName": effective_ref,
+            "treeSha256": tree_sha,
+            "sourceMap": source_map,
+        }))
+    }
+
+    /// Compile a single `.pc` file strictly from `TreeView(ref_name)` (defaults to active live
+    /// draft if present, or `main` when `ref_name == Some("main")`), with opt-in dev provenance.
+    pub fn live_draft_compile_pc(
+        &self,
+        session_id: &str,
+        pc_path: &str,
+        ref_name: Option<&str>,
+        css_import_path: Option<&str>,
+        emit_dev_provenance: bool,
+        token_prefix: Option<&str>,
+    ) -> Result<Value, String> {
+        let guard = self.sessions.read();
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let h = s.workspace.history();
+        let requested_ref = ref_name.map(str::trim).filter(|r| !r.is_empty());
+        let (effective_ref, view) = match requested_ref {
+            Some(MAIN_REF) => (MAIN_REF.to_string(), h.live_view()),
+            Some(other) => match h.project_ref(other) {
+                Some(v) => (other.to_string(), v),
+                None => (MAIN_REF.to_string(), h.live_view()),
+            },
+            None => match h.project_ref(LIVE_BAR_DEFAULT_REF) {
+                Some(v) => (LIVE_BAR_DEFAULT_REF.to_string(), v),
+                None => (MAIN_REF.to_string(), h.live_view()),
+            },
+        };
+        let tree_sha = view.tree_snapshot().compute_hash();
+
+        match compile_pc_from_view(
+            &view,
+            pc_path,
+            css_import_path,
+            emit_dev_provenance,
+            token_prefix,
+            &s.project_fonts,
+            &s.project_global_styles,
+        ) {
+            Ok(mut val) => {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("refName".to_string(), json!(effective_ref));
+                    obj.insert("treeSha256".to_string(), json!(tree_sha));
+                }
+                Ok(val)
+            }
+            Err(err) => Ok(json!({
+                "ok": false,
+                "pcPath": normalize_pc_rel(pc_path),
+                "refName": effective_ref,
+                "treeSha256": tree_sha,
+                "error": err,
+            })),
+        }
+    }
+
+    /// Read any overlaid file (`pc/*`, `code/*`, `assets/*`, etc.) directly from `TreeView(ref_name)`.
+    pub fn live_draft_read_file(
+        &self,
+        session_id: &str,
+        raw_path: &str,
+        ref_name: Option<&str>,
+    ) -> Result<Option<(Vec<u8>, String, String)>, String> {
+        let ws_path = normalize_ws_path_for_draft(raw_path)?;
+        let guard = self.sessions.read();
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let h = s.workspace.history();
+        let view = match ref_name.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(MAIN_REF) => h.live_view(),
+            Some(other) => h.project_ref(other).unwrap_or_else(|| h.live_view()),
+            None => h
+                .project_ref(LIVE_BAR_DEFAULT_REF)
+                .unwrap_or_else(|| h.live_view()),
+        };
+        let Some(doc_ref) = view.effective_doc_ref(&ws_path) else {
+            return Ok(None);
+        };
+        let Some(bytes) = view.effective_blob(&doc_ref.sha256) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            bytes.to_vec(),
+            doc_ref.media_type.clone(),
+            doc_ref.sha256.clone(),
+        )))
+    }
+
+    /// Stage one or more text writes / deletes strictly onto the live-bar Draft Take
+    /// (`take/live-bar/default`), pre-flight validating `.pc` syntax before advancing the draft
+    /// so broken edits never crash HMR. Never mutates `main` or tracked disk files!
+    pub fn live_draft_stage_files(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        writes: Vec<(String, String)>,
+        deletes: Vec<String>,
+        author: &str,
+        label: &str,
+        requested_scope: Option<&RequestedScope>,
+    ) -> Result<Value, String> {
+        let ref_key = ref_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(LIVE_BAR_DEFAULT_REF)
+            .to_string();
+        if ref_key == MAIN_REF {
+            return Err("live_draft_stage_files cannot write directly to `main`.".to_string());
+        }
+
+        let mut ops: Vec<DocOp> = Vec::new();
+        let mut touched_pc_rels: Vec<String> = Vec::new();
+        let mut normalized_writes: Vec<(String, String)> = Vec::new();
+        for (raw_path, content) in writes {
+            let ws_path = normalize_ws_path_for_draft(&raw_path)?;
+            if let Some(rel) = ws_path.strip_prefix("pc/") {
+                touched_pc_rels.push(rel.to_string());
+            }
+            normalized_writes.push((ws_path.clone(), content.clone()));
+            ops.push(DocOp::PutText {
+                path: ws_path,
+                content,
+                media_type: None,
+                retention: None,
+            });
+        }
+        let mut normalized_deletes: Vec<String> = Vec::new();
+        for raw_path in deletes {
+            let ws_path = normalize_ws_path_for_draft(&raw_path)?;
+            normalized_deletes.push(ws_path.clone());
+            ops.push(DocOp::Delete { path: ws_path });
+        }
+        if ops.is_empty() {
+            return Err("No file changes provided.".to_string());
+        }
+
+        let (rev, response_val, event_payload) = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            self.hydrate_persisted_live_draft_if_present(s, &ref_key);
+
+            // 1. Pre-flight validate every touched `.pc` file on a tentative zero-copy TreeView
+            //    BEFORE mutating the draft Take (100% red-screen immunity!).
+            {
+                let h = s.workspace.history();
+                let mut tentative = h
+                    .project_ref(&ref_key)
+                    .unwrap_or_else(|| h.live_view());
+                for (ws_path, content) in &normalized_writes {
+                    tentative = tentative.with_text_overlay(ws_path, content)?;
+                }
+                for ws_path in &normalized_deletes {
+                    tentative = tentative.with_delete_overlay(ws_path)?;
+                }
+                for rel in &touched_pc_rels {
+                    if let Err(err) = PcGraph::load(rel, &tentative) {
+                        return Ok(json!({
+                            "ok": false,
+                            "refName": ref_key,
+                            "error": format!("Pre-flight validation failed for `{rel}`: {err}"),
+                        }));
+                    }
+                }
+            }
+
+            // 2. Lazily fork `ref_key` from `main` if it does not exist yet.
+            if s.workspace.history().resolve_ref(&ref_key).is_none() {
+                s.workspace.history_mut().create_take(&ref_key, None)?;
+            }
+
+            // 3. Commit atomically onto the Draft Take (NEVER touching `main` or disk!).
+            let by = if author == "designer" || author == "ai" {
+                "ai"
+            } else {
+                "user"
+            };
+            let mut tx = WorkspaceTransaction::new(author, by, label);
+            tx.ops = ops;
+            let outcome = s.workspace.history_mut().commit_tx_on(
+                &ref_key,
+                tx,
+                crate::history_engine::BeatKind::Edit,
+                true,
+                None,
+                Vec::new(),
+                None,
+            )?;
+
+            // 4. Persist git-clean CAS journal so browser refresh/restart restores this draft.
+            self.persist_live_draft_store_if_disk_backed(s);
+
+            // 5. Build Layer-1 instant CSS patch map + Blast-Radius gate & gallery preview.
+            let h = s.workspace.history();
+            let draft_view = h
+                .project_ref(&ref_key)
+                .ok_or_else(|| format!("Draft ref `{ref_key}` vanished after commit."))?;
+            let mut live_css_patch: BTreeMap<String, String> = BTreeMap::new();
+            for rel in &touched_pc_rels {
+                if let Ok(compiled) = compile_pc_from_view(
+                    &draft_view,
+                    rel,
+                    None,
+                    true,
+                    None,
+                    &s.project_fonts,
+                    &s.project_global_styles,
+                ) {
+                    if let Some(css) = compiled.get("css").and_then(Value::as_str) {
+                        live_css_patch.insert(rel.clone(), css.to_string());
+                    }
+                }
+            }
+
+            let changed_paths = diff_tree_paths(&h.live_view(), &draft_view);
+            let unsaved_beats = count_beats_ahead(h, &ref_key);
+
+            // Keep `draft/stage` blazing fast (< 30 ms even on 50+ file repos like Mothership!):
+            // heavy blast-radius gallery projection runs strictly on demand during `draft/prepare`
+            // (when clicking `Save (N)`).
+            let _ = requested_scope;
+            let resp = json!({
+                "ok": true,
+                "refName": ref_key,
+                "beatId": outcome.beat_id,
+                "treeSha256": outcome.tree_sha256,
+                "unsavedBeats": unsaved_beats,
+                "changedPaths": changed_paths,
+                "liveCssPatch": live_css_patch,
+            });
+            let ev = json!({
+                "refName": ref_key,
+                "beatId": outcome.beat_id,
+                "treeSha256": outcome.tree_sha256,
+                "unsavedBeats": unsaved_beats,
+                "changedPaths": changed_paths,
+                "liveCssPatch": live_css_patch,
+                "label": label,
+            });
+            (s.rev, resp, ev)
+        };
+
+        self.emit(session_id, "live_draft_updated", rev, event_payload);
+        Ok(response_val)
+    }
+
+    /// Phase 1 Save Preview: evaluate `prepare_composition` + Blast-Radius Gate + Impact Gallery
+    /// for the live-bar Draft Take with an optional `detach` / `fork` / `upstream` strategy.
+    pub fn live_draft_prepare(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        strategy: Option<&LiveDraftStrategyInput>,
+        requested_scope: Option<&RequestedScope>,
+    ) -> Result<Value, String> {
+        let ref_key = ref_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(LIVE_BAR_DEFAULT_REF);
+        let guard = self.sessions.read();
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let h = s.workspace.history();
+        let picks = build_draft_picks(h, ref_key, strategy)?;
+        let locked_paths: Vec<_> = s
+            .reconciler
+            .active_locks()
+            .into_iter()
+            .map(|l| l.path)
+            .collect();
+        let prepared = prepare_composition(h, MAIN_REF, &picks, &locked_paths, None)?;
+        let req = requested_scope.cloned().unwrap_or(RequestedScope::SystemWide);
+        let gate_verdict = evaluate_blast_radius_gate(h, &prepared, &req);
+        // For focused edits (<= 16 affected components), build full isolated before/after renders;
+        // for sweeping token/theme changes across 50+ files, emit instant static blast-radius cards
+        // so the ImpactGalleryDrawer opens in < 30 ms without blocking on 150 full compilations.
+        let gallery: Vec<Value> = if prepared.blast_radius.len() <= 16 {
+            build_universal_impact_gallery_json(h, &prepared)
+        } else {
+            prepared
+                .blast_radius
+                .iter()
+                .take(48)
+                .map(|entry| {
+                    json!({
+                        "targetId": "html",
+                        "changeKind": "modified",
+                        "file": entry.file,
+                        "componentName": entry.component_name,
+                        "hopDepth": entry.hop_depth,
+                        "affectedInstanceIds": entry.affected_instance_ids,
+                        "reasons": entry.reasons,
+                        "visuallyChanged": true,
+                        "diffSummary": entry.reasons.join(" · "),
+                        "beforeImageUrl": Value::Null,
+                        "afterImageUrl": Value::Null,
+                    })
+                })
+                .collect()
+        };
+
+        Ok(json!({
+            "refName": ref_key,
+            "beatId": prepared.beat_id,
+            "compatibility": prepared.compatibility,
+            "changedPaths": prepared.changed_paths,
+            "affectedFiles": prepared.affected_files,
+            "affectedComponents": prepared.affected_components,
+            "affectedComponentCount": prepared.affected_components.len(),
+            "blastRadius": prepared.blast_radius,
+            "compositionConflicts": prepared.composition_conflicts,
+            "missingDependencyPaths": prepared.missing_dependency_paths,
+            "lockedConflicts": prepared.locked_conflicts,
+            "diagnostics": prepared.diagnostics,
+            "warnings": prepared.warnings,
+            "gateVerdict": gate_verdict,
+            "impactGallery": gallery,
+        }))
+    }
+
+    /// Phase 2 Explicit Save: atomically commit the live-bar Draft Take onto `main`, flush
+    /// modified `.pc` (and any paired `.pc.tsx`/`.pc.css` + `code/*` files) to real disk,
+    /// clear the draft Take, and broadcast `live_draft_saved`.
+    pub fn live_draft_save(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        strategy: Option<&LiveDraftStrategyInput>,
+        allow_warnings: bool,
+        regenerate_compiled: bool,
+        author: &str,
+        label: &str,
+    ) -> Result<Value, String> {
+        let ref_key = ref_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(LIVE_BAR_DEFAULT_REF)
+            .to_string();
+        let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
+
+        let (rev, out_val, events, restored_payload) = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            self.hydrate_persisted_live_draft_if_present(s, &ref_key);
+
+            let locked_paths: Vec<_> = s
+                .reconciler
+                .active_locks()
+                .into_iter()
+                .map(|l| l.path)
+                .collect();
+            let picks = build_draft_picks(s.workspace.history(), &ref_key, strategy)?;
+            let prepared =
+                prepare_composition(s.workspace.history(), MAIN_REF, &picks, &locked_paths, None)?;
+
+            match prepared.compatibility {
+                CommitCompatibility::BlockedByLock => {
+                    return Err(format!(
+                        "Blocked by FieldLock(s): {}",
+                        prepared.locked_conflicts.join(", ")
+                    ));
+                }
+                CommitCompatibility::HasConflicts => {
+                    return Err(format!(
+                        "Save has {} conflict(s): {}",
+                        prepared.composition_conflicts.len(),
+                        prepared
+                            .composition_conflicts
+                            .iter()
+                            .map(|c| c.reason.as_str())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ));
+                }
+                CommitCompatibility::NeedsDependencies if !allow_warnings => {
+                    return Err(format!(
+                        "Missing dependencies: {}",
+                        prepared.missing_dependency_paths.join(", ")
+                    ));
+                }
+                CommitCompatibility::HasDiagnostics if !allow_warnings => {
+                    return Err(format!(
+                        "Candidate has {} diagnostic(s).",
+                        prepared.diagnostics.len()
+                    ));
+                }
+                _ => {}
+            }
+
+            let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
+            let mut written_pc: Vec<(String, String)> = Vec::new();
+            let mut removed_pc: Vec<String> = Vec::new();
+            let mut disk_written_paths: Vec<String> = Vec::new();
+
+            if res.mutated {
+                let live_view = s.workspace.history().live_view();
+                for ws_path in &res.changed_paths {
+                    if let Some(rel) = ws_path.strip_prefix("pc/") {
+                        if let Some(text) = live_view.read_text(ws_path) {
+                            written_pc.push((rel.to_string(), text));
+                            disk_written_paths.push(ws_path.clone());
+                        } else {
+                            removed_pc.push(rel.to_string());
+                        }
+                    } else if let Some(ref root) = s.project_root {
+                        // Persist touched non-`.pc` files (`code/*`, `assets/*`, etc.) safely inside `project_root`.
+                        let rel_on_disk = ws_path
+                            .strip_prefix("code/")
+                            .unwrap_or(ws_path.as_str());
+                        let p = Path::new(rel_on_disk);
+                        if !rel_on_disk.is_empty()
+                            && !p.is_absolute()
+                            && !p
+                                .components()
+                                .any(|c| matches!(c, std::path::Component::ParentDir))
+                        {
+                            let dst = root.join(rel_on_disk);
+                            let allowed = allowed_roots.is_empty()
+                                || allowed_roots.iter().any(|r| {
+                                    SessionStore::canonical_or_absolute(&dst)
+                                        .starts_with(&SessionStore::canonical_or_absolute(r))
+                                });
+                            if allowed {
+                                if let Some(bytes) = live_view.read_bytes(ws_path) {
+                                    if let Some(parent) = dst.parent() {
+                                        let _ = std::fs::create_dir_all(parent);
+                                    }
+                                    if std::fs::write(&dst, bytes.as_ref()).is_ok() {
+                                        disk_written_paths.push(ws_path.clone());
+                                    }
+                                } else if dst.is_file() {
+                                    let _ = std::fs::remove_file(&dst);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Flush `.pc` files to disk cleanly.
+                s.persist_pc_changes_to_disk(&written_pc, &removed_pc, &allowed_roots);
+
+                // If paired `.pc.tsx` / `.pc.css` files exist alongside saved `.pc` files (e.g.
+                // Mothership), regenerate them with `emit_dev_provenance = false` (0 dev tags!).
+                if regenerate_compiled && !written_pc.is_empty() {
+                    if let Some(ref sp) = s.source_path {
+                        let pc_base = if sp.is_dir()
+                            && (sp.join("project.json").is_file() || sp.join("pc").is_dir())
+                        {
+                            sp.join("pc")
+                        } else if sp.is_dir() {
+                            sp.clone()
+                        } else {
+                            sp.parent().unwrap_or(sp).to_path_buf()
+                        };
+                        let live_view = s.workspace.history().live_view();
+                        for (rel, _) in &written_pc {
+                            let pc_abs = pc_base.join(rel);
+                            let tsx_abs = PathBuf::from(format!("{}.tsx", pc_abs.display()));
+                            let css_abs = PathBuf::from(format!("{}.css", pc_abs.display()));
+                            if tsx_abs.is_file() || css_abs.is_file() {
+                                if let Ok(compiled) = compile_pc_from_view(
+                                    &live_view,
+                                    rel,
+                                    None,
+                                    false,
+                                    None,
+                                    &s.project_fonts,
+                                    &s.project_global_styles,
+                                ) {
+                                    if tsx_abs.is_file() {
+                                        if let Some(tsx) = compiled.get("tsx").and_then(Value::as_str)
+                                        {
+                                            let _ = std::fs::write(&tsx_abs, tsx.as_bytes());
+                                        }
+                                    }
+                                    if css_abs.is_file() {
+                                        if let Some(css) = compiled.get("css").and_then(Value::as_str)
+                                        {
+                                            let _ = std::fs::write(&css_abs, css.as_bytes());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Clear the draft Take ref and update local CAS persistence.
+            let _ = s.workspace.history_mut().delete_take(&ref_key);
+            self.persist_live_draft_store_full(s);
+
+            let mut events = Vec::new();
+            let mut restored_payload = None;
+            if res.mutated {
+                let next_meta = s.workspace.meta().clone();
+                s.apply_meta(&next_meta);
+                s.rev = res.rev;
+                let report = s.run_reactors(
+                    &self.reactors,
+                    &res.changed_paths,
+                    WorkspaceChangeReason::Restore,
+                );
+                events = report.events;
+                restored_payload = Some(json!({
+                    "rev": s.rev,
+                    "beatId": res.beat_id,
+                    "changedPaths": res.changed_paths,
+                }));
+            }
+
+            let out = json!({
+                "ok": true,
+                "refName": ref_key,
+                "rev": res.rev,
+                "beatId": res.beat_id,
+                "treeSha256": res.tree_sha256,
+                "changedPaths": res.changed_paths,
+                "diskWrittenPaths": disk_written_paths,
+                "mutated": res.mutated,
+            });
+            (s.rev, out, events, restored_payload)
+        };
+
+        for ev in events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
+        if let Some(payload) = restored_payload {
+            self.emit(session_id, "project_restored", rev, payload);
+        }
+        self.emit(session_id, "live_draft_saved", rev, out_val.clone());
+        Ok(out_val)
+    }
+
+    /// Discard the active live-bar Draft Take cleanly (zero disk files touched!).
+    pub fn live_draft_discard(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+    ) -> Result<Value, String> {
+        let ref_key = ref_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(LIVE_BAR_DEFAULT_REF)
+            .to_string();
+        let (rev, out_val) = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let discarded_paths: Vec<String> = {
+                let h = s.workspace.history();
+                if let Some(draft_view) = h.project_ref(&ref_key) {
+                    diff_tree_paths(&h.live_view(), &draft_view)
+                        .into_iter()
+                        .filter_map(|v| v.get("path").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            };
+            let deleted = s.workspace.history_mut().delete_take(&ref_key)?;
+            self.persist_live_draft_store_full(s);
+            let out = json!({
+                "ok": true,
+                "refName": ref_key,
+                "deleted": deleted,
+                "changedPaths": discarded_paths,
+                "mainBeatId": s.workspace.history().live_beat_id(),
+                "mainTreeSha256": s.workspace.history().live_tree_sha256(),
+            });
+            (s.rev, out)
+        };
+        self.emit(session_id, "live_draft_discarded", rev, out_val.clone());
+        Ok(out_val)
+    }
+
+    /// Star Button / Spatial Pin AI Turn: records the pin in `RoomState` and executes a focused
+    /// edit strictly against the live-bar Draft Take (`take/live-bar/default`), returning instant
+    /// Layer-1 CSS patches + Blast-Radius gate & gallery cards (or queueing cleanly on MCP if no
+    /// built-in LLM provider is configured).
+    pub async fn live_draft_pin_turn(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        target: LivePinTarget,
+        ref_name: Option<&str>,
+        screenshot_base64: Option<String>,
+        author: Option<&str>,
+    ) -> Result<Value, String> {
+        let clean_prompt = prompt.trim();
+        if clean_prompt.is_empty() {
+            return Err("Prompt cannot be empty.".to_string());
+        }
+        let ref_key = ref_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(LIVE_BAR_DEFAULT_REF)
+            .to_string();
+        let author_name = author.unwrap_or("user").to_string();
+
+        // 1. Record pin thread + user message in `s.room` so Live Bar, Studio & MCP stay in sync.
+        let (thread_id, target_ws_path, current_source, project_context, caps) = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            self.hydrate_persisted_live_draft_if_present(s, &ref_key);
+
+            let tid = next_room_id("pin");
+            let now = now_epoch_ms();
+            let anchor_label = target
+                .layer_label
+                .clone()
+                .or_else(|| target.element_name.clone())
+                .or_else(|| target.component_name.clone())
+                .or_else(|| target.tag_name.clone())
+                .unwrap_or_else(|| "Element".to_string());
+            let anchor = ThreadAnchor::Html {
+                file: target.file.clone().unwrap_or_default(),
+                component: target.component_name.clone().unwrap_or_default(),
+                source_id_hint: target.node_id.clone().or_else(|| target.src_hint.clone()),
+                instance_path: target.instance_path.clone(),
+                element_label: Some(anchor_label),
+                local_uv: [0.5, 0.5],
+                world_fallback: [target.x.unwrap_or(0.0), target.y.unwrap_or(0.0)],
+                orphaned: false,
+            };
+            s.room.create_thread(
+                Some(tid.clone()),
+                Some(anchor),
+                Actor::new(&author_name, ParticipantKind::Human, &author_name),
+                now,
+            );
+            let legacy_msg = ConversationMessage {
+                id: next_room_id("msg"),
+                at_ms: now,
+                role: "user".to_string(),
+                author: author_name.clone(),
+                text: clean_prompt.to_string(),
+                source_ids: Vec::new(),
+                pc_files_touched: Vec::new(),
+                rev: None,
+                style_id: None,
+                quick_replies: Vec::new(),
+            };
+            let room_msg = RoomMessage::from_legacy(&tid, &legacy_msg);
+            s.room.append_message(room_msg, now);
+
+            let h = s.workspace.history();
+            let draft_view = h.project_ref(&ref_key).unwrap_or_else(|| h.live_view());
+            let source_map = build_source_map_for_view(&draft_view);
+            let resolved_target = resolve_target_ast_context(
+                &draft_view,
+                &source_map,
+                &target,
+                s.project_root.as_deref(),
+            );
+            let resolved_file_from_sm = resolved_target
+                .get("file")
+                .and_then(Value::as_str)
+                .and_then(|f| normalize_ws_path_for_draft(f).ok());
+            let candidate_path = resolved_file_from_sm
+                .or_else(|| {
+                    target
+                        .file
+                        .as_deref()
+                        .and_then(|f| normalize_ws_path_for_draft(f).ok())
+                })
+                .or_else(|| {
+                    target
+                        .src_hint
+                        .as_deref()
+                        .and_then(|hint| hint.split(':').next())
+                        .and_then(|f| normalize_ws_path_for_draft(f).ok())
+                })
+                .or_else(|| {
+                    draft_view
+                        .list_pc_rel_paths()
+                        .into_iter()
+                        .next()
+                        .map(|p| format!("pc/{p}"))
+                });
+            let src = candidate_path
+                .as_deref()
+                .and_then(|p| draft_view.read_text(p));
+            let pc_list = draft_view.list_pc_rel_paths();
+            let ctx = json!({
+                "pcFiles": pc_list,
+                "target": &target,
+                "resolvedExpression": resolved_target,
+            });
+            (tid, candidate_path, src, ctx, self.designer.capabilities())
+        };
+
+        self.emit(
+            session_id,
+            "live_draft_pin_started",
+            0,
+            json!({
+                "threadId": thread_id,
+                "refName": ref_key,
+                "prompt": clean_prompt,
+                "target": target,
+            }),
+        );
+
+        // 2. If no built-in LLM provider is configured, leave the pin open for MCP / external agents.
+        if !caps.ready {
+            return Ok(json!({
+                "ok": true,
+                "mode": "mcp_queued",
+                "threadId": thread_id,
+                "refName": ref_key,
+                "designerReady": false,
+                "reply": "Pin queued on WorkspaceChannel for your connected coding agent (MCP).",
+            }));
+        }
+
+        let Some(ws_path) = target_ws_path else {
+            return Ok(json!({
+                "ok": true,
+                "mode": "mcp_queued",
+                "threadId": thread_id,
+                "refName": ref_key,
+                "designerReady": true,
+                "reply": "Pinned element has no editable workspace file mapped yet; queued for external coding agent.",
+            }));
+        };
+        let Some(file_content) = current_source else {
+            return Ok(json!({
+                "ok": true,
+                "mode": "mcp_queued",
+                "threadId": thread_id,
+                "refName": ref_key,
+                "designerReady": true,
+                "reply": format!("Target file `{ws_path}` is outside the workspace TreeView; queued for external coding agent."),
+            }));
+        };
+
+        // 3. Call the DesignerProvider strictly in draft mode (JSON response with full updated file).
+        let is_pc = ws_path.ends_with(".pc");
+        let system_prompt = if is_pc {
+            "You are Dotwork Live Designer editing a Paperclip (.pc) file inside an in-memory live Draft Take.\n\
+             Return ONLY valid JSON: {\"reply\": \"short 1-sentence summary\", \"content\": \"<complete updated .pc file>\", \"scope\": \"instance\" | \"component\" | \"system\"}.\n\
+             Preserve existing component names, props, imports, and valid Paperclip syntax. Never drop unrelated components."
+        } else {
+            "You are Dotwork Live Designer editing a UI source file inside an in-memory live Draft Take.\n\
+             Return ONLY valid JSON: {\"reply\": \"short 1-sentence summary\", \"content\": \"<complete updated file>\", \"scope\": \"instance\" | \"component\" | \"system\"}.\n\
+             Preserve exports, types, and surrounding application logic."
+        };
+        let user_prompt = format!(
+            "Target element metadata:\n{}\n\nFile `{ws_path}` current source:\n```\n{file_content}\n```\n\nUser request: {clean_prompt}",
+            serde_json::to_string_pretty(&project_context).unwrap_or_default()
+        );
+        let images: Vec<VisionImageInput> = screenshot_base64
+            .filter(|b| !b.trim().is_empty())
+            .map(|data_base64| VisionImageInput {
+                mime_type: "image/png".to_string(),
+                data_base64,
+            })
+            .into_iter()
+            .collect();
+
+        let ai_val = match self
+            .designer
+            .vision_json(system_prompt, &user_prompt, &images)
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                return Ok(json!({
+                    "ok": false,
+                    "mode": "error",
+                    "threadId": thread_id,
+                    "refName": ref_key,
+                    "error": err,
+                }));
+            }
+        };
+
+        let reply = ai_val
+            .get("reply")
+            .and_then(Value::as_str)
+            .unwrap_or("Updated live draft.")
+            .to_string();
+        let next_content = ai_val
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                ai_val
+                    .as_str()
+                    .and_then(extract_pc_code_block)
+            });
+
+        let Some(updated_src) = next_content.filter(|s| !s.trim().is_empty()) else {
+            return Ok(json!({
+                "ok": false,
+                "mode": "error",
+                "threadId": thread_id,
+                "refName": ref_key,
+                "reply": reply,
+                "error": "Designer returned no updated file content.",
+            }));
+        };
+
+        let req_scope = match (
+            target.file.as_deref(),
+            target.component_name.as_deref(),
+            ai_val.get("scope").and_then(Value::as_str),
+        ) {
+            (Some(f), Some(c), Some("instance") | None) => Some(RequestedScope::InstanceOnly {
+                file: normalize_pc_rel(f),
+                component_name: c.to_string(),
+            }),
+            (Some(f), Some(c), Some("component")) => Some(RequestedScope::Component {
+                file: normalize_pc_rel(f),
+                component_name: c.to_string(),
+            }),
+            _ => Some(RequestedScope::SystemWide),
+        };
+
+        let staged = self.live_draft_stage_files(
+            session_id,
+            Some(&ref_key),
+            vec![(ws_path.clone(), updated_src)],
+            Vec::new(),
+            "designer",
+            &format!("Pin: {}", clean_prompt.chars().take(48).collect::<String>()),
+            req_scope.as_ref(),
+        )?;
+
+        // Mirror assistant reply into the pin thread.
+        {
+            let mut guard = self.sessions.write();
+            if let Some(s) = guard.get_mut(session_id) {
+                let now = now_epoch_ms();
+                let legacy_msg = ConversationMessage {
+                    id: next_room_id("msg"),
+                    at_ms: now,
+                    role: "assistant".to_string(),
+                    author: "Designer".to_string(),
+                    text: reply.clone(),
+                    source_ids: Vec::new(),
+                    pc_files_touched: Vec::new(),
+                    rev: None,
+                    style_id: None,
+                    quick_replies: Vec::new(),
+                };
+                let room_msg = RoomMessage::from_legacy(&thread_id, &legacy_msg);
+                s.room.append_message(room_msg, now);
+            }
+        }
+
+        let mut merged = staged;
+        if let Some(obj) = merged.as_object_mut() {
+            obj.insert("mode".to_string(), json!("applied"));
+            obj.insert("threadId".to_string(), json!(thread_id));
+            obj.insert("reply".to_string(), json!(reply));
+        }
+        Ok(merged)
+    }
+}

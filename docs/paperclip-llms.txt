@@ -10,10 +10,10 @@
 ## 2. Top-Level Declarations
 - `target <id>` — Engine target (omit in token files -> `any`; defaults to `html`).
 - `import "./file.pc" as alias` — Import `public` decls from another `.pc` file.
-- `[public] type Name = <TypeExpr>` — Portable TS-lite record, literal/discriminated union, optional, or alias.
-- `[public] token name[: type] = <expr>` — Design token (color, measurement, string, number, list, map, or ref).
-- `[public] font Name { src|url, weight?, display? }` — Target-agnostic font declaration.
-- `[public] namespace ns { ... }` — Nested scope for types, tokens, fonts, variants, styles, triggers, transitions.
+- `[public] type Name = <TypeExpr>` — TS-lite record, union, optional, or alias.
+- `[public] token name[: type] = <expr>` — Design token (color, length, string, number, list, map, ref).
+- `[public] font Name { src|url, weight?, display? }` — Target-agnostic font.
+- `[public] namespace ns { ... }` — Nested scope for decls.
 - `[public] variant mode [trigger { ... }]` — Document-level theme/responsive mode.
 - `token variant mode { tok: <expr> }` — Override tokens under active document variant(s).
 - `[public] style name [extends a, b] { k: v }` — Style mixin & app export (`pcStyle` / `PaperclipStylePatch`); 1-level nested `style variant|"::..."|global`.
@@ -24,9 +24,9 @@
 
 ## 3. Component Anatomy & Inspector Docco
 - `script(src: "./mod.ts", target: "react")` — Attach host code module.
-- `prop name[?][: TypeExpr] [= default]` — Typed prop (`string|int|number|bool|color|length|angle|percent|insets|vec2|vec3|seed|asset|slot`, record, union).
+- `prop name[?][: TypeExpr] [= default]` — Typed prop (`string|int|number|bool|color|length|angle|percent|insets|vec2|vec3|seed|asset|slot`, record/union).
 - `prop namespace ns { prop ... }` — Grouped prop namespace (`ns.prop`).
-- `variant name [trigger { ... }]` — Boolean state; triggers: `open`, `focusWithin`, `disabled`, `checked`, CSS/media, or prop (`border`).
+- `variant name [trigger { ... }]` — Boolean state; triggers: `open|focusWithin|disabled|checked|highContrast|reducedMotion|reducedTransparency|rtl`, `viewport.*`/`container.*`/`system.*`/`input.*`, CSS, or prop.
 - `variant group = a | b | c [trigger { ... }]` — Exclusive variant (first state is default).
 - `transition a <-> b [on trig] { duration: 0.3s }` — Transition (`->`/`<->`; `enter -> open` -> `@starting-style`).
 - `blend driver { 0: idle, 1: active }` — Driver-scrubbed state blend.
@@ -34,12 +34,12 @@
 - **DNF variants**: `style variant a + b, c [extends m] { ... }` (`+` AND, `,` OR); 1-level nesting in named styles.
 - **Slots & overrides**: `slot name { style { ... } style global "<t>" { ... } fallback }`, `insert name { ... }`, `override a.b { ... }`.
 - **Docco (`/** ... */`)**: `@control`, `@min`, `@max`, `@step`, `@sweet`, `@range`, `@unit`, `@row`, `@group`, `@role`, `@hidden`.
-- **Common instance args**: `id`, `at`, `size`, `on`, `as`, `change`, `enter`, `exit`, `className`, `style`.
+- **Common instance args**: `id`, `at`, `size`, `on`, `as`, `change`, `enter`, `exit`, `className`, `style`, `mode`.
 
 ## 4. Expressions, Tokens & Built-ins
 - **Token refs**: bare `t.accent` (`var(t.accent)` also accepted).
-- **Literals**: `#rgb`/`#rrggbb`, units (`12px`, `0.4s`, `45deg`, `100%`), `25..80`, strings, bools, `[a, b]`, `{ k: v }`.
-- **Fallbacks**: `prefer(100dvh, fallback: 100vh)`, `glass(fallback: t.overlay)` (preferred first).
+- **Literals**: `#rgb`/`#rrggbb`, units (`12px`, `0.4s`, `45deg`, `100%`), `25..80`, strings/bools/`[a]`/`{ k: v }`.
+- **Fallbacks**: `select(swiftui: a, html: b, fallback: c)`, `prefer(100dvh, fallback: 100vh)`, `glass(fallback: t.overlay)`.
 - **Built-ins**: `clamp(v, lo, hi)`, `lerp(a, b, t)`, `mix(a, b, t)`, `min(a, b, ...)`, `max(a, b, ...)`, `round(v)`, `calc(expr)`, `shade(hex)`, `tint(hex, amt)`, `darken(hex, amt)`.
 
 ## 5. Canonical Example
@@ -106,6 +106,6 @@ public component Demo {
 - **Component**: Duplicate decls, type/prop/slot/variant/override errors.
 - **Style**: Undeclared variant names in `style variant ...`.
 - **Lint**: Unused imports/tokens/components, hardcoded literals matching tokens.
-- Mark cross-file decls `public`; no `style`/`trigger` in TokenFiles; no cross-target `extends`.
-- Quote CSS triggers (`":hover"`, `"@media ..."`); `override` needs named descendants (`h2 heading`).
-- `style global "<t>"` banned at root (`style-global-escape`); ambient `slot { style }` inherited-only (`slot-non-ambient-style`).
+- Mark cross-file decls `public`; TokenFiles allow universal queries (`viewport.*`/`system.*`), no CSS styles/triggers.
+- Quote CSS triggers (`":hover"`, `"@media ..."`); `override` needs named nodes (`h2 heading`).
+- `style global` banned at root; `slot { style }` inherited-only.

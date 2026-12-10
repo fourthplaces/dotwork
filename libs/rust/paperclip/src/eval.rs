@@ -298,6 +298,7 @@ fn eval_element(
             file,
             st,
             combo.as_deref(),
+            active_variants,
             bindings,
             &mut styles,
             resolved_tokens,
@@ -465,6 +466,7 @@ fn eval_element(
                             file,
                             st,
                             None,
+                            active_variants,
                             bindings,
                             &mut text_styles,
                             resolved_tokens,
@@ -476,6 +478,7 @@ fn eval_element(
                             file,
                             st,
                             Some(&combo),
+                            active_variants,
                             bindings,
                             &mut text_styles,
                             resolved_tokens,
@@ -550,6 +553,7 @@ pub(crate) fn apply_style_block_with_provenance(
     file: &str,
     style: &StyleBlock,
     variant_combo: Option<&[String]>,
+    active_variants: &BTreeSet<String>,
     bindings: &BTreeMap<String, PropBinding>,
     out: &mut BTreeMap<String, EvaluatedValue>,
     resolved_tokens: &mut BTreeMap<String, Value>,
@@ -566,6 +570,7 @@ pub(crate) fn apply_style_block_with_provenance(
                 &target_file,
                 &ext.display(),
                 mixin,
+                active_variants,
                 bindings,
                 out,
                 resolved_tokens,
@@ -574,8 +579,14 @@ pub(crate) fn apply_style_block_with_provenance(
         }
     }
     for decl in &style.declarations {
-        let (val, tok_ref, prop_ref, _) =
-            eval_expr_with_meta(graph, file, &decl.value, bindings, resolved_tokens);
+        let (val, tok_ref, prop_ref, _) = eval_expr_with_meta_in_variants(
+            graph,
+            file,
+            &decl.value,
+            active_variants,
+            bindings,
+            resolved_tokens,
+        );
         let origin = match variant_combo {
             Some(combo) => PropertyOrigin::VariantStyle {
                 combo: combo.to_vec(),
@@ -603,6 +614,7 @@ fn apply_mixin_with_provenance(
     file: &str,
     mixin_path: &str,
     mixin: &StyleBlock,
+    active_variants: &BTreeSet<String>,
     bindings: &BTreeMap<String, PropBinding>,
     out: &mut BTreeMap<String, EvaluatedValue>,
     resolved_tokens: &mut BTreeMap<String, Value>,
@@ -619,6 +631,7 @@ fn apply_mixin_with_provenance(
                 &target_file,
                 &ext.display(),
                 parent,
+                active_variants,
                 bindings,
                 out,
                 resolved_tokens,
@@ -627,8 +640,14 @@ fn apply_mixin_with_provenance(
         }
     }
     for decl in &mixin.declarations {
-        let (val, tok_ref, prop_ref, _) =
-            eval_expr_with_meta(graph, file, &decl.value, bindings, resolved_tokens);
+        let (val, tok_ref, prop_ref, _) = eval_expr_with_meta_in_variants(
+            graph,
+            file,
+            &decl.value,
+            active_variants,
+            bindings,
+            resolved_tokens,
+        );
         out.insert(
             decl.name.clone(),
             EvaluatedValue {
@@ -649,6 +668,24 @@ pub(crate) fn eval_expr_with_meta(
     graph: &PcGraph,
     file: &str,
     expr: &Expr,
+    bindings: &BTreeMap<String, PropBinding>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+) -> (Value, Option<String>, Option<String>, bool) {
+    eval_expr_with_meta_in_variants(
+        graph,
+        file,
+        expr,
+        &BTreeSet::new(),
+        bindings,
+        resolved_tokens,
+    )
+}
+
+pub(crate) fn eval_expr_with_meta_in_variants(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+    active_variants: &BTreeSet<String>,
     bindings: &BTreeMap<String, PropBinding>,
     resolved_tokens: &mut BTreeMap<String, Value>,
 ) -> (Value, Option<String>, Option<String>, bool) {
@@ -695,8 +732,18 @@ pub(crate) fn eval_expr_with_meta(
         _ => {}
     }
 
-    let subst = substitute_expr(graph, file, expr, bindings, 0);
-    let evaluated = eval_math_expr(&subst);
+    let subst = substitute_expr_with_variants(graph, file, expr, active_variants, bindings, 0);
+    let target = graph
+        .documents
+        .get(file)
+        .map(|d| d.effective_target())
+        .unwrap_or("any");
+    let selected = if target != "any" {
+        resolve_select_expr(&subst, &[target])
+    } else {
+        subst
+    };
+    let evaluated = eval_math_expr(&selected);
     let json_val = expr_to_json_value(&evaluated);
 
     if let Some(ref tpath) = token_ref {
@@ -843,6 +890,17 @@ pub(crate) fn substitute_expr(
     bindings: &BTreeMap<String, PropBinding>,
     depth: usize,
 ) -> Expr {
+    substitute_expr_with_variants(graph, file, expr, &BTreeSet::new(), bindings, depth)
+}
+
+pub(crate) fn substitute_expr_with_variants(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+    active_variants: &BTreeSet<String>,
+    bindings: &BTreeMap<String, PropBinding>,
+    depth: usize,
+) -> Expr {
     if depth > 16 {
         return expr.clone();
     }
@@ -850,47 +908,123 @@ pub(crate) fn substitute_expr(
         Expr::Var(path) => {
             let key = path.display();
             if let Some(pb) = bindings.get(&key) {
-                return substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+                return substitute_expr_with_variants(
+                    graph,
+                    file,
+                    &pb.expr,
+                    active_variants,
+                    bindings,
+                    depth + 1,
+                );
             }
             if path.segments.len() >= 2 {
                 if let Some(pb) = bindings.get(&path.segments[0]) {
-                    let base = substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+                    let base = substitute_expr_with_variants(
+                        graph,
+                        file,
+                        &pb.expr,
+                        active_variants,
+                        bindings,
+                        depth + 1,
+                    );
                     if let Some(field_val) = resolve_expr_member_path(&base, &path.segments[1..]) {
-                        return substitute_expr(graph, file, &field_val, bindings, depth + 1);
+                        return substitute_expr_with_variants(
+                            graph,
+                            file,
+                            &field_val,
+                            active_variants,
+                            bindings,
+                            depth + 1,
+                        );
                     }
                 }
             }
-            if let Some((tok_file, tok)) = graph.resolve_token(file, path) {
-                return substitute_expr(graph, &tok_file, &tok.value, bindings, depth + 1);
+            if let Some((tok_file, tok_val)) =
+                graph.resolve_token_value_for_variants(file, path, active_variants)
+            {
+                return substitute_expr_with_variants(
+                    graph,
+                    &tok_file,
+                    &tok_val,
+                    active_variants,
+                    bindings,
+                    depth + 1,
+                );
             }
             expr.clone()
         }
         Expr::Reference(path) => {
             let key = path.display();
             if let Some(pb) = bindings.get(&key) {
-                return substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+                return substitute_expr_with_variants(
+                    graph,
+                    file,
+                    &pb.expr,
+                    active_variants,
+                    bindings,
+                    depth + 1,
+                );
             }
             if path.segments.len() >= 2 {
                 if let Some(pb) = bindings.get(&path.segments[0]) {
-                    let base = substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+                    let base = substitute_expr_with_variants(
+                        graph,
+                        file,
+                        &pb.expr,
+                        active_variants,
+                        bindings,
+                        depth + 1,
+                    );
                     if let Some(field_val) = resolve_expr_member_path(&base, &path.segments[1..]) {
-                        return substitute_expr(graph, file, &field_val, bindings, depth + 1);
+                        return substitute_expr_with_variants(
+                            graph,
+                            file,
+                            &field_val,
+                            active_variants,
+                            bindings,
+                            depth + 1,
+                        );
                     }
                 }
             }
-            if let Some((tok_file, tok)) = graph.resolve_token(file, path) {
-                return substitute_expr(graph, &tok_file, &tok.value, bindings, depth + 1);
+            if let Some((tok_file, tok_val)) =
+                graph.resolve_token_value_for_variants(file, path, active_variants)
+            {
+                return substitute_expr_with_variants(
+                    graph,
+                    &tok_file,
+                    &tok_val,
+                    active_variants,
+                    bindings,
+                    depth + 1,
+                );
             }
             expr.clone()
         }
         Expr::Keyword(word) => {
             let key = word.strip_prefix('$').unwrap_or(word);
             if let Some(pb) = bindings.get(key) {
-                return substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+                return substitute_expr_with_variants(
+                    graph,
+                    file,
+                    &pb.expr,
+                    active_variants,
+                    bindings,
+                    depth + 1,
+                );
             }
             let path = RefPath::single(key);
-            if let Some((tok_file, tok)) = graph.resolve_token(file, &path) {
-                return substitute_expr(graph, &tok_file, &tok.value, bindings, depth + 1);
+            if let Some((tok_file, tok_val)) =
+                graph.resolve_token_value_for_variants(file, &path, active_variants)
+            {
+                return substitute_expr_with_variants(
+                    graph,
+                    &tok_file,
+                    &tok_val,
+                    active_variants,
+                    bindings,
+                    depth + 1,
+                );
             }
             expr.clone()
         }
@@ -900,32 +1034,57 @@ pub(crate) fn substitute_expr(
                 .iter()
                 .map(|a| CallArg {
                     name: a.name.clone(),
-                    value: substitute_expr(graph, file, &a.value, bindings, depth + 1),
+                    value: substitute_expr_with_variants(
+                        graph,
+                        file,
+                        &a.value,
+                        active_variants,
+                        bindings,
+                        depth + 1,
+                    ),
                 })
                 .collect(),
         },
         Expr::List(items) => Expr::List(
             items
                 .iter()
-                .map(|i| substitute_expr(graph, file, i, bindings, depth + 1))
+                .map(|i| {
+                    substitute_expr_with_variants(graph, file, i, active_variants, bindings, depth + 1)
+                })
                 .collect(),
         ),
         Expr::Map(entries) => Expr::Map(
             entries
                 .iter()
-                .map(|(k, v)| (k.clone(), substitute_expr(graph, file, v, bindings, depth + 1)))
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        substitute_expr_with_variants(
+                            graph,
+                            file,
+                            v,
+                            active_variants,
+                            bindings,
+                            depth + 1,
+                        ),
+                    )
+                })
                 .collect(),
         ),
         Expr::Spaced(items) => Expr::Spaced(
             items
                 .iter()
-                .map(|i| substitute_expr(graph, file, i, bindings, depth + 1))
+                .map(|i| {
+                    substitute_expr_with_variants(graph, file, i, active_variants, bindings, depth + 1)
+                })
                 .collect(),
         ),
         Expr::Comma(items) => Expr::Comma(
             items
                 .iter()
-                .map(|i| substitute_expr(graph, file, i, bindings, depth + 1))
+                .map(|i| {
+                    substitute_expr_with_variants(graph, file, i, active_variants, bindings, depth + 1)
+                })
                 .collect(),
         ),
         Expr::Range { min, max } => Expr::Range {
@@ -959,7 +1118,17 @@ pub fn eval_expr_with_props(
         })
         .collect();
     let subst = substitute_expr(graph, file, expr, &bindings, 0);
-    eval_math_expr(&subst)
+    let target = graph
+        .documents
+        .get(file)
+        .map(|d| d.effective_target())
+        .unwrap_or("any");
+    let selected = if target != "any" {
+        resolve_select_expr(&subst, &[target])
+    } else {
+        subst
+    };
+    eval_math_expr(&selected)
 }
 
 /// Expand a hex color (`#rgb` or `#rrggbb`) into a 5-stop shaded pigment ramp
@@ -1016,6 +1185,92 @@ fn expr_as_hex_color(expr: &Expr) -> Option<&str> {
         Expr::HexColor(h) => Some(h.as_str()),
         Expr::Str(s) if s.trim().starts_with('#') => Some(s.trim()),
         _ => None,
+    }
+}
+
+/// Evaluate target-keyed `select(<target>: ..., fallback: ...)` expressions by walking
+/// `target_chain` (e.g. `["macos", "swiftui"]` or `["mobile-web", "html"]`) in priority order,
+/// falling back to the `fallback:` (or `default:`) argument if no target in the chain matches.
+pub fn resolve_select_expr(expr: &Expr, target_chain: &[&str]) -> Expr {
+    match expr {
+        Expr::FunctionCall { name, args } if name.eq_ignore_ascii_case("select") => {
+            for target in target_chain {
+                if let Some(arg) = args.iter().find(|a| {
+                    a.name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(target))
+                }) {
+                    return resolve_select_expr(&arg.value, target_chain);
+                }
+            }
+            if let Some(fb) = args.iter().find(|a| {
+                matches!(
+                    a.name.as_deref().map(|s| s.to_ascii_lowercase()).as_deref(),
+                    Some("fallback" | "default")
+                )
+            }) {
+                return resolve_select_expr(&fb.value, target_chain);
+            }
+            if let Some(first) = args.first() {
+                return resolve_select_expr(&first.value, target_chain);
+            }
+            expr.clone()
+        }
+        Expr::FunctionCall { name, args } => Expr::FunctionCall {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: resolve_select_expr(&a.value, target_chain),
+                })
+                .collect(),
+        },
+        Expr::List(items) => Expr::List(
+            items
+                .iter()
+                .map(|e| resolve_select_expr(e, target_chain))
+                .collect(),
+        ),
+        Expr::Spaced(items) => Expr::Spaced(
+            items
+                .iter()
+                .map(|e| resolve_select_expr(e, target_chain))
+                .collect(),
+        ),
+        Expr::Comma(items) => Expr::Comma(
+            items
+                .iter()
+                .map(|e| resolve_select_expr(e, target_chain))
+                .collect(),
+        ),
+        Expr::Map(entries) => Expr::Map(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), resolve_select_expr(v, target_chain)))
+                .collect(),
+        ),
+        _ => expr.clone(),
+    }
+}
+
+/// Extract the explicit `fallback:` (or last) scalar from `prefer(preferred, fallback: fb)` for
+/// targets that cannot evaluate a preferred unit/expression natively.
+pub fn resolve_prefer_fallback(expr: &Expr) -> Expr {
+    match expr {
+        Expr::FunctionCall { name, args } if name.eq_ignore_ascii_case("prefer") => {
+            if let Some(fb) = args
+                .iter()
+                .find(|a| a.name.as_deref() == Some("fallback"))
+            {
+                return resolve_prefer_fallback(&fb.value);
+            }
+            if let Some(last) = args.last() {
+                return resolve_prefer_fallback(&last.value);
+            }
+            expr.clone()
+        }
+        _ => expr.clone(),
     }
 }
 

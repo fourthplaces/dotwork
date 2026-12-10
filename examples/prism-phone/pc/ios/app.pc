@@ -10,17 +10,24 @@ public component FeedStoryCard implements api.FeedStoryCardProps {
   prop timestamp: string = "12m"
   prop claimCount: int = 4
   variant saved
+  variant narrow trigger { container.width < 360px }
 
-  render VStack root(surface: "block") {
+  render VStack root(mode: t.block) {
     style {
       width: 100%
       padding: t.s4
       gap: t.s2
       background: t.blockBg
       borderRadius: t.radiusMd
+      cornerShape: squircle
       borderColor: t.borderSubtle
       borderWidth: hairline
-      contrastEdge: t.borderStrong
+    }
+    style variant narrow {
+      padding: t.s3
+    }
+    style variant highContrast {
+      borderColor: t.borderStrong
     }
     HStack meta {
       style {
@@ -88,7 +95,8 @@ public component FilterChip implements api.FilterChipProps {
         padding: 8px 14px
         background: t.fill
         borderRadius: t.radiusPill
-        contrastEdge: t.borderStrong
+        borderColor: transparent
+        borderWidth: hairline
       }
       style variant sm {
         padding: 6px 10px
@@ -99,7 +107,9 @@ public component FilterChip implements api.FilterChipProps {
       style variant selected {
         background: t.accentTint
         borderColor: t.accent
-        borderWidth: hairline
+      }
+      style variant highContrast {
+        borderColor: t.borderStrong
       }
       Text chipLabel {
         style {
@@ -123,16 +133,19 @@ public component StoryCallout implements api.StoryCalloutProps {
   prop noteText: string = ""
   prop actionLabel: string = "Save note"
 
-  render VStack root(surface: "block") {
+  render VStack root(mode: t.block) {
     style {
       width: 100%
       padding: t.s4
       gap: t.s3
       background: t.blockBg
       borderRadius: t.radiusLg
+      cornerShape: squircle
       borderColor: t.borderSubtle
       borderWidth: hairline
-      contrastEdge: t.borderStrong
+    }
+    style variant highContrast {
+      borderColor: t.borderStrong
     }
     Text eyebrowLabel {
       style {
@@ -150,12 +163,13 @@ public component StoryCallout implements api.StoryCalloutProps {
       }
       text heading
     }
-    // Inside `surface: "block"`, `t.field` remaps automatically to `t.blockField` (lifted field)!
+    // Inside `mode: t.block`, `t.field` remaps automatically to `t.blockField` (lifted field)!
     TextField noteInput(placeholder: notePlaceholder, text: noteText, submitLabel: "done") {
       style {
         padding: 10px 12px
         background: t.field
         borderRadius: concentric(t.radiusLg, t.s4)
+        cornerShape: squircle
         color: t.text
       }
     }
@@ -178,9 +192,12 @@ public component AskComposerBar implements api.AskComposerBarProps {
       gap: t.s3
       background: glass(fallback: t.overlay)
       borderRadius: t.radiusXl
+      cornerShape: squircle
       borderColor: t.borderSubtle
       borderWidth: hairline
-      contrastEdge: t.borderStrong
+    }
+    style variant highContrast {
+      borderColor: t.borderStrong
     }
     TextField promptInput(placeholder: placeholder, text: prompt, submitLabel: "send") {
       style {
@@ -208,16 +225,19 @@ public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
   prop groundHex: string = "#fbfaf8"
   variant active
 
-  render VStack root(surface: "block") {
+  render VStack root(mode: t.block) {
     style {
       width: 100%
       padding: t.s4
       gap: t.s3
       background: t.blockBg
       borderRadius: t.radiusLg
+      cornerShape: squircle
       borderColor: t.borderSubtle
       borderWidth: hairline
-      contrastEdge: t.borderStrong
+    }
+    style variant highContrast {
+      borderColor: t.borderStrong
     }
     HStack header {
       style {
@@ -244,6 +264,7 @@ public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
         width: 100%
         height: 84px
         borderRadius: concentric(t.radiusLg, t.s3)
+        cornerShape: squircle
       }
     }
   }

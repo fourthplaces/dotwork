@@ -1263,6 +1263,7 @@ public component InfoCard {
     let kt_opts = paperclip_native::ComposeOptions {
         package: "com.acme.ui".to_string(),
         emit_runtime_shim: false,
+        ..Default::default()
     };
     let kt_runtime = paperclip_native::compose_paperclip_runtime("com.acme.ui");
     let kt_kit = paperclip_native::compile_compose_with_options(&g_kit, &kt_opts).expect("kit kt");

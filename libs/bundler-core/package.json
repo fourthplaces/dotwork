@@ -1,0 +1,13 @@
+{
+  "name": "@dotwork/bundler-core",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Shared headless daemon bridge, virtual Draft Take overlay controller, and dev-only JSX provenance stamper for Dotwork bundler plugins (Vite, Webpack, Next.js).",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  }
+}

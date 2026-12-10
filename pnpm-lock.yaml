@@ -119,6 +119,8 @@ importers:
         specifier: ^7.0.0
         version: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
 
+  libs/bundler-core: {}
+
   libs/code-runtime:
     dependencies:
       '@dotwork/stage-protocol':
@@ -136,6 +138,28 @@ importers:
       '@dotwork/stage-protocol':
         specifier: workspace:*
         version: link:../stage-protocol
+
+  libs/live-bar:
+    dependencies:
+      '@dotwork/stage-protocol':
+        specifier: workspace:*
+        version: link:../stage-protocol
+      '@dotwork/ui':
+        specifier: workspace:*
+        version: link:../ui
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.3)
 
   libs/particle-host:
     dependencies:
@@ -252,6 +276,15 @@ importers:
       '@types/react-dom':
         specifier: ^19.0.0
         version: 19.3.0(@types/react@19.3.3)
+
+  libs/vite:
+    dependencies:
+      '@dotwork/bundler-core':
+        specifier: workspace:*
+        version: link:../bundler-core
+      vite:
+        specifier: ^5.0.0 || ^6.0.0 || ^7.0.0
+        version: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
 
 packages:
 

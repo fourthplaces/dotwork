@@ -69,6 +69,7 @@ mod designer;
 mod export;
 mod helpers;
 mod history;
+mod live_draft;
 mod pc_live;
 mod presence;
 mod room_commands;
@@ -78,6 +79,7 @@ mod tests;
 
 pub use channel_ops::{ChannelBatchOutcome, DiskIngestOutcome};
 pub use export::pack_brushwork_dotwork;
+pub use live_draft::{LiveDraftStrategyInput, LivePinTarget, LIVE_BAR_DEFAULT_REF};
 use coordination::{finish_reconciled_command, parse_conflict_policy};
 use helpers::*;
 use pc_live::{compute_layer_tree_id_remap, resolve_pc_entry_path};

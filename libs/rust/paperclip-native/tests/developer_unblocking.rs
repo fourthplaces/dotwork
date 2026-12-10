@@ -261,3 +261,140 @@ public component Bad {
         "expected SwiftUI global target validation error, got: {diags:#?}"
     );
 }
+
+#[test]
+fn compose_motion_parity_transitions_enter_visibility_blends_and_reduced_motion() {
+    let pc = r#"
+target compose
+
+public component MotionCard {
+  prop progress: number = 0
+  variant active
+  variant open
+  variant pulse
+  variant tilted
+
+  transition * <-> active {
+    motion: spring(duration: 0.35s, bounce: 0.15)
+  }
+
+  transition enter -> open {
+    easing: ease-out
+    duration: 260ms
+  }
+
+  blend time {
+    duration: 1200ms
+    direction: alternate
+    0% -> base
+    50% -> pulse
+    100% -> base
+  }
+
+  blend progress {
+    0% -> base
+    100% -> tilted
+  }
+
+  render Column root {
+    style {
+      width: 240px
+      background: #111827
+      opacity: 1
+      borderRadius: 12px
+    }
+    style variant active {
+      width: 280px
+      background: #3b82f6
+      opacity: 0.85
+    }
+    style variant tilted {
+      rotation: 12
+    }
+    style variant enter {
+      opacity: 0
+      transform: translateY(14px) scale(0.94)
+    }
+    Column badge {
+      style {
+        opacity: 1
+        scale: 1
+      }
+      style variant pulse {
+        opacity: 0.6
+        scale: 1.08
+      }
+      text "Live"
+    }
+  }
+}
+"#;
+
+    let loader = MemoryFileLoader::default().with_file("motion.pc", pc);
+    let graph = PcGraph::load("motion.pc", &loader).unwrap();
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register(compose_schema());
+    let diags = validate_graph(&graph, &reg);
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.severity == paperclip::DiagnosticSeverity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected zero Compose motion errors: {errors:#?}");
+
+    let out = compile_compose(&graph).unwrap();
+    let kt = &out.kotlin;
+
+    // 1. Android reduced-motion safety via ANIMATOR_DURATION_SCALE == 0f
+    assert!(
+        kt.contains("import android.provider.Settings")
+            && kt.contains("import androidx.compose.ui.platform.LocalContext")
+            && kt.contains("Settings.Global.ANIMATOR_DURATION_SCALE")
+            && kt.contains("val _pcReduceMotion = remember(_pcContext)"),
+        "expected Android reduced-motion guard:\n{kt}"
+    );
+
+    // 2. State transitions -> unconditional animate*AsState (even with overrides) + spring + snap
+    assert!(
+        kt.contains("animateColorAsState(targetValue = PaperclipStylePatch.resolve(")
+            && kt.contains("animateDpAsState(targetValue = PaperclipStylePatch.resolve(")
+            && kt.contains("animateFloatAsState(targetValue = PaperclipStylePatch.resolve(")
+            && kt.contains("spring(dampingRatio = 0.85f, stiffness = 322.27f)")
+            && kt.contains("if (_pcReduceMotion) snap() else spring("),
+        "expected unconditional Compose animate*AsState with spring & snap reduced-motion fallback:\n{kt}"
+    );
+
+    // 3. Lifecycle `transition enter -> open` -> AnimatedVisibility with order-independent ease-out + LocalDensity dp->px
+    assert!(
+        kt.contains("val _pcDensity = LocalDensity.current")
+            && kt.contains("AnimatedVisibility(")
+            && kt.contains("visible = open")
+            && kt.contains("fadeIn(animationSpec = tween(durationMillis = 260, easing = LinearOutSlowInEasing))")
+            && kt.contains("scaleIn(initialScale = 0.94f")
+            && kt.contains("slideInVertically(")
+            && kt.contains("with(_pcDensity) { 14.dp.roundToPx() }")
+            && kt.contains("enter = if (_pcReduceMotion) fadeIn(animationSpec = snap()) else"),
+        "expected Compose AnimatedVisibility for enter -> open with LocalDensity:\n{kt}"
+    );
+
+    // 4. `blend time` -> zero-tick reduced-motion guard around rememberInfiniteTransition + lerp + .scale/.alpha
+    assert!(
+        kt.contains("val _pcBlendT0 = if (_pcReduceMotion) {")
+            && kt.contains("rememberInfiniteTransition(label = \"pcBlendTime0\")")
+            && kt.contains("infiniteRepeatable(")
+            && kt.contains("durationMillis = 1200")
+            && kt.contains("RepeatMode.Reverse")
+            && kt.contains("lerp(1f, 1.08f")
+            && kt.contains(".scale(")
+            && !kt.contains("pulse: Boolean")
+            && !kt.contains("val pulse:"),
+        "expected Compose zero-tick reduced-motion rememberInfiniteTransition + lerp for blend time:\n{kt}"
+    );
+
+    // 5. `blend progress` -> prop-driven lerp + .rotate
+    assert!(
+        kt.contains("progress.toFloat().coerceIn(0f, 1f)")
+            && kt.contains("lerp(0f, 12f")
+            && kt.contains(".rotate("),
+        "expected Compose prop-driven lerp + .rotate for blend progress:\n{kt}"
+    );
+}

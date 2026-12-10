@@ -47,6 +47,7 @@ export interface ImpactGalleryDrawerProps {
   error?: string | null;
   onCommit: (allowWarnings?: boolean) => void;
   onCancel: () => void;
+  onSelectCard?: (card: ImpactGalleryCardItem) => void;
 }
 
 function strategyKey(s: ImpactGraftStrategy): string {
@@ -257,6 +258,8 @@ export function ImpactGalleryDrawer(props: ImpactGalleryDrawerProps) {
                   <div
                     key={`${card.targetId ?? 'default'}::${card.file}::${card.componentName}`}
                     className={`dw-impact-card${card.visuallyChanged ? ' dw-impact-card--changed' : ''}`}
+                    style={props.onSelectCard ? { cursor: 'pointer' } : undefined}
+                    onClick={props.onSelectCard ? () => props.onSelectCard?.(card) : undefined}
                   >
                     <div className="dw-impact-card-head">
                       <div className="dw-impact-card-name">

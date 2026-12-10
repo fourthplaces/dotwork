@@ -1,0 +1,355 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { DaemonHandle } from './daemon.ts';
+
+export type OverlayViewMode = 'draft' | 'disk';
+
+export interface LiveDraftChangedPath {
+  path: string;
+  changeKind: 'added' | 'modified' | 'removed';
+  sha256: string;
+  beforeSha256?: string;
+  mediaType?: string;
+}
+
+export interface LiveDraftManifest {
+  sessionId: string;
+  refName: string;
+  hasDraft: boolean;
+  unsavedBeats: number;
+  mainBeatId: string;
+  mainTreeSha256: string;
+  draftBeatId?: string | null;
+  draftTreeSha256?: string | null;
+  changedPaths: LiveDraftChangedPath[];
+  pcFiles: string[];
+  designerReady: boolean;
+  designerProvider: string;
+  designerModel: string;
+  projectRoot?: string | null;
+}
+
+export interface CompiledPcModule {
+  ok: boolean;
+  pcPath: string;
+  refName: string;
+  treeSha256: string;
+  tsx?: string;
+  css?: string;
+  dts?: string;
+  components?: Array<{ name: string; variants: string[] }>;
+  error?: string;
+}
+
+export interface OverlayUpdateEvent {
+  kind: 'draft_updated' | 'draft_saved' | 'draft_discarded' | 'compare_toggled';
+  treeSha256: string;
+  mode: OverlayViewMode;
+  changedPaths: string[];
+  liveCssPatch?: Record<string, string>;
+}
+
+/**
+ * Virtual-filesystem Draft Take overlay controller shared by Vite, Webpack, and Next.js plugins.
+ *
+ * Maps BOTH direct `*.pc` imports AND pre-generated `*.pc.tsx` / `*.pc.css` imports (like
+ * Mothership) cleanly onto `TreeView(take/live-bar/default)` when `mode === 'draft'` or
+ * `TreeView('main')` when `mode === 'disk'`.
+ */
+export class DraftOverlayController {
+  readonly daemon: DaemonHandle;
+  readonly pcDir: string;
+  readonly refName: string;
+  readonly tokenPrefix?: string;
+
+  private mode: OverlayViewMode = 'draft';
+  private manifest: LiveDraftManifest | null = null;
+  private compileCache = new Map<string, CompiledPcModule>();
+  private listeners = new Set<(ev: OverlayUpdateEvent) => void>();
+  private sseAbort: AbortController | null = null;
+
+  constructor(options: {
+    daemon: DaemonHandle;
+    refName?: string;
+    tokenPrefix?: string;
+  }) {
+    this.daemon = options.daemon;
+    this.refName = options.refName ?? 'take/live-bar/default';
+    this.tokenPrefix = options.tokenPrefix;
+    const candidatePcDir = path.join(options.daemon.projectRoot, 'pc');
+    this.pcDir =
+      fs.existsSync(candidatePcDir) && fs.statSync(candidatePcDir).isDirectory()
+        ? candidatePcDir
+        : options.daemon.projectRoot;
+  }
+
+  getMode(): OverlayViewMode {
+    return this.mode;
+  }
+
+  getManifest(): LiveDraftManifest | null {
+    return this.manifest;
+  }
+
+  effectiveRefName(): string {
+    if (this.mode === 'disk') return 'main';
+    return this.manifest?.hasDraft ? this.refName : 'main';
+  }
+
+  effectiveTreeSha(): string {
+    if (this.mode === 'disk' || !this.manifest?.hasDraft) {
+      return this.manifest?.mainTreeSha256 ?? 'main';
+    }
+    return this.manifest.draftTreeSha256 ?? this.manifest.mainTreeSha256 ?? 'draft';
+  }
+
+  onUpdate(listener: (ev: OverlayUpdateEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private notify(ev: OverlayUpdateEvent): void {
+    for (const fn of this.listeners) {
+      try {
+        fn(ev);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  private headers(): Record<string, string> {
+    const h: Record<string, string> = { 'content-type': 'application/json' };
+    if (this.daemon.token) h.authorization = `Bearer ${this.daemon.token}`;
+    return h;
+  }
+
+  async refreshManifest(): Promise<LiveDraftManifest> {
+    const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/manifest?ref=${encodeURIComponent(this.refName)}`;
+    const res = await fetch(url, { headers: this.headers() });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch draft manifest (${res.status})`);
+    }
+    const next = (await res.json()) as LiveDraftManifest;
+    this.manifest = next;
+    return next;
+  }
+
+  async setCompareMode(mode: OverlayViewMode): Promise<OverlayUpdateEvent> {
+    this.mode = mode;
+    if (!this.manifest) {
+      await this.refreshManifest();
+    }
+    const changedPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
+    const ev: OverlayUpdateEvent = {
+      kind: 'compare_toggled',
+      treeSha256: this.effectiveTreeSha(),
+      mode: this.mode,
+      changedPaths,
+    };
+    this.notify(ev);
+    return ev;
+  }
+
+  /**
+   * Resolve an absolute disk path (`foo.pc`, `foo.pc.tsx`, or `foo.pc.css`) inside the tracked
+   * Dotwork project into `{ pcRel, kind }`, or `null` if it is outside the `.pc` tree.
+   */
+  resolvePcTarget(
+    absFilePath: string,
+  ): { pcRel: string; kind: 'tsx' | 'css' } | null {
+    const clean = absFilePath.split('?')[0]!;
+    const resolved = path.resolve(clean);
+    const pcBase = path.resolve(this.pcDir);
+    if (!resolved.startsWith(pcBase + path.sep)) {
+      return null;
+    }
+    const rel = path.relative(pcBase, resolved).replace(/\\/g, '/');
+    if (rel.endsWith('.pc.tsx')) {
+      return { pcRel: rel.slice(0, -4), kind: 'tsx' };
+    }
+    if (rel.endsWith('.pc.css')) {
+      return { pcRel: rel.slice(0, -4), kind: 'css' };
+    }
+    if (rel.endsWith('.pc')) {
+      return { pcRel: rel, kind: 'tsx' };
+    }
+    return null;
+  }
+
+  /**
+   * Check whether a non-`.pc` absolute file path has an active virtual Draft Take overlay.
+   */
+  resolveOverlaidHostPath(absFilePath: string): string | null {
+    if (this.mode === 'disk' || !this.manifest?.hasDraft) return null;
+    const clean = path.resolve(absFilePath.split('?')[0]!);
+    const root = path.resolve(this.daemon.projectRoot);
+    const repoRoot = path.dirname(root);
+    for (const item of this.manifest.changedPaths) {
+      if (item.path.startsWith('pc/')) continue;
+      const stripped = item.path.startsWith('code/') ? item.path.slice(5) : item.path;
+      if (
+        clean === path.resolve(root, stripped) ||
+        clean === path.resolve(repoRoot, stripped) ||
+        clean === path.resolve(root, item.path)
+      ) {
+        return item.path;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Compile a `.pc` module strictly from `TreeView(effectiveRef)` with dev provenance enabled,
+   * memoized by `(pcRel, effectiveTreeSha, cssImportPath)`.
+   */
+  async compilePc(
+    pcRel: string,
+    cssImportPath?: string,
+    emitDevProvenance = true,
+  ): Promise<CompiledPcModule> {
+    if (!this.manifest) {
+      await this.refreshManifest();
+    }
+    const refName = this.effectiveRefName();
+    const treeSha = this.effectiveTreeSha();
+    const cacheKey = `${pcRel}|${refName}|${treeSha}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+    const hit = this.compileCache.get(cacheKey);
+    if (hit) return hit;
+
+    const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/compile-pc`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify({
+        pcPath: pcRel,
+        refName,
+        cssImportPath,
+        emitDevProvenance,
+        tokenPrefix: this.tokenPrefix,
+      }),
+    });
+    const compiled = (await res.json()) as CompiledPcModule;
+    if (compiled.ok) {
+      if (this.compileCache.size > 256) {
+        const firstKey = this.compileCache.keys().next().value;
+        if (firstKey !== undefined) this.compileCache.delete(firstKey);
+      }
+      this.compileCache.set(cacheKey, compiled);
+    }
+    return compiled;
+  }
+
+  async readOverlaidFileText(wsPath: string): Promise<string | null> {
+    const refName = this.effectiveRefName();
+    const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/file?ref=${encodeURIComponent(refName)}&path=${encodeURIComponent(wsPath)}`;
+    const res = await fetch(url, { headers: this.headers() });
+    if (!res.ok) return null;
+    return res.text();
+  }
+
+  /**
+   * Subscribe to live `dotworkd` SSE session events so any draft edit, save, or discard
+   * immediately refreshes the overlay manifest and fires surgical bundler HMR invalidation.
+   */
+  startEventStream(): void {
+    if (this.sseAbort) return;
+    const ctrl = new AbortController();
+    this.sseAbort = ctrl;
+
+    const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/events`;
+    const headers: Record<string, string> = { accept: 'text/event-stream' };
+    if (this.daemon.token) headers.authorization = `Bearer ${this.daemon.token}`;
+
+    (async () => {
+      try {
+        const res = await fetch(url, { headers, signal: ctrl.signal });
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let currentEvent = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let idx: number;
+          while ((idx = buf.indexOf('\n')) !== -1) {
+            const line = buf.slice(0, idx).trim();
+            buf = buf.slice(idx + 1);
+            if (!line) {
+              currentEvent = '';
+              continue;
+            }
+            if (line.startsWith('event:')) {
+              currentEvent = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              const raw = line.slice(5).trim();
+              if (!raw) continue;
+              let parsed: Record<string, unknown> | null = null;
+              try {
+                parsed = JSON.parse(raw) as Record<string, unknown>;
+              } catch {
+                continue;
+              }
+              const evType = (parsed.eventType as string | undefined) ?? currentEvent;
+              if (
+                evType === 'live_draft_updated' ||
+                evType === 'live_draft_saved' ||
+                evType === 'live_draft_discarded'
+              ) {
+                const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
+                const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
+                await this.refreshManifest().catch(() => {});
+                if (evType === 'live_draft_updated') {
+                  this.mode = 'draft';
+                } else if (evType === 'live_draft_discarded' || evType === 'live_draft_saved') {
+                  this.mode = 'draft';
+                }
+                const payloadPaths = Array.isArray(payload.changedPaths)
+                  ? payload.changedPaths.map((x) =>
+                      typeof x === 'string'
+                        ? x
+                        : typeof x === 'object' && x !== null && 'path' in x
+                          ? String((x as { path: unknown }).path)
+                          : '',
+                    )
+                  : [];
+                const mergedPaths = Array.from(
+                  new Set([
+                    ...prevPaths,
+                    ...payloadPaths,
+                    ...(this.manifest?.changedPaths ?? []).map((c) => c.path),
+                  ].filter(Boolean)),
+                );
+                const liveCssPatch =
+                  typeof payload.liveCssPatch === 'object' && payload.liveCssPatch !== null
+                    ? (payload.liveCssPatch as Record<string, string>)
+                    : undefined;
+                this.notify({
+                  kind:
+                    evType === 'live_draft_saved'
+                      ? 'draft_saved'
+                      : evType === 'live_draft_discarded'
+                        ? 'draft_discarded'
+                        : 'draft_updated',
+                  treeSha256: this.effectiveTreeSha(),
+                  mode: this.mode,
+                  changedPaths: mergedPaths,
+                  liveCssPatch,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Stream closed cleanly on abort/shutdown
+      }
+    })();
+  }
+
+  stopEventStream(): void {
+    this.sseAbort?.abort();
+    this.sseAbort = null;
+  }
+}

@@ -12,7 +12,7 @@
 //   7. Contextual Surface (`block`) — remaps well/fill/field/borderSubtle from the active resolved palette
 
 public variant dark
-public variant mobile
+public variant mobile trigger { viewport.width < 640px }
 
 // 12 Page Colors
 public variant pageStone
@@ -45,63 +45,63 @@ public variant accentOchre
 // Contextual surface elevation (Prism UI surfaces.block)
 public variant block
 
-// ── 1. Base Light Stone + Amber Palette (OKLCH) ──────────────────────────
-public token ground = oklch(0.985 0.004 85)
-public token blockBg = oklch(0.942 0.005 85)
-public token well = oklch(0.930 0.005 85)
-public token blockWell = oklch(0.882 0.005 85)
-public token field = oklch(0.930 0.005 85)
-public token blockField = oklch(0.996 0.002 85)
-public token fill = oklch(0.930 0.005 85)
-public token blockFill = oklch(0.882 0.005 85)
-public token raised = oklch(0.996 0.002 85)
-public token overlay = oklch(0.995 0.002 85)
-public token text = oklch(0.215 0.008 60)
-public token textSecondary = oklch(0.415 0.008 60)
-public token textTertiary = oklch(0.520 0.007 60)
-public token borderSubtle = oklch(0.872 0.006 85)
-public token blockBorder = oklch(0.822 0.006 85)
-public token borderStrong = oklch(0.712 0.006 85)
-public token accent = oklch(0.560 0.145 48)
-public token accentSolid = oklch(0.460 0.135 46)
-public token onAccentSolid = oklch(0.985 0.004 85)
-public token accentTint = oklch(0.922 0.028 48)
-public token accentInk = oklch(0.440 0.132 46)
-public token dangerInk = oklch(0.480 0.195 16)
-public token successInk = oklch(0.470 0.135 156)
+// ── 1. Base Light Stone + Amber Palette (OKLCH, typed for CSS @property) ─
+public token ground: color = oklch(0.985 0.004 85)
+public token blockBg: color = oklch(0.942 0.005 85)
+public token well: color = oklch(0.930 0.005 85)
+public token blockWell: color = oklch(0.882 0.005 85)
+public token field: color = oklch(0.930 0.005 85)
+public token blockField: color = oklch(0.996 0.002 85)
+public token fill: color = oklch(0.930 0.005 85)
+public token blockFill: color = oklch(0.882 0.005 85)
+public token raised: color = oklch(0.996 0.002 85)
+public token overlay: color = oklch(0.995 0.002 85)
+public token text: color = oklch(0.215 0.008 60)
+public token textSecondary: color = oklch(0.415 0.008 60)
+public token textTertiary: color = oklch(0.520 0.007 60)
+public token borderSubtle: color = oklch(0.872 0.006 85)
+public token blockBorder: color = oklch(0.822 0.006 85)
+public token borderStrong: color = oklch(0.712 0.006 85)
+public token accent: color = oklch(0.560 0.145 48)
+public token accentSolid: color = oklch(0.460 0.135 46)
+public token onAccentSolid: color = oklch(0.985 0.004 85)
+public token accentTint: color = oklch(0.922 0.028 48)
+public token accentInk: color = oklch(0.440 0.132 46)
+public token dangerInk: color = oklch(0.480 0.195 16)
+public token successInk: color = oklch(0.470 0.135 156)
 
 // Spacing (4pt / 4px grid)
-public token s1 = 4px
-public token s2 = 8px
-public token s3 = 12px
-public token s4 = 16px
-public token s5 = 20px
-public token s6 = 24px
+public token s1: length = 4px
+public token s2: length = 8px
+public token s3: length = 12px
+public token s4: length = 16px
+public token s5: length = 20px
+public token s6: length = 24px
 
-// Layer 1 Geometry (Apple continuous squircles + Chrome superellipse(1.3) + round fallback)
-public token radiusSm = continuous(10px)
-public token radiusMd = continuous(14px)
-public token radiusLg = continuous(20px)
-public token radiusXl = continuous(28px)
-public token radiusPill = 9999px
+// Radii (pure length tokens — pair with CSS Borders 4 `cornerShape: squircle`)
+public token radiusSm: length = 10px
+public token radiusMd: length = 14px
+public token radiusLg: length = 20px
+public token radiusXl: length = 28px
+public token radiusPill: length = 9999px
 
-// Adaptive Web Typography Scale (Desktop 13/14px -> Mobile Web 17/22px; iOS binds Dynamic Type)
-public token bodySize = 14px
-public token bodyLine = 20px
-public token footnoteSize = 13px
-public token footnoteLine = 18px
-public token titleSize = 20px
-public token titleLine = 26px
+// Adaptive Typography Scale (Desktop 14/20 -> Mobile 17/22 via universal `viewport.width < 640px`)
+public token bodySize: length = 14px
+public token bodyLine: length = 20px
+public token footnoteSize: length = 13px
+public token footnoteLine: length = 18px
+public token titleSize: length = 20px
+public token titleLine: length = 26px
 
-// Layer 1 Semantic Iconography (SF Symbols on iOS <-> Material Symbols on Web)
-public token iconFeed = icon(sf: "newspaper", material: "feed")
-public token iconAsk = icon(sf: "sparkles", material: "auto_awesome")
-public token iconFilter = icon(sf: "line.3.horizontal.decrease", material: "tune")
-public token iconSearch = icon(sf: "magnifyingglass", material: "search")
-public token iconBookmark = icon(sf: "bookmark", material: "bookmark")
-public token iconShare = icon(sf: "square.and.arrow.up", material: "ios_share")
-public token iconSend = icon(sf: "arrow.up.circle.fill", material: "arrow_circle_up")
-public token iconChevron = icon(sf: "chevron.right", material: "chevron_right")
+// Target-keyed Iconography via universal `select(...)` (zero platform names in core syntax)
+public token iconFeed = select(swiftui: "newspaper", html: "feed", fallback: "feed")
+public token iconAsk = select(swiftui: "sparkles", html: "auto_awesome", fallback: "auto_awesome")
+public token iconFilter = select(swiftui: "line.3.horizontal.decrease", html: "tune", fallback: "tune")
+public token iconSearch = select(swiftui: "magnifyingglass", html: "search", fallback: "search")
+public token iconBookmark = select(swiftui: "bookmark", html: "bookmark", fallback: "bookmark")
+public token iconShare = select(swiftui: "square.and.arrow.up", html: "ios_share", fallback: "ios_share")
+public token iconSend = select(swiftui: "arrow.up.circle.fill", html: "arrow_circle_up", fallback: "arrow_circle_up")
+public token iconChevron = select(swiftui: "chevron.right", html: "chevron_right", fallback: "chevron_right")
 
 // Mobile Web Typography Override (17/22 rhythm matching iOS Dynamic Type Body)
 token variant mobile {

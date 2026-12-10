@@ -353,22 +353,28 @@ fn real_prism_phone_example_passes_contracts_web_parity_and_ios26_simulator_type
         ));
     }
 
-    // 4. Verify Web Layer 1 fallback output (OKLCH, squircle, glass + reduced transparency, contrast, mobile 17/22, surface: block)
+    // 4. Verify Web Layer 1 fallback output (OKLCH, @property, squircle, glass + reduced transparency, contrast, universal viewport + container queries, mode: t.block)
     let web_out = lower_html_css(&web_graph).expect("lower prism-phone web");
     assert!(web_out.css.contains("oklch("), "expected OKLCH in Web CSS");
-    assert!(web_out.css.contains("corner-shape: superellipse(1.3);"), "expected squircle fallback in Web CSS");
+    assert!(web_out.css.contains("corner-shape: superellipse(1.3);"), "expected CSS Borders 4 squircle fallback in Web CSS");
     assert!(web_out.css.contains("@media (prefers-reduced-transparency: reduce)"), "expected reduced transparency fallback");
-    assert!(web_out.css.contains("@media (prefers-contrast: more)"), "expected increased contrast edge");
-    assert!(web_out.css.contains("@media (max-width: 640px)"), "expected mobile web 17/22 typography media rule");
+    assert!(web_out.css.contains("@media (prefers-contrast: more)"), "expected portable highContrast media rule");
+    assert!(web_out.css.contains("@media (width < 640px)"), "expected universal viewport.width < 640px media rule from tokens.pc");
+    assert!(web_out.css.contains("@container (width < 360px)"), "expected universal container.width < 360px rule on FeedStoryCard");
     assert!(web_out.css.contains("[data-pc-variant~=\"block\"]"), "expected surfaces.block CSS token remapping");
+    assert!(
+        web_out.property_rules.iter().any(|r| r.contains("syntax: \"<color>\""))
+            && web_out.property_rules.iter().any(|r| r.contains("syntax: \"<length>\"")),
+        "expected CSS @property rules for typed Prism color & length tokens"
+    );
     let web_tsx = paperclip_html::css::emit_react_tsx(&web_out, "./app.pc.css");
     assert!(
         web_tsx.contains("data-pc-variant") && web_tsx.contains("block"),
-        "expected unified `surface: \"block\"` to emit data-pc-variant=\"block\" in Web TSX:\n{web_tsx}"
+        "expected typed `mode: t.block` to emit data-pc-variant=\"block\" in Web TSX:\n{web_tsx}"
     );
     assert!(
-        !web_tsx.contains("surface=\"block\""),
-        "raw `surface` attr must lower to `data-pc-variant`, not leak as invalid HTML attr:\n{web_tsx}"
+        !web_tsx.contains("mode=") && !web_tsx.contains("surface=\"block\""),
+        "typed `mode` must lower to `data-pc-variant`, not leak as invalid HTML attr:\n{web_tsx}"
     );
 
     // 5. Compile iOS SwiftUI + interactive PrismPhoneController.swift against BOTH macOS & iOS 26.5 Simulator!
@@ -736,6 +742,166 @@ struct Prism288RuntimeCheck {
                 "Swift 6 288-theme runtime test FAILED:\nstdout: {}\nstderr: {}",
                 String::from_utf8_lossy(&run.stdout),
                 String::from_utf8_lossy(&run.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn universal_queries_typed_modes_select_and_reactive_public_styles_pass_swift6_and_ios26_sim() {
+    let tokens = r#"
+public variant dark
+public variant block
+public variant compact trigger { viewport.width < 640px }
+
+public token bg: color = oklch(0.985 0.004 85)
+public token blockBg: color = oklch(0.942 0.005 85)
+public token borderSubtle: color = oklch(0.872 0.006 85)
+public token borderStrong: color = oklch(0.712 0.006 85)
+public token radiusMd: length = 14px
+public token navIcon = select(swiftui: "sidebar.left", compose: "menu", html: "lucide:menu", fallback: "menu")
+
+token variant dark {
+  bg: oklch(0.140 0.004 85)
+  blockBg: oklch(0.197 0.004 85)
+}
+token variant block {
+  borderSubtle: borderStrong
+}
+"#;
+    let ios = r#"
+target swiftui
+import "./tokens.pc" as t
+
+public style cardChrome {
+  background: t.blockBg
+  borderRadius: t.radiusMd
+  cornerShape: squircle
+  borderWidth: hairline
+  borderColor: t.borderSubtle
+
+  style variant highContrast {
+    borderColor: t.borderStrong
+  }
+}
+
+public component AdaptiveIpadCard {
+  prop title: string = "Prism"
+  variant tablet trigger { viewport.width >= 640px + viewport.width < 1024px }
+  variant narrow trigger { container.width < 360px }
+
+  render VStack root(mode: [t.dark, t.block]) {
+    style extends cardChrome {
+      padding: 16px
+    }
+    style variant tablet {
+      padding: 20px
+    }
+    style variant narrow {
+      padding: 10px
+    }
+    style variant rtl {
+      padding: 18px
+    }
+    Image icon(systemName: t.navIcon)
+    Text heading { text title }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("ios.pc", ios);
+    let graph = PcGraph::load("ios.pc", &loader).expect("load adaptive ios graph");
+    let mut reg = TargetSchemaRegistry::default();
+    reg.register(swiftui_schema());
+    let diags = validate_graph(&graph, &reg);
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(errors.is_empty(), "expected zero errors, got: {errors:#?}");
+
+    let out = compile_swiftui(&graph).expect("compile adaptive SwiftUI");
+    let swift = &out.swift;
+    assert!(
+        swift.contains("public static func cardChrome(_ _pcEnvTheme: ThemeValues) -> PaperclipStylePatch"),
+        "expected reactive theme-aware public style overload:\n{swift}"
+    );
+    assert!(
+        swift.contains("_pcContrast == .increased"),
+        "expected inherited `style variant highContrast` from `public style cardChrome`:\n{swift}"
+    );
+    assert!(
+        swift.contains("@Environment(\\.paperclipViewport) private var _pcViewport")
+            && swift.contains("_pcViewport.width >= 640")
+            && swift.contains("_pcContainerSize.width < 360"),
+        "expected universal viewport + container queries on SwiftUI:\n{swift}"
+    );
+    assert!(
+        swift.contains("@Environment(\\.layoutDirection) private var _pcLayoutDir")
+            && swift.contains("_pcLayoutDir == .rightToLeft"),
+        "expected portable `rtl` trigger on SwiftUI:\n{swift}"
+    );
+    assert!(
+        swift.contains(".paperclipSurface([\"dark\", \"block\"])"),
+        "expected combined multi-mode `mode: [t.dark, t.block]` modifier:\n{swift}"
+    );
+    assert!(
+        swift.contains("\"sidebar.left\""),
+        "expected `select(...)` to resolve `swiftui:` branch:\n{swift}"
+    );
+
+    // Real macOS Swift 6 typecheck
+    if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("paperclip_universal_macos_check.swift");
+            std::fs::write(&tmp, swift).unwrap();
+            let res = Command::new("swiftc")
+                .args(["-typecheck", "-swift-version", "6", "-sdk", &sdk_path, tmp.to_str().unwrap()])
+                .output()
+                .expect("run macOS swiftc");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "Adaptive macOS Swift 6 typecheck FAILED:\n{}\n--- swift ---\n{swift}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+        }
+    }
+
+    // Real iOS Simulator Swift 6 typecheck (`iPhoneSimulator26.5.sdk`)
+    if let Ok(ios_sdk) = Command::new("xcrun")
+        .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
+        .output()
+    {
+        if ios_sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&ios_sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("paperclip_universal_ios_sim_check.swift");
+            std::fs::write(&tmp, swift).unwrap();
+            let res = Command::new("xcrun")
+                .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+                .args([
+                    "--sdk",
+                    "iphonesimulator",
+                    "swiftc",
+                    "-typecheck",
+                    "-swift-version",
+                    "6",
+                    "-target",
+                    "arm64-apple-ios17.0-simulator",
+                    "-sdk",
+                    &sdk_path,
+                    tmp.to_str().unwrap(),
+                ])
+                .output()
+                .expect("run iOS simulator swiftc");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "Adaptive iOS Simulator Swift 6 typecheck FAILED:\n{}\n--- swift ---\n{swift}",
+                String::from_utf8_lossy(&res.stderr)
             );
         }
     }

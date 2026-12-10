@@ -102,6 +102,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/schemas", get(list_target_schemas))
         .route("/api/dotwork/engines", get(list_engines))
         .route("/api/dotwork/surface-runtime.js", get(serve_surface_runtime_js))
+        .route("/api/dotwork/live-bar.js", get(serve_live_bar_js))
         .route(
             "/api/dotwork/sessions/{id}",
             get(get_snapshot).delete(close_session),
@@ -161,6 +162,42 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/history/undo", post(undo_history))
         .route("/api/dotwork/sessions/{id}/history/redo", post(redo_history))
         .route("/api/dotwork/sessions/{id}/history/restore", post(restore_history))
+        .route(
+            "/api/dotwork/sessions/{id}/draft/manifest",
+            get(get_live_draft_manifest),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/draft/source-map",
+            get(get_live_draft_source_map),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/draft/compile-pc",
+            post(post_live_draft_compile_pc),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/draft/file",
+            get(get_live_draft_file),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/draft/stage",
+            post(post_live_draft_stage),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/draft/prepare",
+            post(post_live_draft_prepare),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/draft/save",
+            post(post_live_draft_save),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/draft/discard",
+            post(post_live_draft_discard),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/draft/pin-turn",
+            post(post_live_draft_pin_turn),
+        )
         .route("/api/dotwork/sessions/{id}/docs", get(list_workspace_docs))
         .route("/api/dotwork/sessions/{id}/docs/{*path}", get(read_workspace_doc))
         .route("/api/dotwork/sessions/{id}/tx", post(apply_workspace_tx))
@@ -376,6 +413,7 @@ pub fn is_public_unauthenticated_route(method: &Method, path: &str) -> bool {
     }
     path == "/api/dotwork/health"
         || path == "/api/dotwork/surface-runtime.js"
+        || path == "/api/dotwork/live-bar.js"
         || path.starts_with("/api/dotwork/avatars/")
         || path == "/studio"
         || path == "/studio/"
@@ -3019,6 +3057,293 @@ async fn serve_surface_runtime_js() -> Response {
         HeaderValue::from_static("nosniff"),
     );
     resp
+}
+
+const LIVE_BAR_JS: &str = include_str!("../assets/live-bar.js");
+
+async fn serve_live_bar_js() -> Response {
+    let mut resp = Response::new(axum::body::Body::from(LIVE_BAR_JS));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/javascript; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct LiveDraftRefQuery {
+    #[serde(default, alias = "ref")]
+    ref_name: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+async fn get_live_draft_manifest(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(query): Query<LiveDraftRefQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    store
+        .live_draft_manifest(&id, query.ref_name.as_deref())
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
+async fn get_live_draft_source_map(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(query): Query<LiveDraftRefQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    store
+        .live_draft_source_map(&id, query.ref_name.as_deref())
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveDraftCompilePcRequest {
+    pc_path: String,
+    #[serde(default, alias = "ref")]
+    ref_name: Option<String>,
+    #[serde(default)]
+    css_import_path: Option<String>,
+    #[serde(default = "default_true")]
+    emit_dev_provenance: bool,
+    #[serde(default)]
+    token_prefix: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn post_live_draft_compile_pc(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(body): Json<LiveDraftCompilePcRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    store
+        .live_draft_compile_pc(
+            &id,
+            &body.pc_path,
+            body.ref_name.as_deref(),
+            body.css_import_path.as_deref(),
+            body.emit_dev_provenance,
+            body.token_prefix.as_deref(),
+        )
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
+async fn get_live_draft_file(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(query): Query<LiveDraftRefQuery>,
+) -> Response {
+    let Some(path) = query.path.as_deref().filter(|p| !p.trim().is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing `path` query parameter." })),
+        )
+            .into_response();
+    };
+    match store.live_draft_read_file(&id, path, query.ref_name.as_deref()) {
+        Ok(Some((bytes, media_type, sha256))) => {
+            let mut resp = Response::new(axum::body::Body::from(bytes));
+            *resp.status_mut() = StatusCode::OK;
+            if let Ok(val) = HeaderValue::from_str(&media_type) {
+                resp.headers_mut().insert(header::CONTENT_TYPE, val);
+            }
+            if let Ok(val) = HeaderValue::from_str(&sha256) {
+                resp.headers_mut()
+                    .insert(header::HeaderName::from_static("x-dotwork-sha256"), val);
+            }
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
+            resp
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("File `{path}` not found in draft tree.") })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveDraftStageWrite {
+    path: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveDraftStageRequest {
+    #[serde(default, alias = "ref")]
+    ref_name: Option<String>,
+    #[serde(default)]
+    writes: Vec<LiveDraftStageWrite>,
+    #[serde(default)]
+    deletes: Vec<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    requested_scope: Option<crate::history_engine::RequestedScope>,
+}
+
+async fn post_live_draft_stage(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(body): Json<LiveDraftStageRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let writes: Vec<(String, String)> = body
+        .writes
+        .into_iter()
+        .map(|w| (w.path, w.content))
+        .collect();
+    store
+        .live_draft_stage_files(
+            &id,
+            body.ref_name.as_deref(),
+            writes,
+            body.deletes,
+            body.author.as_deref().unwrap_or("live-bar"),
+            body.label.as_deref().unwrap_or("Live draft edit"),
+            body.requested_scope.as_ref(),
+        )
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct LiveDraftPrepareRequest {
+    #[serde(default, alias = "ref")]
+    ref_name: Option<String>,
+    #[serde(default)]
+    strategy: Option<crate::sessions::LiveDraftStrategyInput>,
+    #[serde(default)]
+    requested_scope: Option<crate::history_engine::RequestedScope>,
+}
+
+async fn post_live_draft_prepare(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(body): Json<LiveDraftPrepareRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    store
+        .live_draft_prepare(
+            &id,
+            body.ref_name.as_deref(),
+            body.strategy.as_ref(),
+            body.requested_scope.as_ref(),
+        )
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct LiveDraftSaveRequest {
+    #[serde(default, alias = "ref")]
+    ref_name: Option<String>,
+    #[serde(default)]
+    strategy: Option<crate::sessions::LiveDraftStrategyInput>,
+    #[serde(default)]
+    allow_warnings: bool,
+    #[serde(default = "default_true")]
+    regenerate_compiled: bool,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+async fn post_live_draft_save(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(body): Json<LiveDraftSaveRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    store
+        .live_draft_save(
+            &id,
+            body.ref_name.as_deref(),
+            body.strategy.as_ref(),
+            body.allow_warnings,
+            body.regenerate_compiled,
+            body.author.as_deref().unwrap_or("live-bar"),
+            body.label.as_deref().unwrap_or("Save live design bar draft"),
+        )
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct LiveDraftDiscardRequest {
+    #[serde(default, alias = "ref")]
+    ref_name: Option<String>,
+}
+
+async fn post_live_draft_discard(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(body): Json<LiveDraftDiscardRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    store
+        .live_draft_discard(&id, body.ref_name.as_deref())
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveDraftPinTurnRequest {
+    prompt: String,
+    #[serde(default)]
+    target: crate::sessions::LivePinTarget,
+    #[serde(default, alias = "ref")]
+    ref_name: Option<String>,
+    #[serde(default)]
+    screenshot_base64: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+}
+
+async fn post_live_draft_pin_turn(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(body): Json<LiveDraftPinTurnRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    store
+        .live_draft_pin_turn(
+            &id,
+            &body.prompt,
+            body.target,
+            body.ref_name.as_deref(),
+            body.screenshot_base64,
+            body.author.as_deref(),
+        )
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
 }
 
 async fn serve_session_surface(

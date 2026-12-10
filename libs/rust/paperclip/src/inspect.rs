@@ -277,6 +277,21 @@ fn search_element(
     target_virt_id: &str,
     cycles: &mut CycleStack,
 ) -> Option<InspectedNode> {
+    // Propagate typed `mode: t.block` / `mode: [t.dark, t.block]` into active variants for this
+    // element and its entire subtree so Studio Inspector displays live remapped token values!
+    let mut mode_ctx_owned: Option<ScopeCtx<'_>> = None;
+    if let Some((_, mode_expr)) = el.args.iter().find(|(k, _)| k == "mode") {
+        let mut next = ctx.clone();
+        for res in graph.resolve_mode_arg(ctx.file, mode_expr) {
+            if let Ok((canonical, raw_name)) = res {
+                next.active_variants.insert(canonical);
+                next.active_variants.insert(raw_name);
+            }
+        }
+        mode_ctx_owned = Some(next);
+    }
+    let ctx = mode_ctx_owned.as_ref().unwrap_or(ctx);
+
     let el_virt = make_virt_id(&el.id, &ctx.instance_stack);
     let resolved_comp = resolve_instance_component(graph, ctx.file, el);
     let kind = if resolved_comp.is_some() {
@@ -1210,6 +1225,7 @@ fn eval_element_styles(
             file,
             st,
             combo.as_deref(),
+            active_variants,
             bindings,
             out,
             resolved_tokens,
@@ -1359,6 +1375,7 @@ fn eval_pseudo_styles(
                 file,
                 st,
                 combo.as_deref(),
+                active_variants,
                 bindings,
                 entry,
                 resolved_tokens,
@@ -1406,6 +1423,7 @@ fn eval_global_styles(
                 file,
                 st,
                 combo.as_deref(),
+                active_variants,
                 bindings,
                 entry,
                 resolved_tokens,
@@ -1464,6 +1482,7 @@ pub fn inspect_style_mixin(
         file,
         st,
         None,
+        active_variants,
         &bindings,
         &mut styles,
         &mut resolved_tokens,

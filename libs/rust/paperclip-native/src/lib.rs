@@ -17,16 +17,17 @@ pub mod swift;
 mod typography;
 
 pub use compose::{
-    compile_compose, compile_compose_with_options, compose_paperclip_runtime, ComposeOptions,
-    ComposeOutput,
+    compile_compose, compile_compose_with_options, compose_paperclip_provenance_runtime,
+    compose_paperclip_runtime, ComposeOptions, ComposeOutput,
 };
 pub use engine::{
     compose_capabilities, swiftui_capabilities, ComposeTargetEngine, SwiftUiTargetEngine,
 };
 pub use schema::{compose_schema, swiftui_schema};
 pub use swift::{
-    compile_swiftui, compile_swiftui_app, compile_swiftui_with_options, swift_paperclip_runtime,
-    SwiftUiAppFile, SwiftUiAppOutput, SwiftUiOptions, SwiftUiOutput,
+    compile_swiftui, compile_swiftui_app, compile_swiftui_with_options,
+    swift_paperclip_provenance_runtime, swift_paperclip_runtime, SwiftUiAppFile, SwiftUiAppOutput,
+    SwiftUiOptions, SwiftUiOutput,
 };
 
 pub(crate) fn type_expr_contains_slot(ty: &paperclip::TypeExpr) -> bool {

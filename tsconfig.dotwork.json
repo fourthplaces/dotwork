@@ -4,7 +4,10 @@
     "paths": {
       "@dotwork/code-runtime": ["./libs/code-runtime/src/index.ts"],
       "@dotwork/stage-protocol": ["./libs/stage-protocol/src/index.ts"],
-      "@dotwork/engine-kit": ["./libs/code-runtime/src/index.ts"]
+      "@dotwork/engine-kit": ["./libs/code-runtime/src/index.ts"],
+      "@dotwork/bundler-core": ["./libs/bundler-core/src/index.ts"],
+      "@dotwork/vite": ["./libs/vite/src/index.ts"],
+      "@dotwork/live-bar": ["./libs/live-bar/src/index.ts"]
     }
   },
   "include": [
@@ -13,6 +16,12 @@
     "libs/stage-protocol/test/**/*.ts",
     "libs/code-runtime/src/**/*.ts",
     "libs/code-runtime/test/**/*.ts",
+    "libs/bundler-core/src/**/*.ts",
+    "libs/bundler-core/test/**/*.ts",
+    "libs/vite/src/**/*.ts",
+    "libs/vite/test/**/*.ts",
+    "libs/live-bar/src/**/*.ts",
+    "libs/live-bar/src/**/*.tsx",
     "libs/html-host/src/**/*.ts",
     "libs/html-host/test/**/*.ts",
     "libs/particle-host/src/**/*.ts",

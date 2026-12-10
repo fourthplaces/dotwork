@@ -16,10 +16,10 @@ pub const LANGUAGE_CARD_MAX_TOKENS: usize = 1_500;
 const TOP_LEVEL_DECLS: &[(&str, &str)] = &[
     ("target <id>", "Engine target (omit in token files -> `any`; defaults to `html`)"),
     ("import \"./file.pc\" as alias", "Import `public` decls from another `.pc` file"),
-    ("[public] type Name = <TypeExpr>", "Portable TS-lite record, literal/discriminated union, optional, or alias"),
-    ("[public] token name[: type] = <expr>", "Design token (color, measurement, string, number, list, map, or ref)"),
-    ("[public] font Name { src|url, weight?, display? }", "Target-agnostic font declaration"),
-    ("[public] namespace ns { ... }", "Nested scope for types, tokens, fonts, variants, styles, triggers, transitions"),
+    ("[public] type Name = <TypeExpr>", "TS-lite record, union, optional, or alias"),
+    ("[public] token name[: type] = <expr>", "Design token (color, length, string, number, list, map, ref)"),
+    ("[public] font Name { src|url, weight?, display? }", "Target-agnostic font"),
+    ("[public] namespace ns { ... }", "Nested scope for decls"),
     ("[public] variant mode [trigger { ... }]", "Document-level theme/responsive mode"),
     ("token variant mode { tok: <expr> }", "Override tokens under active document variant(s)"),
     ("[public] style name [extends a, b] { k: v }", "Style mixin & app export (`pcStyle` / `PaperclipStylePatch`); 1-level nested `style variant|\"::...\"|global`"),
@@ -32,9 +32,9 @@ const TOP_LEVEL_DECLS: &[(&str, &str)] = &[
 /// Component-body directives recognized by `paperclip::parser`.
 const COMPONENT_DIRECTIVES: &[(&str, &str)] = &[
     ("script(src: \"./mod.ts\", target: \"react\")", "Attach host code module"),
-    ("prop name[?][: TypeExpr] [= default]", "Typed prop (`string|int|number|bool|color|length|angle|percent|insets|vec2|vec3|seed|asset|slot`, record, union)"),
+    ("prop name[?][: TypeExpr] [= default]", "Typed prop (`string|int|number|bool|color|length|angle|percent|insets|vec2|vec3|seed|asset|slot`, record/union)"),
     ("prop namespace ns { prop ... }", "Grouped prop namespace (`ns.prop`)"),
-    ("variant name [trigger { ... }]", "Boolean state; triggers: `open`, `focusWithin`, `disabled`, `checked`, CSS/media, or prop (`border`)"),
+    ("variant name [trigger { ... }]", "Boolean state; triggers: `open|focusWithin|disabled|checked|highContrast|reducedMotion|reducedTransparency|rtl`, `viewport.*`/`container.*`/`system.*`/`input.*`, CSS, or prop"),
     ("variant group = a | b | c [trigger { ... }]", "Exclusive variant (first state is default)"),
     ("transition a <-> b [on trig] { duration: 0.3s }", "Transition (`->`/`<->`; `enter -> open` -> `@starting-style`)"),
     ("blend driver { 0: idle, 1: active }", "Driver-scrubbed state blend"),
@@ -152,8 +152,8 @@ pub fn render_language_card() -> String {
 
     out.push_str("## 4. Expressions, Tokens & Built-ins\n");
     out.push_str("- **Token refs**: bare `t.accent` (`var(t.accent)` also accepted).\n");
-    out.push_str("- **Literals**: `#rgb`/`#rrggbb`, units (`12px`, `0.4s`, `45deg`, `100%`), `25..80`, strings, bools, `[a, b]`, `{ k: v }`.\n");
-    out.push_str("- **Fallbacks**: `prefer(100dvh, fallback: 100vh)`, `glass(fallback: t.overlay)` (preferred first).\n");
+    out.push_str("- **Literals**: `#rgb`/`#rrggbb`, units (`12px`, `0.4s`, `45deg`, `100%`), `25..80`, strings/bools/`[a]`/`{ k: v }`.\n");
+    out.push_str("- **Fallbacks**: `select(swiftui: a, html: b, fallback: c)`, `prefer(100dvh, fallback: 100vh)`, `glass(fallback: t.overlay)`.\n");
     out.push_str("- **Built-ins**: `");
     let fn_sigs: Vec<&str> = BUILTIN_EVAL_FUNCTIONS.iter().map(|(sig, _)| *sig).collect();
     let _ = writeln!(out, "{}`.\n", fn_sigs.join("`, `"));
@@ -169,9 +169,9 @@ pub fn render_language_card() -> String {
     for (alt, desc) in DIAGNOSTIC_ALTITUDES {
         let _ = writeln!(out, "- **{alt:?}**: {desc}.");
     }
-    out.push_str("- Mark cross-file decls `public`; no `style`/`trigger` in TokenFiles; no cross-target `extends`.\n");
-    out.push_str("- Quote CSS triggers (`\":hover\"`, `\"@media ...\"`); `override` needs named descendants (`h2 heading`).\n");
-    out.push_str("- `style global \"<t>\"` banned at root (`style-global-escape`); ambient `slot { style }` inherited-only (`slot-non-ambient-style`).\n");
+    out.push_str("- Mark cross-file decls `public`; TokenFiles allow universal queries (`viewport.*`/`system.*`), no CSS styles/triggers.\n");
+    out.push_str("- Quote CSS triggers (`\":hover\"`, `\"@media ...\"`); `override` needs named nodes (`h2 heading`).\n");
+    out.push_str("- `style global` banned at root; `slot { style }` inherited-only.\n");
 
     out
 }

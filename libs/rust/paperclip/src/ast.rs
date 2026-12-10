@@ -589,11 +589,214 @@ pub fn is_portable_trigger_name(name: &str) -> bool {
             | "open"
             | "dark"
             | "light"
+            | "highContrast"
             | "reducedMotion"
             | "reduced_motion"
+            | "reducedTransparency"
+            | "rtl"
             | "compact"
             | "expanded"
     )
+}
+
+/// Target-agnostic universal query parsed from a structured `trigger { ... }` atom
+/// (`viewport.width < 640px`, `container.width < 360px`, `system.contrast == "more"`,
+/// `input.pointer == "coarse"`). Legal in untargeted `TokenFile`s (`target any`) and
+/// lowered natively across Web CSS, SwiftUI (iPhone/iPad/macOS), Jetpack Compose, and Studio.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UniversalQuery {
+    ViewportWidth { op: String, value_px: f64 },
+    ViewportHeight { op: String, value_px: f64 },
+    ViewportOrientation(String),
+    ContainerWidth { op: String, value_px: f64 },
+    ContainerHeight { op: String, value_px: f64 },
+    SystemColorScheme(String),
+    SystemContrast(String),
+    SystemReducedMotion(bool),
+    SystemReducedTransparency(bool),
+    SystemDirection(String),
+    InputPointer(String),
+    InputHover(bool),
+}
+
+fn trigger_expr_to_px(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Measurement { value, unit } => match unit.as_str() {
+            "px" | "pt" | "dp" => Some(*value),
+            "rem" | "em" => Some(*value * 16.0),
+            _ => None,
+        },
+        Expr::Number(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Parse a structured [`TriggerAtom`] into a target-agnostic [`UniversalQuery`].
+pub fn parse_universal_query_atom(atom: &TriggerAtom) -> Option<UniversalQuery> {
+    match atom {
+        TriggerAtom::Compare { left, op, right } if left.segments.len() == 2 => {
+            let ns = left.segments[0].as_str();
+            let field = left.segments[1].as_str();
+            let is_cmp = matches!(op.as_str(), "<" | "<=" | ">" | ">=" | "==" | "!=");
+            let is_eq = matches!(op.as_str(), "==" | "!=");
+            match (ns, field) {
+                ("viewport", "width") if is_cmp => {
+                    let v = trigger_expr_to_px(right)?;
+                    Some(UniversalQuery::ViewportWidth {
+                        op: op.clone(),
+                        value_px: v,
+                    })
+                }
+                ("viewport", "height") if is_cmp => {
+                    let v = trigger_expr_to_px(right)?;
+                    Some(UniversalQuery::ViewportHeight {
+                        op: op.clone(),
+                        value_px: v,
+                    })
+                }
+                ("viewport", "orientation") if is_eq => {
+                    let s = right.as_str_like()?.to_ascii_lowercase();
+                    if matches!(s.as_str(), "portrait" | "landscape") {
+                        let effective = if op == "!=" {
+                            if s == "portrait" {
+                                "landscape".to_string()
+                            } else {
+                                "portrait".to_string()
+                            }
+                        } else {
+                            s
+                        };
+                        Some(UniversalQuery::ViewportOrientation(effective))
+                    } else {
+                        None
+                    }
+                }
+                ("container", "width") if is_cmp => {
+                    let v = trigger_expr_to_px(right)?;
+                    Some(UniversalQuery::ContainerWidth {
+                        op: op.clone(),
+                        value_px: v,
+                    })
+                }
+                ("container", "height") if is_cmp => {
+                    let v = trigger_expr_to_px(right)?;
+                    Some(UniversalQuery::ContainerHeight {
+                        op: op.clone(),
+                        value_px: v,
+                    })
+                }
+                ("system", "colorScheme") if is_eq => {
+                    let s = right.as_str_like()?.to_ascii_lowercase();
+                    if matches!(s.as_str(), "dark" | "light") {
+                        let effective = if op == "!=" {
+                            if s == "dark" {
+                                "light".to_string()
+                            } else {
+                                "dark".to_string()
+                            }
+                        } else {
+                            s
+                        };
+                        Some(UniversalQuery::SystemColorScheme(effective))
+                    } else {
+                        None
+                    }
+                }
+                ("system", "contrast") if is_eq => {
+                    let s = right.as_str_like()?.to_ascii_lowercase();
+                    if matches!(s.as_str(), "more" | "less" | "standard" | "high") {
+                        let norm = if s == "high" { "more".to_string() } else { s };
+                        Some(UniversalQuery::SystemContrast(norm))
+                    } else {
+                        None
+                    }
+                }
+                ("system", "reducedMotion") if is_eq => {
+                    let b = match right {
+                        Expr::Bool(b) => *b,
+                        _ => return None,
+                    };
+                    Some(UniversalQuery::SystemReducedMotion(if op == "!=" { !b } else { b }))
+                }
+                ("system", "reducedTransparency") if is_eq => {
+                    let b = match right {
+                        Expr::Bool(b) => *b,
+                        _ => return None,
+                    };
+                    Some(UniversalQuery::SystemReducedTransparency(if op == "!=" {
+                        !b
+                    } else {
+                        b
+                    }))
+                }
+                ("system", "direction") if is_eq => {
+                    let s = right.as_str_like()?.to_ascii_lowercase();
+                    if matches!(s.as_str(), "rtl" | "ltr") {
+                        let effective = if op == "!=" {
+                            if s == "rtl" {
+                                "ltr".to_string()
+                            } else {
+                                "rtl".to_string()
+                            }
+                        } else {
+                            s
+                        };
+                        Some(UniversalQuery::SystemDirection(effective))
+                    } else {
+                        None
+                    }
+                }
+                ("input", "pointer") if is_eq => {
+                    let s = right.as_str_like()?.to_ascii_lowercase();
+                    if matches!(s.as_str(), "coarse" | "fine" | "none") {
+                        Some(UniversalQuery::InputPointer(s))
+                    } else {
+                        None
+                    }
+                }
+                ("input", "hover") if is_eq => {
+                    let b = match right {
+                        Expr::Bool(b) => *b,
+                        _ => return None,
+                    };
+                    Some(UniversalQuery::InputHover(if op == "!=" { !b } else { b }))
+                }
+                _ => None,
+            }
+        }
+        TriggerAtom::Reference(path) if path.segments.len() == 2 => {
+            match (path.segments[0].as_str(), path.segments[1].as_str()) {
+                ("system", "reducedMotion") => Some(UniversalQuery::SystemReducedMotion(true)),
+                ("system", "reducedTransparency") => {
+                    Some(UniversalQuery::SystemReducedTransparency(true))
+                }
+                ("input", "hover") => Some(UniversalQuery::InputHover(true)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// True when a [`TriggerAtom`] is a target-agnostic universal query (`viewport.*`, `container.*`,
+/// `system.*`, `input.*`) or a built-in portable trigger name (legal in untargeted `TokenFile`s).
+pub fn is_universal_query_atom(atom: &TriggerAtom) -> bool {
+    if parse_universal_query_atom(atom).is_some() {
+        return true;
+    }
+    matches!(
+        atom,
+        TriggerAtom::Reference(path)
+            if path.segments.len() == 1 && is_portable_trigger_name(&path.segments[0])
+    )
+}
+
+/// True when every combo in a trigger list consists exclusively of target-agnostic universal queries.
+pub fn is_universal_trigger_combos(combos: &[Vec<TriggerAtom>]) -> bool {
+    !combos.is_empty()
+        && combos
+            .iter()
+            .all(|combo| !combo.is_empty() && combo.iter().all(is_universal_query_atom))
 }
 
 /// Built-in lifecycle pose variant names (e.g. `style variant enter` paired with

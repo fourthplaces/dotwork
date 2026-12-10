@@ -587,6 +587,73 @@ impl PcGraph {
             .map(|(file, _, dv)| (file, dv))
     }
 
+    /// Resolve a `mode:` element argument (`mode: t.block` or `mode: [t.dark, t.block]`) into
+    /// `(canonical_variant_id, variant_name)` pairs, returning `Err(display_path)` for any
+    /// unresolved entry so schema validation can report `pc.unknown_mode`.
+    pub fn resolve_mode_arg(
+        &self,
+        from_file: &str,
+        expr: &Expr,
+    ) -> Vec<Result<(String, String), String>> {
+        let items: Vec<&Expr> = match expr {
+            Expr::List(list) => list.iter().collect(),
+            single => vec![single],
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            match item {
+                Expr::Reference(path) | Expr::Var(path) => {
+                    if let Some((_, canonical, dv)) =
+                        self.resolve_doc_variant_canonical(from_file, path)
+                    {
+                        out.push(Ok((canonical, dv.name.clone())));
+                    } else if path.segments.len() == 1
+                        && is_portable_trigger_name(&path.segments[0])
+                    {
+                        let n = path.segments[0].clone();
+                        out.push(Ok((n.clone(), n)));
+                    } else {
+                        out.push(Err(path.display()));
+                    }
+                }
+                Expr::Str(s) => {
+                    let trimmed = s.trim();
+                    let path = RefPath::single(trimmed);
+                    if let Some((_, canonical, dv)) =
+                        self.resolve_doc_variant_canonical(from_file, &path)
+                    {
+                        out.push(Ok((canonical, dv.name.clone())));
+                    } else if !trimmed.is_empty() {
+                        // Also search imported docs for a unique matching public variant name
+                        let mut found = None;
+                        if let Some(doc) = self.documents.get(from_file) {
+                            for imp in &doc.imports {
+                                let p = RefPath {
+                                    segments: vec![imp.namespace.clone(), trimmed.to_string()],
+                                };
+                                if let Some((_, canonical, dv)) =
+                                    self.resolve_doc_variant_canonical(from_file, &p)
+                                {
+                                    found = Some((canonical, dv.name.clone()));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(pair) = found {
+                            out.push(Ok(pair));
+                        } else {
+                            out.push(Err(format!("\"{trimmed}\"")));
+                        }
+                    } else {
+                        out.push(Err("\"\"".to_string()));
+                    }
+                }
+                other => out.push(Err(format!("{other:?}"))),
+            }
+        }
+        out
+    }
+
     /// Resolve a document-level `variant` along with its collision-free canonical identifier
     /// `(owner_file, canonical_variant_id, &DocVariantDecl)`.
     pub fn resolve_doc_variant_canonical(
@@ -798,6 +865,50 @@ impl PcGraph {
             collect_ns_token_variants(&self.entry, &entry_doc.namespaces, &mut out);
         }
         out
+    }
+
+    /// Resolve a single token's value under `active_variants` (applying matching `token variant`
+    /// overrides in declaration order so Studio Inspector and evaluators see live mode-remapped values).
+    pub fn resolve_token_value_for_variants(
+        &self,
+        from_file: &str,
+        path: &RefPath,
+        active_variants: &BTreeSet<String>,
+    ) -> Option<(String, Expr)> {
+        let (tok_file, canonical_var, tok) = self.resolve_token_canonical(from_file, path)?;
+        if active_variants.is_empty() {
+            return Some((tok_file, tok.value.clone()));
+        }
+        let mut resolved: (String, Expr) = (tok_file, tok.value.clone());
+        for (owner_file, block) in self.collect_all_token_variants() {
+            let matches = block.variant_combos.iter().any(|and_group| {
+                and_group.iter().all(|vpath| {
+                    if let Some((_, canonical_id, dv)) =
+                        self.resolve_doc_variant_canonical(&owner_file, vpath)
+                    {
+                        active_variants.contains(&canonical_id)
+                            || (canonical_id == dv.name && active_variants.contains(&dv.name))
+                            || active_variants.contains(&vpath.display())
+                    } else {
+                        let fallback = vpath.segments.last().map(String::as_str).unwrap_or("");
+                        active_variants.contains(fallback)
+                            || active_variants.contains(&vpath.display())
+                    }
+                })
+            });
+            if matches {
+                for ov in &block.overrides {
+                    if let Some((_, ov_var, _)) =
+                        self.resolve_token_canonical(&owner_file, &ov.target)
+                    {
+                        if ov_var == canonical_var {
+                            resolved = (owner_file.clone(), ov.value.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Some(resolved)
     }
 
     /// Evaluate canonical tokens with a set of active global variant names applied (used by

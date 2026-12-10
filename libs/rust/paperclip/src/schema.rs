@@ -31,6 +31,7 @@ pub const COMMON_INSTANCE_ARGS: &[&str] = &[
     "exit",
     "className",
     "style",
+    "mode",
 ];
 
 fn is_pascal_case(tag: &str) -> bool {
@@ -1012,8 +1013,12 @@ fn validate_element(
         );
     }
 
-    for (_, arg_expr) in &el.args {
-        validate_expr_refs(graph, file, arg_expr, el.span, known_prefixes, used_imports, diags);
+    for (arg_key, arg_expr) in &el.args {
+        if arg_key == "mode" {
+            validate_mode_arg(graph, file, arg_expr, el.span, known_prefixes, used_imports, diags);
+        } else {
+            validate_expr_refs(graph, file, arg_expr, el.span, known_prefixes, used_imports, diags);
+        }
     }
 
     if let Some(ref ns) = el.namespace {
@@ -1653,25 +1658,27 @@ fn validate_token_file_purity(
         });
     }
     for tr in triggers {
-        diags.push(Diagnostic {
-            severity: DiagnosticSeverity::Error,
-            altitude: DiagnosticAltitude::Target,
-            file: file.to_string(),
-            line: tr.span.line,
-            col: tr.span.col,
-            code: "pc.token_file_forbids_engine_decl".to_string(),
-            message: format!(
-                "Untargeted token file cannot declare `trigger {}` (triggers are engine-specific).",
-                tr.name
-            ),
-            hint: Some(
-                "Move triggers into a targeted style library (e.g. `target html`) so token files remain universal."
-                    .to_string(),
-            ),
-        });
+        if !is_universal_trigger_combos(&tr.combos) {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Target,
+                file: file.to_string(),
+                line: tr.span.line,
+                col: tr.span.col,
+                code: "pc.token_file_forbids_engine_decl".to_string(),
+                message: format!(
+                    "Untargeted token file cannot declare engine-specific `trigger {}`.",
+                    tr.name
+                ),
+                hint: Some(
+                    "Use universal queries (`viewport.width < 640px`, `system.contrast == \"more\"`, `input.pointer == \"coarse\"`) in token files, or move CSS triggers into a `target html` file."
+                        .to_string(),
+                ),
+            });
+        }
     }
     for dv in variants {
-        if !dv.triggers.is_empty() {
+        if !dv.triggers.is_empty() && !is_universal_trigger_combos(&dv.triggers) {
             diags.push(Diagnostic {
                 severity: DiagnosticSeverity::Error,
                 altitude: DiagnosticAltitude::Target,
@@ -1680,11 +1687,11 @@ fn validate_token_file_purity(
                 col: dv.span.col,
                 code: "pc.token_file_forbids_engine_decl".to_string(),
                 message: format!(
-                    "Untargeted token file cannot attach engine `trigger {{ ... }}` to `variant {}`.",
+                    "Untargeted token file cannot attach engine-specific `trigger {{ ... }}` to `variant {}`.",
                     dv.name
                 ),
                 hint: Some(
-                    "Keep `public variant <name>` trigger-free in pure token files, or attach CSS triggers in a `target html` file."
+                    "Use universal queries (`viewport.width < 640px`, `system.colorScheme == \"dark\"`) in token files, or attach CSS triggers in a `target html` file."
                         .to_string(),
                 ),
             });
@@ -2292,6 +2299,47 @@ fn validate_style_block(
             used_imports,
             diags,
         );
+    }
+}
+
+fn validate_mode_arg(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+    span: Span,
+    known_prefixes: &BTreeSet<String>,
+    used_imports: &mut BTreeSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let items: Vec<&Expr> = match expr {
+        Expr::List(list) => list.iter().collect(),
+        single => vec![single],
+    };
+    for item in &items {
+        if let Expr::Reference(path) | Expr::Var(path) = item {
+            if let Some(first) = path.segments.first() {
+                if known_prefixes.contains(first) {
+                    used_imports.insert(first.clone());
+                }
+            }
+        }
+    }
+    for res in graph.resolve_mode_arg(file, expr) {
+        if let Err(bad) = res {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Component,
+                file: file.to_string(),
+                line: span.line,
+                col: span.col,
+                code: "pc.unknown_mode".to_string(),
+                message: format!("Unknown mode variant `{bad}` in `mode:`."),
+                hint: Some(
+                    "Reference a declared `public variant` (e.g. `mode: t.block` or `mode: [t.dark, t.block]`)."
+                        .to_string(),
+                ),
+            });
+        }
     }
 }
 

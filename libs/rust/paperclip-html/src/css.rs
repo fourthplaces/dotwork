@@ -2419,6 +2419,25 @@ impl<'a> CssLowerCtx<'a> {
         let mut attrs: BTreeMap<String, String> = BTreeMap::new();
         let mut attr_props = BTreeMap::new();
         for (k, v) in &el.args {
+            if k == "mode" {
+                for res in self.graph.resolve_mode_arg(file, v) {
+                    if let Ok((canonical, _)) = res {
+                        let clean = sanitize_ident(&canonical);
+                        if !clean.is_empty() {
+                            attrs
+                                .entry("data-pc-variant".to_string())
+                                .and_modify(|existing| {
+                                    if !existing.split_whitespace().any(|t| t == clean) {
+                                        existing.push(' ');
+                                        existing.push_str(&clean);
+                                    }
+                                })
+                                .or_insert(clean);
+                        }
+                    }
+                }
+                continue;
+            }
             if k == "surface" {
                 let resolved = self.graph.resolve_expr(file, v);
                 let surf = expr_to_plain_text(&resolved).trim().to_string();
@@ -2714,8 +2733,19 @@ impl<'a> CssLowerCtx<'a> {
         let mut reduced_transparency_decls: Vec<(String, String)> = Vec::new();
         let mut more_contrast_decls: Vec<(String, String)> = Vec::new();
         for (k, (raw_var, resolved)) in flat {
+            let resolved = paperclip::resolve_select_expr(&resolved, &["html", "web"]);
             let resolved = self.resolve_expr_assets(file, &resolved);
             let css_prop = canonical_css_prop(&k);
+            // CSS Borders Level 4 `cornerShape: squircle` -> `corner-shape: superellipse(1.3);`
+            if css_prop == "corner-shape" {
+                let raw = format_css_prop_value(&k, &resolved);
+                let lowered = match raw.trim().to_ascii_lowercase().as_str() {
+                    "squircle" | "continuous" => "superellipse(1.3)".to_string(),
+                    other => other.to_string(),
+                };
+                declarations.push(("corner-shape".to_string(), lowered));
+                continue;
+            }
             // Layer 1 progressive capability fallbacks (glass, continuous/concentric, contrastEdge)
             if css_prop == "contrast-edge" {
                 let edge_val = if let Some(ref var_name) = raw_var {
@@ -3687,8 +3717,19 @@ impl<'a> CssLowerCtx<'a> {
         let flat = self.flatten_style_for_css(file, dummy_comp, style);
         let mut raw_decls: Vec<(String, String)> = Vec::new();
         for (k, (raw_var, resolved)) in flat {
+            let resolved = paperclip::resolve_select_expr(&resolved, &["html", "web"]);
             let resolved = self.resolve_expr_assets(file, &resolved);
             let css_prop = canonical_css_prop(&k);
+            // CSS Borders Level 4 `cornerShape: squircle` -> `corner-shape: superellipse(1.3);`
+            if css_prop == "corner-shape" {
+                let raw = format_css_prop_value(&k, &resolved);
+                let lowered = match raw.trim().to_ascii_lowercase().as_str() {
+                    "squircle" | "continuous" => "superellipse(1.3)".to_string(),
+                    other => other.to_string(),
+                };
+                raw_decls.push(("corner-shape".to_string(), lowered));
+                continue;
+            }
             if let Expr::FunctionCall { name, args } = &resolved {
                 if name == "prefer" && !args.is_empty() {
                     let vals: Vec<String> = order_prefer_args_for_css(args)
@@ -4031,6 +4072,9 @@ impl<'a> CssLowerCtx<'a> {
         atom: &TriggerAtom,
         visited: &mut BTreeSet<String>,
     ) -> Vec<CssTriggerBranch> {
+        if let Some(uq) = paperclip::parse_universal_query_atom(atom) {
+            return vec![universal_query_to_css_branch(&uq)];
+        }
         match atom {
             TriggerAtom::Bool(true) => vec![CssTriggerBranch {
                 always_on: true,
@@ -4129,16 +4173,28 @@ impl<'a> CssLowerCtx<'a> {
                             b.media.push("(prefers-color-scheme: light)".to_string());
                             out.push(b);
                         }
+                        "highContrast" => {
+                            b.media.push("(prefers-contrast: more)".to_string());
+                            out.push(b);
+                        }
                         "reducedMotion" | "reduced_motion" => {
                             b.media.push("(prefers-reduced-motion: reduce)".to_string());
                             out.push(b);
                         }
+                        "reducedTransparency" => {
+                            b.media.push("(prefers-reduced-transparency: reduce)".to_string());
+                            out.push(b);
+                        }
+                        "rtl" => {
+                            b.pseudos.push(":dir(rtl)".to_string());
+                            out.push(b);
+                        }
                         "compact" => {
-                            b.media.push("(max-width: 640px)".to_string());
+                            b.media.push("(width < 640px)".to_string());
                             out.push(b);
                         }
                         "expanded" => {
-                            b.media.push("(min-width: 1024px)".to_string());
+                            b.media.push("(width >= 1024px)".to_string());
                             out.push(b);
                         }
                         _ => {}
@@ -5492,6 +5548,10 @@ fn format_css_value(expr: &Expr) -> String {
                 format_css_value(&args[1].value)
             )
         }
+        Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("select") => {
+            let picked = paperclip::resolve_select_expr(expr, &["html", "web"]);
+            format_css_value(&picked)
+        }
         Expr::FunctionCall { name, args } if name == "icon" => {
             let val = args
                 .iter()
@@ -5516,6 +5576,10 @@ fn format_css_value(expr: &Expr) -> String {
 fn expr_to_plain_text(expr: &Expr) -> String {
     match expr {
         Expr::Str(s) | Expr::Keyword(s) | Expr::HexColor(s) | Expr::Raw(s) => s.clone(),
+        Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("select") => {
+            let picked = paperclip::resolve_select_expr(expr, &["html", "web"]);
+            expr_to_plain_text(&picked)
+        }
         Expr::FunctionCall { name, args } if name == "icon" => args
             .iter()
             .find(|a| matches!(a.name.as_deref(), Some("material" | "web")))
@@ -5524,6 +5588,67 @@ fn expr_to_plain_text(expr: &Expr) -> String {
             .unwrap_or_default(),
         other => format_expr(other),
     }
+}
+
+fn format_query_px(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{}px", v.round() as i64)
+    } else {
+        format!("{v}px")
+    }
+}
+
+fn css_cmp_op(op: &str) -> &str {
+    match op {
+        "==" => "=",
+        other => other,
+    }
+}
+
+fn universal_query_to_css_branch(uq: &paperclip::UniversalQuery) -> CssTriggerBranch {
+    let mut b = CssTriggerBranch::default();
+    match uq {
+        paperclip::UniversalQuery::ViewportWidth { op, value_px } => {
+            b.media.push(format!("(width {} {})", css_cmp_op(op), format_query_px(*value_px)));
+        }
+        paperclip::UniversalQuery::ViewportHeight { op, value_px } => {
+            b.media.push(format!("(height {} {})", css_cmp_op(op), format_query_px(*value_px)));
+        }
+        paperclip::UniversalQuery::ViewportOrientation(o) => {
+            b.media.push(format!("(orientation: {o})"));
+        }
+        paperclip::UniversalQuery::ContainerWidth { op, value_px } => {
+            b.container.push(format!("(width {} {})", css_cmp_op(op), format_query_px(*value_px)));
+        }
+        paperclip::UniversalQuery::ContainerHeight { op, value_px } => {
+            b.container.push(format!("(height {} {})", css_cmp_op(op), format_query_px(*value_px)));
+        }
+        paperclip::UniversalQuery::SystemColorScheme(s) => {
+            b.media.push(format!("(prefers-color-scheme: {s})"));
+        }
+        paperclip::UniversalQuery::SystemContrast(c) => {
+            b.media.push(format!("(prefers-contrast: {c})"));
+        }
+        paperclip::UniversalQuery::SystemReducedMotion(reduced) => {
+            let v = if *reduced { "reduce" } else { "no-preference" };
+            b.media.push(format!("(prefers-reduced-motion: {v})"));
+        }
+        paperclip::UniversalQuery::SystemReducedTransparency(reduced) => {
+            let v = if *reduced { "reduce" } else { "no-preference" };
+            b.media.push(format!("(prefers-reduced-transparency: {v})"));
+        }
+        paperclip::UniversalQuery::SystemDirection(d) => {
+            b.pseudos.push(format!(":dir({d})"));
+        }
+        paperclip::UniversalQuery::InputPointer(p) => {
+            b.media.push(format!("(pointer: {p})"));
+        }
+        paperclip::UniversalQuery::InputHover(can) => {
+            let v = if *can { "hover" } else { "none" };
+            b.media.push(format!("(hover: {v})"));
+        }
+    }
+    b
 }
 
 fn scoped_class(comp: &str, tag: &str, id: &str) -> String {
@@ -6090,11 +6215,10 @@ pub struct ReactCodegenOptions {
     /// Extension appended to relative `.pc` module imports (defaults to `".tsx"` when `None`).
     /// Published npm package builds (`dotwork build --package`) set this to `Some(".js")`.
     pub relative_pc_import_ext: Option<String>,
-    /// When `Some(rel_file)` (dev-only), emits Paperclip provenance attributes
-    /// (`data-pc-node="<file>#<source_id>"`, `data-pc-comp="<Component>"`,
-    /// `data-pc-name="<name>"`, and `data-pc-inst="<file>#<source_id>@<Caller>"`) onto rendered
-    /// JSX elements so live dev overlays can map any DOM element deterministically back to its
-    /// exact `.pc` AST node. Strictly `None` by default so production builds emit zero attributes.
+    /// When `Some(rel_file)` (dev-only), emits a single compact `data-pc-id="<file>#<source_id>"`
+    /// attribute (plus `data-pc-inst="<file>#<inst_id>"` on component calls) that indexes directly
+    /// into [`paperclip::source_map::PcSourceMap`] for exact line/column spans, semantic layer
+    /// names, and AST expression traversal. Strictly `None` by default (0 bytes in production).
     pub dev_provenance_file: Option<String>,
 }
 
@@ -7567,10 +7691,9 @@ fn write_jsx_node(
                 if let Some(ref dev_file) = opts.dev_provenance_file {
                     if !dev_file.is_empty() && !source_id.is_empty() {
                         out.push_str(&format!(
-                            " data-pc-inst=\"{}#{}@{}\"",
+                            " data-pc-inst=\"{}#{}\"",
                             escape_html(dev_file),
-                            escape_html(source_id),
-                            escape_html(comp_name)
+                            escape_html(source_id)
                         ));
                     }
                 }
@@ -7747,16 +7870,10 @@ fn write_jsx_node(
             if let Some(ref dev_file) = opts.dev_provenance_file {
                 if !dev_file.is_empty() && !source_id.is_empty() {
                     out.push_str(&format!(
-                        " data-pc-node=\"{}#{}\"",
+                        " data-pc-id=\"{}#{}\"",
                         escape_html(dev_file),
                         escape_html(source_id)
                     ));
-                }
-                if is_root && !comp_name.is_empty() {
-                    out.push_str(&format!(" data-pc-comp=\"{}\"", escape_html(comp_name)));
-                }
-                if let Some(el_name) = name.as_deref().filter(|s| !s.is_empty()) {
-                    out.push_str(&format!(" data-pc-name=\"{}\"", escape_html(el_name)));
                 }
             }
             if children.is_empty() {

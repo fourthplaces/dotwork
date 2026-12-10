@@ -3,18 +3,6 @@ target html
 import "../tokens.pc" as t
 import "../props.pc" as api
 
-// Web-specific viewport trigger for the shared `t.mobile` typography scale (17/22 Mobile Web).
-public variant webMobile trigger { "@media (max-width: 640px)" }
-
-token variant webMobile {
-  t.bodySize: 17px
-  t.bodyLine: 22px
-  t.footnoteSize: 15px
-  t.footnoteLine: 20px
-  t.titleSize: 22px
-  t.titleLine: 28px
-}
-
 public component FeedStoryCard implements api.FeedStoryCardProps {
   prop title: string = "Signal Update"
   prop summary: string = "Concise summary of the research thread."
@@ -22,8 +10,9 @@ public component FeedStoryCard implements api.FeedStoryCardProps {
   prop timestamp: string = "12m"
   prop claimCount: int = 4
   variant saved
+  variant narrow trigger { container.width < 360px }
 
-  render article root(surface: "block") {
+  render article root(mode: t.block) {
     style {
       display: flex
       flexDirection: column
@@ -31,11 +20,17 @@ public component FeedStoryCard implements api.FeedStoryCardProps {
       padding: t.s4
       background: t.blockBg
       borderRadius: t.radiusMd
+      cornerShape: squircle
       borderStyle: solid
       borderWidth: hairline
       borderColor: t.borderSubtle
-      contrastEdge: t.borderStrong
       color: t.text
+    }
+    style variant narrow {
+      padding: t.s3
+    }
+    style variant highContrast {
+      borderColor: t.borderStrong
     }
     header meta {
       style {
@@ -93,8 +88,9 @@ public component FilterChip implements api.FilterChipProps {
       background: t.fill
       color: t.text
       borderRadius: t.radiusPill
-      borderStyle: none
-      contrastEdge: t.borderStrong
+      borderStyle: solid
+      borderWidth: hairline
+      borderColor: transparent
       fontSize: t.footnoteSize
       lineHeight: t.footnoteLine
       cursor: pointer
@@ -108,6 +104,10 @@ public component FilterChip implements api.FilterChipProps {
     style variant selected {
       background: t.accentTint
       color: t.accentInk
+      borderColor: t.accent
+    }
+    style variant highContrast {
+      borderColor: t.borderStrong
     }
     span chipLabel {
       text label
@@ -122,7 +122,7 @@ public component StoryCallout implements api.StoryCalloutProps {
   prop noteText: string = ""
   prop actionLabel: string = "Save note"
 
-  render section root(surface: "block") {
+  render section root(mode: t.block) {
     style {
       display: flex
       flexDirection: column
@@ -130,10 +130,13 @@ public component StoryCallout implements api.StoryCalloutProps {
       padding: t.s4
       background: t.blockBg
       borderRadius: t.radiusLg
+      cornerShape: squircle
       borderStyle: solid
       borderWidth: hairline
       borderColor: t.borderSubtle
-      contrastEdge: t.borderStrong
+    }
+    style variant highContrast {
+      borderColor: t.borderStrong
     }
     span eyebrowLabel {
       style {
@@ -157,6 +160,7 @@ public component StoryCallout implements api.StoryCalloutProps {
         color: t.text
         borderStyle: none
         borderRadius: concentric(t.radiusLg, t.s4)
+        cornerShape: squircle
         fontSize: t.bodySize
       }
     }
@@ -168,6 +172,7 @@ public component StoryCallout implements api.StoryCalloutProps {
         color: t.onAccentSolid
         borderStyle: none
         borderRadius: t.radiusSm
+        cornerShape: squircle
         fontSize: t.footnoteSize
         cursor: pointer
       }
@@ -189,10 +194,13 @@ public component AskComposerBar implements api.AskComposerBarProps {
       padding: 10px 14px
       background: glass(blur: 20px, fallback: t.overlay)
       borderRadius: t.radiusXl
+      cornerShape: squircle
       borderStyle: solid
       borderWidth: hairline
       borderColor: t.borderSubtle
-      contrastEdge: t.borderStrong
+    }
+    style variant highContrast {
+      borderColor: t.borderStrong
     }
     input promptInput(placeholder: placeholder, value: prompt) {
       style {
@@ -224,7 +232,7 @@ public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
   prop groundHex: string = "#fbfaf8"
   variant active
 
-  render section root(surface: "block") {
+  render section root(mode: t.block) {
     style {
       display: flex
       flexDirection: column
@@ -232,10 +240,13 @@ public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
       padding: t.s4
       background: t.blockBg
       borderRadius: t.radiusLg
+      cornerShape: squircle
       borderStyle: solid
       borderWidth: hairline
       borderColor: t.borderSubtle
-      contrastEdge: t.borderStrong
+    }
+    style variant highContrast {
+      borderColor: t.borderStrong
     }
     span statusLabel {
       style {
@@ -249,6 +260,7 @@ public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
       style {
         height: 84px
         borderRadius: concentric(t.radiusLg, t.s3)
+        cornerShape: squircle
         background: t.accentTint
       }
     }

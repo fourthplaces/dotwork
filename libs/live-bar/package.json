@@ -1,0 +1,25 @@
+{
+  "name": "@dotwork/live-bar",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Self-contained closed Shadow-DOM Live Design Bar plucking pure @dotwork/ui stage overlays onto any live web app in dev mode.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@dotwork/stage-protocol": "workspace:*",
+    "@dotwork/ui": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0"
+  }
+}

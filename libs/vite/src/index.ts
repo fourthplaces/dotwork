@@ -1,0 +1,424 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
+import {
+  connectOrSpawnDaemon,
+  DraftOverlayController,
+  resolveProjectRoot,
+  stampJsxSourceAttributes,
+  type DaemonHandle,
+  type OverlayUpdateEvent,
+  type OverlayViewMode,
+} from '@dotwork/bundler-core';
+
+export interface DotworkViteOptions {
+  /** Path to `.dotproj`, `dotwork.toml`, or `pc/` directory (auto-detected if omitted). */
+  project?: string;
+  /** Optional existing `dotwork-serve` endpoint URL (auto-spawned headlessly if omitted). */
+  endpoint?: string;
+  /** Optional explicit `dotwork-serve` binary path. */
+  binaryPath?: string;
+  /** Optional bearer token for authenticated local daemons. */
+  token?: string;
+  /** Optional CSS token prefix override (e.g. `"dw"`). */
+  tokenPrefix?: string;
+  /** Draft Take ref name (defaults to `"take/live-bar/default"`). */
+  refName?: string;
+  /** Stamp dev `data-dw-src` provenance onto hand-written JSX/TSX elements (default `true`). */
+  stampHostJsx?: boolean;
+  /** Auto-inject the closed Shadow-DOM Live Design Bar into dev HTML (default `true`). */
+  injectBar?: boolean;
+  /** Hydrate Git history into `GraphHistoryStore` on startup (default `true`). */
+  importGitHistory?: boolean;
+}
+
+/** Minimal structural Vite types so `@dotwork/vite` compiles without forcing a Vite dep in core checks. */
+interface ViteModuleNodeLike {
+  id: string | null;
+  url: string;
+  file: string | null;
+  type: 'js' | 'css';
+  importers: Set<ViteModuleNodeLike>;
+}
+
+interface ViteDevServerLike {
+  config: { root: string };
+  middlewares: {
+    use(
+      route: string,
+      fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void,
+    ): void;
+  };
+  moduleGraph: {
+    getModulesByFile(file: string): Set<ViteModuleNodeLike> | undefined;
+    getModuleById(id: string): ViteModuleNodeLike | undefined;
+    invalidateModule(mod: ViteModuleNodeLike): void;
+  };
+  ws: {
+    send(payload: Record<string, unknown>): void;
+  };
+  httpServer?: {
+    once(event: string, listener: () => void): void;
+  } | null;
+}
+
+export interface DotworkVitePlugin {
+  name: string;
+  apply: 'serve';
+  enforce?: 'pre' | 'post';
+  configResolved?(config: { root: string }): void;
+  configureServer?(server: ViteDevServerLike): Promise<void> | void;
+  resolveId?(source: string, importer?: string): string | null;
+  load?(id: string): Promise<string | null> | string | null;
+  transform?(code: string, id: string): { code: string; map: null } | null;
+  transformIndexHtml?(): Array<{
+    tag: string;
+    attrs?: Record<string, string | boolean>;
+    injectTo?: 'head' | 'body' | 'head-prepend' | 'body-prepend';
+  }>;
+}
+
+const VIRTUAL_PC_CSS_SUFFIX = '?dotwork-pc-css';
+
+async function readRequestBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.statusCode = status;
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.setHeader('cache-control', 'no-store');
+  res.end(payload);
+}
+
+/**
+ * Batteries-included dev-only Vite plugin for the Embedded Dotwork Live Design Bar.
+ *
+ * Strictly `apply: 'serve'` (zero bytes in `vite build`):
+ * - Auto-attaches or spawns a headless `dotwork-serve` scoped to the repo
+ * - Compiles direct `*.pc` imports AND existing `*.pc.tsx` / `*.pc.css` imports from `TreeView(draft | main)`
+ * - Serves overlaid hand-written files from Draft Take memory (zero disk mutation until Save!)
+ * - Stamps dev `data-dw-src` provenance onto hand-written JSX elements
+ * - Injects the closed Shadow-DOM `<dotwork-design-bar>` at `/__dotwork/bar.js`
+ * - Proxies `/__dotwork/api/*` on the dev server's own origin (multi-project localhost isolation)
+ */
+export function dotwork(options: DotworkViteOptions = {}): DotworkVitePlugin {
+  let rootDir = process.cwd();
+  let daemon: DaemonHandle | null = null;
+  let overlay: DraftOverlayController | null = null;
+  let initPromise: Promise<DraftOverlayController> | null = null;
+
+  const ensureOverlay = async (): Promise<DraftOverlayController> => {
+    if (overlay) return overlay;
+    if (!initPromise) {
+      initPromise = (async () => {
+        const projectRoot = resolveProjectRoot(rootDir, options.project);
+        daemon = await connectOrSpawnDaemon({
+          projectRoot,
+          endpoint: options.endpoint,
+          binaryPath: options.binaryPath,
+          token: options.token,
+          importGitHistory: options.importGitHistory ?? false,
+        });
+        overlay = new DraftOverlayController({
+          daemon,
+          refName: options.refName,
+          tokenPrefix: options.tokenPrefix,
+        });
+        await overlay.refreshManifest();
+        overlay.startEventStream();
+        return overlay;
+      })();
+    }
+    return initPromise;
+  };
+
+  const pushSurgicalHmr = (server: ViteDevServerLike, ev: OverlayUpdateEvent): void => {
+    if (!overlay) return;
+    const timestamp = Date.now();
+    const updates: Array<{
+      type: 'js-update' | 'css-update';
+      path: string;
+      acceptedPath: string;
+      timestamp: number;
+    }> = [];
+    const seen = new Set<string>();
+
+    const collectForFile = (absPath: string) => {
+      const mods = server.moduleGraph.getModulesByFile(absPath);
+      if (!mods) return;
+      for (const mod of mods) {
+        server.moduleGraph.invalidateModule(mod);
+        if (seen.has(mod.url)) continue;
+        seen.add(mod.url);
+        updates.push({
+          type: mod.type === 'css' ? 'css-update' : 'js-update',
+          path: mod.url,
+          acceptedPath: mod.url,
+          timestamp,
+        });
+      }
+    };
+
+    const collectById = (modId: string) => {
+      const mod = server.moduleGraph.getModuleById(modId);
+      if (!mod) return;
+      server.moduleGraph.invalidateModule(mod);
+      if (seen.has(mod.url)) return;
+      seen.add(mod.url);
+      updates.push({
+        type: mod.type === 'css' ? 'css-update' : 'js-update',
+        path: mod.url,
+        acceptedPath: mod.url,
+        timestamp,
+      });
+    };
+
+    for (const wsPath of ev.changedPaths) {
+      if (wsPath.startsWith('pc/')) {
+        const rel = wsPath.slice(3);
+        const pcAbs = path.join(overlay.pcDir, rel);
+        collectForFile(pcAbs);
+        collectForFile(`${pcAbs}.tsx`);
+        collectForFile(`${pcAbs}.css`);
+        collectById(`${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`);
+      } else {
+        const stripped = wsPath.startsWith('code/') ? wsPath.slice(5) : wsPath;
+        collectForFile(path.join(overlay.daemon.projectRoot, stripped));
+        collectForFile(path.join(path.dirname(overlay.daemon.projectRoot), stripped));
+        collectForFile(path.join(rootDir, stripped));
+      }
+    }
+
+    if (updates.length > 0) {
+      server.ws.send({ type: 'update', updates });
+    }
+    server.ws.send({
+      type: 'custom',
+      event: 'dotwork:hmr-settled',
+      data: {
+        kind: ev.kind,
+        treeSha256: ev.treeSha256,
+        mode: ev.mode,
+        changedPaths: ev.changedPaths,
+        liveCssPatch: ev.liveCssPatch,
+      },
+    });
+  };
+
+  return {
+    name: 'dotwork-live-design-bar',
+    apply: 'serve',
+    enforce: 'pre',
+
+    configResolved(config) {
+      rootDir = config.root;
+    },
+
+    async configureServer(server) {
+      rootDir = server.config.root;
+      const ctrl = await ensureOverlay();
+      const unsub = ctrl.onUpdate((ev) => pushSurgicalHmr(server, ev));
+
+      server.httpServer?.once('close', () => {
+        unsub();
+        ctrl.stopEventStream();
+        void daemon?.close();
+      });
+
+      server.middlewares.use('/__dotwork', async (req, res, next) => {
+        const rawUrl = req.url ?? '/';
+        const [pathname = '/', query = ''] = rawUrl.split('?');
+        const method = (req.method ?? 'GET').toUpperCase();
+
+        try {
+          const active = await ensureOverlay();
+
+          if (pathname === '/config' && method === 'GET') {
+            const manifest = await active.refreshManifest();
+            sendJson(res, 200, {
+              sessionId: active.daemon.sessionId,
+              refName: active.refName,
+              mode: active.getMode(),
+              projectRoot: active.daemon.projectRoot,
+              manifest,
+            });
+            return;
+          }
+
+          if (pathname === '/compare' && method === 'POST') {
+            const raw = await readRequestBody(req);
+            const parsed = raw.length > 0 ? (JSON.parse(raw.toString('utf8')) as { mode?: OverlayViewMode }) : {};
+            const nextMode: OverlayViewMode =
+              parsed.mode === 'disk' || parsed.mode === 'draft'
+                ? parsed.mode
+                : active.getMode() === 'draft'
+                  ? 'disk'
+                  : 'draft';
+            const ev = await active.setCompareMode(nextMode);
+            sendJson(res, 200, { ok: true, mode: nextMode, treeSha256: ev.treeSha256 });
+            return;
+          }
+
+          if (pathname === '/bar.js' && method === 'GET') {
+            const upstream = await fetch(`${active.daemon.endpoint}/api/dotwork/live-bar.js`);
+            const text = await upstream.text();
+            res.statusCode = upstream.status;
+            res.setHeader('content-type', 'application/javascript; charset=utf-8');
+            res.setHeader('cache-control', 'no-store');
+            res.end(text);
+            return;
+          }
+
+          if (pathname.startsWith('/api/')) {
+            const targetPath = `/api/dotwork/${pathname.slice('/api/'.length)}${query ? `?${query}` : ''}`;
+            const upstreamUrl = `${active.daemon.endpoint}${targetPath}`;
+            const headers: Record<string, string> = {};
+            if (req.headers['content-type']) {
+              headers['content-type'] = String(req.headers['content-type']);
+            }
+            if (req.headers.accept) {
+              headers.accept = String(req.headers.accept);
+            }
+            if (active.daemon.token) {
+              headers.authorization = `Bearer ${active.daemon.token}`;
+            }
+
+            const body = method === 'GET' || method === 'HEAD' ? undefined : await readRequestBody(req);
+            const upstream = await fetch(upstreamUrl, {
+              method,
+              headers,
+              body: body && body.length > 0 ? new Uint8Array(body) : undefined,
+            });
+
+            res.statusCode = upstream.status;
+            const ct = upstream.headers.get('content-type');
+            if (ct) res.setHeader('content-type', ct);
+            res.setHeader('cache-control', 'no-store');
+
+            if (ct?.includes('text/event-stream') && upstream.body) {
+              const reader = upstream.body.getReader();
+              req.once('close', () => {
+                void reader.cancel().catch(() => {});
+              });
+              try {
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  if (res.writableEnded || res.destroyed) break;
+                  res.write(Buffer.from(value));
+                }
+              } catch {
+                // Client disconnected or upstream SSE closed cleanly
+              } finally {
+                if (!res.writableEnded) res.end();
+              }
+              return;
+            }
+
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            res.end(buf);
+            return;
+          }
+        } catch (err) {
+          if (!res.headersSent) {
+            sendJson(res, 502, {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          } else if (!res.writableEnded) {
+            res.end();
+          }
+          return;
+        }
+        next();
+      });
+    },
+
+    resolveId(source, importer) {
+      if (source.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
+        return source;
+      }
+      if (source.endsWith('.pc') && importer) {
+        const importerDir = path.dirname(importer.split('?')[0]!);
+        return path.resolve(importerDir, source);
+      }
+      return null;
+    },
+
+    async load(id) {
+      if (!overlay) return null;
+
+      // 1. Virtual CSS module emitted for direct `*.pc` imports.
+      if (id.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
+        const pcAbs = id.slice(0, -VIRTUAL_PC_CSS_SUFFIX.length);
+        const target = overlay.resolvePcTarget(pcAbs);
+        if (!target) return null;
+        const compiled = await overlay.compilePc(target.pcRel, undefined, true);
+        if (!compiled.ok) {
+          return `/* Dotwork pre-flight error: ${compiled.error ?? 'compile failed'} */`;
+        }
+        return compiled.css ?? '';
+      }
+
+      // 2. Direct `*.pc` OR pre-generated `*.pc.tsx` / `*.pc.css` imports (e.g. Mothership!).
+      const pcTarget = overlay.resolvePcTarget(id);
+      if (pcTarget) {
+        const cleanId = id.split('?')[0]!;
+        const isDirectPc = cleanId.endsWith('.pc');
+        const cssImportPath = isDirectPc
+          ? `${cleanId}${VIRTUAL_PC_CSS_SUFFIX}`
+          : `./${path.basename(pcTarget.pcRel)}.css`;
+        const compiled = await overlay.compilePc(pcTarget.pcRel, cssImportPath, true);
+        if (!compiled.ok) {
+          // Red-screen immunity: fall back cleanly to disk if draft failed pre-flight.
+          return null;
+        }
+        return pcTarget.kind === 'css' ? (compiled.css ?? '') : (compiled.tsx ?? '');
+      }
+
+      // 3. Virtual Draft Take overlay for hand-written host files (zero disk write until Save!).
+      const overlaidWsPath = overlay.resolveOverlaidHostPath(id);
+      if (overlaidWsPath) {
+        return overlay.readOverlaidFileText(overlaidWsPath);
+      }
+
+      return null;
+    },
+
+    transform(code, id) {
+      if (options.stampHostJsx === false) return null;
+      const cleanId = id.split('?')[0]!;
+      if (
+        cleanId.includes('/node_modules/') ||
+        cleanId.endsWith('.pc') ||
+        cleanId.endsWith('.pc.tsx') ||
+        (!cleanId.endsWith('.tsx') && !cleanId.endsWith('.jsx'))
+      ) {
+        return null;
+      }
+      const rel = path.relative(rootDir, cleanId).replace(/\\/g, '/');
+      const stamped = stampJsxSourceAttributes(code, rel);
+      if (stamped === code) return null;
+      return { code: stamped, map: null };
+    },
+
+    transformIndexHtml() {
+      if (options.injectBar === false) return [];
+      return [
+        {
+          tag: 'script',
+          attrs: {
+            type: 'module',
+            src: '/__dotwork/bar.js',
+            'data-dotwork-live-bar': '1',
+          },
+          injectTo: 'body',
+        },
+      ];
+    },
+  };
+}

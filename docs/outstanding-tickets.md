@@ -1094,7 +1094,7 @@ Designers can author, preview, and undo/redo `public style` states and `slot` am
 
 ---
 
-## T57 — Jetpack Compose Motion Parity (`transition`, `enter` / `exit`, `blend`, Reduced Motion)
+## T57 — Jetpack Compose Motion Parity (`transition`, `enter` / `exit`, `blend`, Reduced Motion) *(Landed)*
 **Priority:** Medium (P2) · **Size:** M  
 **Scope:** `libs/rust/paperclip-native/src/compose.rs`, `libs/rust/paperclip-native/tests/`
 
@@ -1102,13 +1102,13 @@ Designers can author, preview, and undo/redo `public style` states and `slot` am
 Bring `target compose` to full motion parity with `target html` (`@keyframes` / `@starting-style` / `prefers-reduced-motion`) and `target swiftui` (`.keyframeAnimator` / `.spring` / `.transition` / `accessibilityReduceMotion`).
 
 ### Requirements
-- [ ] Lower `transition a <-> b { duration; easing; motion: spring(...) }` into Jetpack Compose `animateColorAsState` / `animateDpAsState` / `animateFloatAsState` with `spring(...)` / `tween(...)`.
-- [ ] Lower lifecycle `transition enter -> <state>` + `style variant enter` into `AnimatedVisibility(visible = ..., enter = fadeIn() + slideInVertically(...) / scaleIn(...), exit = ...)`.
-- [ ] Lower `blend time` / `blend <prop>` into Compose `rememberInfiniteTransition` / `lerp(...)` keyframes.
-- [ ] Respect Android reduced-motion / animator duration scale (`LocalContext` / `Settings.Global.ANIMATOR_DURATION_SCALE == 0f`) cleanly.
+- [x] Lower `transition a <-> b { duration; easing; motion: spring(...) }` into Jetpack Compose `animateColorAsState` / `animateDpAsState` / `animateFloatAsState` with `spring(...)` / `tween(...)` + `if (_pcReduceMotion) snap() else ...`.
+- [x] Lower lifecycle `transition enter -> <state>` + `style variant enter` into `AnimatedVisibility(visible = ..., enter = fadeIn() + slideInVertically(...) / scaleIn(...), exit = ...)` with reduced-motion `snap()` fallback.
+- [x] Lower `blend time` / `blend <prop>` into Compose `rememberInfiniteTransition` / `lerp(...)` keyframes (`.scale`, `.rotate`, `.offset`, `.alpha`) and omit blend-only states from manual params/overrides.
+- [x] Respect Android reduced-motion / animator duration scale (`LocalContext` / `Settings.Global.ANIMATOR_DURATION_SCALE == 0f`) cleanly.
 
 ### Done when
-The same `.pc` `transition`, `enter`, and `blend` declarations compile cleanly to Web CSS, SwiftUI, and Jetpack Compose with reduced-motion safety across all three platforms.
+The same `.pc` `transition`, `enter`, and `blend` declarations compile cleanly to Web CSS, SwiftUI, and Jetpack Compose with reduced-motion safety across all three platforms. *(Verified in `paperclip-native/tests/developer_unblocking.rs::compose_motion_parity_transitions_enter_visibility_blends_and_reduced_motion`.)*
 
 ---
 
