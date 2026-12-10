@@ -1,0 +1,16 @@
+[package]
+name = "paperclip-gpui"
+description = "Target-agnostic Paperclip (.pc) to Rust GPUI (RenderOnce + Taffy Flexbox + Tokens) code generator."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+paperclip = { workspace = true }
+serde_json = { workspace = true }
+
+[[bin]]
+name = "pc-gpui"
+path = "src/bin/pc_gpui.rs"
