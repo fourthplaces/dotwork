@@ -2,36 +2,19 @@
 // 11 Live Page Colors (Coconut, Pear, Peach, Apricot, Almond, Lemon, Honeydew, Lime, Blueberry, Plum, System)
 // x 11 Live Accents x Light/Dark + contextual `block` surface remapping (`mode: t.block`).
 
-public variant dark
-public variant mobile trigger { viewport.width < 700px }
-public variant mid trigger { viewport.width < 1100px }
+/** @label("Appearance") */
+public variant scheme = light | dark trigger { system.colorScheme == "dark" }
+
+/** @label("Page") */
+public variant page = coconut | pear | peach | apricot | almond | lemon | honeydew | lime | blueberry | plum | system
+
+/** @label("Accent") */
+public variant accent = coconut | pear | peach | apricot | almond | lemon | honeydew | lime | blueberry | plum | system
+
+/** @label("Viewport") */
+public variant viewport = desktop | mid trigger { viewport.width < 1100px } | mobile trigger { viewport.width < 700px }
+
 public variant block
-
-// 11 Live Prism Page Colors
-public variant pageCoconut
-public variant pagePear
-public variant pagePeach
-public variant pageApricot
-public variant pageAlmond
-public variant pageLemon
-public variant pageHoneydew
-public variant pageLime
-public variant pageBlueberry
-public variant pagePlum
-public variant pageSystem
-
-// 11 Live Prism Accents
-public variant accentCoconut
-public variant accentPear
-public variant accentPeach
-public variant accentApricot
-public variant accentAlmond
-public variant accentLemon
-public variant accentHoneydew
-public variant accentLime
-public variant accentBlueberry
-public variant accentPlum
-public variant accentSystem
 
 // ── 1. Base Light (Coconut + Coconut Apricot Accent) ──
 public token ground: color = #fbfaf8
@@ -108,7 +91,7 @@ public token iconSend = select(swiftui: "arrow.up.circle.fill", html: "arrow_upw
 public token iconShare = select(swiftui: "square.and.arrow.up", html: "ios_share", fallback: "ios_share")
 
 // ── 2. Light Page Colors (before dark) ──
-token variant pagePear {
+token variant page.pear {
   ground: #dde1dc
   blockBg: #cfd3ce
   raised: #f5f7f5
@@ -127,7 +110,7 @@ token variant pagePear {
   borderStrong: #9a9f99
   marker: #fde047
 }
-token variant pagePeach {
+token variant page.peach {
   ground: #f7d7d3
   blockBg: #fae7e4
   raised: #fdf4f3
@@ -146,7 +129,7 @@ token variant pagePeach {
   borderStrong: #ba928e
   marker: #fde047
 }
-token variant pageApricot {
+token variant page.apricot {
   ground: #ffe1bf
   blockBg: #f1d3b1
   raised: #fff7ed
@@ -165,7 +148,7 @@ token variant pageApricot {
   borderStrong: #ba9c79
   marker: #fde047
 }
-token variant pageAlmond {
+token variant page.almond {
   ground: #ecdec6
   blockBg: #f3ebdc
   raised: #faf6ef
@@ -184,7 +167,7 @@ token variant pageAlmond {
   borderStrong: #ac9b7e
   marker: #fde047
 }
-token variant pageLemon {
+token variant page.lemon {
   ground: #f8f3c0
   blockBg: #e9e4b2
   raised: #fdfcee
@@ -203,7 +186,7 @@ token variant pageLemon {
   borderStrong: #afaa7a
   marker: #fde047
 }
-token variant pageHoneydew {
+token variant page.honeydew {
   ground: #e2edcb
   blockBg: #d4dfbc
   raised: #f7faf0
@@ -222,7 +205,7 @@ token variant pageHoneydew {
   borderStrong: #9ca882
   marker: #fde047
 }
-token variant pageLime {
+token variant page.lime {
   ground: #c8e7e5
   blockBg: #def0ef
   raised: #f0f8f8
@@ -241,7 +224,7 @@ token variant pageLime {
   borderStrong: #81a6a4
   marker: #fde047
 }
-token variant pageBlueberry {
+token variant page.blueberry {
   ground: #bfdfee
   blockBg: #d8ebf5
   raised: #edf6fa
@@ -260,7 +243,7 @@ token variant pageBlueberry {
   borderStrong: #7ba0b1
   marker: #fde047
 }
-token variant pagePlum {
+token variant page.plum {
   ground: #e8d9f1
   blockBg: #f1e8f7
   raised: #f9f4fb
@@ -279,7 +262,7 @@ token variant pagePlum {
   borderStrong: #a895b3
   marker: #fde047
 }
-token variant pageSystem {
+token variant page.system {
   ground: #ffffff
   blockBg: #f2f2f7
   raised: #ffffff
@@ -300,7 +283,7 @@ token variant pageSystem {
 }
 
 // ── 3. Dark Base (Coconut Dark) ──
-token variant dark {
+token variant scheme.dark {
   ground: #141312
   blockBg: #22211f
   raised: #32312f
@@ -334,7 +317,7 @@ token variant dark {
 }
 
 // ── 4. Dark Page Colors ──
-token variant dark + pagePear {
+token variant scheme.dark + page.pear {
   ground: #1c1f1b
   blockBg: #292c28
   raised: #393c38
@@ -353,7 +336,7 @@ token variant dark + pagePear {
   borderStrong: #636862
   marker: #fde047
 }
-token variant dark + pagePeach {
+token variant scheme.dark + page.peach {
   ground: #2d1715
   blockBg: #3b2523
   raised: #4b3533
@@ -372,7 +355,7 @@ token variant dark + pagePeach {
   borderStrong: #7b5f5b
   marker: #fde047
 }
-token variant dark + pageApricot {
+token variant scheme.dark + page.apricot {
   ground: #2c1f0e
   blockBg: #392c1c
   raised: #493c2d
@@ -391,7 +374,7 @@ token variant dark + pageApricot {
   borderStrong: #776652
   marker: #fde047
 }
-token variant dark + pageAlmond {
+token variant scheme.dark + page.almond {
   ground: #271c0a
   blockBg: #342a18
   raised: #443a29
@@ -410,7 +393,7 @@ token variant dark + pageAlmond {
   borderStrong: #72644f
   marker: #fde047
 }
-token variant dark + pageLemon {
+token variant scheme.dark + page.lemon {
   ground: #25220d
   blockBg: #322f1b
   raised: #423f2c
@@ -429,7 +412,7 @@ token variant dark + pageLemon {
   borderStrong: #6d6a51
   marker: #fde047
 }
-token variant dark + pageHoneydew {
+token variant scheme.dark + page.honeydew {
   ground: #1b210d
   blockBg: #282e1b
   raised: #383e2c
@@ -448,7 +431,7 @@ token variant dark + pageHoneydew {
   borderStrong: #626a53
   marker: #fde047
 }
-token variant dark + pageLime {
+token variant scheme.dark + page.lime {
   ground: #072322
   blockBg: #17312f
   raised: #28403f
@@ -467,7 +450,7 @@ token variant dark + pageLime {
   borderStrong: #4e6d6c
   marker: #fde047
 }
-token variant dark + pageBlueberry {
+token variant scheme.dark + page.blueberry {
   ground: #122a34
   blockBg: #213741
   raised: #314750
@@ -486,7 +469,7 @@ token variant dark + pageBlueberry {
   borderStrong: #587380
   marker: #fde047
 }
-token variant dark + pagePlum {
+token variant scheme.dark + page.plum {
   ground: #24192a
   blockBg: #312738
   raised: #413747
@@ -505,7 +488,7 @@ token variant dark + pagePlum {
   borderStrong: #6e6176
   marker: #fde047
 }
-token variant dark + pageSystem {
+token variant scheme.dark + page.system {
   ground: #000000
   blockBg: #1c1c1e
   raised: #1c1c1e
@@ -526,70 +509,70 @@ token variant dark + pageSystem {
 }
 
 // ── 5. Light Accents ──
-token variant accentPear {
+token variant accent.pear {
   accent: #014d5f
   accentInk: #014d5f
   accentTint: #b5d2dc
   accentSolid: #004d5f
   onAccentSolid: #dde1dc
 }
-token variant accentPeach {
+token variant accent.peach {
   accent: #701c13
   accentInk: #701c13
   accentTint: #eac1ba
   accentSolid: #701c13
   onAccentSolid: #f7d7d3
 }
-token variant accentApricot {
+token variant accent.apricot {
   accent: #721901
   accentInk: #721901
   accentTint: #f6c6ba
   accentSolid: #721901
   onAccentSolid: #ffe1bf
 }
-token variant accentAlmond {
+token variant accent.almond {
   accent: #583701
   accentInk: #583701
   accentTint: #e0c8ab
   accentSolid: #583701
   onAccentSolid: #ecdec6
 }
-token variant accentLemon {
+token variant accent.lemon {
   accent: #454706
   accentInk: #454706
   accentTint: #dde1b2
   accentSolid: #454706
   onAccentSolid: #f8f3c0
 }
-token variant accentHoneydew {
+token variant accent.honeydew {
   accent: #384c0e
   accentInk: #384c0e
   accentTint: #cbdbb5
   accentSolid: #384c0e
   onAccentSolid: #e2edcb
 }
-token variant accentLime {
+token variant accent.lime {
   accent: #014d5f
   accentInk: #014d5f
   accentTint: #acd4e1
   accentSolid: #004d5f
   onAccentSolid: #c8e7e5
 }
-token variant accentBlueberry {
+token variant accent.blueberry {
   accent: #014d5f
   accentInk: #014d5f
   accentTint: #a3cedc
   accentSolid: #004d5f
   onAccentSolid: #bfdfee
 }
-token variant accentPlum {
+token variant accent.plum {
   accent: #52407d
   accentInk: #52407d
   accentTint: #cec6e9
   accentSolid: #52407d
   onAccentSolid: #e8d9f1
 }
-token variant accentSystem {
+token variant accent.system {
   accent: #1887f6
   accentInk: #0154a2
   accentTint: #dfedfe
@@ -598,70 +581,70 @@ token variant accentSystem {
 }
 
 // ── 6. Dark Accents ──
-token variant dark + accentPear {
+token variant scheme.dark + accent.pear {
   accent: #a8e7fd
   accentInk: #a8e7fd
   accentTint: #2b444c
   accentSolid: #95d3e9
   onAccentSolid: #1c1f1b
 }
-token variant dark + accentPeach {
+token variant scheme.dark + accent.peach {
   accent: #eeaca0
   accentInk: #f5b2a6
   accentTint: #553732
   accentSolid: #da998e
   onAccentSolid: #2d1715
 }
-token variant dark + accentApricot {
+token variant scheme.dark + accent.apricot {
   accent: #ffa189
   accentInk: #ffb8a5
   accentTint: #593b34
   accentSolid: #ea8e77
   onAccentSolid: #2c1f0e
 }
-token variant dark + accentAlmond {
+token variant scheme.dark + accent.almond {
   accent: #fbd7ab
   accentInk: #fbd7ab
   accentTint: #4e3c25
   accentSolid: #e7c498
   onAccentSolid: #271c0a
 }
-token variant dark + accentLemon {
+token variant scheme.dark + accent.lemon {
   accent: #d5f49e
   accentInk: #d5f49e
   accentTint: #3e482e
   accentSolid: #c2e08b
   onAccentSolid: #25220d
 }
-token variant dark + accentHoneydew {
+token variant scheme.dark + accent.honeydew {
   accent: #d5f49e
   accentInk: #d5f49e
   accentTint: #3a442a
   accentSolid: #c2e08b
   onAccentSolid: #1b210d
 }
-token variant dark + accentLime {
+token variant scheme.dark + accent.lime {
   accent: #a8e7fd
   accentInk: #a8e7fd
   accentTint: #244550
   accentSolid: #95d3e9
   onAccentSolid: #072322
 }
-token variant dark + accentBlueberry {
+token variant scheme.dark + accent.blueberry {
   accent: #a8e7fd
   accentInk: #a8e7fd
   accentTint: #2d4f5a
   accentSolid: #95d3e9
   onAccentSolid: #122a34
 }
-token variant dark + accentPlum {
+token variant scheme.dark + accent.plum {
   accent: #d6cbfe
   accentInk: #d6cbfe
   accentTint: #413b55
   accentSolid: #c3b8ea
   onAccentSolid: #24192a
 }
-token variant dark + accentSystem {
+token variant scheme.dark + accent.system {
   accent: #0491fe
   accentInk: #5dabfe
   accentTint: #1b2735
@@ -678,7 +661,7 @@ token variant block {
 }
 
 // ── 8. Mobile typography adjustments ──
-token variant mobile {
+token variant viewport.mobile {
   bodySize: 16px
   bodyLine: 23px
   leadTitleSize: 28px

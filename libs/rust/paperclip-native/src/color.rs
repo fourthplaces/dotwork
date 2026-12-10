@@ -264,6 +264,14 @@ pub fn oklch_to_srgb(oklch: Oklch) -> (f64, f64, f64) {
 
 /// Format an [`Expr`] color (`HexColor`, `rgb`/`rgba`, or `oklch`) into a SwiftUI `Color(...)` literal.
 pub fn swift_color_literal_from_expr(expr: &Expr) -> String {
+    if let Expr::FunctionCall { name, .. } = expr {
+        if name.eq_ignore_ascii_case("color-mix") {
+            let evaled = paperclip::eval::eval_math_expr(expr);
+            if matches!(evaled, Expr::HexColor(_)) {
+                return swift_color_literal_from_expr(&evaled);
+            }
+        }
+    }
     if let Some(ok) = parse_oklch(expr) {
         let (r, g, b) = oklch_to_display_p3(ok);
         return format!(

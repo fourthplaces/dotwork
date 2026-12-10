@@ -2679,6 +2679,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     group: clean.clone(),
                     states: clean_states,
                     initial,
+                    state_triggers: std::collections::BTreeMap::new(),
                     triggers: Vec::new(),
                 }
             };

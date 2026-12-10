@@ -474,6 +474,42 @@ pub struct InferredDocVariant {
     pub override_count: usize,
 }
 
+/// One selectable state inside an exclusive document-level variant axis (`public variant page = coconut | sand`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredDocVariantState {
+    /// Canonical collision-free runtime variant ID (`page--sand`).
+    pub id: String,
+    /// Bare state name (`sand`).
+    pub name: String,
+    /// Qualified reference (`page.sand`).
+    pub qualified_name: String,
+    /// Human display label (`Sand`).
+    pub label: String,
+    pub is_default: bool,
+    pub has_triggers: bool,
+    /// Primary hex swatch color sampled for this state (e.g. `ground` for `page`, `accentColor` for `accent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swatch_color: Option<String>,
+    pub override_count: usize,
+}
+
+/// Exclusive document-level variant axis (`public variant page = coconut | almond | sand`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredDocVariantGroup {
+    pub name: String,
+    pub label: String,
+    pub file: String,
+    pub is_public: bool,
+    pub default_state: String,
+    pub has_triggers: bool,
+    pub has_system_trigger: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_text: Option<String>,
+    pub states: Vec<InferredDocVariantState>,
+}
+
 /// Structured typography preview metadata for reusable Text Style pickers (no string parsing).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -519,6 +555,8 @@ pub struct GraphInterface {
     pub style_mixins: Vec<InferredStyleMixin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doc_variants: Vec<InferredDocVariant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doc_variant_groups: Vec<InferredDocVariantGroup>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentInterface>,
     /// Public components from other target engines that can be cross-target mounted inside the
@@ -849,12 +887,148 @@ fn infer_graph_interface_inner(
         }
     }
 
-    // 4. Collect document-level variants across the graph (local + direct + transitive imports)
+    // 4. Collect document-level variants & exclusive variant axes across the graph
     let all_tv = active_graph.collect_all_token_variants();
     let mut doc_variants = Vec::new();
+    let mut doc_variant_groups = Vec::new();
+    let format_axis_label = |raw: &str| -> String {
+        let mut out = String::with_capacity(raw.len() + 4);
+        for (i, ch) in raw.chars().enumerate() {
+            if i == 0 {
+                out.extend(ch.to_uppercase());
+            } else if ch == '_' || ch == '-' {
+                out.push(' ');
+            } else if ch.is_uppercase() {
+                out.push(' ');
+                out.push(ch);
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    };
+    let has_system_trigger_atoms = |combos: &[Vec<TriggerAtom>]| -> bool {
+        combos.iter().flatten().any(|a| match a {
+            TriggerAtom::Reference(p) => p.segments.first().map(String::as_str) == Some("system"),
+            TriggerAtom::Compare { left, .. } => {
+                left.segments.first().map(String::as_str) == Some("system")
+            }
+            TriggerAtom::Str(s) => s.contains("prefers-color-scheme") || s.contains("prefers-"),
+            _ => false,
+        })
+    };
+
     for (qualified_name, owner_file, dv) in
         active_graph.collect_graph_doc_variants(&active_graph.entry)
     {
+        if dv.is_exclusive() {
+            let default_st = dv.default_state().unwrap_or("").to_string();
+            // Find the primary color token overridden by this group (used for live swatch dots in Studio!)
+            let mut primary_color_token: Option<(String, RefPath)> = None;
+            for (tv_file, block) in &all_tv {
+                let hits_group = block.variant_combos.iter().any(|combo| {
+                    combo.len() == 1
+                        && active_graph
+                            .resolve_doc_variant_state(tv_file, &combo[0])
+                            .is_some_and(|(rf, _, rdv, st)| {
+                                rf == owner_file && rdv.name == dv.name && st.is_some()
+                            })
+                });
+                if hits_group {
+                    for ov in &block.overrides {
+                        if let Some((_, val)) = active_graph.resolve_token_value_for_variants(
+                            tv_file,
+                            &ov.target,
+                            &BTreeSet::new(),
+                        ) {
+                            if crate::lint::color::parse_color_expr(&val).is_some() {
+                                primary_color_token = Some((tv_file.clone(), ov.target.clone()));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if primary_color_token.is_some() {
+                    break;
+                }
+            }
+
+            let mut group_has_system = has_system_trigger_atoms(&dv.triggers);
+            let mut states_out = Vec::with_capacity(dv.states.len());
+            for st in &dv.states {
+                let canonical_id =
+                    active_graph.canonical_doc_variant_state_id(&owner_file, &[], &dv.name, st);
+                let st_triggers = dv.triggers_for_state(st);
+                if has_system_trigger_atoms(st_triggers) {
+                    group_has_system = true;
+                }
+                let mut override_count = 0usize;
+                for (tv_file, block) in &all_tv {
+                    let hits = block.variant_combos.iter().any(|combo| {
+                        combo.iter().any(|vp| {
+                            active_graph
+                                .resolve_doc_variant_state(tv_file, vp)
+                                .is_some_and(|(rf, _, rdv, rst)| {
+                                    rf == owner_file
+                                        && rdv.name == dv.name
+                                        && rst.as_deref() == Some(st.as_str())
+                                })
+                        })
+                    });
+                    if hits {
+                        override_count += block.overrides.len();
+                    }
+                }
+                let swatch_color = primary_color_token.as_ref().and_then(|(tf, tpath)| {
+                    let mut active = BTreeSet::new();
+                    if st != &default_st {
+                        active.insert(canonical_id.clone());
+                    }
+                    active_graph
+                        .resolve_token_value_for_variants(tf, tpath, &active)
+                        .and_then(|(_, expr)| crate::lint::color::parse_color_expr(&expr))
+                        .map(|rgba| {
+                            let r = (rgba.r * 255.0).round().clamp(0.0, 255.0) as u8;
+                            let g = (rgba.g * 255.0).round().clamp(0.0, 255.0) as u8;
+                            let b = (rgba.b * 255.0).round().clamp(0.0, 255.0) as u8;
+                            format!("#{r:02x}{g:02x}{b:02x}")
+                        })
+                });
+                let st_qname = format!("{}.{st}", dv.name);
+                states_out.push(InferredDocVariantState {
+                    id: canonical_id,
+                    name: st.clone(),
+                    qualified_name: st_qname,
+                    label: format_axis_label(st),
+                    is_default: st == &default_st,
+                    has_triggers: !st_triggers.is_empty(),
+                    swatch_color,
+                    override_count,
+                });
+            }
+            let group_label = dv
+                .doc
+                .as_ref()
+                .and_then(|d| d.string_annotation("label"))
+                .unwrap_or_else(|| format_axis_label(&dv.name));
+            doc_variant_groups.push(InferredDocVariantGroup {
+                name: dv.name.clone(),
+                label: group_label,
+                file: owner_file,
+                is_public: dv.is_public,
+                default_state: default_st,
+                has_triggers: dv.has_any_triggers(),
+                has_system_trigger: group_has_system,
+                doc_text: dv
+                    .doc
+                    .as_ref()
+                    .map(|d| d.text.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                states: states_out,
+            });
+            continue;
+        }
+
         let mut override_count = 0usize;
         for (tv_file, block) in &all_tv {
             let hits = block.variant_combos.iter().any(|group| {
@@ -893,6 +1067,7 @@ fn infer_graph_interface_inner(
         types,
         style_mixins,
         doc_variants,
+        doc_variant_groups,
         components,
         mountable_components,
         named_transitions,
@@ -1335,6 +1510,7 @@ pub fn infer_component_interface(
                 states,
                 initial,
                 triggers,
+                ..
             } => {
                 collect_drivers_from_triggers(triggers, &mut drivers_map);
                 variants.push(InferredVariant::Exclusive {

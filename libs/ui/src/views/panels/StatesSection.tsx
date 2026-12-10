@@ -36,16 +36,29 @@ export type EntityStatesScope = {
 export type PreviewEnvOption = {
   id: string;
   label: string;
+  swatchColor?: string;
+  isDefault?: boolean;
+};
+
+export type PreviewEnvVariantGroup = {
+  name: string;
+  label: string;
+  defaultState: string;
+  hasTriggers: boolean;
+  hasSystemTrigger?: boolean;
+  states: PreviewEnvOption[];
 };
 
 export type PreviewEnvProps = {
-  /** Active document-level variant flags (e.g. `['dark', 'pageBlueberry', 'accentPlum', 'highContrast', 'rtl']`). */
+  /** Active document-level variant flags (e.g. `['scheme--dark', 'page--peach', 'accent--terracotta']`). */
   activeDocVariants: string[];
-  /** Whether a `dark` document variant is available. */
+  /** Generic data-driven exclusive document variant axes declared in `.pc` (`public variant page = ...`). */
+  variantGroups?: PreviewEnvVariantGroup[];
+  /** Legacy fallback: whether a flat boolean `dark` document variant is available. */
   hasDarkVariant?: boolean;
-  /** Orthogonal Page Color variants (e.g. `pageCoconut`, `pageBlueberry`, `pageSystem`). */
+  /** Legacy fallback: orthogonal flat Page Color variants (`pageCoconut`, `pageBlueberry`). */
   pageVariants?: PreviewEnvOption[];
-  /** Orthogonal Accent variants (e.g. `accentCoconut`, `accentPlum`, `accentSystem`). */
+  /** Legacy fallback: orthogonal flat Accent variants (`accentCoconut`, `accentPlum`). */
   accentVariants?: PreviewEnvOption[];
   /** Active device breakpoint preview width in CSS px / pt (`null` = auto). */
   previewViewportWidth?: number | null;
@@ -194,6 +207,7 @@ const A11Y_PREVIEW_FLAGS: Array<{ id: string; label: string; title: string }> = 
 
 function PreviewEnvironmentBar({ env }: { env: PreviewEnvProps }) {
   const activeSet = new Set(env.activeDocVariants);
+  const variantGroups = env.variantGroups ?? [];
   const pageVariants = env.pageVariants ?? [];
   const accentVariants = env.accentVariants ?? [];
   const activePage = pageVariants.find((p) => activeSet.has(p.id))?.id ?? pageVariants[0]?.id ?? '';
@@ -240,8 +254,128 @@ function PreviewEnvironmentBar({ env }: { env: PreviewEnvProps }) {
         borderBottom: '1px solid var(--dw-border, rgba(255,255,255,0.08))',
       }}
     >
-      {/* Orthogonal Theme: Light/Dark + Page Color × Accent */}
-      {env.hasDarkVariant || pageVariants.length > 0 || accentVariants.length > 0 ? (
+      {/* Generic Data-Driven Exclusive Variant Axes (`public variant page = coconut | almond | sand`) */}
+      {variantGroups.length > 0 ? (
+        <div
+          data-testid="preview-variant-groups"
+          style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}
+        >
+          {variantGroups.map((grp) => {
+            const peerIds = grp.states.map((s) => s.id);
+            const activeState = grp.states.find((s) => activeSet.has(s.id)) ?? null;
+            const defaultState = grp.states.find((s) => s.isDefault) ?? grp.states[0] ?? null;
+
+            // 2–3 states: compact segmented pill (`Auto | Light | Dark` when triggered, else state pills)
+            if (grp.states.length <= 3) {
+              return (
+                <div
+                  key={grp.name}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                  role="group"
+                  aria-label={grp.label}
+                  data-testid={`preview-axis-${grp.name}`}
+                >
+                  {grp.hasTriggers ? (
+                    <button
+                      type="button"
+                      data-testid={`preview-axis-${grp.name}-auto`}
+                      aria-pressed={!activeState}
+                      style={pillBtnStyle(!activeState)}
+                      onClick={() => {
+                        if (activeState) env.onToggleDocVariant('', peerIds);
+                      }}
+                    >
+                      Auto
+                    </button>
+                  ) : null}
+                  {grp.states.map((st) => {
+                    const isPressed = grp.hasTriggers
+                      ? activeState?.id === st.id
+                      : (activeState?.id ?? defaultState?.id) === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        data-testid={`preview-axis-${grp.name}-${st.label.toLowerCase()}`}
+                        aria-pressed={isPressed}
+                        style={pillBtnStyle(isPressed)}
+                        onClick={() => {
+                          if (!grp.hasTriggers && st.isDefault) {
+                            if (activeState) env.onToggleDocVariant('', peerIds);
+                          } else if (activeState?.id !== st.id) {
+                            env.onToggleDocVariant(st.id, peerIds);
+                          }
+                        }}
+                      >
+                        {st.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            }
+
+            // 4+ states: swatch dot + dropdown select (`Page: Coconut`, `Accent: Terracotta`)
+            const currentOpt = activeState ?? defaultState;
+            return (
+              <div
+                key={grp.name}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  flex: '1 1 100%',
+                  minWidth: 0,
+                }}
+                data-testid={`preview-axis-${grp.name}`}
+              >
+                {currentOpt?.swatchColor ? (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 10,
+                      height: 10,
+                      borderRadius: '50%',
+                      background: currentOpt.swatchColor,
+                      border: '1px solid var(--dw-border, rgba(255,255,255,0.25))',
+                      flexShrink: 0,
+                    }}
+                  />
+                ) : null}
+                <select
+                  aria-label={grp.label}
+                  data-testid={`preview-axis-select-${grp.name}`}
+                  value={grp.hasTriggers ? (activeState?.id ?? '') : (currentOpt?.id ?? '')}
+                  style={selectStyle}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    if (!next) {
+                      env.onToggleDocVariant('', peerIds);
+                      return;
+                    }
+                    const chosen = grp.states.find((s) => s.id === next);
+                    if (!grp.hasTriggers && chosen?.isDefault) {
+                      env.onToggleDocVariant('', peerIds);
+                    } else if (!activeSet.has(next)) {
+                      env.onToggleDocVariant(next, peerIds);
+                    }
+                  }}
+                >
+                  {grp.hasTriggers ? <option value="">{grp.label}: Auto</option> : null}
+                  {grp.states.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {grp.label}: {st.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* Legacy fallback: Flat Boolean Light/Dark + Page Color × Accent */}
+      {variantGroups.length === 0 && (env.hasDarkVariant || pageVariants.length > 0 || accentVariants.length > 0) ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
           {env.hasDarkVariant ? (
             <div style={{ display: 'inline-flex', gap: 2 }} role="group" aria-label="Appearance">
@@ -380,28 +514,31 @@ export function StatesSection(props: StatesSectionProps) {
   if (props.isEntityScope || (props.entityStates && props.entityStates.options.length > 0)) {
     const hasForms = Boolean(props.entityStates && props.entityStates.options.length > 0);
     if (!hasForms || !props.entityStates) {
-      if (!props.instanceComponent) return null;
+      if (!props.instanceComponent && !props.previewEnv) return null;
       return (
         <section className="dw-insp-section dw-states-section" data-testid="states-section">
-          <div className="dw-insp-section-head">
-            <span className="dw-insp-section-title">Component</span>
-            <button
-              type="button"
-              className="dw-states-scope-tag"
-              data-testid="instance-go-to-component-btn"
-              title={`Open ${props.instanceComponent.name} component to edit or add variants`}
-              style={{
-                cursor: 'pointer',
-                background: 'transparent',
-                border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
-                borderRadius: 5,
-                padding: '2px 7px',
-              }}
-              onClick={props.instanceComponent.onGoToComponent}
-            >
-              {props.instanceComponent.name} ↗
-            </button>
-          </div>
+          {props.instanceComponent ? (
+            <div className="dw-insp-section-head">
+              <span className="dw-insp-section-title">Component</span>
+              <button
+                type="button"
+                className="dw-states-scope-tag"
+                data-testid="instance-go-to-component-btn"
+                title={`Open ${props.instanceComponent.name} component to edit or add variants`}
+                style={{
+                  cursor: 'pointer',
+                  background: 'transparent',
+                  border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
+                  borderRadius: 5,
+                  padding: '2px 7px',
+                }}
+                onClick={props.instanceComponent.onGoToComponent}
+              >
+                {props.instanceComponent.name} ↗
+              </button>
+            </div>
+          ) : null}
+          {props.previewEnv ? <PreviewEnvironmentBar env={props.previewEnv} /> : null}
         </section>
       );
     }
@@ -580,7 +717,17 @@ export function StatesSection(props: StatesSectionProps) {
     !props.supportsSave &&
     !props.supportsExplore
   ) {
-    return instanceLinkSection;
+    if (!instanceLinkSection && !props.previewEnv) return null;
+    return (
+      <>
+        {instanceLinkSection}
+        {props.previewEnv ? (
+          <section className="dw-insp-section dw-states-section" data-testid="states-section">
+            <PreviewEnvironmentBar env={props.previewEnv} />
+          </section>
+        ) : null}
+      </>
+    );
   }
 
   const activeGroupIds: string[] = [];

@@ -603,10 +603,14 @@ impl PcGraph {
         for item in items {
             match item {
                 Expr::Reference(path) | Expr::Var(path) => {
-                    if let Some((_, canonical, dv)) =
-                        self.resolve_doc_variant_canonical(from_file, path)
+                    if let Some((_, canonical, dv, state)) =
+                        self.resolve_doc_variant_state(from_file, path)
                     {
-                        out.push(Ok((canonical, dv.name.clone())));
+                        let raw_name = match state {
+                            Some(st) => format!("{}.{st}", dv.name),
+                            None => dv.name.clone(),
+                        };
+                        out.push(Ok((canonical, raw_name)));
                     } else if path.segments.len() == 1
                         && is_portable_trigger_name(&path.segments[0])
                     {
@@ -654,6 +658,50 @@ impl PcGraph {
         out
     }
 
+    /// Resolve a document-level `variant` (boolean or exclusive `group.state`) along with its
+    /// collision-free canonical identifier `(owner_file, canonical_variant_id, &DocVariantDecl, Option<state>)`.
+    ///
+    /// Note: bare exclusive group names (e.g. `page` when `variant page = coconut | sand`) do NOT
+    /// resolve as a predicate — callers must select a state (`page.sand` / `t.page.sand`).
+    pub fn resolve_doc_variant_state(
+        &self,
+        from_file: &str,
+        path: &RefPath,
+    ) -> Option<(String, String, &DocVariantDecl, Option<String>)> {
+        let segs = path.segments.as_slice();
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() >= 2 {
+            if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
+                if let Some((dv, state, ns_len)) =
+                    find_doc_variant_state_in_doc(target_doc, &segs[1..], true)
+                {
+                    let ns_prefix = &segs[1..1 + ns_len];
+                    let canonical = match state {
+                        Some(st) => self.canonical_doc_variant_state_id(
+                            &target_file,
+                            ns_prefix,
+                            &dv.name,
+                            st,
+                        ),
+                        None => self.canonical_doc_variant_id(&target_file, ns_prefix, &dv.name),
+                    };
+                    return Some((target_file, canonical, dv, state.map(str::to_string)));
+                }
+            }
+        }
+        let doc = self.documents.get(from_file)?;
+        find_doc_variant_state_in_doc(doc, segs, false).map(|(dv, state, ns_len)| {
+            let ns_prefix = &segs[..ns_len];
+            let canonical = match state {
+                Some(st) => self.canonical_doc_variant_state_id(from_file, ns_prefix, &dv.name, st),
+                None => self.canonical_doc_variant_id(from_file, ns_prefix, &dv.name),
+            };
+            (from_file.to_string(), canonical, dv, state.map(str::to_string))
+        })
+    }
+
     /// Resolve a document-level `variant` along with its collision-free canonical identifier
     /// `(owner_file, canonical_variant_id, &DocVariantDecl)`.
     pub fn resolve_doc_variant_canonical(
@@ -661,25 +709,22 @@ impl PcGraph {
         from_file: &str,
         path: &RefPath,
     ) -> Option<(String, String, &DocVariantDecl)> {
-        let segs = path.segments.as_slice();
-        if segs.is_empty() {
-            return None;
-        }
-        if segs.len() >= 2 {
-            if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
-                if let Some(dv) = find_doc_variant_in_doc(target_doc, &segs[1..], true) {
-                    let ns_prefix = &segs[1..segs.len() - 1];
-                    let canonical = self.canonical_doc_variant_id(&target_file, ns_prefix, &dv.name);
-                    return Some((target_file, canonical, dv));
-                }
-            }
-        }
-        let doc = self.documents.get(from_file)?;
-        find_doc_variant_in_doc(doc, segs, false).map(|dv| {
-            let ns_prefix = &segs[..segs.len() - 1];
-            let canonical = self.canonical_doc_variant_id(from_file, ns_prefix, &dv.name);
-            (from_file.to_string(), canonical, dv)
-        })
+        self.resolve_doc_variant_state(from_file, path)
+            .map(|(file, canonical, dv, _)| (file, canonical, dv))
+    }
+
+    /// Collision-free canonical identifier for an exclusive document variant state (`<group>--<state>`).
+    /// Disambiguates with the declaring file stem / hash when multiple loaded files declare the same
+    /// group path.
+    pub fn canonical_doc_variant_state_id(
+        &self,
+        owner_file: &str,
+        ns_prefix: &[String],
+        group_name: &str,
+        state_name: &str,
+    ) -> String {
+        let base_group = self.canonical_doc_variant_id(owner_file, ns_prefix, group_name);
+        format!("{base_group}--{state_name}")
     }
 
     /// Collision-free canonical identifier for a document-level `variant` declared in `owner_file`.
@@ -902,47 +947,156 @@ impl PcGraph {
     }
 
     /// Resolve a single token's value under `active_variants` (applying matching `token variant`
-    /// overrides in declaration order so Studio Inspector and evaluators see live mode-remapped values).
+    /// overrides in declaration order, recursively substituting referenced tokens inside derived
+    /// expressions like `color-mix(in oklab, accentColor 14%, ground)`, and evaluating math/color ops).
     pub fn resolve_token_value_for_variants(
         &self,
         from_file: &str,
         path: &RefPath,
         active_variants: &BTreeSet<String>,
     ) -> Option<(String, Expr)> {
+        let mut visiting = BTreeSet::new();
+        self.resolve_token_value_for_variants_inner(from_file, path, active_variants, &mut visiting)
+    }
+
+    fn resolve_token_value_for_variants_inner(
+        &self,
+        from_file: &str,
+        path: &RefPath,
+        active_variants: &BTreeSet<String>,
+        visiting: &mut BTreeSet<String>,
+    ) -> Option<(String, Expr)> {
         let (tok_file, canonical_var, tok) = self.resolve_token_canonical(from_file, path)?;
-        if active_variants.is_empty() {
+        if !visiting.insert(canonical_var.clone()) {
             return Some((tok_file, tok.value.clone()));
         }
         let mut resolved: (String, Expr) = (tok_file, tok.value.clone());
-        for (owner_file, block) in self.collect_all_token_variants() {
-            let matches = block.variant_combos.iter().any(|and_group| {
-                and_group.iter().all(|vpath| {
-                    if let Some((_, canonical_id, dv)) =
-                        self.resolve_doc_variant_canonical(&owner_file, vpath)
-                    {
-                        active_variants.contains(&canonical_id)
-                            || (canonical_id == dv.name && active_variants.contains(&dv.name))
-                            || active_variants.contains(&vpath.display())
-                    } else {
-                        let fallback = vpath.segments.last().map(String::as_str).unwrap_or("");
-                        active_variants.contains(fallback)
-                            || active_variants.contains(&vpath.display())
-                    }
-                })
-            });
-            if matches {
-                for ov in &block.overrides {
-                    if let Some((_, ov_var, _)) =
-                        self.resolve_token_canonical(&owner_file, &ov.target)
-                    {
-                        if ov_var == canonical_var {
-                            resolved = (owner_file.clone(), ov.value.clone());
+        if !active_variants.is_empty() {
+            for (owner_file, block) in self.collect_all_token_variants() {
+                let matches = block.variant_combos.iter().any(|and_group| {
+                    and_group.iter().all(|vpath| {
+                        self.doc_variant_matches_active(&owner_file, vpath, active_variants)
+                    })
+                });
+                if matches {
+                    for ov in &block.overrides {
+                        if let Some((_, ov_var, _)) =
+                            self.resolve_token_canonical(&owner_file, &ov.target)
+                        {
+                            if ov_var == canonical_var {
+                                resolved = (owner_file.clone(), ov.value.clone());
+                            }
                         }
                     }
                 }
             }
         }
-        Some(resolved)
+        let evaled = self.resolve_expr_for_variants_inner(
+            &resolved.0,
+            &resolved.1,
+            active_variants,
+            visiting,
+        );
+        visiting.remove(&canonical_var);
+        Some((resolved.0, evaled))
+    }
+
+    fn doc_variant_matches_active(
+        &self,
+        owner_file: &str,
+        vpath: &RefPath,
+        active_variants: &BTreeSet<String>,
+    ) -> bool {
+        if let Some((_, canonical_id, dv, state)) =
+            self.resolve_doc_variant_state(owner_file, vpath)
+        {
+            if active_variants.contains(&canonical_id)
+                || active_variants.contains(&vpath.display())
+            {
+                return true;
+            }
+            if let Some(st) = state {
+                let dotted = format!("{}.{st}", dv.name);
+                return active_variants.contains(&dotted);
+            }
+            canonical_id == dv.name && active_variants.contains(&dv.name)
+        } else {
+            let fallback = vpath.segments.last().map(String::as_str).unwrap_or("");
+            active_variants.contains(fallback) || active_variants.contains(&vpath.display())
+        }
+    }
+
+    fn resolve_expr_for_variants_inner(
+        &self,
+        from_file: &str,
+        expr: &Expr,
+        active_variants: &BTreeSet<String>,
+        visiting: &mut BTreeSet<String>,
+    ) -> Expr {
+        match expr {
+            Expr::Reference(p) | Expr::Var(p) => {
+                if let Some((_, val)) = self.resolve_token_value_for_variants_inner(
+                    from_file,
+                    p,
+                    active_variants,
+                    visiting,
+                ) {
+                    val
+                } else {
+                    expr.clone()
+                }
+            }
+            Expr::Keyword(k) => {
+                let p = RefPath {
+                    segments: vec![k.clone()],
+                };
+                if let Some((_, val)) = self.resolve_token_value_for_variants_inner(
+                    from_file,
+                    &p,
+                    active_variants,
+                    visiting,
+                ) {
+                    val
+                } else {
+                    expr.clone()
+                }
+            }
+            Expr::List(items) => Expr::List(
+                items
+                    .iter()
+                    .map(|it| {
+                        self.resolve_expr_for_variants_inner(from_file, it, active_variants, visiting)
+                    })
+                    .collect(),
+            ),
+            Expr::Spaced(items) => Expr::Spaced(
+                items
+                    .iter()
+                    .map(|it| {
+                        self.resolve_expr_for_variants_inner(from_file, it, active_variants, visiting)
+                    })
+                    .collect(),
+            ),
+            Expr::FunctionCall { name, args } => {
+                let next_args: Vec<CallArg> = args
+                    .iter()
+                    .map(|a| CallArg {
+                        name: a.name.clone(),
+                        value: self.resolve_expr_for_variants_inner(
+                            from_file,
+                            &a.value,
+                            active_variants,
+                            visiting,
+                        ),
+                    })
+                    .collect();
+                crate::eval::eval_math_expr(&Expr::FunctionCall {
+                    name: name.clone(),
+                    args: next_args,
+                })
+            }
+            _ => expr.clone(),
+        }
     }
 
     /// Evaluate canonical tokens with a set of active global variant names applied (used by
@@ -952,26 +1106,16 @@ impl PcGraph {
         active_variants: &BTreeSet<String>,
     ) -> Vec<(String, Expr)> {
         let mut ordered_keys: Vec<String> = Vec::new();
-        let mut values: BTreeMap<String, Expr> = BTreeMap::new();
-        for (_, var_name, expr) in self.collect_canonical_tokens() {
+        let mut values: BTreeMap<String, (String, Expr)> = BTreeMap::new();
+        for (owner_file, var_name, expr) in self.collect_canonical_tokens() {
             ordered_keys.push(var_name.clone());
-            values.insert(var_name, expr);
+            values.insert(var_name, (owner_file, expr));
         }
         if !active_variants.is_empty() {
             for (owner_file, block) in self.collect_all_token_variants() {
                 let matches = block.variant_combos.iter().any(|and_group| {
                     and_group.iter().all(|vpath| {
-                        if let Some((_, canonical_id, dv)) =
-                            self.resolve_doc_variant_canonical(&owner_file, vpath)
-                        {
-                            active_variants.contains(&canonical_id)
-                                || (canonical_id == dv.name && active_variants.contains(&dv.name))
-                                || active_variants.contains(&vpath.display())
-                        } else {
-                            let fallback = vpath.segments.last().map(String::as_str).unwrap_or("");
-                            active_variants.contains(fallback)
-                                || active_variants.contains(&vpath.display())
-                        }
+                        self.doc_variant_matches_active(&owner_file, vpath, active_variants)
                     })
                 });
                 if matches {
@@ -979,19 +1123,31 @@ impl PcGraph {
                         if let Some((_, canonical_var, _)) =
                             self.resolve_token_canonical(&owner_file, &ov.target)
                         {
-                            let val = self.resolve_expr(&owner_file, &ov.value);
                             if !values.contains_key(&canonical_var) {
                                 ordered_keys.push(canonical_var.clone());
                             }
-                            values.insert(canonical_var, val);
+                            values.insert(canonical_var, (owner_file.clone(), ov.value.clone()));
                         }
                     }
                 }
             }
         }
+        // Re-evaluate derived expressions (e.g. `color-mix(in oklab, accentColor 14%, ground)`)
+        // against the active variant state so Metal/WebGPU/tokenMatrix get exact concrete colors!
         ordered_keys
             .into_iter()
-            .filter_map(|k| values.remove(&k).map(|v| (k, v)))
+            .filter_map(|k| {
+                let (owner_file, raw_expr) = values.remove(&k)?;
+                let mut visiting = BTreeSet::new();
+                visiting.insert(k.clone());
+                let evaluated = self.resolve_expr_for_variants_inner(
+                    &owner_file,
+                    &raw_expr,
+                    active_variants,
+                    &mut visiting,
+                );
+                Some((k, evaluated))
+            })
             .collect()
     }
 
@@ -1957,6 +2113,70 @@ pub fn resolve_relative_path(from_file: &str, import_path: &str) -> String {
         .parent()
         .unwrap_or_else(|| Path::new(""));
     normalize_path(&base.join(import_path).to_string_lossy())
+}
+
+fn find_doc_variant_state_in_doc<'a>(
+    doc: &'a Document,
+    segs: &[String],
+    require_public: bool,
+) -> Option<(&'a DocVariantDecl, Option<&'a str>, usize)> {
+    if segs.len() == 1 {
+        return doc
+            .variants
+            .iter()
+            .find(|v| (!require_public || v.is_public) && !v.is_exclusive() && v.name == segs[0])
+            .map(|v| (v, None, 0));
+    }
+    if segs.len() == 2 {
+        if let Some(dv) = doc
+            .variants
+            .iter()
+            .find(|v| (!require_public || v.is_public) && v.is_exclusive() && v.name == segs[0])
+        {
+            if let Some(st) = dv.states.iter().find(|s| s.as_str() == segs[1].as_str()) {
+                return Some((dv, Some(st.as_str()), 0));
+            }
+            return None;
+        }
+    }
+    let ns = doc
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_doc_variant_state_in_ns(ns, &segs[1..], require_public)
+        .map(|(dv, st, depth)| (dv, st, depth + 1))
+}
+
+fn find_doc_variant_state_in_ns<'a>(
+    ns: &'a NamespaceDecl,
+    segs: &[String],
+    require_public: bool,
+) -> Option<(&'a DocVariantDecl, Option<&'a str>, usize)> {
+    if segs.len() == 1 {
+        return ns
+            .variants
+            .iter()
+            .find(|v| (!require_public || v.is_public) && !v.is_exclusive() && v.name == segs[0])
+            .map(|v| (v, None, 0));
+    }
+    if segs.len() == 2 {
+        if let Some(dv) = ns
+            .variants
+            .iter()
+            .find(|v| (!require_public || v.is_public) && v.is_exclusive() && v.name == segs[0])
+        {
+            if let Some(st) = dv.states.iter().find(|s| s.as_str() == segs[1].as_str()) {
+                return Some((dv, Some(st.as_str()), 0));
+            }
+            return None;
+        }
+    }
+    let child = ns
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_doc_variant_state_in_ns(child, &segs[1..], require_public)
+        .map(|(dv, st, depth)| (dv, st, depth + 1))
 }
 
 fn find_doc_variant_in_doc<'a>(

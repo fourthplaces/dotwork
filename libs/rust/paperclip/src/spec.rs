@@ -20,7 +20,7 @@ const TOP_LEVEL_DECLS: &[(&str, &str)] = &[
     ("[public] token name[: type] = <expr>", "Design token (color, length, string, number, list, map, ref)"),
     ("[public] font Name { src|url, weight?, display? }", "Target-agnostic font"),
     ("[public] namespace ns { ... }", "Nested scope for decls"),
-    ("[public] variant mode [trigger { ... }]", "Document-level theme/responsive mode"),
+    ("[public] variant mode [= a | b] [trigger { ... }]", "Document-level boolean or exclusive theme/responsive axis"),
     ("token variant mode { tok: <expr> }", "Override tokens under active document variant(s)"),
     ("[public] style name [extends a, b] { k: v }", "Style mixin & app export (`pcStyle` / `PaperclipStylePatch`); 1-level nested `style variant|\"::...\"|global`"),
     ("[public] trigger name { ... }", "Named trigger predicate(s)"),

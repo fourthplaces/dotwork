@@ -1173,6 +1173,205 @@ fn mix_rgb(a: (f64, f64, f64), b: (f64, f64, f64), t: f64) -> (f64, f64, f64) {
     )
 }
 
+fn srgb_channel_to_linear(c: f64) -> f64 {
+    let v = (c / 255.0).clamp(0.0, 1.0);
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_channel(v: f64) -> f64 {
+    let c = v.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).clamp(0.0, 255.0)
+}
+
+fn rgb_to_oklab(rgb: (f64, f64, f64)) -> (f64, f64, f64) {
+    let r = srgb_channel_to_linear(rgb.0);
+    let g = srgb_channel_to_linear(rgb.1);
+    let b = srgb_channel_to_linear(rgb.2);
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    (
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    )
+}
+
+fn oklab_to_rgb(lab: (f64, f64, f64)) -> (f64, f64, f64) {
+    let (l_val, a, b) = lab;
+    let l_ = l_val + 0.3963377774 * a + 0.2158037573 * b;
+    let m_ = l_val - 0.1055613458 * a - 0.0638541728 * b;
+    let s_ = l_val - 0.0894841775 * a - 1.2914855480 * b;
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
+    let r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    let g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    let bl = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+    (
+        linear_to_srgb_channel(r),
+        linear_to_srgb_channel(g),
+        linear_to_srgb_channel(bl),
+    )
+}
+
+fn oklch_to_rgb(l: f64, c: f64, h_deg: f64) -> (f64, f64, f64) {
+    let rad = h_deg.to_radians();
+    oklab_to_rgb((l, c * rad.cos(), c * rad.sin()))
+}
+
+fn parse_color_mix_stop(expr: &Expr) -> Option<((f64, f64, f64), Option<f64>)> {
+    if let Some(rgb) = expr_as_hex_color(expr).and_then(parse_hex_rgb) {
+        return Some((rgb, None));
+    }
+    if let Expr::List(items) | Expr::Spaced(items) = expr {
+        let mut color = None;
+        let mut pct = None;
+        for item in items {
+            if color.is_none() {
+                if let Some(rgb) = expr_as_hex_color(item).and_then(parse_hex_rgb) {
+                    color = Some(rgb);
+                    continue;
+                }
+            }
+            if pct.is_none() {
+                if let Expr::Measurement { value, unit } = item {
+                    if unit == "%" {
+                        pct = Some(*value);
+                    }
+                } else if let Some(n) = item.as_f64() {
+                    pct = Some(n);
+                }
+            }
+        }
+        return color.map(|c| (c, pct));
+    }
+    if let Expr::Raw(raw) = expr {
+        let mut color = None;
+        let mut pct = None;
+        for tok in raw.split_whitespace() {
+            if color.is_none() && tok.starts_with('#') {
+                color = parse_hex_rgb(tok);
+            } else if pct.is_none() {
+                if let Some(n) = tok.strip_suffix('%').and_then(|s| s.parse::<f64>().ok()) {
+                    pct = Some(n);
+                }
+            }
+        }
+        return color.map(|c| (c, pct));
+    }
+    None
+}
+
+fn eval_color_mix(args: &[Expr]) -> Option<String> {
+    if args.len() != 3 {
+        return None;
+    }
+    let space_str = match &args[0] {
+        Expr::Keyword(s) | Expr::Str(s) | Expr::Raw(s) => s.to_ascii_lowercase(),
+        Expr::List(items) | Expr::Spaced(items) => items
+            .iter()
+            .filter_map(|e| e.as_str_like())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase(),
+        _ => return None,
+    };
+    let (ca, pa) = parse_color_mix_stop(&args[1])?;
+    let (cb, pb) = parse_color_mix_stop(&args[2])?;
+    let (w1, w2) = match (pa, pb) {
+        (Some(p1), Some(p2)) => {
+            let sum = p1 + p2;
+            if sum <= 1e-9 {
+                return None;
+            }
+            (p1 / sum, p2 / sum)
+        }
+        (Some(p1), None) => {
+            let f1 = (p1 / 100.0).clamp(0.0, 1.0);
+            (f1, 1.0 - f1)
+        }
+        (None, Some(p2)) => {
+            let f2 = (p2 / 100.0).clamp(0.0, 1.0);
+            (1.0 - f2, f2)
+        }
+        (None, None) => (0.5, 0.5),
+    };
+    let out = if space_str.contains("oklab") {
+        let la = rgb_to_oklab(ca);
+        let lb = rgb_to_oklab(cb);
+        oklab_to_rgb((
+            la.0 * w1 + lb.0 * w2,
+            la.1 * w1 + lb.1 * w2,
+            la.2 * w1 + lb.2 * w2,
+        ))
+    } else if space_str.contains("oklch") {
+        let la = rgb_to_oklab(ca);
+        let lb = rgb_to_oklab(cb);
+        let c1 = (la.1 * la.1 + la.2 * la.2).sqrt();
+        let c2 = (lb.1 * lb.1 + lb.2 * lb.2).sqrt();
+        let h1 = la.2.atan2(la.1).to_degrees().rem_euclid(360.0);
+        let h2 = lb.2.atan2(lb.1).to_degrees().rem_euclid(360.0);
+        let h = if c1 < 1e-6 {
+            h2
+        } else if c2 < 1e-6 {
+            h1
+        } else {
+            let mut dh = h2 - h1;
+            if dh > 180.0 {
+                dh -= 360.0;
+            } else if dh < -180.0 {
+                dh += 360.0;
+            }
+            (h1 + dh * w2).rem_euclid(360.0)
+        };
+        oklch_to_rgb(la.0 * w1 + lb.0 * w2, c1 * w1 + c2 * w2, h)
+    } else if space_str.contains("srgb-linear") {
+        let r = srgb_channel_to_linear(ca.0) * w1 + srgb_channel_to_linear(cb.0) * w2;
+        let g = srgb_channel_to_linear(ca.1) * w1 + srgb_channel_to_linear(cb.1) * w2;
+        let b = srgb_channel_to_linear(ca.2) * w1 + srgb_channel_to_linear(cb.2) * w2;
+        (
+            linear_to_srgb_channel(r),
+            linear_to_srgb_channel(g),
+            linear_to_srgb_channel(b),
+        )
+    } else {
+        mix_rgb(ca, cb, w2)
+    };
+    Some(rgb_to_hex(out))
+}
+
+fn eval_oklch(args: &[Expr]) -> Option<String> {
+    let flat: Vec<&Expr> = if args.len() == 1 {
+        if let Expr::List(items) | Expr::Spaced(items) = &args[0] {
+            items.iter().collect()
+        } else {
+            return None;
+        }
+    } else {
+        args.iter().collect()
+    };
+    if flat.len() < 3 {
+        return None;
+    }
+    let l = match flat[0] {
+        Expr::Measurement { value, unit } if unit == "%" => value / 100.0,
+        e => e.as_f64()?,
+    };
+    let c = flat[1].as_f64()?;
+    let h = flat[2].as_f64()?;
+    Some(rgb_to_hex(oklch_to_rgb(l, c, h)))
+}
+
 fn rgb_to_hex(c: (f64, f64, f64)) -> String {
     let r = c.0.round().clamp(0.0, 255.0) as u8;
     let g = c.1.round().clamp(0.0, 255.0) as u8;
@@ -1344,6 +1543,16 @@ pub fn eval_math_expr(expr: &Expr) -> Expr {
                         eval_args[1].as_f64(),
                     ) {
                         return Expr::HexColor(rgb_to_hex(mix_rgb(rgb, (0.0, 0.0, 0.0), amount)));
+                    }
+                }
+                "color-mix" if eval_args.len() == 3 => {
+                    if let Some(hex) = eval_color_mix(&eval_args) {
+                        return Expr::HexColor(hex);
+                    }
+                }
+                "oklch" => {
+                    if let Some(hex) = eval_oklch(&eval_args) {
+                        return Expr::HexColor(hex);
                     }
                 }
                 "min" if !eval_args.is_empty() => {

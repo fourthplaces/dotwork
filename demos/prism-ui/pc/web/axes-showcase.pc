@@ -1,0 +1,270 @@
+// Prism Multi-Axis Theme Showcase — Exclusive Document Variant Axes + Derived OKLab Tokens
+// Demonstrates:
+//   1. 2-state system polarity axis (`scheme = light | dark trigger { system.colorScheme == "dark" }`)
+//      -> `Auto | Light | Dark` Studio pill + CSS `light-dark()` + `color-scheme`
+//   2. Multi-state Page & Accent swatch axes (`page = coconut | almond | sand | peach | blush | sage`,
+//      `accent = terracotta | cobalt | forest | plum`) -> Studio swatch dropdowns
+//   3. 2-state Density axis (`density = comfortable | compact`) -> Studio segmented toggle
+//   4. Live `color-mix(in oklab, ...)` derived tokens that re-evaluate across every axis combo
+//      via `@layer pc.base, pc.derived, pc.override;`
+//   5. Arbitrary nested `mode:` chapter/callout overrides without breaking sibling axes
+target html
+
+/** @label("Appearance") */
+public variant scheme = light | dark trigger { system.colorScheme == "dark" }
+
+/** @label("Page") */
+public variant page = coconut | almond | sand | peach | blush | sage
+
+/** @label("Accent") */
+public variant accent = terracotta | cobalt | forest | plum
+
+/** @label("Density") */
+public variant density = comfortable | compact
+
+// Primitive palette tokens (base = light + coconut + terracotta)
+public token ground: color = #fcfbf9
+public token ink: color = #1c1917
+public token accentColor: color = #9a3f18
+public token cardPad: length = 24px
+public token stackGap: length = 18px
+public token elevation: string = "0 1px 3px rgba(28, 25, 23, 0.08)"
+
+// Derived tokens — never repeated across every palette!
+public token surfaceRaised: color = color-mix(in oklab, ground 94%, ink)
+public token surfaceTint: color = color-mix(in oklab, ground 88%, accentColor)
+public token inkMuted: color = color-mix(in oklab, ink 72%, ground)
+public token hairline: color = color-mix(in oklab, ink 14%, ground)
+
+token variant scheme.dark {
+  ground: #161514
+  ink: #f5f2ed
+  accentColor: #f29d76
+  elevation: "0 2px 10px rgba(0, 0, 0, 0.45)"
+}
+
+token variant page.almond { ground: #f6f0e7 }
+token variant page.sand { ground: #ede4d4 }
+token variant page.peach { ground: #f7e6dc }
+token variant page.blush { ground: #f4e6ea }
+token variant page.sage { ground: #e7eee8 }
+
+token variant scheme.dark + page.almond { ground: #1f1c18 }
+token variant scheme.dark + page.sand { ground: #231f19 }
+token variant scheme.dark + page.peach { ground: #261c19 }
+token variant scheme.dark + page.blush { ground: #241b1f }
+token variant scheme.dark + page.sage { ground: #19211b }
+
+token variant accent.cobalt { accentColor: #1d4ed8 }
+token variant accent.forest { accentColor: #1f5c3e }
+token variant accent.plum { accentColor: #6d28d9 }
+
+token variant scheme.dark + accent.cobalt { accentColor: #7db4fc }
+token variant scheme.dark + accent.forest { accentColor: #6cd49a }
+token variant scheme.dark + accent.plum { accentColor: #c4a0fc }
+
+token variant density.compact {
+  cardPad: 14px
+  stackGap: 10px
+}
+
+/** @frame(x: 40, y: 40, width: 860) */
+public component AxesShowcaseBoard {
+  variant ctaState = rest | hovered trigger { ":hover" } | pressed trigger { ":active" }
+
+  render article sheet {
+    style {
+      display: flex
+      flexDirection: column
+      gap: stackGap
+      padding: cardPad
+      background: ground
+      color: ink
+      fontFamily: "Georgia", ui-serif, serif
+      borderRadius: 12px
+      border: "1px solid"
+      borderColor: hairline
+      boxShadow: elevation
+    }
+
+    header masthead {
+      style {
+        display: flex
+        justifyContent: space-between
+        alignItems: baseline
+        paddingBottom: 12px
+        borderBottom: "2px solid"
+        borderColor: ink
+      }
+      span kicker {
+        style {
+          fontFamily: ui-sans-serif, system-ui, sans-serif
+          fontSize: 11px
+          fontWeight: 700
+          letterSpacing: 1.4px
+          textTransform: uppercase
+          color: accentColor
+        }
+        text "PRISM MULTI-AXIS EDITION"
+      }
+      span meta {
+        style {
+          fontFamily: ui-sans-serif, system-ui, sans-serif
+          fontSize: 12px
+          color: inkMuted
+        }
+        text "6 Pages × 4 Accents × Light/Dark × 2 Densities = 96 Live Themes"
+      }
+    }
+
+    h1 headline {
+      style {
+        margin: 0px
+        fontSize: 34px
+        lineHeight: 1.12
+        letterSpacing: -0.6px
+        fontWeight: 600
+      }
+      text "One token sheet, four orthogonal axes, zero combinatorial blowup"
+    }
+
+    p dek {
+      style {
+        margin: 0px
+        fontSize: 16px
+        lineHeight: 1.55
+        color: inkMuted
+      }
+      text "Derived tokens like surfaceRaised, surfaceTint, inkMuted, and hairline are written once with color-mix(in oklab, ...) and recompute live across every Appearance, Page, Accent, and Density combination."
+    }
+
+    div grid {
+      style {
+        display: grid
+        gridTemplateColumns: "1fr 1fr"
+        gap: stackGap
+      }
+
+      section raisedCard {
+        style {
+          display: flex
+          flexDirection: column
+          gap: 10px
+          padding: cardPad
+          borderRadius: 10px
+          background: surfaceRaised
+          border: "1px solid"
+          borderColor: hairline
+        }
+        span badge {
+          style {
+            alignSelf: flex-start
+            padding: "4px 10px"
+            borderRadius: 999px
+            fontFamily: ui-sans-serif, system-ui, sans-serif
+            fontSize: 11px
+            fontWeight: 600
+            background: surfaceTint
+            color: accentColor
+          }
+          text "Derived Surface"
+        }
+        h2 cardTitle {
+          style {
+            margin: 0px
+            fontSize: 20px
+            fontWeight: 600
+          }
+          text "Live OKLab color-mix()"
+        }
+        p cardBody {
+          style {
+            margin: 0px
+            fontSize: 14px
+            lineHeight: 1.5
+            color: inkMuted
+          }
+          text "Toggle Appearance, Page, Accent, or Density in the right panel — this card updates without a single manual variant block."
+        }
+        button actionBtn(type: "button") {
+          style {
+            alignSelf: flex-start
+            padding: "8px 16px"
+            borderRadius: 8px
+            border: "none"
+            fontFamily: ui-sans-serif, system-ui, sans-serif
+            fontSize: 13px
+            fontWeight: 600
+            background: accentColor
+            color: ground
+            cursor: pointer
+          }
+          style variant ctaState.hovered {
+            opacity: 0.9
+          }
+          style variant ctaState.pressed {
+            opacity: 0.78
+          }
+          text "Read the broadsheet"
+        }
+      }
+
+      section darkInset(mode: scheme.dark) {
+        style {
+          display: flex
+          flexDirection: column
+          gap: 10px
+          padding: cardPad
+          borderRadius: 10px
+          background: ground
+          color: ink
+          border: "1px solid"
+          borderColor: hairline
+        }
+        span insetLabel {
+          style {
+            alignSelf: flex-start
+            padding: "4px 10px"
+            borderRadius: 999px
+            fontFamily: ui-sans-serif, system-ui, sans-serif
+            fontSize: 11px
+            fontWeight: 600
+            background: surfaceTint
+            color: accentColor
+          }
+          text "Scoped mode: scheme.dark"
+        }
+        h2 insetTitle {
+          style {
+            margin: 0px
+            fontSize: 20px
+            fontWeight: 600
+          }
+          text "Independent Dark Chapter"
+        }
+        p insetBody {
+          style {
+            margin: 0px
+            fontSize: 14px
+            lineHeight: 1.5
+            color: inkMuted
+          }
+          text "This nested subtree pins scheme.dark via CSS light-dark() + color-scheme: dark while still inheriting your chosen Accent axis."
+        }
+        div nestedPeach(mode: [scheme.light, page.peach]) {
+          style {
+            padding: "10px 14px"
+            borderRadius: 8px
+            background: ground
+            color: ink
+            fontFamily: ui-sans-serif, system-ui, sans-serif
+            fontSize: 12px
+            border: "1px solid"
+            borderColor: hairline
+          }
+          text "Nested mode: [scheme.light, page.peach] inside dark — arbitrary depth!"
+        }
+      }
+    }
+  }
+}

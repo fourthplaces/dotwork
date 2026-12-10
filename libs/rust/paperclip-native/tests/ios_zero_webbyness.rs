@@ -1236,3 +1236,128 @@ public component ComposeComposerPanel {
     assert!(kotlin.contains("Button(onClick = { onSendButtonClick?.invoke() }"), "expected wired Button:\n{kotlin}");
     assert!(kotlin.contains("private fun ComposeComposerPanelPreview()"), "expected zero-arg @Preview preserved:\n{kotlin}");
 }
+
+#[test]
+fn exclusive_axes_color_mix_swiftui_containers_passthrough_and_modifier_slots_typecheck() {
+    let tokens_pc = r#"public variant scheme = light | dark trigger { system.colorScheme == "dark" }
+public variant page = coconut | sand
+
+public token ground: color = #ffffff
+public token ink: color = #141210
+public token surfaceTint: color = color-mix(in oklab, ground 85%, ink)
+
+token variant scheme.dark {
+  ground: #141312
+  ink: #f5f2ed
+}
+
+token variant page.sand {
+  ground: #ede6da
+}
+"#;
+
+    let screen_pc = r#"target swiftui
+import "./tokens.pc" as t
+
+public component AxisNativeScreen {
+  prop showDetails: bool = false
+
+  render NavigationSplitView root {
+    VStack sidebar {
+      style {
+        background: t.surfaceTint
+        padding: 16px
+      }
+      Text heading { text "Contents" }
+      DisclosureGroup(label: "More") {
+        Text extra { text "Inside disclosure" }
+      }
+    }
+    VStack detail(mode: t.page.sand) {
+      style {
+        background: t.ground
+        padding: 20px
+      }
+      Grid metrics {
+        GridRow row1 {
+          Text k { text "Shade" }
+          Text v { text "85%" }
+        }
+      }
+      ViewThatFits adaptive {
+        HStack { Text wide { text "Wide" } }
+        VStack { Text narrow { text "Narrow" } }
+      }
+      CustomSparkline(caption: "Trend")
+      toolbar {
+        Button shareBtn(label: "Share")
+      }
+      sheet(isPresented: showDetails) {
+        Text sheetBody { text "Inspector" }
+      }
+      contextMenu {
+        Button copyBtn(label: "Copy")
+      }
+    }
+  }
+}
+"#;
+
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens_pc)
+        .with_file("screen.pc", screen_pc);
+    let graph = PcGraph::load("screen.pc", &loader).expect("load screen.pc");
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register(swiftui_schema());
+    let errs: Vec<_> = validate_graph(&graph, &reg)
+        .into_iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(errs.is_empty(), "SwiftUI schema errors: {errs:#?}");
+
+    let out = compile_swiftui(&graph).expect("compile SwiftUI");
+    let swift = &out.swift;
+
+    assert!(swift.contains("NavigationSplitView {"), "expected NavigationSplitView:\n{swift}");
+    assert!(swift.contains("} detail: {"), "expected NavigationSplitView detail closure:\n{swift}");
+    assert!(swift.contains("DisclosureGroup(\"More\")"), "expected DisclosureGroup:\n{swift}");
+    assert!(swift.contains("Grid {"), "expected Grid:\n{swift}");
+    assert!(swift.contains("GridRow {"), "expected GridRow:\n{swift}");
+    assert!(swift.contains("ViewThatFits {"), "expected ViewThatFits:\n{swift}");
+    assert!(swift.contains("CustomSparkline(caption: \"Trend\")"), "expected PascalCase passthrough:\n{swift}");
+    assert!(swift.contains(".toolbar {"), "expected .toolbar modifier slot:\n{swift}");
+    assert!(swift.contains(".sheet(isPresented: .constant(showDetails))"), "expected .sheet modifier slot:\n{swift}");
+    assert!(swift.contains(".contextMenu {"), "expected .contextMenu modifier slot:\n{swift}");
+    assert!(swift.contains("page--sand"), "expected canonical exclusive mode on withModes:\n{swift}");
+
+    // Typecheck the generated Swift 6 output with a mock companion `CustomSparkline` view!
+    if let Ok(sdk_out) = Command::new("xcrun")
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+    {
+        if sdk_out.status.success() {
+            let sdk = String::from_utf8_lossy(&sdk_out.stdout).trim().to_string();
+            let full_swift = format!(
+                "{swift}\npublic struct CustomSparkline: View {{\n    public var caption: String\n    public init(caption: String) {{ self.caption = caption }}\n    public var body: some View {{ Text(caption) }}\n}}\n"
+            );
+            let tmp = std::env::temp_dir().join("paperclip_wave3_axes_macos_check.swift");
+            std::fs::write(&tmp, &full_swift).expect("write temp swift");
+            let status = Command::new("swiftc")
+                .args([
+                    "-typecheck",
+                    "-swift-version",
+                    "6",
+                    "-sdk",
+                    &sdk,
+                    tmp.to_str().unwrap(),
+                ])
+                .output()
+                .expect("invoke swiftc");
+            assert!(
+                status.status.success(),
+                "Wave 3 SwiftUI code failed `swiftc -typecheck`:\n{}\n--- Swift ---\n{full_swift}",
+                String::from_utf8_lossy(&status.stderr)
+            );
+        }
+    }
+}

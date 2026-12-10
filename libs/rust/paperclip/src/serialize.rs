@@ -199,15 +199,21 @@ pub fn serialize_document(doc: &Document) -> String {
                     group,
                     states,
                     initial,
+                    state_triggers,
                     triggers,
                 } => {
-                    if states.first().map(String::as_str) == Some(initial.as_str()) {
-                        out.push_str(&format!("variant {group} = {}", states.join(" | ")));
-                    } else {
-                        out.push_str(&format!(
-                            "variant {group} = {} default {initial}",
-                            states.join(" | ")
-                        ));
+                    out.push_str(&format!("variant {group} = "));
+                    for (idx, st) in states.iter().enumerate() {
+                        if idx > 0 {
+                            out.push_str(" | ");
+                        }
+                        out.push_str(st);
+                        if let Some(tr) = state_triggers.get(st) {
+                            write_inline_triggers(&mut out, tr);
+                        }
+                    }
+                    if states.first().map(String::as_str) != Some(initial.as_str()) {
+                        out.push_str(&format!(" default {initial}"));
                     }
                     write_inline_triggers(&mut out, triggers);
                 }
@@ -452,6 +458,23 @@ fn write_doc_variant(out: &mut String, dv: &DocVariantDecl, level: usize) {
         out.push_str("public ");
     }
     out.push_str(&format!("variant {}", dv.name));
+    if !dv.states.is_empty() {
+        out.push_str(" = ");
+        for (idx, st) in dv.states.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(" | ");
+            }
+            out.push_str(st);
+            if let Some(tr) = dv.state_triggers.get(st) {
+                write_inline_triggers(out, tr);
+            }
+        }
+        if let Some(ref init) = dv.initial {
+            if dv.states.first().map(String::as_str) != Some(init.as_str()) {
+                out.push_str(&format!(" default {init}"));
+            }
+        }
+    }
     write_inline_triggers(out, &dv.triggers);
     out.push('\n');
 }

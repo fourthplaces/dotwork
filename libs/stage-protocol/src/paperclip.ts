@@ -200,6 +200,29 @@ export interface PcInferredDocVariant {
   overrideCount: number;
 }
 
+export interface PcInferredDocVariantState {
+  id: string;
+  name: string;
+  qualifiedName: string;
+  label: string;
+  isDefault: boolean;
+  hasTriggers: boolean;
+  swatchColor?: string;
+  overrideCount: number;
+}
+
+export interface PcInferredDocVariantGroup {
+  name: string;
+  label: string;
+  file: string;
+  isPublic: boolean;
+  defaultState: string;
+  hasTriggers: boolean;
+  hasSystemTrigger: boolean;
+  docText?: string;
+  states: PcInferredDocVariantState[];
+}
+
 export interface PcInferredTypographyPreview {
   fontFamily?: string;
   fontSize?: string;
@@ -224,6 +247,7 @@ export interface PcGraphInterface {
   tokens?: PcInferredToken[];
   types?: PcInferredTypeDecl[];
   docVariants?: PcInferredDocVariant[];
+  docVariantGroups?: PcInferredDocVariantGroup[];
   styleMixins?: PcInferredStyleMixin[];
   components?: PcComponentInterface[];
   /** Cross-target public components mountable inside the active entry target (filtered by engine capabilities). */

@@ -927,19 +927,51 @@ impl<'a> SwiftCtx<'a> {
                     let and_parts: Vec<String> = and_group
                         .iter()
                         .filter_map(|rp| {
+                            let resolved = self.graph.resolve_doc_variant_state(file, rp);
                             let name = rp.segments.last()?.as_str();
                             let mut clauses: Vec<String> = Vec::new();
-                            if name == "dark" {
-                                clauses.push("colorScheme == .dark".to_string());
-                            } else if name == "light" {
-                                clauses.push("colorScheme == .light".to_string());
-                            }
-                            clauses.push(format!("variants.contains(\"{}\")", escape_swift_str(name)));
-                            // If this document variant declares universal viewport triggers (e.g. `viewport.width < 640px`),
-                            // evaluate them automatically against `viewport: CGSize?` too!
-                            if let Some((_, dv)) = self.graph.resolve_doc_variant(file, rp) {
+                            if let Some((owner_file, cid, dv, Some(st))) = resolved {
+                                let dotted = format!("{}.{st}", dv.name);
+                                clauses.push(format!("variants.contains(\"{}\")", escape_swift_str(&cid)));
+                                clauses.push(format!("variants.contains(\"{}\")", escape_swift_str(&dotted)));
+                                let sibling_nots: Vec<String> = dv
+                                    .states
+                                    .iter()
+                                    .filter(|s| s.as_str() != st.as_str())
+                                    .map(|s| {
+                                        let oid = self.graph.canonical_doc_variant_state_id(
+                                            &owner_file,
+                                            &[],
+                                            &dv.name,
+                                            s,
+                                        );
+                                        format!(
+                                            "!variants.contains(\"{}\") && !variants.contains(\"{}.{s}\")",
+                                            escape_swift_str(&oid),
+                                            escape_swift_str(&dv.name)
+                                        )
+                                    })
+                                    .collect();
+                                let guard_prefix = if sibling_nots.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" && {}", sibling_nots.join(" && "))
+                                };
+                                if st.eq_ignore_ascii_case("dark")
+                                    && dv.triggers_for_state(&st).iter().flatten().any(|a| {
+                                        matches!(a, TriggerAtom::Compare { left, .. } if left.segments.first().map(String::as_str) == Some("system"))
+                                    })
+                                {
+                                    clauses.push(format!("(colorScheme == .dark{guard_prefix})"));
+                                } else if st.eq_ignore_ascii_case("light")
+                                    && dv.triggers_for_state(&st).iter().flatten().any(|a| {
+                                        matches!(a, TriggerAtom::Compare { left, .. } if left.segments.first().map(String::as_str) == Some("system"))
+                                    })
+                                {
+                                    clauses.push(format!("(colorScheme == .light{guard_prefix})"));
+                                }
                                 let vp_or: Vec<String> = dv
-                                    .triggers
+                                    .triggers_for_state(&st)
                                     .iter()
                                     .filter_map(|tgroup| {
                                         let vp_and: Vec<String> = tgroup
@@ -973,9 +1005,59 @@ impl<'a> SwiftCtx<'a> {
                                     .collect();
                                 if !vp_or.is_empty() {
                                     clauses.push(format!(
-                                        "(viewport.map {{ {} }} ?? false)",
+                                        "((viewport.map {{ {} }} ?? false){guard_prefix})",
                                         vp_or.join(" || ")
                                     ));
+                                }
+                            } else {
+                                if name == "dark" {
+                                    clauses.push("colorScheme == .dark".to_string());
+                                } else if name == "light" {
+                                    clauses.push("colorScheme == .light".to_string());
+                                }
+                                clauses.push(format!("variants.contains(\"{}\")", escape_swift_str(name)));
+                                // If this document variant declares universal viewport triggers (e.g. `viewport.width < 640px`),
+                                // evaluate them automatically against `viewport: CGSize?` too!
+                                if let Some((_, dv)) = self.graph.resolve_doc_variant(file, rp) {
+                                    let vp_or: Vec<String> = dv
+                                        .triggers
+                                        .iter()
+                                        .filter_map(|tgroup| {
+                                            let vp_and: Vec<String> = tgroup
+                                                .iter()
+                                                .filter_map(|atom| {
+                                                    let uq = paperclip::parse_universal_query_atom(atom)?;
+                                                    match uq {
+                                                        paperclip::UniversalQuery::ViewportWidth { op, value_px } => {
+                                                            Some(format!("($0.width {op} {})", format_num(value_px)))
+                                                        }
+                                                        paperclip::UniversalQuery::ViewportHeight { op, value_px } => {
+                                                            Some(format!("($0.height {op} {})", format_num(value_px)))
+                                                        }
+                                                        paperclip::UniversalQuery::ViewportOrientation(o) => {
+                                                            if o == "landscape" {
+                                                                Some("($0.width > $0.height)".to_string())
+                                                            } else {
+                                                                Some("($0.height >= $0.width)".to_string())
+                                                            }
+                                                        }
+                                                        _ => None,
+                                                    }
+                                                })
+                                                .collect();
+                                            if vp_and.is_empty() {
+                                                None
+                                            } else {
+                                                Some(vp_and.join(" && "))
+                                            }
+                                        })
+                                        .collect();
+                                    if !vp_or.is_empty() {
+                                        clauses.push(format!(
+                                            "(viewport.map {{ {} }} ?? false)",
+                                            vp_or.join(" || ")
+                                        ));
+                                    }
                                 }
                             }
                             if clauses.len() == 1 {
@@ -1039,7 +1121,7 @@ impl<'a> SwiftCtx<'a> {
             "    public func withSurface(_ surface: String) -> {struct_name} {{\n        withModes([surface])\n    }}\n\n"
         ));
         out.push_str(&format!(
-            "    public func withModes(_ modes: [String]) -> {struct_name} {{\n        var merged = self.activeVariants\n        var scheme = self.resolvedColorScheme\n        for m in modes {{\n            if m == \"dark\" {{\n                scheme = .dark\n                merged.remove(\"light\")\n            }} else if m == \"light\" {{\n                scheme = .light\n                merged.remove(\"dark\")\n            }} else {{\n                merged.insert(m)\n            }}\n        }}\n        return Self.resolve(colorScheme: scheme, variants: merged, viewport: self.resolvedViewport)\n    }}\n}}\n\n"
+            "    public func withModes(_ modes: [String]) -> {struct_name} {{\n        var merged = self.activeVariants\n        var scheme = self.resolvedColorScheme\n        for m in modes {{\n            if let sep = m.range(of: \"--\") {{\n                let prefix = String(m[..<sep.upperBound])\n                merged = merged.filter {{ !$0.hasPrefix(prefix) }}\n                let state = String(m[sep.upperBound...])\n                if state == \"dark\" {{ scheme = .dark }} else if state == \"light\" {{ scheme = .light }}\n                merged.insert(m)\n            }} else if let dot = m.firstIndex(of: \".\") {{\n                let axis = String(m[..<dot])\n                let state = String(m[m.index(after: dot)...])\n                merged = merged.filter {{ !$0.hasPrefix(axis + \".\") && !$0.hasPrefix(axis + \"--\") }}\n                if state == \"dark\" {{ scheme = .dark }} else if state == \"light\" {{ scheme = .light }}\n                merged.insert(m)\n            }} else if m == \"dark\" {{\n                scheme = .dark\n                merged.remove(\"light\")\n            }} else if m == \"light\" {{\n                scheme = .light\n                merged.remove(\"dark\")\n            }} else {{\n                merged.insert(m)\n            }}\n        }}\n        return Self.resolve(colorScheme: scheme, variants: merged, viewport: self.resolvedViewport)\n    }}\n}}\n\n"
         ));
 
         out.push_str(&format!(
@@ -2790,6 +2872,7 @@ impl<'a> SwiftCtx<'a> {
 
         // Determine container view from style `display` + `flexDirection` (or native SwiftUI tag)
         let base_decls = self.collect_flattened_base_decls(file, el);
+        let mut is_passthrough_view = false;
         let container = match el.tag.as_str() {
             "VStack"
             | "HStack"
@@ -2801,11 +2884,16 @@ impl<'a> SwiftCtx<'a> {
             | "Group"
             | "ScrollView"
             | "NavigationStack"
+            | "NavigationSplitView"
             | "NavigationLink"
             | "TabView"
             | "List"
             | "Section"
-            | "Form" => el.tag.as_str(),
+            | "Form"
+            | "Grid"
+            | "GridRow"
+            | "DisclosureGroup"
+            | "ViewThatFits" => el.tag.as_str(),
             _ => {
                 let is_strict = self.options.strict_native
                     || self
@@ -2848,19 +2936,30 @@ impl<'a> SwiftCtx<'a> {
                     ));
                     return;
                 }
-                let disp = base_decls
-                    .get("display")
-                    .and_then(|e| e.as_str_like())
-                    .unwrap_or("block");
-                let dir = base_decls
-                    .get("flexDirection")
-                    .or_else(|| base_decls.get("flex-direction"))
-                    .and_then(|e| e.as_str_like())
-                    .unwrap_or("column");
-                if disp == "flex" && dir == "row" {
-                    "HStack"
+                // Pass through PascalCase SwiftUI / companion views (`DatePicker`, `Chart`, `Map`,
+                // custom `PencilCanvas`) instead of silently downgrading them to `VStack`.
+                // Note: `Text` with child `text "..."` nodes is a Paperclip text wrapper that
+                // lowers to `VStack`/`Text` below and must NOT be emitted as `Text() { ... }`.
+                if el.tag != "Text"
+                    && el.tag.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                {
+                    is_passthrough_view = true;
+                    el.tag.as_str()
                 } else {
-                    "VStack"
+                    let disp = base_decls
+                        .get("display")
+                        .and_then(|e| e.as_str_like())
+                        .unwrap_or("block");
+                    let dir = base_decls
+                        .get("flexDirection")
+                        .or_else(|| base_decls.get("flex-direction"))
+                        .and_then(|e| e.as_str_like())
+                        .unwrap_or("column");
+                    if disp == "flex" && dir == "row" {
+                        "HStack"
+                    } else {
+                        "VStack"
+                    }
                 }
             }
         };
@@ -2926,6 +3025,15 @@ impl<'a> SwiftCtx<'a> {
                     .unwrap_or_else(|| "\"Open\"".to_string());
                 format!("NavigationLink({lbl})")
             }
+            ("DisclosureGroup", _) => {
+                let lbl = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "label" || k == "title")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"Details\"".to_string());
+                format!("DisclosureGroup({lbl})")
+            }
             ("ScrollView", _) => {
                 let horiz = el
                     .args
@@ -2945,27 +3053,190 @@ impl<'a> SwiftCtx<'a> {
                     format!("ScrollView(.vertical, showsIndicators: {indicators})")
                 }
             }
-            (other, _) => other.to_string(),
+            (other, _) => {
+                if is_passthrough_view {
+                    let passthrough_args: Vec<String> = el
+                        .args
+                        .iter()
+                        .filter(|(k, _)| {
+                            !matches!(
+                                k.as_str(),
+                                "id"
+                                    | "class"
+                                    | "className"
+                                    | "mode"
+                                    | "navigationTitle"
+                                    | "navigationBarTitleDisplayMode"
+                                    | "titleDisplayMode"
+                                    | "tabTitle"
+                                    | "tabIcon"
+                                    | "scrollDismissesKeyboard"
+                                    | "tag"
+                            )
+                        })
+                        .map(|(k, v)| {
+                            let val = self.swift_prop_or_expr(file, comp, v, None);
+                            format!("{}: {val}", escape_swift_ident(k))
+                        })
+                        .collect();
+                    if passthrough_args.is_empty() {
+                        format!("{other}()")
+                    } else {
+                        format!("{other}({})", passthrough_args.join(", "))
+                    }
+                } else {
+                    other.to_string()
+                }
+            }
         };
 
-        out.push_str(&format!("{pad}{header} {{\n"));
-        if el.children.is_empty() {
-            out.push_str(&format!("{pad}    EmptyView()\n"));
-        } else {
-            for c in &el.children {
+        // Partition trailing SwiftUI `@ViewBuilder` modifier slot children (`sheet`, `popover`,
+        // `toolbar`, `contextMenu`) out of the container body so they emit as modifiers on the view.
+        let mut body_children: Vec<&ChildNode> = Vec::new();
+        let mut modifier_slots: Vec<&ElementNode> = Vec::new();
+        for c in &el.children {
+            if let ChildNode::Element(sub) = c {
+                if matches!(
+                    sub.tag.as_str(),
+                    "sheet" | "popover" | "toolbar" | "contextMenu"
+                ) {
+                    modifier_slots.push(sub);
+                    continue;
+                }
+            }
+            body_children.push(c);
+        }
+
+        if container == "NavigationSplitView" {
+            out.push_str(&format!("{pad}NavigationSplitView {{\n"));
+            if let Some(sidebar) = body_children.first() {
                 self.emit_child_view(
                     file,
                     comp,
-                    c,
+                    sidebar,
                     indent + 1,
                     prop_types,
                     override_surface,
                     this_override_field,
                     out,
                 );
+            } else {
+                out.push_str(&format!("{pad}    EmptyView()\n"));
             }
+            if body_children.len() >= 3 {
+                out.push_str(&format!("{pad}}} content: {{\n"));
+                self.emit_child_view(
+                    file,
+                    comp,
+                    body_children[1],
+                    indent + 1,
+                    prop_types,
+                    override_surface,
+                    this_override_field,
+                    out,
+                );
+                out.push_str(&format!("{pad}}} detail: {{\n"));
+                for c in &body_children[2..] {
+                    self.emit_child_view(
+                        file,
+                        comp,
+                        c,
+                        indent + 1,
+                        prop_types,
+                        override_surface,
+                        this_override_field,
+                        out,
+                    );
+                }
+                out.push_str(&format!("{pad}}}"));
+            } else {
+                out.push_str(&format!("{pad}}} detail: {{\n"));
+                if let Some(detail) = body_children.get(1) {
+                    self.emit_child_view(
+                        file,
+                        comp,
+                        detail,
+                        indent + 1,
+                        prop_types,
+                        override_surface,
+                        this_override_field,
+                        out,
+                    );
+                } else {
+                    out.push_str(&format!("{pad}    EmptyView()\n"));
+                }
+                out.push_str(&format!("{pad}}}"));
+            }
+        } else if is_passthrough_view && body_children.is_empty() {
+            out.push_str(&format!("{pad}{header}"));
+        } else {
+            out.push_str(&format!("{pad}{header} {{\n"));
+            if body_children.is_empty() {
+                out.push_str(&format!("{pad}    EmptyView()\n"));
+            } else {
+                for c in &body_children {
+                    self.emit_child_view(
+                        file,
+                        comp,
+                        c,
+                        indent + 1,
+                        prop_types,
+                        override_surface,
+                        this_override_field,
+                        out,
+                    );
+                }
+            }
+            out.push_str(&format!("{pad}}}"));
         }
-        out.push_str(&format!("{pad}}}"));
+
+        for slot in &modifier_slots {
+            match slot.tag.as_str() {
+                "sheet" | "popover" => {
+                    let presented = slot
+                        .args
+                        .iter()
+                        .find(|(k, _)| k == "isPresented" || k == "presented")
+                        .map(|(_, v)| {
+                            let s = self.swift_prop_or_expr(file, comp, v, None);
+                            if s.starts_with('$') || s.starts_with(".constant(") {
+                                s
+                            } else {
+                                format!(".constant({s})")
+                            }
+                        })
+                        .unwrap_or_else(|| ".constant(true)".to_string());
+                    out.push_str(&format!(
+                        "\n{pad}.{}(isPresented: {presented}) {{\n",
+                        slot.tag
+                    ));
+                }
+                "toolbar" => {
+                    out.push_str(&format!("\n{pad}.toolbar {{\n"));
+                }
+                "contextMenu" => {
+                    out.push_str(&format!("\n{pad}.contextMenu {{\n"));
+                }
+                _ => continue,
+            }
+            if slot.children.is_empty() {
+                out.push_str(&format!("{pad}    EmptyView()\n"));
+            } else {
+                for c in &slot.children {
+                    self.emit_child_view(
+                        file,
+                        comp,
+                        c,
+                        indent + 1,
+                        prop_types,
+                        override_surface,
+                        this_override_field,
+                        out,
+                    );
+                }
+            }
+            out.push_str(&format!("{pad}}}"));
+        }
 
         // Native iOS chrome modifiers from element args (guarded with `#if os(iOS)` where UIKit-only)
         if let Some((_, title_v)) = el.args.iter().find(|(k, _)| k == "navigationTitle") {

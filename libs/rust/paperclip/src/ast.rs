@@ -1,6 +1,8 @@
 //! Target-agnostic Paperclip (`.pc`) AST with deterministic `source_id`s, byte/line-col spans,
 //! and structured `docco` comments cleanly separated from runtime semantics.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -479,11 +481,43 @@ pub struct DocVariantDecl {
     pub id: String,
     pub is_public: bool,
     pub name: String,
+    /// When non-empty, declares an exclusive multi-state axis (`public variant page = coconut | almond | sand`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
+    /// Default state for an exclusive axis (defaults to `states[0]` when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
+    /// Per-state trigger predicates (`light | dark trigger { system.colorScheme == "dark" }`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub state_triggers: BTreeMap<String, Vec<Vec<TriggerAtom>>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<Vec<TriggerAtom>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<DocComment>,
     pub span: Span,
+}
+
+impl DocVariantDecl {
+    pub fn is_exclusive(&self) -> bool {
+        !self.states.is_empty()
+    }
+
+    pub fn default_state(&self) -> Option<&str> {
+        self.initial
+            .as_deref()
+            .or_else(|| self.states.first().map(String::as_str))
+    }
+
+    pub fn triggers_for_state(&self, state: &str) -> &[Vec<TriggerAtom>] {
+        self.state_triggers
+            .get(state)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn has_any_triggers(&self) -> bool {
+        !self.triggers.is_empty() || self.state_triggers.values().any(|t| !t.is_empty())
+    }
 }
 
 /// Single token override entry inside a `token variant <combo> { target: value }` block.
@@ -1113,6 +1147,8 @@ pub enum VariantKind {
         group: String,
         states: Vec<String>,
         initial: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        state_triggers: BTreeMap<String, Vec<Vec<TriggerAtom>>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         triggers: Vec<Vec<TriggerAtom>>,
     },

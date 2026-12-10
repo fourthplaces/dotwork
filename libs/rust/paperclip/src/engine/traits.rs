@@ -241,6 +241,23 @@ fn build_token_matrix(graph: &PcGraph) -> BTreeMap<String, BTreeMap<String, Valu
         } else {
             &[]
         };
+        if dv.is_exclusive() {
+            for st in &dv.states {
+                let canonical_id =
+                    graph.canonical_doc_variant_state_id(&owner_file, ns_prefix, &dv.name, st);
+                let mut active = BTreeSet::new();
+                active.insert(canonical_id.clone());
+                let resolved: BTreeMap<String, Value> = graph
+                    .collect_canonical_tokens_for_variants(&active)
+                    .into_iter()
+                    .map(|(k, expr)| (k, expr_to_json_value(&expr)))
+                    .collect();
+                if !resolved.is_empty() {
+                    matrix.insert(canonical_id, resolved);
+                }
+            }
+            continue;
+        }
         let canonical_id = graph.canonical_doc_variant_id(&owner_file, ns_prefix, &dv.name);
         let mut active = BTreeSet::new();
         active.insert(canonical_id.clone());

@@ -1088,4 +1088,37 @@ describe('Dotwork domains & reducers', () => {
     const remainingIds = selectInspectorSections(after).map((s) => s.id);
     assert.deepEqual(remainingIds, ['scene-transition']);
   });
+
+  it('handles exclusive document variant axes (prefix swap and clear-to-Auto/default)', () => {
+    const { machine } = makeTestMachine();
+    openLoadedProject(machine);
+
+    // Select page--sand and scheme--dark on two independent axes
+    machine.dispatch({
+      type: 'ui/docVariantToggled',
+      name: 'page--sand',
+      exclusivePeers: ['page--coconut', 'page--sand', 'page--peach'],
+    });
+    machine.dispatch({
+      type: 'ui/docVariantToggled',
+      name: 'scheme--dark',
+      exclusivePeers: ['scheme--light', 'scheme--dark'],
+    });
+    assert.deepEqual(machine.getState().stage.activeDocVariants, ['page--sand', 'scheme--dark']);
+
+    // Selecting page--peach replaces page--sand automatically (even without explicit exclusivePeers!)
+    machine.dispatch({
+      type: 'ui/docVariantToggled',
+      name: 'page--peach',
+    });
+    assert.deepEqual(machine.getState().stage.activeDocVariants, ['scheme--dark', 'page--peach']);
+
+    // Clearing scheme axis back to Auto (`name: ''` + `exclusivePeers`) removes scheme--dark, keeps page--peach
+    machine.dispatch({
+      type: 'ui/docVariantToggled',
+      name: '',
+      exclusivePeers: ['scheme--light', 'scheme--dark'],
+    });
+    assert.deepEqual(machine.getState().stage.activeDocVariants, ['page--peach']);
+  });
 });

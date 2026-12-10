@@ -2,6 +2,8 @@
 //! typed `[a, b]` lists and `{ k: v }` maps, `docco` comments (`/** @... */`), exclusive
 //! `variant group = a | b`, `transition`, `blend`, `override`, `slot`/`insert`, and `Scene extends`.
 
+use std::collections::BTreeMap;
+
 use crate::ast::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1429,7 +1431,40 @@ impl<'a> Parser<'a> {
     ) -> Result<DocVariantDecl, ParseError> {
         let name = self.parse_ident()?;
         self.skip_ws_and_comments();
-        let triggers = if self.eat_keyword("trigger") {
+        let mut states = Vec::new();
+        let mut initial = None;
+        let mut state_triggers: BTreeMap<String, Vec<Vec<TriggerAtom>>> = BTreeMap::new();
+        let triggers = if self.peek() == Some('=') {
+            self.advance();
+            loop {
+                let st = self.parse_ident()?;
+                self.skip_ws_and_comments();
+                if self.eat_keyword("trigger") {
+                    let tr = self.parse_trigger_body()?;
+                    if !tr.is_empty() {
+                        state_triggers.insert(st.clone(), tr);
+                    }
+                    self.skip_ws_and_comments();
+                }
+                states.push(st);
+                if self.peek() == Some('|') {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+            initial = if self.eat_keyword("default") {
+                Some(self.parse_ident()?)
+            } else {
+                states.first().cloned()
+            };
+            self.skip_ws_and_comments();
+            if self.eat_keyword("trigger") {
+                self.parse_trigger_body()?
+            } else {
+                Vec::new()
+            }
+        } else if self.eat_keyword("trigger") {
             self.parse_trigger_body()?
         } else {
             Vec::new()
@@ -1441,6 +1476,9 @@ impl<'a> Parser<'a> {
             id: self.alloc_id("dvar"),
             is_public,
             name,
+            states,
+            initial,
+            state_triggers,
             triggers,
             doc,
             span: self.span_from(start),
@@ -1994,9 +2032,18 @@ impl<'a> Parser<'a> {
         if self.peek() == Some('=') {
             self.advance();
             let mut states = Vec::new();
+            let mut state_triggers: BTreeMap<String, Vec<Vec<TriggerAtom>>> = BTreeMap::new();
             loop {
-                states.push(self.parse_ident()?);
+                let st = self.parse_ident()?;
                 self.skip_ws_and_comments();
+                if self.eat_keyword("trigger") {
+                    let tr = self.parse_trigger_body()?;
+                    if !tr.is_empty() {
+                        state_triggers.insert(st.clone(), tr);
+                    }
+                    self.skip_ws_and_comments();
+                }
+                states.push(st);
                 if self.peek() == Some('|') {
                     self.advance();
                     continue;
@@ -2008,6 +2055,7 @@ impl<'a> Parser<'a> {
             } else {
                 states.first().cloned().unwrap_or_default()
             };
+            self.skip_ws_and_comments();
             let triggers = if self.eat_keyword("trigger") {
                 self.parse_trigger_body()?
             } else {
@@ -2019,6 +2067,7 @@ impl<'a> Parser<'a> {
                     group: name,
                     states,
                     initial,
+                    state_triggers,
                     triggers,
                 },
                 span: self.span_from(start),

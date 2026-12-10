@@ -910,7 +910,14 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     }
     case 'ui/docVariantToggled': {
       const name = event.name.trim();
-      if (!name) return;
+      if (!name) {
+        // Clearing an exclusive axis back to `Auto` / default state
+        if (event.exclusivePeers && event.exclusivePeers.length > 0) {
+          const peerSet = new Set(event.exclusivePeers);
+          st.activeDocVariants = st.activeDocVariants.filter((v) => !peerSet.has(v));
+        }
+        return;
+      }
       const idx = st.activeDocVariants.indexOf(name);
       if (idx >= 0) {
         st.activeDocVariants.splice(idx, 1);
@@ -918,6 +925,12 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
         if (event.exclusivePeers && event.exclusivePeers.length > 0) {
           const peerSet = new Set(event.exclusivePeers);
           st.activeDocVariants = st.activeDocVariants.filter((v) => !peerSet.has(v));
+        }
+        // Also enforce automatic same-axis exclusivity for canonical `<axis>--<state>` IDs
+        const sep = name.indexOf('--');
+        if (sep > 0) {
+          const axisPrefix = name.slice(0, sep + 2);
+          st.activeDocVariants = st.activeDocVariants.filter((v) => !v.startsWith(axisPrefix));
         }
         st.activeDocVariants.push(name);
       }
