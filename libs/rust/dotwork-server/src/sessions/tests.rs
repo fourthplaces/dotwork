@@ -360,43 +360,55 @@ mod brushwork_bundle_tests {
 
         // Tier 2: Multi-component / greenfield builds -> Parallel Shotgun
         assert_eq!(
-            classify_studio_chat_route("Build a 4-card editorial dashboard", "html", false, false),
+            classify_studio_chat_route("Build a 4-card editorial dashboard", "html", false, false, false),
             StudioChatRoute::Shotgun
         );
         assert_eq!(
-            classify_studio_chat_route("Create a pricing page with 3 tiers", "swiftui", false, false),
+            classify_studio_chat_route("Create a pricing page with 3 tiers", "swiftui", false, false, false),
             StudioChatRoute::Shotgun
         );
         assert_eq!(
-            classify_studio_chat_route("Add 2 telemetry cards", "compose", false, false),
+            classify_studio_chat_route("Add 2 telemetry cards", "compose", false, false, false),
             StudioChatRoute::Shotgun
         );
 
-        // Tier 1: Quick direct UI tweaks -> 1-hop fast_text_stream (html, swiftui, compose)
+        // Tier 1: Quick direct UI tweaks & deictic / selected-element edits -> FastEdit (NEVER Shotgun!)
         assert_eq!(
-            classify_studio_chat_route("Make the hero button darker", "html", false, false),
+            classify_studio_chat_route("Make the hero button darker", "html", false, false, false),
             StudioChatRoute::FastEdit
         );
         assert_eq!(
-            classify_studio_chat_route("Change title to Lumen Pro and bump padding", "swiftui", false, false),
+            classify_studio_chat_route("Change title to Lumen Pro and bump padding", "swiftui", false, false, false),
+            StudioChatRoute::FastEdit
+        );
+        assert_eq!(
+            classify_studio_chat_route("Add 2 bullet points to this card", "html", false, false, false),
+            StudioChatRoute::FastEdit
+        );
+        assert_eq!(
+            classify_studio_chat_route("Add a button inside this checkout panel", "html", false, false, true),
+            StudioChatRoute::FastEdit
+        );
+        assert_eq!(
+            classify_studio_chat_route("Add 2 metric tiles", "html", false, false, true),
             StudioChatRoute::FastEdit
         );
 
         // Tier 3: Doodles, attached screenshots, visual inspection, or complex scripts -> FullAgent
         assert_eq!(
-            classify_studio_chat_route("Build a 4-card dashboard", "html", true, false),
+            classify_studio_chat_route("Build a 4-card dashboard", "html", true, false, false),
             StudioChatRoute::FullAgent
         );
         assert_eq!(
-            classify_studio_chat_route("Build a 4-card dashboard", "html", false, true),
+            classify_studio_chat_route("Build a 4-card dashboard", "html", false, true, false),
             StudioChatRoute::FullAgent
         );
         assert_eq!(
-            classify_studio_chat_route("Why is the card overlapping?", "html", false, false),
+            classify_studio_chat_route("Why is the card overlapping?", "html", false, false, false),
             StudioChatRoute::FullAgent
         );
         assert_eq!(
-            classify_studio_chat_route("Refactor behavior.js state machine", "html", false, false),
+            classify_studio_chat_route("Refactor behavior.js state machine", "html", false, false, false),
             StudioChatRoute::FullAgent
         );
     }

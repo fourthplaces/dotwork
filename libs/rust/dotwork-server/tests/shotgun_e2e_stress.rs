@@ -713,6 +713,28 @@ async fn shotgun_07_studio_chat_auto_routes_greenfield_to_shotgun_prewarms_and_e
     );
     assert_eq!(outcome.model, "gemini-2.5-flash-lite-mock");
 
+    // Verify parallel workers received full existing workspace tokens (including `palette.ink`),
+    // existing component signatures (`Hero`), local file code/style DNA, AND `nextFrameOrigin`!
+    let worker_sys = designer.seen_worker_system_prompts.lock().clone();
+    assert!(!worker_sys.is_empty());
+    let first_sys = &worker_sys[0];
+    assert!(
+        first_sys.contains("palette.ink=#141210"),
+        "workers must see existing namespaced workspace tokens: {first_sys}"
+    );
+    assert!(
+        first_sys.contains("Hero(title)"),
+        "workers must see existing workspace component signatures: {first_sys}"
+    );
+    assert!(
+        first_sys.contains("background: var(t.surface)"),
+        "workers must see existing file style DNA: {first_sys}"
+    );
+    assert!(
+        first_sys.contains("nextFrameOrigin"),
+        "workers & architect must receive Studio Chat canvas layout context: {first_sys}"
+    );
+
     let mut saw_ghost_before_ready = false;
     let mut saw_ready = false;
     let mut saw_shotgun_designer_turn = false;

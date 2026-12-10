@@ -3630,6 +3630,10 @@ export default plugin;
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 base_rev: args.get("baseRev").and_then(Value::as_u64),
+                context: args
+                    .get("context")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             };
             let outcome = store.run_shotgun(&sid, req).await?;
             Ok(ToolReply::json(

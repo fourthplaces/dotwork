@@ -1308,6 +1308,7 @@ pub(crate) fn classify_studio_chat_route(
     target: &str,
     has_doodles: bool,
     has_attached_images: bool,
+    has_selection: bool,
 ) -> StudioChatRoute {
     if has_doodles || has_attached_images {
         return StudioChatRoute::FullAgent;
@@ -1321,6 +1322,27 @@ pub(crate) fn classify_studio_chat_route(
     const NO_SHOTGUN_PREFIXES: &[&str] = &[
         "why ", "how ", "what ", "explain", "fix ", "debug", "undo", "redo", "delete ", "remove ",
         "rename ", "change ", "make it ", "make the ", "set ", "update ", "tweak ", "adjust ",
+    ];
+    // Deictic references ("to this card", "inside this panel", "here", "in it") mean the user is
+    // targeting an existing node/component in place — NEVER fan out brand-new top-level artboards!
+    const DEICTIC_TARGETING_CUES: &[&str] = &[
+        "to this ",
+        "in this ",
+        "on this ",
+        "inside this ",
+        "into this ",
+        "this card",
+        "this component",
+        "this section",
+        "this panel",
+        "this button",
+        "this header",
+        "this footer",
+        "in it",
+        "to it",
+        "inside it",
+        "selected ",
+        " right here",
     ];
     const COMPLEX_AGENT_CUES: &[&str] = &[
         "refactor",
@@ -1341,14 +1363,16 @@ pub(crate) fn classify_studio_chat_route(
         "thread",
     ];
 
-    let blocked_for_shotgun = NO_SHOTGUN_PREFIXES.iter().any(|p| lower.starts_with(p))
+    let is_deictic_edit = DEICTIC_TARGETING_CUES.iter().any(|c| lower.contains(c));
+    let blocked_for_shotgun = is_deictic_edit
+        || NO_SHOTGUN_PREFIXES.iter().any(|p| lower.starts_with(p))
         || COMPLEX_AGENT_CUES.iter().any(|c| lower.contains(c));
     if !blocked_for_shotgun {
         const BUILD_VERBS: &[&str] = &[
             "build ", "create ", "generate ", "design ", "scaffold ", "make a ", "make me ",
             "add ", "compose ", "synthesize ",
         ];
-        const MULTI_SLICE_NOUNS: &[&str] = &[
+        const GREENFIELD_SCREEN_NOUNS: &[&str] = &[
             "dashboard",
             "landing page",
             "pricing",
@@ -1362,8 +1386,10 @@ pub(crate) fn classify_studio_chat_route(
             "portal",
             "storefront",
             "checkout",
-            "settings",
             "onboarding",
+        ];
+        const MULTI_SLICE_NOUNS: &[&str] = &[
+            "settings",
             "cards",
             "components",
             "sections",
@@ -1378,9 +1404,17 @@ pub(crate) fn classify_studio_chat_route(
             "multiple ",
         ];
         let has_build_verb = BUILD_VERBS.iter().any(|v| lower.contains(v));
+        let has_greenfield = GREENFIELD_SCREEN_NOUNS.iter().any(|n| lower.contains(n));
         let has_multi_noun = MULTI_SLICE_NOUNS.iter().any(|n| lower.contains(n));
         let has_plural_count = PLURAL_COUNTS.iter().any(|c| lower.contains(c));
-        if has_build_verb && (has_multi_noun || has_plural_count) {
+        // If the user currently has a specific element/component selected, ONLY route to Shotgun
+        // when they explicitly ask for a full greenfield screen/dashboard/page (not "add 2 rows").
+        let qualifies_for_shotgun = if has_selection {
+            has_build_verb && has_greenfield
+        } else {
+            has_build_verb && (has_greenfield || has_multi_noun || has_plural_count)
+        };
+        if qualifies_for_shotgun {
             return StudioChatRoute::Shotgun;
         }
     }
@@ -1687,21 +1721,62 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
             .get("target")
             .and_then(Value::as_str)
             .unwrap_or("html");
+        let has_selection = brief.get("focus").is_some_and(|f| {
+            f.get("selectedLayerName").and_then(Value::as_str).is_some()
+                || f.get("selectedEntityId").and_then(Value::as_str).is_some()
+                || f.get("selectedNodes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+        });
         let chat_route = classify_studio_chat_route(
             prompt,
             brief_target,
             has_doodles,
             !frames_base64.is_empty(),
+            has_selection,
         );
 
         // Tier 2 Fast Path: automatically route multi-component / greenfield Studio Chat prompts
-        // to parallel pipelined Shotgun (with instant ghost artboards + 30fps per-slice streaming).
+        // to parallel pipelined Shotgun (with instant ghost artboards + 30fps per-slice streaming
+        // + full conversation history & non-overlapping `nextFrameOrigin` context).
         // Falls through seamlessly to the standard agent loop if Shotgun fails or commits 0 slices.
         if chat_route == StudioChatRoute::Shotgun {
             let active_pc_file = brief
                 .get("pcEntry")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let mut ctx_parts: Vec<String> = Vec::new();
+            if recent_history.len() > 1 {
+                let prior = &recent_history[..recent_history.len().saturating_sub(1)];
+                let tail: Vec<String> = prior
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .rev()
+                    .filter_map(|m| {
+                        let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
+                        let text = m.get("text").and_then(Value::as_str)?.trim();
+                        if text.is_empty() {
+                            None
+                        } else {
+                            Some(format!("{role}: {}", truncate_label(text, 140)))
+                        }
+                    })
+                    .collect();
+                if !tail.is_empty() {
+                    ctx_parts.push(format!("Recent chat:\n{}", tail.join("\n")));
+                }
+            }
+            if let Some(origin) = brief.get("nextFrameOrigin") {
+                ctx_parts.push(format!(
+                    "Start new artboard @frame origins at or right of nextFrameOrigin={origin} so frames never overlap existing artboards."
+                ));
+            }
+            let shotgun_context = if ctx_parts.is_empty() {
+                None
+            } else {
+                Some(ctx_parts.join("\n"))
+            };
             self.set_agent_activity_connection(
                 session_id,
                 &chat_ctx.actor.id,
@@ -1722,6 +1797,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         target: Some(brief_target.to_string()),
                         file: active_pc_file,
                         max_workers: Some(4),
+                        context: shotgun_context,
                         ..Default::default()
                     },
                 )

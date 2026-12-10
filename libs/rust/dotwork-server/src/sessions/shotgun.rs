@@ -49,6 +49,11 @@ pub struct ShotgunRequest {
     pub plan_only: bool,
     #[serde(default)]
     pub base_rev: Option<u64>,
+    /// Optional conversational / selection / layout context (e.g. recent Studio Chat turns,
+    /// active canvas selection, and `nextFrameOrigin`) forwarded to both the Architect and
+    /// the shared KV-cached worker prompt so generated slices match ongoing discussion & code.
+    #[serde(default)]
+    pub context: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -469,17 +474,107 @@ fn summarize_target_schema(
     }
 }
 
+fn format_token_expr(expr: &paperclip::Expr) -> String {
+    match expr {
+        paperclip::Expr::HexColor(c) => c.clone(),
+        paperclip::Expr::Measurement { value, unit } => format!("{value}{unit}"),
+        paperclip::Expr::Number(n) => n.to_string(),
+        paperclip::Expr::Bool(b) => b.to_string(),
+        paperclip::Expr::Str(s) => s.clone(),
+        paperclip::Expr::Keyword(k) | paperclip::Expr::Raw(k) => k.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn collect_namespace_token_pairs(
+    prefix: &str,
+    ns: &paperclip::ast::NamespaceDecl,
+    out: &mut BTreeMap<String, String>,
+) {
+    for tok in &ns.tokens {
+        out.insert(format!("{prefix}{}", tok.name), format_token_expr(&tok.value));
+    }
+    for child in &ns.namespaces {
+        let next = format!("{prefix}{}.", child.name);
+        collect_namespace_token_pairs(&next, child, out);
+    }
+}
+
+/// Extract all existing public workspace tokens (including dotted namespace paths like
+/// `palette.ink=#141210`) so Shotgun workers NEVER lose the existing palette even when the
+/// Architect omits unchanged `themeTokens`.
+fn collect_workspace_token_pairs(pc_files: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (rel, src) in pc_files {
+        let Ok(doc) = paperclip::parse_document(src, rel) else {
+            continue;
+        };
+        for tok in doc.tokens.iter().filter(|t| t.is_public) {
+            out.insert(tok.name.clone(), format_token_expr(&tok.value));
+        }
+        for ns in doc.namespaces.iter().filter(|n| n.is_public) {
+            collect_namespace_token_pairs(&format!("{}.", ns.name), ns, &mut out);
+        }
+    }
+    out
+}
+
+fn format_merged_token_summary(
+    existing: &BTreeMap<String, String>,
+    incoming: &BTreeMap<String, String>,
+) -> String {
+    let mut merged = existing.clone();
+    for (k, v) in incoming {
+        merged.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    merged
+        .iter()
+        .take(40)
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn summarize_workspace_components(live_map: &dotwork_paperclip::LiveAstMap) -> String {
+    let mut parts = Vec::new();
+    if !live_map.components.is_empty() {
+        let comps: Vec<String> = live_map
+            .components
+            .iter()
+            .take(16)
+            .map(|c| {
+                if c.props.is_empty() {
+                    c.name.clone()
+                } else {
+                    format!("{}({})", c.name, c.props.join(", "))
+                }
+            })
+            .collect();
+        parts.push(format!("Existing workspace components: [{}].", comps.join(", ")));
+    }
+    if !live_map.public_styles.is_empty() {
+        parts.push(format!(
+            "Existing style mixins: [{}].",
+            live_map.public_styles.iter().take(12).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    parts.join("\n")
+}
+
 /// Byte-identical static worker system prompt shared across ALL workers in a wave so Anthropic
 /// `cache_control: ephemeral` and Gemini implicit prefix caching hit KV cache automatically.
+#[allow(clippy::too_many_arguments)]
 fn build_shared_worker_prompt(
     target_kw: &str,
     dialect: &str,
     token_summary: &str,
     schema_summary: &str,
+    components_summary: &str,
     local_example: &str,
+    conversation_context: &str,
 ) -> String {
-    if dialect == "pc" {
-        let mut out = format!(
+    let mut out = if dialect == "pc" {
+        format!(
             "You are a Dotwork Paperclip slice author targeting `{target_kw}`.\n\
              Output ONLY a single valid Paperclip `public component <Name> {{ ... }}` block. \
              Zero prose, zero markdown commentary, zero `target` or `import` headers.\n\
@@ -488,25 +583,34 @@ fn build_shared_worker_prompt(
              - Element args ALWAYS use colons `(key: value)`, NEVER equals `(key=value)`. NO semicolons, NO JSX `<Tag/>`, NO CSS braces inside args; string args use double quotes.\n\
              - Leaf text uses `text \"literal\"` inside an element block.\n\
              Available workspace tokens: [{token_summary}]."
-        );
-        if !schema_summary.is_empty() {
-            out.push_str("\n\n");
-            out.push_str(schema_summary);
-        }
-        if !local_example.is_empty() {
-            out.push_str("\n\nExisting component example in this file:\n");
-            out.push_str(local_example);
-        }
-        out
+        )
     } else {
         format!(
             "You are a Dotwork Shotgun slice worker targeting `{target_kw}`.\n\
              Output ONLY a single clean semantic HTML root element with standard Tailwind CSS utility classes. \
              NO Paperclip syntax, NO JSX expressions, NO JavaScript, NO `<style>` tags, NO markdown prose.\n\
              Interactive buttons must be >= 44px tall with clear contrast.\n\
+             Match the workspace's existing palette, typography, spacing, and visual language.\n\
              Available workspace tokens: [{token_summary}]."
         )
+    };
+    if dialect == "pc" && !schema_summary.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(schema_summary);
     }
+    if !components_summary.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(components_summary);
+    }
+    if !local_example.is_empty() {
+        out.push_str("\n\nExisting code & visual style in this file (match this design language):\n");
+        out.push_str(local_example);
+    }
+    if !conversation_context.is_empty() {
+        out.push_str("\n\nRecent design discussion & canvas context:\n");
+        out.push_str(conversation_context);
+    }
+    out
 }
 
 /// Build an instant themed ghost placeholder for layout targets (`html`, `swiftui`, `compose`)
@@ -552,8 +656,11 @@ struct WaveDispatchState<'a> {
     tokens_file: &'a str,
     target_kw: &'a str,
     dialect: &'a str,
+    existing_tokens: &'a BTreeMap<String, String>,
     schema_summary: &'a str,
+    components_summary: &'a str,
     local_example: &'a str,
+    conversation_context: &'a str,
     plan_only: bool,
     start_rev: u64,
     semaphore: Arc<Semaphore>,
@@ -610,19 +717,18 @@ impl SessionStore {
                     if st.wave_rev.is_none() {
                         st.wave_rev = self.sessions.read().get(st.session_id).map(|s| s.rev);
                     }
-                    let token_summary = st
-                        .blueprint
-                        .theme_tokens
-                        .iter()
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    let token_summary = format_merged_token_summary(
+                        st.existing_tokens,
+                        &st.blueprint.theme_tokens,
+                    );
                     st.shared_sys = Some(Arc::new(build_shared_worker_prompt(
                         st.target_kw,
                         st.dialect,
                         &token_summary,
                         st.schema_summary,
+                        st.components_summary,
                         st.local_example,
+                        st.conversation_context,
                     )));
                 }
             }
@@ -655,12 +761,16 @@ impl SessionStore {
                     if st.wave_rev.is_none() {
                         st.wave_rev = self.sessions.read().get(st.session_id).map(|s| s.rev);
                     }
+                    let token_summary =
+                        format_merged_token_summary(st.existing_tokens, &BTreeMap::new());
                     st.shared_sys = Some(Arc::new(build_shared_worker_prompt(
                         st.target_kw,
                         st.dialect,
-                        "",
+                        &token_summary,
                         st.schema_summary,
+                        st.components_summary,
                         st.local_example,
+                        st.conversation_context,
                     )));
                 }
                 let sys = st.shared_sys.as_ref().unwrap().clone();
@@ -983,9 +1093,16 @@ impl SessionStore {
         let schema_summary = summarize_target_schema(&target_kw, &engine_files);
         let local_example: String = pc_files
             .get(&target_file)
-            .map(|src| src.chars().take(700).collect())
+            .map(|src| src.chars().take(600).collect())
             .unwrap_or_default();
+        let existing_tokens = collect_workspace_token_pairs(&pc_files);
         let live_map = dotwork_paperclip::synthesize_live_ast_map(&pc_files);
+        let components_summary = summarize_workspace_components(&live_map);
+        let conversation_context: String = req
+            .context
+            .as_deref()
+            .map(|c| c.trim().chars().take(800).collect())
+            .unwrap_or_default();
         let map_json = serde_json::to_string(&live_map).unwrap_or_else(|_| "{}".to_string());
         let map_ms = map_t0.elapsed().as_millis() as u64;
 
@@ -1017,8 +1134,13 @@ impl SessionStore {
             `variants`, and `imports` unless explicitly needed. NEVER self-import the target file, \
             NEVER re-import existing tokens, use `./` for relative `.pc` imports, and NEVER put \
             dotted namespace names (`palette.ink`) in `themeTokens`.";
+        let context_block = if conversation_context.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nRecent conversation & canvas context:\n{conversation_context}")
+        };
         let architect_user = format!(
-            "Target: {target_kw}\nDialect: {dialect}\nTarget file: {target_file}\nPrompt: {prompt}\n\n\
+            "Target: {target_kw}\nDialect: {dialect}\nTarget file: {target_file}\nPrompt: {prompt}{context_block}\n\n\
              {schema_summary}\n\nWorkspace Live AST Map (Zoom-0):\n{map_json}"
         );
 
@@ -1048,8 +1170,11 @@ impl SessionStore {
             tokens_file: &tokens_file,
             target_kw: &target_kw,
             dialect: &dialect,
+            existing_tokens: &existing_tokens,
             schema_summary: &schema_summary,
+            components_summary: &components_summary,
             local_example: &local_example,
+            conversation_context: &conversation_context,
             plan_only: req.plan_only,
             start_rev,
             semaphore: Arc::new(Semaphore::new(max_workers)),
