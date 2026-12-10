@@ -1549,11 +1549,13 @@ public struct BroadsheetMastheadProps: Equatable, Sendable {
     public var paperName: String
     public var dateLine: String
     public var editionLine: String
+    public var weatherLine: String
 
-    public init(paperName: String, dateLine: String, editionLine: String) {
+    public init(paperName: String, dateLine: String, editionLine: String, weatherLine: String) {
         self.paperName = paperName
         self.dateLine = dateLine
         self.editionLine = editionLine
+        self.weatherLine = weatherLine
     }
 }
 
@@ -1567,10 +1569,12 @@ public struct BroadsheetLeadStoryProps: Equatable, Sendable {
     public var location: String
     public var photoCaption: String
     public var photoCredit: String
+    public var paperHex: String
+    public var inkHex: String
     public var accentHex: String
-    public var groundHex: String
+    public var chromeHex: String
 
-    public init(kicker: String, title: String, deck: String, leadBody: String, byline: String, timestamp: String, location: String, photoCaption: String, photoCredit: String, accentHex: String, groundHex: String) {
+    public init(kicker: String, title: String, deck: String, leadBody: String, byline: String, timestamp: String, location: String, photoCaption: String, photoCredit: String, paperHex: String, inkHex: String, accentHex: String, chromeHex: String) {
         self.kicker = kicker
         self.title = title
         self.deck = deck
@@ -1580,8 +1584,10 @@ public struct BroadsheetLeadStoryProps: Equatable, Sendable {
         self.location = location
         self.photoCaption = photoCaption
         self.photoCredit = photoCredit
+        self.paperHex = paperHex
+        self.inkHex = inkHex
         self.accentHex = accentHex
-        self.groundHex = groundHex
+        self.chromeHex = chromeHex
     }
 }
 
@@ -1692,14 +1698,18 @@ public struct AskComposerBarProps: Equatable, Sendable {
 
 public struct AgentThinkingBannerProps: Equatable, Sendable {
     public var statusText: String
+    public var paperHex: String
+    public var inkHex: String
     public var accentHex: String
-    public var groundHex: String
+    public var chromeHex: String
     public var active: Bool?
 
-    public init(statusText: String, accentHex: String, groundHex: String, active: Bool? = nil) {
+    public init(statusText: String, paperHex: String, inkHex: String, accentHex: String, chromeHex: String, active: Bool? = nil) {
         self.statusText = statusText
+        self.paperHex = paperHex
+        self.inkHex = inkHex
         self.accentHex = accentHex
-        self.groundHex = groundHex
+        self.chromeHex = chromeHex
         self.active = active
     }
 }
@@ -1708,27 +1718,36 @@ public struct BroadsheetMastheadOverrides: Sendable {
     public var root: PaperclipPartOverride?
     public var metaRow: PaperclipPartOverride?
     public var dateText: PaperclipPartOverride?
+    public var weatherText: PaperclipPartOverride?
     public var editionText: PaperclipPartOverride?
-    public var topRule: PaperclipPartOverride?
+    public var heavyRule: PaperclipPartOverride?
     public var nameplate: PaperclipPartOverride?
-    public var bottomRule: PaperclipPartOverride?
+    public var doubleRule: PaperclipPartOverride?
+    public var bottomRuleStrong: PaperclipPartOverride?
+    public var bottomRuleSubtle: PaperclipPartOverride?
 
     public init(
         root: PaperclipPartOverride? = nil,
         metaRow: PaperclipPartOverride? = nil,
         dateText: PaperclipPartOverride? = nil,
+        weatherText: PaperclipPartOverride? = nil,
         editionText: PaperclipPartOverride? = nil,
-        topRule: PaperclipPartOverride? = nil,
+        heavyRule: PaperclipPartOverride? = nil,
         nameplate: PaperclipPartOverride? = nil,
-        bottomRule: PaperclipPartOverride? = nil
+        doubleRule: PaperclipPartOverride? = nil,
+        bottomRuleStrong: PaperclipPartOverride? = nil,
+        bottomRuleSubtle: PaperclipPartOverride? = nil
     ) {
         self.root = root
         self.metaRow = metaRow
         self.dateText = dateText
+        self.weatherText = weatherText
         self.editionText = editionText
-        self.topRule = topRule
+        self.heavyRule = heavyRule
         self.nameplate = nameplate
-        self.bottomRule = bottomRule
+        self.doubleRule = doubleRule
+        self.bottomRuleStrong = bottomRuleStrong
+        self.bottomRuleSubtle = bottomRuleSubtle
     }
 
     public func merged(with other: BroadsheetMastheadOverrides?) -> BroadsheetMastheadOverrides {
@@ -1737,10 +1756,13 @@ public struct BroadsheetMastheadOverrides: Sendable {
             root: PaperclipPartOverride.merge(self.root, with: other.root),
             metaRow: PaperclipPartOverride.merge(self.metaRow, with: other.metaRow),
             dateText: PaperclipPartOverride.merge(self.dateText, with: other.dateText),
+            weatherText: PaperclipPartOverride.merge(self.weatherText, with: other.weatherText),
             editionText: PaperclipPartOverride.merge(self.editionText, with: other.editionText),
-            topRule: PaperclipPartOverride.merge(self.topRule, with: other.topRule),
+            heavyRule: PaperclipPartOverride.merge(self.heavyRule, with: other.heavyRule),
             nameplate: PaperclipPartOverride.merge(self.nameplate, with: other.nameplate),
-            bottomRule: PaperclipPartOverride.merge(self.bottomRule, with: other.bottomRule)
+            doubleRule: PaperclipPartOverride.merge(self.doubleRule, with: other.doubleRule),
+            bottomRuleStrong: PaperclipPartOverride.merge(self.bottomRuleStrong, with: other.bottomRuleStrong),
+            bottomRuleSubtle: PaperclipPartOverride.merge(self.bottomRuleSubtle, with: other.bottomRuleSubtle)
         )
     }
 }
@@ -1749,6 +1771,7 @@ public struct BroadsheetMasthead: View {
     public var paperName: String
     public var dateLine: String
     public var editionLine: String
+    public var weatherLine: String
     public var overrides: BroadsheetMastheadOverrides
     @Environment(\.themeValues) private var _pcEnvTheme
 
@@ -1756,11 +1779,13 @@ public struct BroadsheetMasthead: View {
         paperName: String = "Minnesota, Together.",
         dateLine: String = "Monday, September 14, 2026",
         editionLine: String = "Twin Cities · Vol. 1, No. 3",
+        weatherLine: String = "62°F Clear · Morning Edition",
         overrides: BroadsheetMastheadOverrides = .init()
     ) {
         self.paperName = paperName
         self.dateLine = dateLine
         self.editionLine = editionLine
+        self.weatherLine = weatherLine
         self.overrides = overrides
     }
 
@@ -1780,6 +1805,14 @@ public struct BroadsheetMasthead: View {
                 .paperclipOverride(overrides.dateText, activeVariants: _pcActiveVariants, skip: [.color])
                 Spacer()
                 VStack(alignment: .leading) {
+                    Text(overrides.weatherText?.text ?? (weatherLine))
+                }
+                .foregroundStyle(PaperclipStylePatch.resolve(overrides.weatherText, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.textTertiary))
+                .font(.caption)
+                .monospacedDigit()
+                .paperclipOverride(overrides.weatherText, activeVariants: _pcActiveVariants, skip: [.color])
+                Spacer()
+                VStack(alignment: .leading) {
                     Text(overrides.editionText?.text ?? (editionLine))
                 }
                 .foregroundStyle(PaperclipStylePatch.resolve(overrides.editionText, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.textTertiary))
@@ -1788,18 +1821,32 @@ public struct BroadsheetMasthead: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .paperclipOverride(overrides.metaRow, activeVariants: _pcActiveVariants)
-            Divider()
-            .background(PaperclipStylePatch.resolve(overrides.topRule, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.borderStrong))
-            .paperclipOverride(overrides.topRule, activeVariants: _pcActiveVariants, skip: [.background])
+            Rectangle()
+            .fill(_pcEnvTheme.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: PaperclipStylePatch.resolve(overrides.heavyRule, activeVariants: _pcActiveVariants).height ?? (CGFloat(2)))
+            .paperclipOverride(overrides.heavyRule, activeVariants: _pcActiveVariants, skip: [.height])
             VStack(alignment: .leading) {
                 Text(overrides.nameplate?.text ?? (paperName))
             }
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.nameplate, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.text))
-            .font(.system(size: PaperclipStylePatch.resolve(overrides.nameplate, activeVariants: _pcActiveVariants).fontSize ?? 40, weight: .bold))
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.nameplate, activeVariants: _pcActiveVariants).fontSize ?? 44, weight: .bold, design: .serif))
+            .kerning(-0.88)
             .paperclipOverride(overrides.nameplate, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
-            Divider()
-            .background(PaperclipStylePatch.resolve(overrides.bottomRule, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.borderSubtle))
-            .paperclipOverride(overrides.bottomRule, activeVariants: _pcActiveVariants, skip: [.background])
+            VStack(alignment: .leading, spacing: CGFloat(2)) {
+                Rectangle()
+                .fill(_pcEnvTheme.borderStrong)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: PaperclipStylePatch.resolve(overrides.bottomRuleStrong, activeVariants: _pcActiveVariants).height ?? (CGFloat(1)))
+                .paperclipOverride(overrides.bottomRuleStrong, activeVariants: _pcActiveVariants, skip: [.height])
+                Rectangle()
+                .fill(_pcEnvTheme.borderSubtle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: PaperclipStylePatch.resolve(overrides.bottomRuleSubtle, activeVariants: _pcActiveVariants).height ?? (CGFloat(1)))
+                .paperclipOverride(overrides.bottomRuleSubtle, activeVariants: _pcActiveVariants, skip: [.height])
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .paperclipOverride(overrides.doubleRule, activeVariants: _pcActiveVariants)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants)
@@ -1821,7 +1868,6 @@ public struct BroadsheetLeadStoryOverrides: Sendable {
     public var deckLabel: PaperclipPartOverride?
     public var mediaFigure: PaperclipPartOverride?
     public var leadArt: PaperclipPartOverride?
-    public var captionRow: PaperclipPartOverride?
     public var captionText: PaperclipPartOverride?
     public var creditText: PaperclipPartOverride?
     public var bodyExcerpt: PaperclipPartOverride?
@@ -1838,7 +1884,6 @@ public struct BroadsheetLeadStoryOverrides: Sendable {
         deckLabel: PaperclipPartOverride? = nil,
         mediaFigure: PaperclipPartOverride? = nil,
         leadArt: PaperclipPartOverride? = nil,
-        captionRow: PaperclipPartOverride? = nil,
         captionText: PaperclipPartOverride? = nil,
         creditText: PaperclipPartOverride? = nil,
         bodyExcerpt: PaperclipPartOverride? = nil,
@@ -1854,7 +1899,6 @@ public struct BroadsheetLeadStoryOverrides: Sendable {
         self.deckLabel = deckLabel
         self.mediaFigure = mediaFigure
         self.leadArt = leadArt
-        self.captionRow = captionRow
         self.captionText = captionText
         self.creditText = creditText
         self.bodyExcerpt = bodyExcerpt
@@ -1874,7 +1918,6 @@ public struct BroadsheetLeadStoryOverrides: Sendable {
             deckLabel: PaperclipPartOverride.merge(self.deckLabel, with: other.deckLabel),
             mediaFigure: PaperclipPartOverride.merge(self.mediaFigure, with: other.mediaFigure),
             leadArt: PaperclipPartOverride.merge(self.leadArt, with: other.leadArt),
-            captionRow: PaperclipPartOverride.merge(self.captionRow, with: other.captionRow),
             captionText: PaperclipPartOverride.merge(self.captionText, with: other.captionText),
             creditText: PaperclipPartOverride.merge(self.creditText, with: other.creditText),
             bodyExcerpt: PaperclipPartOverride.merge(self.bodyExcerpt, with: other.bodyExcerpt),
@@ -1895,8 +1938,10 @@ public struct BroadsheetLeadStory: View {
     public var location: String
     public var photoCaption: String
     public var photoCredit: String
+    public var paperHex: String
+    public var inkHex: String
     public var accentHex: String
-    public var groundHex: String
+    public var chromeHex: String
     public var overrides: BroadsheetLeadStoryOverrides
     @Environment(\.accessibilityReduceMotion) private var _pcReduceMotion
     @Environment(\.themeValues) private var _pcEnvTheme
@@ -1909,10 +1954,12 @@ public struct BroadsheetLeadStory: View {
         byline: String = "By Mara Ellison",
         timestamp: String = "Updated 8:30 a.m.",
         location: String = "Minneapolis",
-        photoCaption: String = "Morning route currents across south Minneapolis — live Metal surface tinted by the active Prism OKLCH theme.",
+        photoCaption: String = "Morning route currents across south Minneapolis — live pure-Metal surface harmonized with the active Prism OKLCH theme.",
         photoCredit: String = "DOTWORK METAL · PRISM EDITION",
+        paperHex: String = "#fbfaf8",
+        inkHex: String = "#1b1917",
         accentHex: String = "#b65a18",
-        groundHex: String = "#fbfaf8",
+        chromeHex: String = "#e9e8e6",
         overrides: BroadsheetLeadStoryOverrides = .init()
     ) {
         self.kicker = kicker
@@ -1924,8 +1971,10 @@ public struct BroadsheetLeadStory: View {
         self.location = location
         self.photoCaption = photoCaption
         self.photoCredit = photoCredit
+        self.paperHex = paperHex
+        self.inkHex = inkHex
         self.accentHex = accentHex
-        self.groundHex = groundHex
+        self.chromeHex = chromeHex
         self.overrides = overrides
     }
 
@@ -1957,7 +2006,8 @@ public struct BroadsheetLeadStory: View {
                 Text(overrides.headlineLabel?.text ?? (title))
             }
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.headlineLabel, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.text))
-            .font(.system(size: PaperclipStylePatch.resolve(overrides.headlineLabel, activeVariants: _pcActiveVariants).fontSize ?? 36, weight: .bold))
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.headlineLabel, activeVariants: _pcActiveVariants).fontSize ?? 36, weight: .bold, design: .serif))
+            .kerning(-0.72)
             .paperclipOverride(overrides.headlineLabel, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
             VStack(alignment: .leading) {
                 Text(overrides.deckLabel?.text ?? (deck))
@@ -1968,23 +2018,20 @@ public struct BroadsheetLeadStory: View {
             VStack(alignment: .leading, spacing: _pcEnvTheme.s2) {
                 DotworkView("agent-thinking")
                 .role("accent", accentHex)
-                .role("ground", groundHex)
+                .role("paper", paperHex)
+                .role("ink", inkHex)
+                .role("chrome", chromeHex)
                 .calm(_pcReduceMotion)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: PaperclipStylePatch.resolve(overrides.leadArt, activeVariants: _pcActiveVariants).height ?? (CGFloat(220)))
+                .frame(height: PaperclipStylePatch.resolve(overrides.leadArt, activeVariants: _pcActiveVariants).height ?? (CGFloat(224)))
                 .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.leadArt, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
                 .paperclipOverride(overrides.leadArt, activeVariants: _pcActiveVariants, skip: [.height, .cornerRadius])
-                HStack(alignment: .center, spacing: _pcEnvTheme.s2) {
-                    VStack(alignment: .leading) {
-                        Text(overrides.captionText?.text ?? (photoCaption))
-                    }
-                    .foregroundStyle(PaperclipStylePatch.resolve(overrides.captionText, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.textSecondary))
-                    .font(.caption)
-                    .paperclipOverride(overrides.captionText, activeVariants: _pcActiveVariants, skip: [.color])
-                    Spacer()
+                VStack(alignment: .leading) {
+                    Text(overrides.captionText?.text ?? (photoCaption))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .paperclipOverride(overrides.captionRow, activeVariants: _pcActiveVariants)
+                .foregroundStyle(PaperclipStylePatch.resolve(overrides.captionText, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.textSecondary))
+                .font(.caption)
+                .paperclipOverride(overrides.captionText, activeVariants: _pcActiveVariants, skip: [.color])
                 VStack(alignment: .leading) {
                     Text(overrides.creditText?.text ?? (photoCredit))
                 }
@@ -1999,7 +2046,7 @@ public struct BroadsheetLeadStory: View {
                 Text(overrides.bodyExcerpt?.text ?? (leadBody))
             }
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.bodyExcerpt, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.text))
-            .font(.system(size: PaperclipStylePatch.resolve(overrides.bodyExcerpt, activeVariants: _pcActiveVariants).fontSize ?? 15))
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.bodyExcerpt, activeVariants: _pcActiveVariants).fontSize ?? 15, design: .serif))
             .paperclipOverride(overrides.bodyExcerpt, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
             HStack(alignment: .center, spacing: _pcEnvTheme.s2) {
                 VStack(alignment: .leading) {
@@ -2137,7 +2184,8 @@ public struct BroadsheetSupportingStory: View {
                 Text(overrides.headlineLabel?.text ?? (title))
             }
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.headlineLabel, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.text))
-            .font(.system(size: PaperclipStylePatch.resolve(overrides.headlineLabel, activeVariants: _pcActiveVariants).fontSize ?? 24, weight: .bold))
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.headlineLabel, activeVariants: _pcActiveVariants).fontSize ?? 24, weight: .bold, design: .serif))
+            .kerning(-0.36)
             .paperclipOverride(overrides.headlineLabel, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
             VStack(alignment: .leading) {
                 Text(overrides.deckLabel?.text ?? (deck))
@@ -2256,7 +2304,8 @@ public struct BroadsheetBrief: View {
                 Text(overrides.titleLabel?.text ?? (title))
             }
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.titleLabel, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.text))
-            .font(.system(size: PaperclipStylePatch.resolve(overrides.titleLabel, activeVariants: _pcActiveVariants).fontSize ?? 19, weight: .bold))
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.titleLabel, activeVariants: _pcActiveVariants).fontSize ?? 19, weight: .bold, design: .serif))
+            .kerning(-0.19)
             .paperclipOverride(overrides.titleLabel, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2360,7 +2409,7 @@ public struct BroadsheetResourcePanel: View {
                 Text(overrides.titleLabel?.text ?? (title))
             }
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.titleLabel, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.text))
-            .font(.system(size: PaperclipStylePatch.resolve(overrides.titleLabel, activeVariants: _pcActiveVariants).fontSize ?? 19, weight: .bold))
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.titleLabel, activeVariants: _pcActiveVariants).fontSize ?? 19, weight: .bold, design: .serif))
             .paperclipOverride(overrides.titleLabel, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
             VStack(alignment: .leading) {
                 Text(overrides.deckLabel?.text ?? (deck))
@@ -2547,7 +2596,7 @@ public struct FrontPageBrief: View {
                     Text(overrides.figureText?.text ?? (figureValue))
                 }
                 .foregroundStyle(PaperclipStylePatch.resolve(overrides.figureText, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.accent))
-                .font(.system(size: PaperclipStylePatch.resolve(overrides.figureText, activeVariants: _pcActiveVariants).fontSize ?? 18, weight: .bold))
+                .font(.system(size: PaperclipStylePatch.resolve(overrides.figureText, activeVariants: _pcActiveVariants).fontSize ?? 18, weight: .bold, design: .serif))
                 .monospacedDigit()
                 .paperclipOverride(overrides.figureText, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
             }
@@ -2557,7 +2606,7 @@ public struct FrontPageBrief: View {
                 Text(overrides.titleLabel?.text ?? (title))
             }
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.titleLabel, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.text))
-            .font(.system(size: PaperclipStylePatch.resolve(overrides.titleLabel, activeVariants: _pcActiveVariants).fontSize ?? 22, weight: .bold))
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.titleLabel, activeVariants: _pcActiveVariants).fontSize ?? 22, weight: .bold, design: .serif))
             .paperclipOverride(overrides.titleLabel, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
             VStack(alignment: .leading) {
                 Text(overrides.pointLabel?.text ?? (point))
@@ -2694,7 +2743,7 @@ public struct EditorialBit: View {
                     Text(overrides.figureVal?.text ?? (value))
                 }
                 .foregroundStyle(PaperclipStylePatch.resolve(overrides.figureVal, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.accent))
-                .font(.system(size: PaperclipStylePatch.resolve(overrides.figureVal, activeVariants: _pcActiveVariants).fontSize ?? 28, weight: .bold))
+                .font(.system(size: PaperclipStylePatch.resolve(overrides.figureVal, activeVariants: _pcActiveVariants).fontSize ?? 28, weight: .bold, design: .serif))
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .paperclipOverride(overrides.figureVal, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
@@ -2875,8 +2924,10 @@ public struct AgentThinkingBannerOverrides: Sendable {
 
 public struct AgentThinkingBanner: View {
     public var statusText: String
+    public var paperHex: String
+    public var inkHex: String
     public var accentHex: String
-    public var groundHex: String
+    public var chromeHex: String
     public var active: Bool
     public var overrides: AgentThinkingBannerOverrides
     @Environment(\.accessibilityReduceMotion) private var _pcReduceMotion
@@ -2884,14 +2935,18 @@ public struct AgentThinkingBanner: View {
 
     public init(
         statusText: String = "Reading 12 stories in the edition...",
+        paperHex: String = "#fbfaf8",
+        inkHex: String = "#1b1917",
         accentHex: String = "#b65a18",
-        groundHex: String = "#fbfaf8",
+        chromeHex: String = "#e9e8e6",
         active: Bool = false,
         overrides: AgentThinkingBannerOverrides = .init()
     ) {
         self.statusText = statusText
+        self.paperHex = paperHex
+        self.inkHex = inkHex
         self.accentHex = accentHex
-        self.groundHex = groundHex
+        self.chromeHex = chromeHex
         self.active = overrides.active ?? active
         self.overrides = overrides
     }
@@ -2921,10 +2976,12 @@ public struct AgentThinkingBanner: View {
             .paperclipOverride(overrides.header, activeVariants: _pcActiveVariants)
             DotworkView("agent-thinking")
             .role("accent", accentHex)
-            .role("ground", groundHex)
+            .role("paper", paperHex)
+            .role("ink", inkHex)
+            .role("chrome", chromeHex)
             .calm(_pcReduceMotion)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: PaperclipStylePatch.resolve(overrides.engineSurface, activeVariants: _pcActiveVariants).height ?? (CGFloat(112)))
+            .frame(height: PaperclipStylePatch.resolve(overrides.engineSurface, activeVariants: _pcActiveVariants).height ?? (CGFloat(120)))
             .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.engineSurface, activeVariants: _pcActiveVariants).cornerRadius ?? (max(CGFloat(4), (_pcEnvTheme.radiusMd) - (_pcEnvTheme.s3)))), style: .continuous))
             .paperclipOverride(overrides.engineSurface, activeVariants: _pcActiveVariants, skip: [.height, .cornerRadius])
         }

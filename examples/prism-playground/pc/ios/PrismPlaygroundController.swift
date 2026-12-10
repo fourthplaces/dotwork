@@ -3,10 +3,12 @@ import SwiftUI
 import DotworkPlayer
 #endif
 
-// 1:1 Native iPadOS & iOS SwiftUI 6 Prism Playground
-// Mirrors `fourthplaces/prism-ui` (Broadsheet · Minnesota, Together. / Front Page · The Larkfield Reader /
-// Ask & Metal / Components / Colors & Tokens) with 100% authentic proved Prism v0.178.0 OKLCH palettes,
-// zero-webbyness iOS/iPadOS 26 chrome, reactive @Environment ThemeValues, `mode: t.block`, and pure-Metal DotworkView.
+// 11/10 Native iPadOS & iOS SwiftUI 6 Prism Playground
+// - 100% proved Prism UI v0.178.0 OKLCH palettes (11 Page Colors × 11 Accents × Light/Dark + `surfaces.block`)
+// - NY Times / MN Together Broadsheet (double-rule masthead, Apple New York serif, 6:3:3 Retina hairline grid)
+// - 4-role OKLCH-harmonized pure-Metal `DotworkView` (`paper`, `ink`, `accent`, `chrome`)
+// - Real `PrismMarker` deterministic Mulberry32 hand-drawn highlight / two-pass underline / circle
+// - Interactive `CardStack` (fan + lift spring physics), `Bits`, `CitationPill`, `FrontPage` live depth toggle
 
 public enum PrismPalette: String, CaseIterable, Identifiable, Sendable {
     case coconut, pear, peach, apricot, almond, lemon, honeydew, lime, blueberry, plum, system
@@ -15,38 +17,6 @@ public enum PrismPalette: String, CaseIterable, Identifiable, Sendable {
     public var label: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
     public var pageVariant: String { "page" + label }
     public var accentVariant: String { "accent" + label }
-
-    public var swatchLightHex: String {
-        switch self {
-        case .coconut: return "#fbfaf8"
-        case .pear: return "#dde1dc"
-        case .peach: return "#f7d7d3"
-        case .apricot: return "#ffe1bf"
-        case .almond: return "#ecdec6"
-        case .lemon: return "#f8f3c0"
-        case .honeydew: return "#e2edcb"
-        case .lime: return "#c8e7e5"
-        case .blueberry: return "#badae9"
-        case .plum: return "#e8d9f1"
-        case .system: return "#ffffff"
-        }
-    }
-
-    public var accentSwatchHex: String {
-        switch self {
-        case .coconut: return "#b65a18"
-        case .pear: return "#014d5f"
-        case .peach: return "#701c12"
-        case .apricot: return "#721901"
-        case .almond: return "#583701"
-        case .lemon: return "#444706"
-        case .honeydew: return "#384c0f"
-        case .lime: return "#014d5f"
-        case .blueberry: return "#014d5f"
-        case .plum: return "#52407d"
-        case .system: return "#1e6ef4"
-        }
-    }
 }
 
 public enum PlaygroundSection: String, CaseIterable, Identifiable, Sendable {
@@ -62,7 +32,7 @@ public enum PlaygroundSection: String, CaseIterable, Identifiable, Sendable {
         case .broadsheet: return "Minnesota, Together."
         case .frontPage: return "The Larkfield Reader"
         case .ask: return "Pure-Metal DotworkView"
-        case .components: return "Flat, Block & Native Controls"
+        case .components: return "Marker, CardStack & Controls"
         case .colors: return "11 × 11 Proved OKLCH"
         }
     }
@@ -87,6 +57,7 @@ public struct BroadsheetArticle: Identifiable, Hashable, Sendable {
     public let location: String
     public let paragraphs: [String]
     public let highlightPhrase: String
+    public let statValue: String
     public let category: String
 }
 
@@ -105,6 +76,7 @@ private let BROADSHEET_ARTICLES: [BroadsheetArticle] = [
             "Organizers keep the arrangement small enough to sustain. A backup driver covers missed shifts, and volunteers pass questions about food access or other support to people equipped to answer them."
         ],
         highlightPhrase: "The same driver returns each week whenever possible",
+        statValue: "14 blocks",
         category: "Community"
     ),
     BroadsheetArticle(
@@ -120,6 +92,7 @@ private let BROADSHEET_ARTICLES: [BroadsheetArticle] = [
             "Branch managers say evening visitors skew toward high school students, shift workers, and neighborhood groups that previously had nowhere free to meet after 6 p.m."
         ],
         highlightPhrase: "open until 9 p.m. on Tuesdays and Thursdays",
+        statValue: "9 PM",
         category: "Community"
     ),
     BroadsheetArticle(
@@ -135,6 +108,7 @@ private let BROADSHEET_ARTICLES: [BroadsheetArticle] = [
             "Members pair each checkout with a short safety orientation. Monthly repair afternoons give new borrowers a chance to learn from neighbors with decades of hands-on experience."
         ],
         highlightPhrase: "trading practical knowledge across generations",
+        statValue: "140 tools",
         category: "Housing"
     ),
     BroadsheetArticle(
@@ -150,6 +124,7 @@ private let BROADSHEET_ARTICLES: [BroadsheetArticle] = [
             "Riders transferring from north-south routes will see average winter wait times cut by four minutes during evening peak."
         ],
         highlightPhrase: "fourteen heated bus rapid transit shelters",
+        statValue: "14 stops",
         category: "Getting Around"
     ),
     BroadsheetArticle(
@@ -164,6 +139,7 @@ private let BROADSHEET_ARTICLES: [BroadsheetArticle] = [
             "Twenty-two regional growers and bakers will move indoors at the union depot hall starting next Saturday, extending direct-farm produce access six weeks past the outdoor close."
         ],
         highlightPhrase: "extending direct-farm produce access six weeks",
+        statValue: "22 farms",
         category: "Food"
     ),
     BroadsheetArticle(
@@ -178,6 +154,7 @@ private let BROADSHEET_ARTICLES: [BroadsheetArticle] = [
             "Bring a wobbly toaster, torn wool coat, or squeaky chain to the Saturday morning Fix-It Clinic. Volunteers work beside owners so everyone leaves knowing a little more than when they walked in."
         ],
         highlightPhrase: "work beside owners so everyone leaves knowing",
+        statValue: "Sep 19",
         category: "Events"
     ),
 ]
@@ -294,55 +271,72 @@ private let LARKFIELD_STORIES: [LarkfieldStory] = [
     ),
 ]
 
-/// Hand-drawn Prism Marker underline rendered natively in SwiftUI Canvas (two-pass felt-pen ribbon).
-private struct PrismMarkerUnderline: View {
-    let color: Color
-    @State private var progress: CGFloat = 0
+/// Prism's signature `CardStack` (fan & lift spring-opening collection cards).
+private struct PrismCardStack: View {
+    enum Style { case fan, lift }
+    let title: String
+    let count: Int
+    let noun: String
+    let tint: Color
+    let onTint: Color
+    let style: Style
+    let theme: ThemeValues
+
+    @State private var isOpen = false
 
     var body: some View {
-        Canvas { ctx, size in
-            let w = size.width
-            let h = size.height
-            let p1 = min(1, progress / 0.62)
-            let p2 = max(0, (progress - 0.62) / 0.38)
+        Button {
+            withAnimation(.spring(duration: 0.36, bounce: 0.22)) {
+                isOpen.toggle()
+            }
+        } label: {
+            ZStack {
+                // Back card 2
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(theme.raised)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(theme.borderSubtle, lineWidth: 1))
+                    .rotationEffect(.degrees(style == .fan ? (isOpen ? 8 : 4) : 0))
+                    .offset(
+                        x: style == .fan ? (isOpen ? 8 : 3) : 0,
+                        y: style == .lift ? (isOpen ? 12 : 8) : (isOpen ? -3 : 0)
+                    )
+                    .shadow(color: .black.opacity(isOpen ? 0.12 : 0), radius: 6, y: 3)
 
-            // Pass 1: slight sag + lift toward the right
-            if p1 > 0.01 {
-                var path = Path()
-                let steps = 40
-                let count = max(2, Int(CGFloat(steps) * p1))
-                for i in 0...count {
-                    let u = CGFloat(i) / CGFloat(steps)
-                    let x = u * w
-                    let y = h * 0.42 - sin(.pi * u) * 1.4 - (u > 0.7 ? pow((u - 0.7) / 0.3, 2) * 1.8 : 0)
-                    if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
-                    else { path.addLine(to: CGPoint(x: x, y: y)) }
-                }
-                ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round))
-            }
+                // Back card 1
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(theme.raised)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(theme.borderSubtle, lineWidth: 1))
+                    .rotationEffect(.degrees(style == .fan ? (isOpen ? -7 : -3) : 0))
+                    .offset(
+                        x: style == .fan ? (isOpen ? -8 : -3) : 0,
+                        y: style == .lift ? (isOpen ? 6 : 4) : (isOpen ? -2 : 0)
+                    )
+                    .shadow(color: .black.opacity(isOpen ? 0.10 : 0), radius: 5, y: 2)
 
-            // Pass 2: drifting return stroke (77% back)
-            if p2 > 0.01 {
-                var ret = Path()
-                let steps = 32
-                let count = max(2, Int(CGFloat(steps) * p2))
-                for i in 0...count {
-                    let s = CGFloat(i) / CGFloat(steps)
-                    let u = 1.0 - 0.77 * s
-                    let x = u * w
-                    let y = h * 0.42 + 3.2 + s * 2.4 - sin(.pi * u) * 1.0
-                    if i == 0 { ret.move(to: CGPoint(x: x, y: y)) }
-                    else { ret.addLine(to: CGPoint(x: x, y: y)) }
+                // Front poster cover
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(count) \(noun)")
+                        .font(.caption2.weight(.bold))
+                        .tracking(0.6)
+                        .textCase(.uppercase)
+                        .foregroundStyle(onTint.opacity(0.82))
+                    Spacer(minLength: 4)
+                    Text(title)
+                        .font(.system(size: style == .fan ? 20 : 17, weight: .bold, design: .serif))
+                        .foregroundStyle(onTint)
+                        .multilineTextAlignment(.leading)
                 }
-                ctx.stroke(ret, with: .color(color.opacity(0.86)), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .background(tint)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .offset(y: style == .lift ? (isOpen ? -6 : 0) : 0)
+                .shadow(color: .black.opacity(isOpen ? 0.16 : 0), radius: 8, y: 4)
             }
+            .frame(width: style == .fan ? 156 : 194, height: style == .fan ? 168 : 104)
         }
-        .frame(height: 11)
-        .onAppear {
-            withAnimation(.easeOut(duration: 0.75).delay(0.15)) {
-                progress = 1
-            }
-        }
+        .buttonStyle(.plain)
+        .sensoryFeedback(.selection, trigger: isOpen)
     }
 }
 
@@ -357,10 +351,13 @@ public struct DotworkPreviewRoot: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .detailOnly
     @State private var pagePalette: PrismPalette = .coconut
     @State private var accentPalette: PrismPalette = .coconut
-    @State private var forcedDark: Bool? = false // Default to Tim's iconic warm Coconut Light paper!
+    @State private var forcedDark: Bool? = false
     @State private var showThemePopover: Bool = false
     @State private var selectedCategory: String = "All"
     @State private var activeArticle: BroadsheetArticle? = nil
+
+    // Front Page live tier switcher (Auto / Wide / Mid / Narrow)
+    @State private var frontPageTier: Int = 0
 
     // Ask & Metal state
     @State private var askDraft: String = ""
@@ -372,7 +369,10 @@ public struct DotworkPreviewRoot: View {
         )
     ]
 
-    // Components specimen state
+    // Components & Marker Lab state
+    @State private var markerVariant: PrismMarkerVariant = .underline
+    @State private var markerSeedIndex: Int = 0
+    @State private var markerReplayNonce: Int = 0
     @State private var demoToggle: Bool = true
     @State private var demoSlider: Double = 0.72
     @State private var demoSegment: Int = 0
@@ -538,16 +538,21 @@ public struct DotworkPreviewRoot: View {
         let briefs = Array(BROADSHEET_ARTICLES[3...4])
         let eventStory = BROADSHEET_ARTICLES[5]
 
+        let paperHex = theme.hex("ground", fallback: "#fbfaf8")
+        let inkHex = theme.hex("text", fallback: "#1b1917")
+        let accentHex = theme.hex("accent", fallback: "#b65a18")
+        let chromeHex = theme.hex("blockBg", fallback: "#e9e8e6")
+
         return ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 22) {
                 BroadsheetMasthead(
                     paperName: "Minnesota, Together.",
                     dateLine: "Monday, September 14, 2026",
-                    editionLine: "Twin Cities · Vol. 1, No. 3"
+                    editionLine: "Twin Cities · Vol. 1, No. 3",
+                    weatherLine: "62°F Clear · Morning Edition"
                 )
-                .fontDesign(.serif)
 
-                // Section filter pills (flat, Prism capsule chips)
+                // Section filter pills (flat Prism capsule chips)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(categories, id: \.self) { cat in
@@ -573,10 +578,18 @@ public struct DotworkPreviewRoot: View {
 
                 // Edition Lead Band — 6:3:3 on iPad, 2-col on Mid, 1-col on iPhone
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("TODAY’S EDITION")
-                        .font(.caption.weight(.bold))
-                        .tracking(1.0)
-                        .foregroundStyle(theme.textSecondary)
+                    HStack {
+                        Text("TODAY’S EDITION")
+                            .font(.caption.weight(.bold))
+                            .tracking(1.0)
+                            .foregroundStyle(theme.textSecondary)
+                        Spacer()
+                        PrismMarker(variant: .underline, color: theme.accent, seed: "edition-lead", fontSize: 13) {
+                            Text("14 blocks · 38 verified sites")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(theme.text)
+                        }
+                    }
 
                     if isWide {
                         HStack(alignment: .top, spacing: 0) {
@@ -590,11 +603,14 @@ public struct DotworkPreviewRoot: View {
                                     byline: lead.byline,
                                     timestamp: lead.timestamp,
                                     location: lead.location,
-                                    photoCaption: "Live pure-Metal Dotwork surface tinted by \(pagePalette.label) · \(accentPalette.label).",
+                                    photoCaption: "Pure-Metal Dotwork surface harmonized live with \(pagePalette.label) · \(accentPalette.label).",
                                     photoCredit: "DOTWORK METAL · PRISM EDITION",
-                                    accentHex: theme.hex("accent", fallback: "#b65a18"),
-                                    groundHex: theme.hex("ground", fallback: "#fbfaf8")
+                                    paperHex: paperHex,
+                                    inkHex: inkHex,
+                                    accentHex: accentHex,
+                                    chromeHex: chromeHex
                                 )
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                             .buttonStyle(.plain)
                             .frame(maxWidth: .infinity)
@@ -620,6 +636,7 @@ public struct DotworkPreviewRoot: View {
                                             timestamp: story.timestamp,
                                             location: story.location
                                         )
+                                        .fixedSize(horizontal: false, vertical: true)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -643,6 +660,7 @@ public struct DotworkPreviewRoot: View {
                                             title: story.title,
                                             timestamp: story.timestamp
                                         )
+                                        .fixedSize(horizontal: false, vertical: true)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -659,7 +677,6 @@ public struct DotworkPreviewRoot: View {
                             .padding(.leading, 18)
                         }
                     } else {
-                        // iPhone & iPad Split View: crisp vertical broadsheet with horizontal hairlines
                         Button { activeArticle = lead } label: {
                             BroadsheetLeadStory(
                                 kicker: lead.kicker,
@@ -669,11 +686,14 @@ public struct DotworkPreviewRoot: View {
                                 byline: lead.byline,
                                 timestamp: lead.timestamp,
                                 location: lead.location,
-                                photoCaption: "Live pure-Metal Dotwork surface tinted by \(pagePalette.label) · \(accentPalette.label).",
+                                photoCaption: "Pure-Metal Dotwork surface harmonized live with \(pagePalette.label) · \(accentPalette.label).",
                                 photoCredit: "DOTWORK METAL · PRISM EDITION",
-                                accentHex: theme.hex("accent", fallback: "#b65a18"),
-                                groundHex: theme.hex("ground", fallback: "#fbfaf8")
+                                paperHex: paperHex,
+                                inkHex: inkHex,
+                                accentHex: accentHex,
+                                chromeHex: chromeHex
                             )
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         .buttonStyle(.plain)
 
@@ -691,6 +711,7 @@ public struct DotworkPreviewRoot: View {
                                             timestamp: story.timestamp,
                                             location: story.location
                                         )
+                                        .fixedSize(horizontal: false, vertical: true)
                                     }
                                     .buttonStyle(.plain)
                                     .frame(maxWidth: .infinity)
@@ -708,6 +729,7 @@ public struct DotworkPreviewRoot: View {
                                         timestamp: story.timestamp,
                                         location: story.location
                                     )
+                                    .fixedSize(horizontal: false, vertical: true)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -727,17 +749,17 @@ public struct DotworkPreviewRoot: View {
 
                 Rectangle().fill(theme.borderStrong).frame(height: hairline)
 
-                // Ruled Trio Band: "Around the Twin Cities" (including Event Leaf numeral!)
+                // Ruled Trio Band: "Around the Twin Cities"
                 VStack(alignment: .leading, spacing: 14) {
                     Text("AROUND THE TWIN CITIES")
                         .font(.caption.weight(.bold))
                         .tracking(1.0)
                         .foregroundStyle(theme.textSecondary)
 
-                    let columns = isWide ? [GridItem(.flexible(), spacing: 20), GridItem(.flexible(), spacing: 20), GridItem(.flexible(), spacing: 20)]
+                    let columns = isWide
+                        ? [GridItem(.flexible(), spacing: 20), GridItem(.flexible(), spacing: 20), GridItem(.flexible(), spacing: 20)]
                         : [GridItem(.flexible())]
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-                        // Event leaf card (Tim's bold condensed 44pt day numeral!)
                         Button { activeArticle = eventStory } label: {
                             HStack(alignment: .top, spacing: 14) {
                                 VStack(alignment: .leading, spacing: 0) {
@@ -774,6 +796,7 @@ public struct DotworkPreviewRoot: View {
                                     timestamp: story.timestamp,
                                     location: story.location
                                 )
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                             .buttonStyle(.plain)
                         }
@@ -782,14 +805,15 @@ public struct DotworkPreviewRoot: View {
 
                 Rectangle().fill(theme.borderSubtle).frame(height: hairline)
 
-                // Editorial Bits mini-takeaways strip (flat on ground!)
+                // Editorial Bits mini-takeaways strip (meter + dots + bars)
                 VStack(alignment: .leading, spacing: 12) {
                     Text("IN SHORT · EDITION BITS")
                         .font(.caption.weight(.bold))
                         .tracking(1.0)
                         .foregroundStyle(theme.textSecondary)
 
-                    let bitCols = isWide ? [GridItem(.flexible(), spacing: 24), GridItem(.flexible(), spacing: 24), GridItem(.flexible(), spacing: 24)]
+                    let bitCols = isWide
+                        ? [GridItem(.flexible(), spacing: 24), GridItem(.flexible(), spacing: 24), GridItem(.flexible(), spacing: 24)]
                         : [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
                     LazyVGrid(columns: bitCols, alignment: .leading, spacing: 16) {
                         EditorialBit(value: "14", unit: "blocks", line: "covered by weekly volunteer grocery routes", ratio: 0.78)
@@ -801,7 +825,7 @@ public struct DotworkPreviewRoot: View {
             .frame(maxWidth: 1120, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, isWide ? 28 : 16)
-            .padding(.vertical, 16)
+            .padding(.vertical, 14)
         }
         .background(theme.ground.ignoresSafeArea())
         .navigationTitle("Broadsheet")
@@ -810,17 +834,26 @@ public struct DotworkPreviewRoot: View {
         #endif
     }
 
-    // MARK: - Full Article View (with hand-drawn Prism Marker underline!)
+    // MARK: - Full Article View (Real PrismMarker Highlight + Underline + Circle + Drop Cap!)
     private func articleDetailView(article: BroadsheetArticle, theme: ThemeValues, width: CGFloat) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text(article.kicker)
-                    .font(.caption.weight(.bold))
-                    .tracking(1.0)
-                    .foregroundStyle(theme.accentInk)
+                HStack {
+                    Text(article.kicker)
+                        .font(.caption.weight(.bold))
+                        .tracking(1.0)
+                        .foregroundStyle(theme.accentInk)
+                    Spacer()
+                    PrismMarker(variant: .circle, color: theme.accent, seed: article.id, fontSize: 15) {
+                        Text(article.statValue)
+                            .font(.system(size: 14, weight: .bold, design: .serif))
+                            .foregroundStyle(theme.text)
+                    }
+                }
 
                 Text(article.title)
-                    .font(.system(size: width >= 700 ? 40 : 30, weight: .bold, design: .serif))
+                    .font(.system(size: width >= 700 ? 42 : 30, weight: .bold, design: .serif))
+                    .tracking(-0.5)
                     .foregroundStyle(theme.text)
 
                 Text(article.deck)
@@ -839,19 +872,22 @@ public struct DotworkPreviewRoot: View {
                         .foregroundStyle(theme.textTertiary)
                 }
 
-                // Hand-drawn Prism Marker highlight + animated two-pass felt-pen underline!
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("KEY LINE · PRISM MARKER")
+                // Real PrismMarker highlight + two-pass felt-pen underline from PrismMarkerView.swift!
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("PULL QUOTE · REAL PRISM MARKER KERNEL")
                         .font(.caption2.weight(.bold))
                         .tracking(0.8)
                         .foregroundStyle(theme.textTertiary)
-                    Text(article.highlightPhrase)
-                        .font(.system(size: 20, weight: .semibold, design: .serif))
-                        .foregroundStyle(theme.text)
-                        .padding(.horizontal, 4)
-                        .background(theme.marker.opacity(0.45))
-                    PrismMarkerUnderline(color: theme.accent)
-                        .frame(maxWidth: 320)
+                    PrismMarker(variant: .highlight, color: theme.marker.opacity(0.65), seed: article.id + "-hl", fontSize: 20) {
+                        Text(article.highlightPhrase)
+                            .font(.system(size: 20, weight: .semibold, design: .serif))
+                            .foregroundStyle(theme.text)
+                    }
+                    PrismMarker(variant: .underline, color: theme.accent, seed: article.id + "-ul", fontSize: 16) {
+                        Text("Verified across 3 neighborhood route logs")
+                            .font(.system(size: 15, weight: .medium, design: .serif))
+                            .foregroundStyle(theme.textSecondary)
+                    }
                 }
                 .padding(.vertical, 8)
 
@@ -889,21 +925,31 @@ public struct DotworkPreviewRoot: View {
         }
     }
 
-    // MARK: - 2. Front Page ("The Larkfield Reader" — 12 → 6 → 2 Responsive Grid)
+    // MARK: - 2. Front Page ("The Larkfield Reader" — Live 12 → 6 → 2 Depth Preview)
     private func frontPageView(theme: ThemeValues, width: CGFloat) -> some View {
-        let isWide = width >= 900
-        let isMid = width >= 620 && width < 900
+        let effectiveWide = frontPageTier == 1 || (frontPageTier == 0 && width >= 860)
+        let effectiveMid = frontPageTier == 2 || (frontPageTier == 0 && width >= 580 && width < 860)
 
         return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 BroadsheetMasthead(
                     paperName: "The Larkfield Reader",
                     dateLine: "Friday, November 6, 2026",
-                    editionLine: isWide ? "Wide · 12-col Editorial Grid" : (isMid ? "Mid · 6-col Editorial Grid" : "Narrow · 2-col Editorial Grid")
+                    editionLine: effectiveWide ? "Wide · 12-col Grid" : (effectiveMid ? "Mid · 6-col Grid" : "Narrow · 2-col Grid"),
+                    weatherLine: "48°F Overcast · Sable River"
                 )
 
-                if isWide {
-                    // Wide (iPad Landscape): Lead (sentences, left half) + #2 (headlines) + #3-#4 (point) on right half
+                // Live responsive tier switcher (mirroring Tim's top bar width picker!)
+                Picker("Editorial Width", selection: $frontPageTier) {
+                    Text("Auto").tag(0)
+                    Text("Wide 12-col").tag(1)
+                    Text("Mid 6-col").tag(2)
+                    Text("Narrow 2-col").tag(3)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 420)
+
+                if effectiveWide {
                     HStack(alignment: .top, spacing: 14) {
                         briefCard(LARKFIELD_STORIES[0], depth: .sentences)
                             .frame(maxWidth: .infinity)
@@ -916,14 +962,13 @@ public struct DotworkPreviewRoot: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    // Strip of glances (#5-#8)
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(LARKFIELD_STORIES[4...7]) { st in
                             briefCard(st, depth: .glance)
                                 .frame(maxWidth: .infinity)
                         }
                     }
-                } else if isMid {
+                } else if effectiveMid {
                     briefCard(LARKFIELD_STORIES[0], depth: .headlines)
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                         ForEach(LARKFIELD_STORIES[1...4]) { st in
@@ -947,8 +992,8 @@ public struct DotworkPreviewRoot: View {
             }
             .frame(maxWidth: 1120, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, isWide ? 28 : 16)
-            .padding(.vertical, 16)
+            .padding(.horizontal, effectiveWide ? 28 : 16)
+            .padding(.vertical, 14)
         }
         .background(theme.ground.ignoresSafeArea())
         .navigationTitle("Front Page")
@@ -972,27 +1017,35 @@ public struct DotworkPreviewRoot: View {
         )
     }
 
-    // MARK: - 3. Ask & Pure-Metal DotworkView
+    // MARK: - 3. Ask & 4-Role Harmonized Pure-Metal DotworkView
     private func askView(theme: ThemeValues, width: CGFloat) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 AgentThinkingBanner(
                     statusText: isThinking
-                        ? "Pure Apple Metal · tinted live by \(pagePalette.label) · \(accentPalette.label)"
+                        ? "Pure Apple Metal · 4-role OKLCH harmony (\(pagePalette.label) · \(accentPalette.label))"
                         : "Paused · tap Resume to animate Metal surface",
+                    paperHex: theme.hex("ground", fallback: "#fbfaf8"),
+                    inkHex: theme.hex("text", fallback: "#1b1917"),
                     accentHex: theme.hex("accent", fallback: "#b65a18"),
-                    groundHex: theme.hex("ground", fallback: "#fbfaf8"),
+                    chromeHex: theme.hex("blockBg", fallback: "#e9e8e6"),
                     active: isThinking
                 )
 
                 ForEach(Array(askResponses.enumerated()), id: \.offset) { _, item in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(item.q)
-                            .font(.system(size: 18, weight: .bold, design: .serif))
+                            .font(.system(size: 19, weight: .bold, design: .serif))
                             .foregroundStyle(theme.text)
                         Text(item.a)
                             .font(.body)
                             .foregroundStyle(theme.textSecondary)
+                        HStack(spacing: 8) {
+                            citationPill("1 · Corridor Log", theme: theme)
+                            citationPill("2 · Pantry Map", theme: theme)
+                            citationPill("3 · Library Pilot", theme: theme)
+                        }
+                        .padding(.top, 4)
                     }
                     .padding(18)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1028,6 +1081,16 @@ public struct DotworkPreviewRoot: View {
         #endif
     }
 
+    private func citationPill(_ label: String, theme: ThemeValues) -> some View {
+        Text(label)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(theme.accentInk)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(theme.accentTint)
+            .clipShape(Capsule())
+    }
+
     private func submitAsk() {
         let q = askDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
@@ -1039,18 +1102,104 @@ public struct DotworkPreviewRoot: View {
         }
     }
 
-    // MARK: - 4. Components Specimen (Flat vs Block + Native Controls)
+    // MARK: - 4. Components & Interactive Prism Marker Lab
     private func componentsView(theme: ThemeValues, width: CGFloat) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("PRISM UI · NATIVE SWIFTUI 6 SPECIMEN")
-                    .font(.caption.weight(.bold))
-                    .tracking(1.0)
-                    .foregroundStyle(theme.textSecondary)
+        let seeds = ["every-time", "morning-route", "larkfield", "coconut-paper"]
+        let currentSeed = seeds[markerSeedIndex % seeds.count]
 
-                // Flat vs Block Card side by side (proving `surfaces.block`!)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                // 1. Live Interactive Prism Marker Pen Lab (real PrismMarkerView.swift!)
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text("PRISM MARKER · PROCEDURAL PEN ENGINE (SWIFTUI CANVAS)")
+                            .font(.caption.weight(.bold))
+                            .tracking(0.8)
+                            .foregroundStyle(theme.textSecondary)
+                        Spacer()
+                        Button("Replay") {
+                            markerReplayNonce += 1
+                            hapticTick += 1
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("Seed") {
+                            markerSeedIndex += 1
+                            markerReplayNonce += 1
+                            hapticTick += 1
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    Picker("Variant", selection: $markerVariant) {
+                        Text("Highlight").tag(PrismMarkerVariant.highlight)
+                        Text("Underline").tag(PrismMarkerVariant.underline)
+                        Text("Circle").tag(PrismMarkerVariant.circle)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 360)
+                    .onChange(of: markerVariant) { _, _ in
+                        markerReplayNonce += 1
+                        hapticTick += 1
+                    }
+
+                    HStack {
+                        Spacer()
+                        PrismMarker(
+                            variant: markerVariant,
+                            color: markerVariant == .highlight ? theme.marker.opacity(0.68) : theme.accent,
+                            seed: currentSeed,
+                            fontSize: 28
+                        ) {
+                            Text(markerVariant == .circle ? "42 routes" : "The neighbors who keep showing up")
+                                .font(.system(size: 26, weight: .bold, design: .serif))
+                                .foregroundStyle(theme.text)
+                        }
+                        .id("\(markerVariant.rawValue)-\(currentSeed)-\(markerReplayNonce)")
+                        Spacer()
+                    }
+                    .padding(.vertical, 24)
+                    .background(theme.ground)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(theme.borderSubtle, lineWidth: hairline))
+                }
+                .padding(18)
+                .background(theme.blockBg)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                // 2. Signature Prism CardStacks (Tap to fan/lift with spring physics!)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("CARDSTACK · TAP TO SPRING OPEN (FAN & LIFT)")
+                        .font(.caption.weight(.bold))
+                        .tracking(0.8)
+                        .foregroundStyle(theme.textSecondary)
+
+                    HStack(spacing: 28) {
+                        PrismCardStack(
+                            title: "Winter Transit Notes",
+                            count: 14,
+                            noun: "stories",
+                            tint: theme.accentSolid,
+                            onTint: theme.onAccentSolid,
+                            style: .fan,
+                            theme: theme
+                        )
+                        PrismCardStack(
+                            title: "Neighborhood Pantry Guides",
+                            count: 38,
+                            noun: "sites",
+                            tint: theme.chart3,
+                            onTint: .white,
+                            style: .lift,
+                            theme: theme
+                        )
+                        Spacer()
+                    }
+                    .padding(.vertical, 8)
+                }
+
+                // 3. Flat vs Block Card (`surfaces.block` proof!)
                 HStack(alignment: .top, spacing: 16) {
-                    // Flat card (1px border, shows ground)
                     VStack(alignment: .leading, spacing: 10) {
                         Text("FLAT CARD")
                             .font(.caption2.weight(.bold))
@@ -1060,7 +1209,7 @@ public struct DotworkPreviewRoot: View {
                             .monospacedDigit()
                             .contentTransition(.numericText())
                             .foregroundStyle(theme.text)
-                        Text("No fill, 1px hairline edge, zero shadow. Tap +12 to see native numericText rolling.")
+                        Text("No fill, 1px hairline edge, zero shadow. Tap +12 for native RollingText.")
                             .font(.footnote)
                             .foregroundStyle(theme.textSecondary)
                         Button("+12 Signals") {
@@ -1079,12 +1228,11 @@ public struct DotworkPreviewRoot: View {
                             .stroke(theme.borderSubtle, lineWidth: hairline)
                     )
 
-                    // Block card (`surfaces.block` — field turns raised/white inside block!)
                     VStack(alignment: .leading, spacing: 10) {
                         Text("BLOCK CARD · surfaces.block")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(theme.accentInk)
-                        Text("TextField inside a block automatically switches to `blockField` (white on light, raised on dark) — just like macOS & Prism.")
+                        Text("TextField inside a block automatically switches to `blockField` (white on light, raised on dark).")
                             .font(.footnote)
                             .foregroundStyle(theme.textSecondary)
                         TextField("Field on block", text: $demoFieldText)
@@ -1100,7 +1248,7 @@ public struct DotworkPreviewRoot: View {
                     .paperclipSurface("block")
                 }
 
-                // Real Native iOS Controls (never redrawn from rectangles!)
+                // 4. Real Native Apple Controls
                 VStack(alignment: .leading, spacing: 14) {
                     Text("REAL APPLE CONTROLS (CONFIGURED, NOT REDRAWN)")
                         .font(.caption.weight(.bold))
@@ -1119,8 +1267,7 @@ public struct DotworkPreviewRoot: View {
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text("Editorial density")
-                                .font(.footnote)
+                            Text("Editorial density").font(.footnote)
                             Spacer()
                             Text("\(Int(demoSlider * 100))%")
                                 .font(.footnote.monospacedDigit())

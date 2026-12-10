@@ -15,6 +15,7 @@ targets:
       - path: PrismPlaygroundApp.swift
       - path: ../Sources/PrismPlaygroundApp/Generated/App.swift
       - path: ../pc/ios/PrismPlaygroundController.swift
+      - path: ../../prism-phone/pc/ios/PrismMarkerView.swift
       - path: Resources/agent-thinking.dotwork
         buildPhase: resources
     dependencies:

@@ -6,6 +6,7 @@ public type BroadsheetMastheadProps = {
   paperName: string
   dateLine: string
   editionLine: string
+  weatherLine: string
 }
 
 public type BroadsheetLeadStoryProps = {
@@ -18,8 +19,10 @@ public type BroadsheetLeadStoryProps = {
   location: string
   photoCaption: string
   photoCredit: string
+  paperHex: string
+  inkHex: string
   accentHex: string
-  groundHex: string
+  chromeHex: string
 }
 
 public type BroadsheetSupportingStoryProps = {
@@ -73,7 +76,9 @@ public type AskComposerBarProps = {
 
 public type AgentThinkingBannerProps = {
   statusText: string
+  paperHex: string
+  inkHex: string
   accentHex: string
-  groundHex: string
+  chromeHex: string
   active?: bool
 }

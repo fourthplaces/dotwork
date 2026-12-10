@@ -2649,6 +2649,18 @@ impl<'a> SwiftCtx<'a> {
                     let g_s = resolve_role_hex(ground);
                     out.push_str(&format!("\n{pad}.role(\"ground\", {g_s})"));
                 }
+                if let Some((_, paper)) = el.args.iter().find(|(k, _)| k == "paperRole") {
+                    let p_s = resolve_role_hex(paper);
+                    out.push_str(&format!("\n{pad}.role(\"paper\", {p_s})"));
+                }
+                if let Some((_, ink)) = el.args.iter().find(|(k, _)| k == "inkRole") {
+                    let i_s = resolve_role_hex(ink);
+                    out.push_str(&format!("\n{pad}.role(\"ink\", {i_s})"));
+                }
+                if let Some((_, chrome)) = el.args.iter().find(|(k, _)| k == "chromeRole") {
+                    let c_s = resolve_role_hex(chrome);
+                    out.push_str(&format!("\n{pad}.role(\"chrome\", {c_s})"));
+                }
                 out.push_str(&format!("\n{pad}.calm(_pcReduceMotion)"));
                 self.emit_style_modifiers(
                     StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
@@ -4201,16 +4213,34 @@ impl<'a> SwiftCtx<'a> {
                     }
                 }
                 None | Some("system-ui" | "sans-serif" | "-apple-system" | "sf pro") => {
+                    let design_tok = typo.font_design.as_deref().and_then(|d| match d {
+                        "serif" => Some(".serif"),
+                        "monospaced" | "mono" => Some(".monospaced"),
+                        "rounded" => Some(".rounded"),
+                        _ => None,
+                    });
                     if let Some(sz_val) = typo.font_size_pt {
                         let sz = wrap_size(format_num(sz_val));
                         emitted_font_size = true;
-                        if let Some(w) = weight_tok {
-                            out.push_str(&format!("\n{pad}.font(.system(size: {sz}, weight: {w}))"));
-                        } else {
-                            out.push_str(&format!("\n{pad}.font(.system(size: {sz}))"));
+                        match (weight_tok, design_tok) {
+                            (Some(w), Some(d)) => out.push_str(&format!(
+                                "\n{pad}.font(.system(size: {sz}, weight: {w}, design: {d}))"
+                            )),
+                            (None, Some(d)) => out.push_str(&format!(
+                                "\n{pad}.font(.system(size: {sz}, design: {d}))"
+                            )),
+                            (Some(w), None) => {
+                                out.push_str(&format!("\n{pad}.font(.system(size: {sz}, weight: {w}))"))
+                            }
+                            (None, None) => out.push_str(&format!("\n{pad}.font(.system(size: {sz}))")),
                         }
-                    } else if let Some(w) = weight_tok {
-                        out.push_str(&format!("\n{pad}.fontWeight({w})"));
+                    } else {
+                        if let Some(w) = weight_tok {
+                            out.push_str(&format!("\n{pad}.fontWeight({w})"));
+                        }
+                        if let Some(d) = design_tok {
+                            out.push_str(&format!("\n{pad}.fontDesign({d})"));
+                        }
                     }
                 }
                 Some(_) => {

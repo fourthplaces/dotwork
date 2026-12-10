@@ -3,18 +3,19 @@ target swiftui
 import "../tokens.pc" as t
 import "../props.pc" as api
 
-// ── 1. Broadsheet Masthead (NY Times / MN Together nameplate) ──
+// ── 1. NY Times / MN Together Double-Rule Broadsheet Masthead ──
 public component BroadsheetMasthead implements api.BroadsheetMastheadProps {
   prop paperName: string = "Minnesota, Together."
   prop dateLine: string = "Monday, September 14, 2026"
   prop editionLine: string = "Twin Cities · Vol. 1, No. 3"
+  prop weatherLine: string = "62°F Clear · Morning Edition"
 
   render VStack root {
     style {
       width: 100%
       gap: t.s2
-      paddingTop: t.s2
-      paddingBottom: t.s4
+      paddingTop: t.s1
+      paddingBottom: t.s3
     }
     HStack metaRow {
       style {
@@ -29,6 +30,15 @@ public component BroadsheetMasthead implements api.BroadsheetMastheadProps {
         text dateLine
       }
       Spacer
+      Text weatherText {
+        style {
+          textStyle: caption
+          fontVariantNumeric: tabular-nums
+          color: t.textTertiary
+        }
+        text weatherLine
+      }
+      Spacer
       Text editionText {
         style {
           textStyle: caption
@@ -37,29 +47,47 @@ public component BroadsheetMasthead implements api.BroadsheetMastheadProps {
         text editionLine
       }
     }
-    Divider topRule {
+    Rectangle heavyRule {
       style {
-        background: t.borderStrong
+        width: 100%
+        height: 2px
+        background: t.text
       }
     }
     Text nameplate {
       style {
-        fontSize: 40px
+        fontSize: 44px
         fontDesign: serif
         fontWeight: 700
+        letterSpacing: -0.02em
         color: t.text
       }
       text paperName
     }
-    Divider bottomRule {
+    VStack doubleRule {
       style {
-        background: t.borderSubtle
+        width: 100%
+        gap: 2px
+      }
+      Rectangle bottomRuleStrong {
+        style {
+          width: 100%
+          height: 1px
+          background: t.borderStrong
+        }
+      }
+      Rectangle bottomRuleSubtle {
+        style {
+          width: 100%
+          height: 1px
+          background: t.borderSubtle
+        }
       }
     }
   }
 }
 
-// ── 2. Broadsheet Lead Story (6-col anchor, pure-Metal 3:2 lead artwork) ──
+// ── 2. Broadsheet Lead Story (6-col anchor, 4-role OKLCH-harmonized pure-Metal artwork) ──
 public component BroadsheetLeadStory implements api.BroadsheetLeadStoryProps {
   prop kicker: string = "COMMUNITY"
   prop title: string = "The Neighbors Who Keep Showing Up, One Grocery Box at a Time"
@@ -68,10 +96,12 @@ public component BroadsheetLeadStory implements api.BroadsheetLeadStoryProps {
   prop byline: string = "By Mara Ellison"
   prop timestamp: string = "Updated 8:30 a.m."
   prop location: string = "Minneapolis"
-  prop photoCaption: string = "Morning route currents across south Minneapolis — live Metal surface tinted by the active Prism OKLCH theme."
+  prop photoCaption: string = "Morning route currents across south Minneapolis — live pure-Metal surface harmonized with the active Prism OKLCH theme."
   prop photoCredit: string = "DOTWORK METAL · PRISM EDITION"
+  prop paperHex: string = "#fbfaf8"
+  prop inkHex: string = "#1b1917"
   prop accentHex: string = "#b65a18"
-  prop groundHex: string = "#fbfaf8"
+  prop chromeHex: string = "#e9e8e6"
 
   render VStack root {
     style {
@@ -105,6 +135,7 @@ public component BroadsheetLeadStory implements api.BroadsheetLeadStoryProps {
         fontSize: t.leadTitleSize
         fontDesign: serif
         fontWeight: 700
+        letterSpacing: -0.02em
         color: t.text
       }
       text title
@@ -122,27 +153,20 @@ public component BroadsheetLeadStory implements api.BroadsheetLeadStoryProps {
         gap: t.s2
         paddingTop: t.s1
       }
-      DotworkView leadArt(bundle: "agent-thinking", accentRole: accentHex, groundRole: groundHex) {
+      DotworkView leadArt(bundle: "agent-thinking", paperRole: paperHex, inkRole: inkHex, accentRole: accentHex, chromeRole: chromeHex) {
         style {
           width: 100%
-          height: 220px
+          height: 224px
           borderRadius: t.radiusXs
           cornerShape: squircle
         }
       }
-      HStack captionRow {
+      Text captionText {
         style {
-          width: 100%
-          gap: t.s2
+          textStyle: caption
+          color: t.textSecondary
         }
-        Text captionText {
-          style {
-            textStyle: caption
-            color: t.textSecondary
-          }
-          text photoCaption
-        }
-        Spacer
+        text photoCaption
       }
       Text creditText {
         style {
@@ -188,7 +212,7 @@ public component BroadsheetLeadStory implements api.BroadsheetLeadStoryProps {
   }
 }
 
-// ── 3. Broadsheet Supporting Story (flat, unboxed, separated by hairlines) ──
+// ── 3. Broadsheet Supporting Story (flat, serif, zero truncation) ──
 public component BroadsheetSupportingStory implements api.BroadsheetSupportingStoryProps {
   prop kicker: string = "PUBLIC LIFE"
   prop title: string = "Three Libraries Test Later Weeknight Hours"
@@ -228,6 +252,7 @@ public component BroadsheetSupportingStory implements api.BroadsheetSupportingSt
         fontSize: t.secondTitleSize
         fontDesign: serif
         fontWeight: 700
+        letterSpacing: -0.015em
         color: t.text
       }
       text title
@@ -264,7 +289,7 @@ public component BroadsheetSupportingStory implements api.BroadsheetSupportingSt
   }
 }
 
-// ── 4. Broadsheet Brief (right rail item, flat hairline separated) ──
+// ── 4. Broadsheet Brief (right rail item, flat serif) ──
 public component BroadsheetBrief implements api.BroadsheetBriefProps {
   prop kicker: string = "TRANSIT"
   prop title: string = "Bus Rapid Transit Adds Heated Shelters Along Lake Street"
@@ -302,6 +327,7 @@ public component BroadsheetBrief implements api.BroadsheetBriefProps {
         fontSize: t.briefTitleSize
         fontDesign: serif
         fontWeight: 700
+        letterSpacing: -0.01em
         color: t.text
       }
       text title
@@ -613,11 +639,13 @@ public component AskComposerBar implements api.AskComposerBarProps {
   }
 }
 
-// ── 9. Agent Thinking Banner (Live Metal DotworkView) ──
+// ── 9. Agent Thinking Banner (4-role OKLCH-harmonized Pure-Metal DotworkView) ──
 public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
   prop statusText: string = "Reading 12 stories in the edition..."
+  prop paperHex: string = "#fbfaf8"
+  prop inkHex: string = "#1b1917"
   prop accentHex: string = "#b65a18"
-  prop groundHex: string = "#fbfaf8"
+  prop chromeHex: string = "#e9e8e6"
   variant active
 
   render VStack root(mode: t.block) {
@@ -649,10 +677,10 @@ public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
       }
       Spacer
     }
-    DotworkView engineSurface(bundle: "agent-thinking", accentRole: accentHex, groundRole: groundHex) {
+    DotworkView engineSurface(bundle: "agent-thinking", paperRole: paperHex, inkRole: inkHex, accentRole: accentHex, chromeRole: chromeHex) {
       style {
         width: 100%
-        height: 112px
+        height: 120px
         borderRadius: concentric(t.radiusMd, t.s3)
         cornerShape: squircle
       }

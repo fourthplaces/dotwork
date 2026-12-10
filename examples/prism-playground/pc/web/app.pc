@@ -8,6 +8,7 @@ public component BroadsheetMasthead implements api.BroadsheetMastheadProps {
   prop paperName: string = "Minnesota, Together."
   prop dateLine: string = "Monday, September 14, 2026"
   prop editionLine: string = "Twin Cities · Vol. 1, No. 3"
+  prop weatherLine: string = "62°F Clear · Morning Edition"
 
   render header root {
     style {
@@ -86,8 +87,10 @@ public component BroadsheetLeadStory implements api.BroadsheetLeadStoryProps {
   prop location: string = "Minneapolis"
   prop photoCaption: string = "Morning route currents across south Minneapolis — tinted by the active Prism OKLCH theme."
   prop photoCredit: string = "DOTWORK · PRISM EDITION"
+  prop paperHex: string = "#fbfaf8"
+  prop inkHex: string = "#1b1917"
   prop accentHex: string = "#b65a18"
-  prop groundHex: string = "#fbfaf8"
+  prop chromeHex: string = "#e9e8e6"
 
   render article root {
     style {
@@ -706,8 +709,10 @@ public component AskComposerBar implements api.AskComposerBarProps {
 // ── 9. Agent Thinking Banner (1:1 Web counterpart) ──
 public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
   prop statusText: string = "Reading 12 stories in the edition..."
+  prop paperHex: string = "#fbfaf8"
+  prop inkHex: string = "#1b1917"
   prop accentHex: string = "#b65a18"
-  prop groundHex: string = "#fbfaf8"
+  prop chromeHex: string = "#e9e8e6"
   variant active
 
   render div root(mode: t.block) {
