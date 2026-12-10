@@ -448,6 +448,42 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       applyTargetSelection(draft, resolvedId, event.ref ?? null, event.mode ?? 'replace');
       return;
     }
+    case 'ui/entitiesMarqueeSelected': {
+      const pcTree = draft.session.pcTree;
+      const sceneIndex = draft.stage.sceneIndex;
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
+      const baseIds = event.additive
+        ? event.baseEntityIds !== undefined
+          ? [...event.baseEntityIds]
+          : sel.entityIds.length > 0
+            ? [...sel.entityIds]
+            : sel.entityId
+              ? [sel.entityId]
+              : []
+        : [];
+      const merged: string[] = [...baseIds];
+      for (const rawId of event.entityIds) {
+        if (!rawId) continue;
+        if (canonicalMatchIndex(merged, rawId, pcTree, sceneIndex) < 0) {
+          merged.push(rawId);
+        }
+      }
+      if (
+        top?.kind === 'component' &&
+        !event.additive &&
+        merged.length > 0 &&
+        merged.every((id) => !isTargetInsideComponentScope(pcTree, top, id))
+      ) {
+        sel.scopeStack.pop();
+        sel.focusedEntityId = null;
+      }
+      sel.entityIds = merged;
+      sel.entityId = merged[0] ?? null;
+      sel.selectedRef = merged.length === 1 ? (event.primaryRef ?? null) : null;
+      sel.pinId = null;
+      sel.draftPin = null;
+      return;
+    }
     case 'ui/entitySelectionRemoved': {
       const curIds = sel.entityIds.length > 0 ? [...sel.entityIds] : sel.entityId ? [sel.entityId] : [];
       const idx = canonicalMatchIndex(curIds, event.entityId, draft.session.pcTree, draft.stage.sceneIndex);

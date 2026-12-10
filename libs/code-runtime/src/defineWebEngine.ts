@@ -7,7 +7,9 @@
 // - Hot-reload state preservation via `snapshot()` / `restore(state)`!
 
 import {
+  attachWebGlContextRecovery,
   createStageGeometryChannel,
+  releaseWebGlContext,
   type AuthoringHost,
   type Box,
   type CanvasToolSpec,
@@ -50,6 +52,21 @@ import {
   synthesizeAiManifest,
   type EngineTargetSchema,
 } from './schemaKit.ts';
+import {
+  createStaticSurfaceUiSnapshot,
+  createSurfaceUiBridge,
+  ensureWrapperLayers,
+  type SurfaceUiBridge,
+  type SurfaceUiSnapshot,
+  type WrapperLayers,
+} from './surfaceUiBridge.ts';
+import {
+  compileWebGlProgram,
+  getSharedWebGl2Pool,
+  ShaderCompileError,
+  type SharedWebGl2Pool,
+  type WebGlProgramCompiler,
+} from './webglPool.ts';
 
 export interface WebEngineNode {
   id: string;
@@ -89,6 +106,16 @@ export interface WebEngineScene {
 }
 
 export type WebEngineMode = 'design' | 'preview';
+
+export type WebEngineSurfaceKind = '2d' | 'webgl2' | 'webgpu' | 'dom' | 'custom';
+
+export type WebEngineLayerPlacement = 'underlay' | 'overlay' | 'both';
+
+export interface WebEngineWebGpuContext {
+  device: unknown;
+  context: unknown;
+  format: string;
+}
 
 export interface WebEngineViewport {
   /** Surface logical CSS pixel width. */
@@ -133,6 +160,30 @@ export interface WebEngineController<TState, TRuntime> {
 export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   canvas: HTMLCanvasElement;
   ctx2d: CanvasRenderingContext2D | null;
+  /** Active rendering surface medium (`'2d' | 'webgl2' | 'webgpu' | 'dom' | 'custom'`). */
+  surface: WebEngineSurfaceKind;
+  /** WebGL2 context when `surface === 'webgl2'` (pooled or dedicated; `null` for other surfaces). */
+  gl: WebGL2RenderingContext | null;
+  /** WebGPU context when `surface === 'webgpu'` and WebGPU is available (`null` while initializing or unsupported). */
+  gpu: WebEngineWebGpuContext | null;
+  /** Cached GLSL compiler throwing structured `ShaderCompileError` with exact source line diagnostics. */
+  compileProgram: WebGlProgramCompiler;
+  /** Underlay layer element (`pointer-events: none; z-index: 0`) when mounted in wrapper or DOM/custom mode. */
+  underlayEl: HTMLElement | null;
+  /** Real semantic HTML children container (`z-index: 1`) when mounted in wrapper mode. */
+  contentEl: HTMLElement | null;
+  /** Overlay layer element (`pointer-events: none; z-index: 2`) when mounted in wrapper or DOM/custom mode. */
+  overlayEl: HTMLElement | null;
+  /** Optional Layer-2 overlay `<canvas>` (`pointer-events: none`) when `layer === 'both'`. */
+  overlayCanvas: HTMLCanvasElement | null;
+  /** Render a pooled WebGL2 pass onto Layer 2 (`overlayCanvas`, over wrapped HTML) when `layer === 'both'`. */
+  renderOverlay?: (draw: (gl: WebGL2RenderingContext, compileProgram: WebGlProgramCompiler) => void) => boolean;
+  /** Live UI geometry, child rects, passive pointer velocity, interaction state, tokens, and scoped `emit()`. */
+  ui: SurfaceUiSnapshot;
+  /** Scoped `AbortSignal` automatically aborted on HMR reload or unmount (zero listener leaks). */
+  signal: AbortSignal;
+  /** Register deterministic cleanup callbacks executed automatically on HMR reload or unmount. */
+  onDispose: (fn: () => void) => void;
   width: number;
   height: number;
   dpr: number;
@@ -181,6 +232,22 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   label?: string;
   /** Optional `schema.json` object — auto-wires Inspector controls and `aiManifest`! */
   schema?: EngineTargetSchema;
+  /**
+   * Rendering medium for this web engine (default `'2d'`, or inherited from `schema.surface`).
+   * Non-`'2d'` modes never call `canvas.getContext('2d')`, leaving the canvas unlocked for WebGL2/WebGPU.
+   */
+  surface?: WebEngineSurfaceKind;
+  /**
+   * When `surface === 'webgl2'`, share a single offscreen WebGL2 context pool across all instances
+   * (default `true` so 25+ buttons/cards consume 1 WebGL context). Set `false` for dedicated WebGL2 contexts.
+   */
+  sharedPool?: boolean;
+  /** Optional shared WebGL2 pool override (useful for isolated tests). */
+  webglPool?: SharedWebGl2Pool;
+  /** Wrapper canvas layer placement (`'underlay'` behind HTML, `'overlay'` over HTML, or `'both'`). */
+  layer?: WebEngineLayerPlacement;
+  /** Optional bleed inset in CSS px for wrapper underlay/overlay effects (defaults to `schema.bleed ?? 0`). */
+  bleed?: number;
   /** Clock model (`"simulation"` if `animate: true`, otherwise `"static"`). */
   clockModel?: ClockModel;
   /** Whether to run a continuous `requestAnimationFrame` simulation loop (default: `true`). */
@@ -343,6 +410,7 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
 export interface SnapshotCapableHost extends StageHost {
   snapshot?: () => unknown;
   restore?: (saved: unknown) => void;
+  setSurfaceEventHandler?: (handler?: (event: string, detail?: unknown) => void) => void;
 }
 
 // Module-level Preview keyboard focus coordinator so multiple mounted controller
@@ -539,6 +607,14 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
     throw new Error('defineWebEngine() requires either `targetId` or `schema.id`.');
   }
   const label = spec.label ?? spec.schema?.label ?? targetId;
+  const surfaceKind: WebEngineSurfaceKind = spec.surface ?? spec.schema?.surface ?? '2d';
+  const layerPlacement: WebEngineLayerPlacement = spec.layer ?? spec.schema?.layer ?? 'underlay';
+  const useSharedPool = surfaceKind === 'webgl2' ? (spec.sharedPool ?? true) : false;
+  const bleed = Math.max(0, Math.round(spec.bleed ?? spec.schema?.bleed ?? 0));
+  const isWrapperCapable = Boolean(
+    spec.schema?.embedModes?.includes('wrapper') ||
+      (spec.schema?.acceptsChildrenFrom && spec.schema.acceptsChildrenFrom.length > 0),
+  );
   const animate = spec.animate ?? true;
   const clockModel: ClockModel = spec.clockModel ?? (animate ? 'simulation' : 'static');
   const hasNodeBounds = typeof spec.getNodeBounds === 'function';
@@ -550,8 +626,16 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
   const capabilities: EngineCapabilities = {
     targetId,
     label,
-    surfaceKind: 'canvas',
+    surfaceKind: surfaceKind === 'dom' ? 'dom' : 'canvas',
     ...(hiddenLayerTags.length > 0 ? { hiddenLayerTags } : {}),
+    ...(isWrapperCapable
+      ? {
+          composition: {
+            mountable: spec.schema?.mountable ?? true,
+            acceptsChildTargets: spec.schema?.acceptsChildrenFrom ?? ['html'],
+          },
+        }
+      : {}),
     ...(hasNodeBounds
       ? {
           rectSpace: 'world-px' as const,
@@ -574,8 +658,8 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
     supportsCues: true,
     supportsRollSweep: false,
     supportsCutout: false,
-    supportsMultiSurface: false,
-    supportsChildMounts: false,
+    supportsMultiSurface: useSharedPool,
+    supportsChildMounts: isWrapperCapable,
     supportsBundleExport: false,
   };
 
@@ -691,6 +775,33 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
       let state: TState = spec.init ? spec.init(scene) : ({} as TState);
       let runtime: TRuntime | null = null;
       let canvas: HTMLCanvasElement | null = null;
+      let overlayCanvas: HTMLCanvasElement | null = null;
+      let ownedOverlayCanvas = false;
+      let surfaceHostEl: HTMLElement | null = null;
+      let wrapperLayers: WrapperLayers | null = null;
+      let uiBridge: SurfaceUiBridge | null = null;
+      let intersectionObserver: IntersectionObserver | null = null;
+      let isVisibleInViewport = true;
+      let dedicatedGl: WebGL2RenderingContext | null = null;
+      let dedicatedGlLost = false;
+      let detachDedicatedGlRecovery: (() => void) | null = null;
+      const dedicatedPrograms = new Map<string, WebGLProgram>();
+      let webGpuCtx: WebEngineWebGpuContext | null = null;
+      let webGpuInitStarted = false;
+      let onSurfaceEventHandler: ((event: string, detail?: unknown) => void) | undefined;
+      const hostAbort = new AbortController();
+      const disposers: Array<() => void> = [];
+      const registerDispose = (fn: () => void) => {
+        if (disposed) {
+          try {
+            fn();
+          } catch {
+            // Ignore late disposer errors
+          }
+          return;
+        }
+        disposers.push(fn);
+      };
       let rafId = 0;
       let invalidateRafId = 0;
       let disposed = false;
@@ -810,8 +921,10 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         }
       };
 
-      const shouldAnimateNow = (): boolean =>
-        spec.controller ? animate && playing && mode === 'preview' : animate && playing;
+      const shouldAnimateNow = (): boolean => {
+        if (!isVisibleInViewport) return false;
+        return spec.controller ? animate && playing && mode === 'preview' : animate && playing;
+      };
 
       const stopRaf = () => {
         if (rafId && typeof cancelAnimationFrame === 'function') {
@@ -824,12 +937,15 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         }
       };
 
+      const hasRenderTarget = (): boolean =>
+        Boolean(canvas || ((surfaceKind === 'dom' || surfaceKind === 'custom') && surfaceHostEl));
+
       const invalidate = () => {
-        if (disposed || !canvas || rafId || invalidateRafId) return;
+        if (disposed || !hasRenderTarget() || rafId || invalidateRafId) return;
         if (typeof requestAnimationFrame === 'function') {
           invalidateRafId = requestAnimationFrame((nowMs) => {
             invalidateRafId = 0;
-            if (disposed || !canvas) return;
+            if (disposed || !hasRenderTarget()) return;
             renderOneFrame(nowMs);
             emitRects();
           });
@@ -1044,12 +1160,79 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         }
       });
 
+      const ensureDedicatedWebGl2 = (): WebGL2RenderingContext | null => {
+        if (!canvas || dedicatedGlLost) return null;
+        if (dedicatedGl) return dedicatedGl;
+        const gl = canvas.getContext('webgl2', {
+          alpha: true,
+          antialias: true,
+          premultipliedAlpha: true,
+          preserveDrawingBuffer: false,
+        }) as WebGL2RenderingContext | null;
+        if (!gl) return null;
+        dedicatedGl = gl;
+        detachDedicatedGlRecovery?.();
+        detachDedicatedGlRecovery = attachWebGlContextRecovery(canvas, {
+          onLost: () => {
+            dedicatedGlLost = true;
+            dedicatedPrograms.clear();
+          },
+          onRestored: () => {
+            dedicatedGlLost = false;
+            dedicatedPrograms.clear();
+            invalidate();
+          },
+        });
+        return gl;
+      };
+
+      const ensureWebGpu = () => {
+        if (webGpuInitStarted || !canvas || typeof navigator === 'undefined') return;
+        const navGpu = (navigator as unknown as {
+          gpu?: {
+            requestAdapter: () => Promise<{ requestDevice: () => Promise<unknown> } | null>;
+            getPreferredCanvasFormat?: () => string;
+          };
+        }).gpu;
+        if (!navGpu || typeof navGpu.requestAdapter !== 'function') return;
+        webGpuInitStarted = true;
+        const targetCanvas = canvas;
+        void (async () => {
+          try {
+            const adapter = await navGpu.requestAdapter();
+            if (!adapter || disposed || canvas !== targetCanvas) return;
+            const device = await adapter.requestDevice();
+            if (!device || disposed || canvas !== targetCanvas) return;
+            const context = targetCanvas.getContext('webgpu') as {
+              configure?: (cfg: Record<string, unknown>) => void;
+            } | null;
+            if (!context) return;
+            const format =
+              typeof navGpu.getPreferredCanvasFormat === 'function'
+                ? navGpu.getPreferredCanvasFormat()
+                : 'bgra8unorm';
+            context.configure?.({ device, format, alphaMode: 'premultiplied' });
+            webGpuCtx = { device, context, format };
+            invalidate();
+          } catch {
+            // WebGPU unavailable or adapter rejected — keep graceful fallback (gpu: null)
+          }
+        })();
+      };
+
+      const unavailableCompileProgram: WebGlProgramCompiler = () => {
+        throw new ShaderCompileError({
+          stage: 'link',
+          infoLog: `compileProgram() is only available when surface === 'webgl2' (current surface: '${surfaceKind}')`,
+        });
+      };
+
       const renderOneFrame = (
         nowMs: number,
         explicitTimeSeconds?: number,
         allowControllerStep = false,
       ) => {
-        if (disposed || !canvas) return;
+        if (disposed || !hasRenderTarget()) return;
         const isExplicitSeek = typeof explicitTimeSeconds === 'number' && Number.isFinite(explicitTimeSeconds);
         let dt = 0;
         let resolvedTime = 0;
@@ -1073,12 +1256,46 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           }
         }
         const dpr = currentDpr;
-        const ctx2d = canvas.getContext('2d');
-        spec.render({
-          canvas,
-          ctx2d,
-          width: canvas.width,
-          height: canvas.height,
+        const frameWidth = canvas ? canvas.width : Math.max(1, Math.round(cssWidth * dpr));
+        const frameHeight = canvas ? canvas.height : Math.max(1, Math.round(cssHeight * dpr));
+        const ui = uiBridge
+          ? uiBridge.getSnapshot()
+          : createStaticSurfaceUiSnapshot({
+              width: cssWidth,
+              height: cssHeight,
+              bleed,
+              dpr,
+              tokens: scene.tokens,
+              onEvent: onSurfaceEventHandler,
+            });
+
+        const renderOverlay =
+          overlayCanvas && surfaceKind === 'webgl2'
+            ? (draw: (gl: WebGL2RenderingContext, compileProgram: WebGlProgramCompiler) => void) => {
+                if (!overlayCanvas) return false;
+                const pool = spec.webglPool ?? getSharedWebGl2Pool(overlayCanvas.ownerDocument);
+                return pool.renderToCanvas(
+                  overlayCanvas,
+                  overlayCanvas.width,
+                  overlayCanvas.height,
+                  draw,
+                );
+              }
+            : undefined;
+
+        const baseFrame = {
+          canvas: canvas as HTMLCanvasElement,
+          surface: surfaceKind,
+          underlayEl: wrapperLayers?.underlayEl ?? null,
+          contentEl: wrapperLayers?.contentEl ?? null,
+          overlayEl: wrapperLayers?.overlayEl ?? null,
+          overlayCanvas,
+          renderOverlay,
+          ui,
+          signal: hostAbort.signal,
+          onDispose: registerDispose,
+          width: frameWidth,
+          height: frameHeight,
           dpr,
           time: resolvedTime,
           dt,
@@ -1090,15 +1307,92 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           signals: ctx.signals,
           mutate,
           invalidate,
+        };
+
+        if (surfaceKind === 'webgl2' && canvas) {
+          if (useSharedPool) {
+            const pool = spec.webglPool ?? getSharedWebGl2Pool(canvas.ownerDocument);
+            const rendered = pool.renderToCanvas(canvas, frameWidth, frameHeight, (gl, compileProgram) => {
+              spec.render({
+                ...baseFrame,
+                ctx2d: null,
+                gl,
+                gpu: null,
+                compileProgram,
+              });
+            });
+            if (!rendered) {
+              // WebGL2 unavailable (e.g. headless DOM mock) — invoke render with gl: null for graceful fallback
+              spec.render({
+                ...baseFrame,
+                ctx2d: null,
+                gl: null,
+                gpu: null,
+                compileProgram: unavailableCompileProgram,
+              });
+            }
+            return;
+          }
+          const gl = ensureDedicatedWebGl2();
+          const compileProgram: WebGlProgramCompiler = gl
+            ? (vs, fs, cacheKey) => {
+                const key = cacheKey ?? `${vs}\u0000${fs}`;
+                const cached = dedicatedPrograms.get(key);
+                if (cached) return cached;
+                const prog = compileWebGlProgram(gl, vs, fs);
+                dedicatedPrograms.set(key, prog);
+                return prog;
+              }
+            : unavailableCompileProgram;
+          spec.render({
+            ...baseFrame,
+            ctx2d: null,
+            gl,
+            gpu: null,
+            compileProgram,
+          });
+          return;
+        }
+
+        if (surfaceKind === 'webgpu' && canvas) {
+          ensureWebGpu();
+          spec.render({
+            ...baseFrame,
+            ctx2d: null,
+            gl: null,
+            gpu: webGpuCtx,
+            compileProgram: unavailableCompileProgram,
+          });
+          return;
+        }
+
+        if (surfaceKind === 'dom' || surfaceKind === 'custom') {
+          spec.render({
+            ...baseFrame,
+            ctx2d: null,
+            gl: null,
+            gpu: null,
+            compileProgram: unavailableCompileProgram,
+          });
+          return;
+        }
+
+        const ctx2d = canvas ? canvas.getContext('2d') : null;
+        spec.render({
+          ...baseFrame,
+          ctx2d,
+          gl: null,
+          gpu: null,
+          compileProgram: unavailableCompileProgram,
         });
       };
 
       const scheduleFrame = () => {
-        if (disposed || !canvas || !shouldAnimateNow()) return;
+        if (disposed || !hasRenderTarget() || !shouldAnimateNow()) return;
         if (typeof requestAnimationFrame !== 'function') return;
         rafId = requestAnimationFrame((nowMs) => {
           rafId = 0;
-          if (disposed || !canvas) return;
+          if (disposed || !hasRenderTarget()) return;
           renderOneFrame(nowMs, undefined, true);
           if (spec.getNodeBounds && geometry.hasObservers()) {
             commitBoundsToGeometry(true);
@@ -1109,15 +1403,81 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
 
       let ownedCanvas = false;
 
-      const mountTargetCanvas = (el: HTMLCanvasElement, w?: number, h?: number) => {
+      const detachSurfaceResources = () => {
+        stopRaf();
+        detachCanvasFocusListeners?.();
+        detachCanvasFocusListeners = null;
+        detachDedicatedGlRecovery?.();
+        detachDedicatedGlRecovery = null;
+        if (dedicatedGl && canvas) {
+          for (const prog of dedicatedPrograms.values()) {
+            try {
+              dedicatedGl.deleteProgram(prog);
+            } catch {
+              // Ignore delete errors
+            }
+          }
+          dedicatedPrograms.clear();
+          releaseWebGlContext(canvas);
+        }
+        dedicatedGl = null;
+        dedicatedGlLost = false;
+        webGpuCtx = null;
+        webGpuInitStarted = false;
+        intersectionObserver?.disconnect();
+        intersectionObserver = null;
+        isVisibleInViewport = true;
+        uiBridge?.dispose();
+        uiBridge = null;
+        if (ownedCanvas) canvas?.remove();
+        ownedCanvas = false;
+        canvas = null;
+        if (ownedOverlayCanvas) overlayCanvas?.remove();
+        ownedOverlayCanvas = false;
+        overlayCanvas = null;
+        if (wrapperLayers) {
+          if (wrapperLayers.createdUnderlay) wrapperLayers.underlayEl.remove();
+          if (wrapperLayers.createdOverlay) wrapperLayers.overlayEl.remove();
+        }
+        wrapperLayers = null;
+        surfaceHostEl = null;
+      };
+
+      const attachVisibilityObserver = (el: Element) => {
+        if (typeof IntersectionObserver === 'undefined') return;
+        intersectionObserver?.disconnect();
+        intersectionObserver = new IntersectionObserver((entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          const nextVisible = entry.isIntersecting;
+          if (nextVisible === isVisibleInViewport) return;
+          isVisibleInViewport = nextVisible;
+          if (isVisibleInViewport) {
+            if (shouldAnimateNow() && !rafId) {
+              lastTime = 0;
+              scheduleFrame();
+            }
+          } else {
+            stopRaf();
+          }
+        });
+        intersectionObserver.observe(el);
+      };
+
+      const mountTargetCanvas = (el: HTMLCanvasElement, w?: number, h?: number, isWrapper = false) => {
         detachCanvasFocusListeners?.();
         detachCanvasFocusListeners = null;
         currentDpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
         const rect = el.getBoundingClientRect?.();
-        cssWidth = Math.max(240, Math.round(w || rect?.width || el.clientWidth || 640));
-        cssHeight = Math.max(180, Math.round(h || rect?.height || el.clientHeight || 400));
-        el.width = Math.round(cssWidth * currentDpr);
-        el.height = Math.round(cssHeight * currentDpr);
+        if (isWrapper) {
+          cssWidth = Math.max(1, Math.round(w || rect?.width || el.clientWidth || 120));
+          cssHeight = Math.max(1, Math.round(h || rect?.height || el.clientHeight || 40));
+        } else {
+          cssWidth = Math.max(240, Math.round(w || rect?.width || el.clientWidth || 640));
+          cssHeight = Math.max(180, Math.round(h || rect?.height || el.clientHeight || 400));
+        }
+        el.width = Math.max(1, Math.round(cssWidth * currentDpr));
+        el.height = Math.max(1, Math.round(cssHeight * currentDpr));
         canvas = el;
         if (spec.controller && typeof el.addEventListener === 'function') {
           if (typeof el.tabIndex === 'number' && el.tabIndex < 0) {
@@ -1156,27 +1516,89 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
 
       const authoring: AuthoringHost = {
         attachCanvasElement(_canvasId: SurfaceId, el: HTMLCanvasElement | null) {
-          stopRaf();
-          detachCanvasFocusListeners?.();
-          detachCanvasFocusListeners = null;
-          if (ownedCanvas) canvas?.remove();
-          ownedCanvas = false;
-          canvas = null;
+          detachSurfaceResources();
           if (!el || disposed) return;
           mountTargetCanvas(el);
         },
         attachSurfaceElement(_surfaceId: SurfaceId, container: HTMLElement | null) {
-          stopRaf();
-          detachCanvasFocusListeners?.();
-          detachCanvasFocusListeners = null;
-          if (ownedCanvas) canvas?.remove();
-          ownedCanvas = false;
-          canvas = null;
+          detachSurfaceResources();
           if (!container || disposed) return;
           if (typeof HTMLCanvasElement !== 'undefined' && container instanceof HTMLCanvasElement) {
             mountTargetCanvas(container);
             return;
           }
+          surfaceHostEl = container;
+          const isWrapperMount = Boolean(
+            isWrapperCapable ||
+              container.hasAttribute?.('data-dw-wrapper') ||
+              surfaceKind === 'dom' ||
+              surfaceKind === 'custom',
+          );
+          if (isWrapperMount) {
+            wrapperLayers = ensureWrapperLayers(container, bleed);
+            uiBridge = createSurfaceUiBridge({
+              hostEl: container,
+              contentEl: wrapperLayers.contentEl,
+              bleed,
+              mode,
+              tokenBindings: { ...scene.tokens, ...params },
+              onEvent: onSurfaceEventHandler,
+              onDirty: () => {
+                if (canvas && wrapperLayers) {
+                  const rect = container.getBoundingClientRect?.();
+                  const nextW = Math.max(1, Math.round((rect?.width || container.clientWidth || cssWidth) + bleed * 2));
+                  const nextH = Math.max(1, Math.round((rect?.height || container.clientHeight || cssHeight) + bleed * 2));
+                  if (nextW !== cssWidth || nextH !== cssHeight) {
+                    cssWidth = nextW;
+                    cssHeight = nextH;
+                    canvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
+                    canvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
+                    if (overlayCanvas) {
+                      overlayCanvas.width = canvas.width;
+                      overlayCanvas.height = canvas.height;
+                    }
+                  }
+                }
+                invalidate();
+              },
+            });
+            attachVisibilityObserver(container);
+            const rect = container.getBoundingClientRect?.();
+            if (surfaceKind === 'dom' || surfaceKind === 'custom') {
+              cssWidth = Math.max(1, Math.round(rect?.width || container.clientWidth || 120));
+              cssHeight = Math.max(1, Math.round(rect?.height || container.clientHeight || 40));
+              lastTime = 0;
+              renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              emitRects();
+              scheduleFrame();
+              return;
+            }
+            const el = container.ownerDocument.createElement('canvas');
+            el.style.width = '100%';
+            el.style.height = '100%';
+            el.style.display = 'block';
+            const primaryHost =
+              layerPlacement === 'overlay' ? wrapperLayers.overlayEl : wrapperLayers.underlayEl;
+            primaryHost.appendChild(el);
+            ownedCanvas = true;
+            const initW = (rect?.width || container.clientWidth || 120) + bleed * 2;
+            const initH = (rect?.height || container.clientHeight || 40) + bleed * 2;
+            if (layerPlacement === 'both') {
+              const ov = container.ownerDocument.createElement('canvas');
+              ov.style.width = '100%';
+              ov.style.height = '100%';
+              ov.style.display = 'block';
+              const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+              ov.width = Math.max(1, Math.round(initW * dpr));
+              ov.height = Math.max(1, Math.round(initH * dpr));
+              wrapperLayers.overlayEl.appendChild(ov);
+              overlayCanvas = ov;
+              ownedOverlayCanvas = true;
+            }
+            mountTargetCanvas(el, initW, initH, true);
+            return;
+          }
+
           container.textContent = '';
           const el = container.ownerDocument.createElement('canvas');
           el.style.width = '100%';
@@ -1185,6 +1607,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           const rect = container.getBoundingClientRect?.();
           container.appendChild(el);
           ownedCanvas = true;
+          attachVisibilityObserver(container);
           mountTargetCanvas(el, rect?.width, rect?.height);
         },
         toggleCanvasLayer: spec.onToggleLayer
@@ -1285,6 +1708,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
                 exitPreviewController();
                 if (!shouldAnimateNow()) stopRaf();
               }
+              uiBridge?.setMode(mode, true);
               spec.onModeChange?.(mode, scene, state);
             }
             renderOneFrame(
@@ -1332,22 +1756,30 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               }
             }
             scene = buildWebEngineScene(payload, drivers, variants, params);
+            uiBridge?.setTokenBindings({ ...scene.tokens, ...params }, true);
             spec.onSceneUpdate?.(scene, state);
             if (runtime !== null) {
               spec.controller?.onSceneUpdate?.(runtime, scene, state);
             }
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
-          } else if (command.kind === 'resize' && canvas) {
+          } else if (command.kind === 'resize' && (canvas || surfaceHostEl)) {
             currentDpr = resolveSafeDpr(command.dpr);
             if (typeof command.width === 'number' && Number.isFinite(command.width) && command.width > 0) {
-              cssWidth = Math.max(1, command.width);
+              cssWidth = Math.max(1, command.width) + (wrapperLayers ? bleed * 2 : 0);
             }
             if (typeof command.height === 'number' && Number.isFinite(command.height) && command.height > 0) {
-              cssHeight = Math.max(1, command.height);
+              cssHeight = Math.max(1, command.height) + (wrapperLayers ? bleed * 2 : 0);
             }
-            canvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
-            canvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
+            if (canvas) {
+              canvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
+              canvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
+            }
+            if (overlayCanvas) {
+              overlayCanvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
+              overlayCanvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
+            }
+            uiBridge?.markDirty(true);
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
           } else if (command.kind === 'setPlaying') {
@@ -1450,12 +1882,62 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
             }
             Object.assign(variants, command.variants);
             scene = buildWebEngineScene(payload, drivers, variants, params);
+            uiBridge?.markDirty(true);
             spec.onSceneUpdate?.(scene, state);
             if (runtime !== null) {
               spec.controller?.onSceneUpdate?.(runtime, scene, state);
             }
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
+          } else if (command.kind === 'applyControl') {
+            const ctrl = command.control;
+            if (ctrl.kind === 'param') {
+              params[ctrl.id] = ctrl.value;
+              scene = buildWebEngineScene(payload, drivers, variants, params);
+              uiBridge?.setTokenBindings({ ...scene.tokens, ...params }, true);
+              spec.onSceneUpdate?.(scene, state);
+              if (runtime !== null) spec.controller?.onSceneUpdate?.(runtime, scene, state);
+              renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              emitRects();
+            } else if (ctrl.kind === 'role') {
+              params[ctrl.role] = ctrl.colour;
+              scene = buildWebEngineScene(payload, drivers, variants, params);
+              uiBridge?.setTokenBindings({ ...scene.tokens, ...params }, true);
+              spec.onSceneUpdate?.(scene, state);
+              if (runtime !== null) spec.controller?.onSceneUpdate?.(runtime, scene, state);
+              renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              emitRects();
+            } else if (ctrl.kind === 'driver' && typeof ctrl.value === 'number') {
+              drivers[ctrl.id] = ctrl.value;
+              scene = buildWebEngineScene(payload, drivers, variants, params);
+              spec.onSceneUpdate?.(scene, state);
+              if (runtime !== null) spec.controller?.onSceneUpdate?.(runtime, scene, state);
+              renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              emitRects();
+            } else if (ctrl.kind === 'playing') {
+              playing = Boolean(ctrl.playing);
+              if (shouldAnimateNow() && !rafId) {
+                lastTime = 0;
+                scheduleFrame();
+              } else if (!shouldAnimateNow()) {
+                stopRaf();
+              }
+            } else if (ctrl.kind === 'surface' && (canvas || surfaceHostEl)) {
+              currentDpr = resolveSafeDpr(ctrl.surface.backingScale);
+              if (ctrl.surface.width > 0) {
+                cssWidth = Math.max(1, ctrl.surface.width) + (wrapperLayers ? bleed * 2 : 0);
+              }
+              if (ctrl.surface.height > 0) {
+                cssHeight = Math.max(1, ctrl.surface.height) + (wrapperLayers ? bleed * 2 : 0);
+              }
+              if (canvas) {
+                canvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
+                canvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
+              }
+              uiBridge?.markDirty(true);
+              renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              emitRects();
+            }
           }
         },
         subscribe(listener) {
@@ -1492,36 +1974,47 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
             format: 'png',
           };
         },
+        setSurfaceEventHandler(handler?: (event: string, detail?: unknown) => void) {
+          onSurfaceEventHandler = handler;
+          uiBridge?.setOnEvent(handler);
+        },
         snapshot: spec.snapshot ? () => spec.snapshot!(state) : undefined,
         restore: spec.restore
           ? (saved: unknown) => {
               const next = spec.restore!(saved, state);
               if (next !== undefined) state = next;
-              if (canvas) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              if (hasRenderTarget()) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
               emitRects();
             }
           : undefined,
         dispose() {
           disposed = true;
+          hostAbort.abort();
           geometry.dispose();
           const idx = hostAccessors.indexOf(hostAccessor);
           if (idx >= 0) hostAccessors.splice(idx, 1);
           try {
             unsubSignals?.();
           } finally {
-            stopRaf();
             try {
               exitPreviewController();
             } finally {
               try {
-                spec.dispose?.(state);
+                for (let i = disposers.length - 1; i >= 0; i -= 1) {
+                  try {
+                    disposers[i]!();
+                  } catch {
+                    // Ensure all disposers run even if one throws
+                  }
+                }
+                disposers.length = 0;
               } finally {
-                if (ownedCanvas) canvas?.remove();
-                detachCanvasFocusListeners?.();
-                detachCanvasFocusListeners = null;
-                ownedCanvas = false;
-                canvas = null;
-                listeners.clear();
+                try {
+                  spec.dispose?.(state);
+                } finally {
+                  detachSurfaceResources();
+                  listeners.clear();
+                }
               }
             }
           }

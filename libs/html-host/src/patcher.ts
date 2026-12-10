@@ -355,7 +355,13 @@ export function buildPreviewA11yMirrorRule(cssText: string): string | null {
 
 export function formatCssRuleText(rule: HtmlCssRule, artboardScoped = true): string {
   const decls = rule.declarations.map(([k, v]) => `${k}: ${v};`).join(' ');
+  if (rule.positionTry) {
+    return `@position-try ${rule.positionTry} { ${decls} }`;
+  }
   let inner = `${rule.selector} { ${decls} }`;
+  if (rule.startingStyle) {
+    inner = `@starting-style { ${inner} }`;
+  }
   if (rule.supports) {
     const s = rule.supports.trim();
     inner = s.startsWith('@supports') ? `${s} { ${inner} }` : `@supports ${s} { ${inner} }`;
@@ -367,6 +373,9 @@ export function formatCssRuleText(rule: HtmlCssRule, artboardScoped = true): str
   if (rule.media) {
     const m = rule.media.trim();
     inner = m.startsWith('@media') ? `${m} { ${inner} }` : `@media ${m} { ${inner} }`;
+  }
+  if (rule.layer) {
+    inner = `@layer ${rule.layer} { ${inner} }`;
   }
   return artboardScoped ? rewriteArtboardMediaRule(inner) : inner;
 }
@@ -862,7 +871,12 @@ export class HtmlPatchSurface {
             const el = target as HTMLElement;
             el.setAttribute('data-pc-base-class', patch.className);
             el.setAttribute('class', patch.className);
-            if (patch.path.length === 0) this.applyVariantsToElement(el);
+            if (patch.path.length === 0) {
+              this.applyVariantsToElement(
+                el,
+                this.variantsForFrame(this.frameEls[patch.frame], patch.frame),
+              );
+            }
           }
           break;
         }
@@ -876,21 +890,23 @@ export class HtmlPatchSurface {
         case 'insertChild': {
           const parent = this.resolveNode(patch.frame, patch.parentPath);
           if (parent && parent.nodeType === 1) {
+            const container = this.childContainerOf(parent);
             const childPath = [...patch.parentPath, patch.index];
-            const dom = this.buildDomNode(patch.frame, childPath, patch.node, isSvgParent(parent));
-            const ref = parent.childNodes[patch.index] ?? null;
-            parent.insertBefore(dom, ref);
-            this.reindexSubtree(patch.frame, patch.parentPath, parent);
+            const dom = this.buildDomNode(patch.frame, childPath, patch.node, isSvgParent(container));
+            const ref = container.childNodes[patch.index] ?? null;
+            container.insertBefore(dom, ref);
+            this.reindexSubtree(patch.frame, patch.parentPath, container);
           }
           break;
         }
         case 'removeChild': {
           const parent = this.resolveNode(patch.frame, patch.parentPath);
-          const child = parent?.childNodes[patch.index];
-          if (child) {
+          const container = parent ? this.childContainerOf(parent) : null;
+          const child = container?.childNodes[patch.index];
+          if (child && container) {
             if (child.nodeType === 1) this.disposeMountsInSubtree(child as HTMLElement);
-            parent.removeChild(child);
-            this.reindexSubtree(patch.frame, patch.parentPath, parent);
+            container.removeChild(child);
+            this.reindexSubtree(patch.frame, patch.parentPath, container);
           }
           break;
         }
@@ -902,7 +918,10 @@ export class HtmlPatchSurface {
             const replacement = this.buildDomNode(patch.frame, patch.path, patch.node, isSvgParent(parent));
             parent.replaceChild(replacement, existing);
             if (patch.path.length === 0 && replacement.nodeType === 1) {
-              this.applyVariantsToElement(replacement as HTMLElement);
+              this.applyVariantsToElement(
+                replacement as HTMLElement,
+                this.variantsForFrame(this.frameEls[patch.frame], patch.frame),
+              );
             }
           }
           break;
@@ -2144,6 +2163,21 @@ export class HtmlPatchSurface {
           mountEl.setAttribute('data-pc-base-class', node.className);
           mountEl.className = node.className;
         }
+        const wrappedChildren = node.children ?? [];
+        if (wrappedChildren.length > 0) {
+          mountEl.setAttribute('data-dw-wrapper', 'true');
+          mountEl.style.position = mountEl.style.position || 'relative';
+          const contentEl = this.doc.createElement('div');
+          contentEl.setAttribute('data-dw-layer', 'content');
+          contentEl.style.position = 'relative';
+          contentEl.style.zIndex = '1';
+          wrappedChildren.forEach((child, idx) => {
+            contentEl.appendChild(
+              this.buildDomNode(frameIndex, [...path, idx], child, false),
+            );
+          });
+          mountEl.appendChild(contentEl);
+        }
         this.mountManager.mount(mountEl, {
           virtId,
           nodeId,
@@ -2160,12 +2194,27 @@ export class HtmlPatchSurface {
     }
   }
 
+  private childContainerOf(node: Node): Node {
+    if (node.nodeType === 1) {
+      const el = node as HTMLElement;
+      if (el.getAttribute?.('data-dw-wrapper') === 'true') {
+        for (const ch of Array.from(el.childNodes)) {
+          if (ch.nodeType === 1 && (ch as HTMLElement).getAttribute?.('data-dw-layer') === 'content') {
+            return ch;
+          }
+        }
+      }
+    }
+    return node;
+  }
+
   private resolveNode(frameIndex: number, path: number[]): Node | null {
     const frameEl = this.frameEls[frameIndex];
     if (!frameEl || !frameEl.firstChild) return null;
     let cur: Node = frameEl.firstChild;
     for (const idx of path) {
-      const next = cur.childNodes[idx];
+      const container = this.childContainerOf(cur);
+      const next = container.childNodes[idx];
       if (!next) return null;
       cur = next;
     }

@@ -261,21 +261,42 @@ pub fn splice_midfile_partial_patch_at(
     if let Some(q) = new_bal.in_quote {
         repaired.push(q);
     }
-    // Close extra open delimiters in LIFO order approximated by `)` / `]` before `}`.
-    for _ in 0..(new_bal.paren - old_bal.paren) {
+    // Close extra open delimiters in exact LIFO order so nested `(` inside `{` or `{` inside `(`
+    // always produce syntactically balanced closures!
+    let mut rem_curly = (new_bal.curly - old_bal.curly) as usize;
+    let mut rem_paren = (new_bal.paren - old_bal.paren) as usize;
+    let mut rem_bracket = (new_bal.bracket - old_bal.bracket) as usize;
+    for &close in new_bal.open_stack.iter().rev() {
+        match close {
+            ')' if rem_paren > 0 => {
+                repaired.push(')');
+                rem_paren -= 1;
+            }
+            ']' if rem_bracket > 0 => {
+                repaired.push(']');
+                rem_bracket -= 1;
+            }
+            '}' if rem_curly > 0 => {
+                if !repaired.ends_with('\n') {
+                    repaired.push('\n');
+                }
+                repaired.push_str("}\n");
+                rem_curly -= 1;
+            }
+            _ => {}
+        }
+    }
+    for _ in 0..rem_paren {
         repaired.push(')');
     }
-    for _ in 0..(new_bal.bracket - old_bal.bracket) {
+    for _ in 0..rem_bracket {
         repaired.push(']');
     }
-    let extra_curly = (new_bal.curly - old_bal.curly) as usize;
-    if extra_curly > 0 {
+    for _ in 0..rem_curly {
         if !repaired.ends_with('\n') {
             repaired.push('\n');
         }
-        for _ in 0..extra_curly {
-            repaired.push_str("}\n");
-        }
+        repaired.push_str("}\n");
     }
 
     let mut out = String::with_capacity(prefix.len() + repaired.len() + suffix.len());
@@ -910,6 +931,7 @@ struct DelimBalance {
     curly: i32,
     paren: i32,
     bracket: i32,
+    open_stack: Vec<char>,
     in_quote: Option<char>,
     in_block_comment: bool,
 }
@@ -964,12 +986,36 @@ fn scan_pc_balance(src: &str) -> DelimBalance {
         match b {
             b'"' => bal.in_quote = Some('"'),
             b'\'' => bal.in_quote = Some('\''),
-            b'{' => bal.curly += 1,
-            b'}' => bal.curly -= 1,
-            b'(' => bal.paren += 1,
-            b')' => bal.paren -= 1,
-            b'[' => bal.bracket += 1,
-            b']' => bal.bracket -= 1,
+            b'{' => {
+                bal.curly += 1;
+                bal.open_stack.push('}');
+            }
+            b'}' => {
+                bal.curly -= 1;
+                if bal.open_stack.last() == Some(&'}') {
+                    bal.open_stack.pop();
+                }
+            }
+            b'(' => {
+                bal.paren += 1;
+                bal.open_stack.push(')');
+            }
+            b')' => {
+                bal.paren -= 1;
+                if bal.open_stack.last() == Some(&')') {
+                    bal.open_stack.pop();
+                }
+            }
+            b'[' => {
+                bal.bracket += 1;
+                bal.open_stack.push(']');
+            }
+            b']' => {
+                bal.bracket -= 1;
+                if bal.open_stack.last() == Some(&']') {
+                    bal.open_stack.pop();
+                }
+            }
             _ => {}
         }
         i += 1;

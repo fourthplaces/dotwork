@@ -690,12 +690,16 @@ fn list_commands(arguments: &[String]) -> u8 {
 
 fn check(arguments: &[String]) -> u8 {
     let mut check_targets = false;
+    let mut portable_mode = false;
     let mut explicit_targets: Vec<String> = Vec::new();
     let mut target_path: Option<String> = None;
 
     let mut i = 0;
     while i < arguments.len() {
         match arguments[i].as_str() {
+            "--portable" => {
+                portable_mode = true;
+            }
             "--targets" => {
                 check_targets = true;
                 if let Some(next_arg) = arguments.get(i + 1) {
@@ -728,13 +732,13 @@ fn check(arguments: &[String]) -> u8 {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]"
+                    "Usage: dotwork check [--portable] [<skin, look, .dotwork, .pc, or engine dir>] [--targets [html,swiftui,compose]]"
                 );
                 return exit::DONE;
             }
             flag if flag.starts_with('-') => {
                 eprintln!(
-                    "dotwork check: unknown flag `{flag}`.\nUsage: dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]"
+                    "dotwork check: unknown flag `{flag}`.\nUsage: dotwork check [--portable] [<skin, look, .dotwork, .pc, or engine dir>] [--targets [html,swiftui,compose]]"
                 );
                 return exit::USAGE;
             }
@@ -743,7 +747,7 @@ fn check(arguments: &[String]) -> u8 {
                     target_path = Some(pos.to_string());
                 } else {
                     eprintln!(
-                        "Usage: dotwork check [<skin, look, .dotwork, or .pc>] [--targets [html,swiftui,compose]]"
+                        "Usage: dotwork check [--portable] [<skin, look, .dotwork, .pc, or engine dir>] [--targets [html,swiftui,compose]]"
                     );
                     return exit::USAGE;
                 }
@@ -752,7 +756,13 @@ fn check(arguments: &[String]) -> u8 {
         i += 1;
     }
 
-    let result = if check_targets {
+    let result = if portable_mode {
+        let Some(ref target) = target_path else {
+            eprintln!("Usage: dotwork check --portable <engines/<name>>");
+            return exit::USAGE;
+        };
+        check_engine_portability(Path::new(target))
+    } else if check_targets {
         let start = target_path
             .as_deref()
             .map(PathBuf::from)
@@ -779,20 +789,10 @@ fn check(arguments: &[String]) -> u8 {
 }
 
 /// Build the canonical `TargetSchemaRegistry` for a project root, deterministically loading
-/// all `engines/*/schema.json` custom engine schemas alongside built-in Dotwork/Paperclip targets.
+/// all custom engine `schema.json` manifests alongside built-in Dotwork/Paperclip targets.
 pub(crate) fn load_project_schema_registry(root_dir: &Path) -> paperclip::TargetSchemaRegistry {
     let mut registry = dotwork_paperclip::dotwork_schema_registry();
-    let engines_dir = root_dir.join("engines");
-    let Ok(entries) = std::fs::read_dir(&engines_dir) else {
-        return registry;
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|ent| ent.path()))
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    for dir in dirs {
-        let schema_path = dir.join("schema.json");
+    for schema_path in agent_cmd::collect_engine_schema_paths(root_dir) {
         if let Ok(raw) = std::fs::read_to_string(&schema_path) {
             let _ = registry.register_json(&raw);
         }
@@ -981,6 +981,125 @@ pub(crate) fn check_project_targets(start_dir: &Path, explicit_targets: &[String
         "warningCount": parity.warning_count,
         "problems": problems,
         "warnings": warnings,
+    })
+}
+
+fn check_engine_portability(target: &Path) -> Value {
+    let eng_dir = if target.is_dir() {
+        target.to_path_buf()
+    } else {
+        target.parent().unwrap_or(Path::new(".")).to_path_buf()
+    };
+    let schema_path = eng_dir.join("schema.json");
+    let raw_schema = match std::fs::read_to_string(&schema_path) {
+        Ok(s) => s,
+        Err(e) => {
+            return json!({
+                "kind": "engine-portability",
+                "ok": false,
+                "portable": false,
+                "dir": eng_dir.display().to_string(),
+                "blockers": [format!("Missing {}: {e}", schema_path.display())],
+                "steps": ["Create `schema.json` in the engine directory (see `docs/ENGINE_SPEC.md`)."],
+            });
+        }
+    };
+    let schema_val: Value = match serde_json::from_str(&raw_schema) {
+        Ok(v) => v,
+        Err(e) => {
+            return json!({
+                "kind": "engine-portability",
+                "ok": false,
+                "portable": false,
+                "dir": eng_dir.display().to_string(),
+                "blockers": [format!("Invalid schema.json: {e}")],
+                "steps": ["Fix JSON syntax in `schema.json`."],
+            });
+        }
+    };
+    let runtime = schema_val
+        .get("runtime")
+        .and_then(Value::as_str)
+        .unwrap_or("web-dom");
+    let target_id = schema_val
+        .get("id")
+        .or_else(|| schema_val.get("target"))
+        .and_then(Value::as_str)
+        .unwrap_or("custom/unknown");
+
+    if runtime == "portable-gpu" {
+        return match dotwork_compiler::shader::compile_portable_gpu_engine_dir(&eng_dir) {
+            Ok(_) => json!({
+                "kind": "engine-portability",
+                "ok": true,
+                "portable": true,
+                "targetId": target_id,
+                "runtime": runtime,
+                "backends": ["apple-metal-msl24", "webgpu-wgsl", "webgl2-glsl-es300"],
+                "blockers": [],
+                "steps": [],
+            }),
+            Err(diags) => {
+                let blockers: Vec<String> = diags.iter().map(|d| d.format_one_line()).collect();
+                json!({
+                    "kind": "engine-portability",
+                    "ok": false,
+                    "portable": false,
+                    "targetId": target_id,
+                    "runtime": runtime,
+                    "blockers": blockers,
+                    "steps": ["Resolve the portable-gpu WGSL / profile diagnostics above and re-run `dotwork check --portable`."],
+                })
+            }
+        };
+    }
+
+    let mut blockers = Vec::new();
+    let mut steps = Vec::new();
+    blockers.push(format!(
+        "`schema.json` declares `runtime: \"{runtime}\"` (native Apple Metal without WebView requires `runtime: \"portable-gpu\"`)."
+    ));
+    if let Some(surface) = schema_val.get("surface").and_then(Value::as_str) {
+        blockers.push(format!(
+            "`schema.json` uses browser-only `surface: \"{surface}\"`."
+        ));
+    }
+    if schema_val
+        .get("embedModes")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("wrapper")))
+    {
+        blockers.push(
+            "Mixed-media HTML wrapper mode (`embedModes: [\"wrapper\"]`) uses browser DOM layers; on SwiftUI/Compose mount the portable GPU pass behind native views with `ZStack` / `Box`.".to_string(),
+        );
+    }
+    let engine_ts_path = eng_dir.join("engine.ts");
+    if let Ok(src) = std::fs::read_to_string(&engine_ts_path) {
+        if src.contains("defineShaderEngine") || src.contains("defineWebEngine") {
+            blockers.push(
+                "`engine.ts` uses `defineShaderEngine` / `defineWebEngine` (WebGL2/DOM); native Metal requires `defineGpuEngine()` with WGSL passes under `passes/*.wgsl`.".to_string(),
+            );
+        }
+        for dom_global in ["window.", "document.", "overlayEl", "underlayEl", "contentEl", "getContext("] {
+            if src.contains(dom_global) {
+                blockers.push(format!(
+                    "`engine.ts` references browser DOM API `{dom_global}` (forbidden in zero-DOM JavaScriptCore `update()`)."
+                ));
+            }
+        }
+    }
+    steps.push("1. Port GLSL fragment/vertex passes to WGSL under `passes/*.wgsl` (using `@vertex fn vs_main` + `@fragment fn fs_main`).".to_string());
+    steps.push("2. Set `\"runtime\": \"portable-gpu\"` in `schema.json` and switch `engine.ts` to zero-DOM `defineGpuEngine()`.".to_string());
+    steps.push("3. Re-run `dotwork check --portable <dir>` and verify pixel parity with `dotwork preview <out.dotwork> --diff`.".to_string());
+
+    json!({
+        "kind": "engine-portability",
+        "ok": false,
+        "portable": false,
+        "targetId": target_id,
+        "runtime": runtime,
+        "blockers": blockers,
+        "steps": steps,
     })
 }
 

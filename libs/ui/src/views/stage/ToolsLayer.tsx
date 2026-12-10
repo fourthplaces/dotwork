@@ -25,6 +25,97 @@ function toSurfacePoint(pt: Point, transform: Transform): Point {
   const z = transform.z || 1;
   return { x: (pt.x - transform.x) / z, y: (pt.y - transform.y) / z };
 }
+
+function computeEdgeAutoPan(cursorClient: Point, stageRect: Box): Point {
+  if (stageRect.width <= 0 || stageRect.height <= 0) return { x: 0, y: 0 };
+  const margin = Math.min(48, Math.max(12, Math.min(stageRect.width, stageRect.height) / 5));
+  const maxSpeed = 22;
+  const axisSpeed = (pos: number, minEdge: number, maxEdge: number): number => {
+    const distFromMin = pos - minEdge;
+    if (distFromMin < margin) {
+      const p = Math.min(2, (margin - distFromMin) / margin);
+      return -Math.min(maxSpeed, Math.max(2, p * p * maxSpeed * 0.65));
+    }
+    const distFromMax = maxEdge - pos;
+    if (distFromMax < margin) {
+      const p = Math.min(2, (margin - distFromMax) / margin);
+      return Math.min(maxSpeed, Math.max(2, p * p * maxSpeed * 0.65));
+    }
+    return 0;
+  };
+  return {
+    x: axisSpeed(cursorClient.x, stageRect.x, stageRect.x + stageRect.width),
+    y: axisSpeed(cursorClient.y, stageRect.y, stageRect.y + stageRect.height),
+  };
+}
+
+function computeGroupSnapDelta(args: {
+  groupBox: Box;
+  dxWorld: number;
+  dyWorld: number;
+  zoom: number;
+  snapBounds?: Box | null;
+  snapTargets?: readonly Box[];
+  disableSnap?: boolean;
+}): { dxWorld: number; dyWorld: number; guideX: number | null; guideY: number | null } {
+  let { dxWorld, dyWorld } = args;
+  let guideX: number | null = null;
+  let guideY: number | null = null;
+  if (args.disableSnap) return { dxWorld, dyWorld, guideX, guideY };
+  const z = Math.max(0.1, args.zoom || 1);
+  const thresh = 6 / z;
+  const xTargets: number[] = [];
+  const yTargets: number[] = [];
+  if (args.snapBounds && args.snapBounds.width > 0 && args.snapBounds.height > 0) {
+    xTargets.push(args.snapBounds.x + args.snapBounds.width / 2);
+    yTargets.push(args.snapBounds.y + args.snapBounds.height / 2);
+  }
+  if (args.snapTargets) {
+    for (const sib of args.snapTargets) {
+      if (sib.width <= 0 || sib.height <= 0) continue;
+      xTargets.push(sib.x, sib.x + sib.width / 2, sib.x + sib.width);
+      yTargets.push(sib.y, sib.y + sib.height / 2, sib.y + sib.height);
+    }
+  }
+  const bestSnap = (anchors: readonly [number, number, number], targets: readonly number[]) => {
+    let bestAbs = thresh + 1e-6;
+    let best: { delta: number; guide: number } | null = null;
+    for (const a of anchors) {
+      for (const t of targets) {
+        const diff = t - a;
+        const abs = Math.abs(diff);
+        if (abs < bestAbs) {
+          bestAbs = abs;
+          best = { delta: diff, guide: t };
+        }
+      }
+    }
+    return best;
+  };
+  if (xTargets.length > 0) {
+    const nextLeft = args.groupBox.x + dxWorld;
+    const snapX = bestSnap(
+      [nextLeft, nextLeft + args.groupBox.width / 2, nextLeft + args.groupBox.width],
+      xTargets,
+    );
+    if (snapX) {
+      dxWorld += snapX.delta;
+      guideX = snapX.guide;
+    }
+  }
+  if (yTargets.length > 0) {
+    const nextTop = args.groupBox.y + dyWorld;
+    const snapY = bestSnap(
+      [nextTop, nextTop + args.groupBox.height / 2, nextTop + args.groupBox.height],
+      yTargets,
+    );
+    if (snapY) {
+      dyWorld += snapY.delta;
+      guideY = snapY.guide;
+    }
+  }
+  return { dxWorld, dyWorld, guideX, guideY };
+}
 import {
   Selectable,
   type SelectableAccentColor,
@@ -48,6 +139,16 @@ export type CanvasClickTarget = {
   ref?: NodeRef | null;
   label?: string | null;
   box?: Box | null;
+};
+
+export type StageMarqueeSelectPayload = {
+  /** Drag start point in world/surface coordinates. */
+  start: Point;
+  /** Current drag point in world/surface coordinates. */
+  current: Point;
+  phase: 'start' | 'move' | 'commit' | 'cancel';
+  additive: boolean;
+  deep: boolean;
 };
 
 export type ToolsLayerProps = {
@@ -109,6 +210,10 @@ export type ToolsLayerProps = {
   onCommentHover?: (point: Point | null) => void;
   /** Invoked when `interaction.hitTest` resolves a click / double-click / Cmd-click / Shift-click target. */
   onSelectRef?: (ref: NodeRef | null, label?: string, opts?: { additive?: boolean }) => void;
+  /** Invoked during drag-to-select (marquee / rubber-band) gestures on the canvas in Select mode. */
+  onMarqueeSelect?: (payload: StageMarqueeSelectPayload) => void;
+  /** Invoked when dragging a marquee near viewport edges to smoothly auto-pan the camera. */
+  onPanViewport?: (dxScreen: number, dyScreen: number) => void;
   /** Invoked when a frame header strip is clicked. */
   onSelectFrame?: (frameId: string, opts?: { additive?: boolean }) => void;
   /** Invoked when a frame header strip is dragged to a new canvas position. */
@@ -141,6 +246,10 @@ export type ToolsLayerProps = {
     coalesceKey: string,
   ) => void;
   onNudgeSelected?: (dxNorm: number, dyNorm: number) => void;
+  /** Invoked when a multi-selection group bounding box is dragged on the canvas (world delta). */
+  onMoveSelectedGroup?: (dxWorld: number, dyWorld: number, phase: SelectionGesturePhase) => void;
+  /** Invoked when arrow keys nudge an active multi-selection (world CSS pixels: 1px or 10px with Shift). */
+  onNudgeSelectedGroup?: (dxPx: number, dyPx: number) => void;
   /** Invoked on double-click of a hit-tested element (for inline text editing / component drill-in). */
   onDoubleClickRef?: (ref: NodeRef, label?: string) => void;
   /** Active zoom-matched inline text editor overlay on the canvas. */
@@ -268,6 +377,35 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const [liveToolStroke, setLiveToolStroke] = useState<Array<readonly [number, number]> | null>(
     null,
   );
+  const [liveMarquee, setLiveMarquee] = useState<{
+    startSurface: Point;
+    currentSurface: Point;
+    additive: boolean;
+    deep: boolean;
+    spaceHeld: boolean;
+  } | null>(null);
+  const marqueeCandidateRef = useRef<{
+    pointerId: number;
+    startClient: Point;
+    lastClient: Point;
+    startSurface: Point;
+    currentSurface: Point;
+    additive: boolean;
+    deep: boolean;
+    spaceHeld: boolean;
+  } | null>(null);
+  const marqueeActiveRef = useRef(false);
+  const transformRef = useRef(props.transform);
+  transformRef.current = props.transform;
+  const onMarqueeSelectRef = useRef(props.onMarqueeSelect);
+  onMarqueeSelectRef.current = props.onMarqueeSelect;
+  const onPanViewportRef = useRef(props.onPanViewport);
+  onPanViewportRef.current = props.onPanViewport;
+  const [groupDragOffset, setGroupDragOffset] = useState<{
+    dxWorld: number;
+    dyWorld: number;
+  } | null>(null);
+  const groupDragCleanupRef = useRef<(() => void) | null>(null);
   const toolStrokeRef = useRef<Array<readonly [number, number]>>([]);
   const toolDrawingRef = useRef(false);
   const doodleColor = props.doodleColor || '#6ee7b7';
@@ -707,11 +845,255 @@ export function ToolsLayer(props: ToolsLayerProps) {
     ];
   };
 
+  const isMarqueeAllowed = Boolean(
+    props.onMarqueeSelect &&
+      !isDoodleActive &&
+      !isActiveDrawTool &&
+      !props.placingComment &&
+      !props.previewCommentOnly &&
+      !props.inlineTextEdit &&
+      !draggingFrame &&
+      !groupDragOffset &&
+      !selectionGestureActive,
+  );
+
+  const cancelActiveMarquee = (ev?: ReactPointerEvent<HTMLDivElement>) => {
+    const cand = marqueeCandidateRef.current;
+    const wasActive = marqueeActiveRef.current;
+    marqueeCandidateRef.current = null;
+    marqueeActiveRef.current = false;
+    if (!wasActive) return;
+    if (ev && ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+      try {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+    }
+    setLiveMarquee(null);
+    props.onToolEvent?.({ type: 'cancel' });
+    if (cand) {
+      onMarqueeSelectRef.current?.({
+        start: cand.startSurface,
+        current: cand.startSurface,
+        phase: 'cancel',
+        additive: cand.additive,
+        deep: cand.deep,
+      });
+    }
+  };
+
+  // Instant mid-drag keyboard handling while marquee is active:
+  // - Escape cancels marquee and restores base selection
+  // - Space holds box dimensions constant and translates both corners with pointer movement
+  // - Shift / Cmd / Ctrl immediately live-preview additive / deep selection without waiting for mousemove
+  const isMarqueeVisuallyActive = Boolean(liveMarquee);
+  useEffect(() => {
+    if (!isMarqueeVisuallyActive) return;
+    const syncModifiers = (e: KeyboardEvent, isDown: boolean) => {
+      const cand = marqueeCandidateRef.current;
+      if (!cand || !marqueeActiveRef.current) return;
+      if (isDown && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelActiveMarquee();
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (cand.spaceHeld !== isDown) {
+          cand.spaceHeld = isDown;
+          setLiveMarquee({
+            startSurface: cand.startSurface,
+            currentSurface: cand.currentSurface,
+            additive: cand.additive,
+            deep: cand.deep,
+            spaceHeld: cand.spaceHeld,
+          });
+        }
+        return;
+      }
+      if (e.key === 'Shift' || e.key === 'Meta' || e.key === 'Control') {
+        const nextAdditive = e.shiftKey;
+        const nextDeep = e.metaKey || e.ctrlKey;
+        if (cand.additive !== nextAdditive || cand.deep !== nextDeep) {
+          cand.additive = nextAdditive;
+          cand.deep = nextDeep;
+          setLiveMarquee({
+            startSurface: cand.startSurface,
+            currentSurface: cand.currentSurface,
+            additive: nextAdditive,
+            deep: nextDeep,
+            spaceHeld: cand.spaceHeld,
+          });
+          onMarqueeSelectRef.current?.({
+            start: cand.startSurface,
+            current: cand.currentSurface,
+            phase: 'move',
+            additive: nextAdditive,
+            deep: nextDeep,
+          });
+        }
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => syncModifiers(e, true);
+    const onKeyUp = (e: KeyboardEvent) => syncModifiers(e, false);
+    const onBlur = () => cancelActiveMarquee();
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [isMarqueeVisuallyActive]);
+
+  // Smooth 60fps edge auto-pan when dragging a marquee near or past the viewport edges.
+  useEffect(() => {
+    if (!isMarqueeVisuallyActive || !props.onPanViewport) return;
+    let rafId: number | null = null;
+    const tick = () => {
+      rafId = null;
+      const cand = marqueeCandidateRef.current;
+      const el = toolsRef.current;
+      if (!marqueeActiveRef.current || !cand || !el) return;
+      if (!cand.spaceHeld) {
+        const rect = el.getBoundingClientRect();
+        const pan = computeEdgeAutoPan(cand.lastClient, {
+          x: rect.left,
+          y: rect.top,
+          width: rect.width,
+          height: rect.height,
+        });
+        if (pan.x !== 0 || pan.y !== 0) {
+          onPanViewportRef.current?.(pan.x, pan.y);
+          const curTf = transformRef.current;
+          const nextTf: Transform = {
+            x: curTf.x - pan.x,
+            y: curTf.y - pan.y,
+            z: curTf.z,
+          };
+          transformRef.current = nextTf;
+          const curScreen: Point = {
+            x: cand.lastClient.x - rect.left,
+            y: cand.lastClient.y - rect.top,
+          };
+          const nextSurface = toSurfacePoint(curScreen, nextTf);
+          cand.currentSurface = nextSurface;
+          setLiveMarquee({
+            startSurface: cand.startSurface,
+            currentSurface: nextSurface,
+            additive: cand.additive,
+            deep: cand.deep,
+            spaceHeld: cand.spaceHeld,
+          });
+          onMarqueeSelectRef.current?.({
+            start: cand.startSurface,
+            current: nextSurface,
+            phase: 'move',
+            additive: cand.additive,
+            deep: cand.deep,
+          });
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [isMarqueeVisuallyActive, Boolean(props.onPanViewport)]);
+
+  // Cleanup any in-flight multi-selection group drag on unmount.
+  useEffect(() => {
+    return () => {
+      groupDragCleanupRef.current?.();
+      groupDragCleanupRef.current = null;
+    };
+  }, []);
+
+  // Arrow-key nudge (1px, or 10px with Shift) for active multi-selections.
+  const hasMultiSelection = Boolean(props.selected && (props.extraSelected?.length ?? 0) > 0);
+  useEffect(() => {
+    if (
+      !hasMultiSelection ||
+      !props.onNudgeSelectedGroup ||
+      props.placingComment ||
+      props.previewCommentOnly ||
+      props.inlineTextEdit
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const stepPx = e.shiftKey ? 10 : 1;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        props.onNudgeSelectedGroup?.(-stepPx, 0);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        props.onNudgeSelectedGroup?.(stepPx, 0);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        props.onNudgeSelectedGroup?.(0, -stepPx);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        props.onNudgeSelectedGroup?.(0, stepPx);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    hasMultiSelection,
+    props.onNudgeSelectedGroup,
+    props.placingComment,
+    props.previewCommentOnly,
+    props.inlineTextEdit,
+  ]);
+
   const handleToolPointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
     suppressNextClickRef.current = false;
     if (!isActiveDrawTool) {
       if (ev.button === 0) {
         pointerDownPtRef.current = { x: ev.clientX, y: ev.clientY };
+        const targetEl = ev.target as HTMLElement | null;
+        const canStartFromOverlayWithMod =
+          Boolean(ev.shiftKey || ev.metaKey || ev.ctrlKey) &&
+          Boolean(
+            targetEl?.classList?.contains('dw-selectable') ||
+              targetEl?.dataset?.testid === 'multi-selection-group-box',
+          );
+        if (
+          isMarqueeAllowed &&
+          ev.pointerType !== 'touch' &&
+          (ev.target === ev.currentTarget || canStartFromOverlayWithMod)
+        ) {
+          const rect = ev.currentTarget.getBoundingClientRect();
+          const startScreen: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+          const startSurface = toSurfacePoint(startScreen, props.transform);
+          marqueeCandidateRef.current = {
+            pointerId: ev.pointerId,
+            startClient: { x: ev.clientX, y: ev.clientY },
+            lastClient: { x: ev.clientX, y: ev.clientY },
+            startSurface,
+            currentSurface: startSurface,
+            additive: ev.shiftKey,
+            deep: ev.metaKey || ev.ctrlKey,
+            spaceHeld: false,
+          };
+          marqueeActiveRef.current = false;
+        }
       }
       return;
     }
@@ -731,7 +1113,66 @@ export function ToolsLayer(props: ToolsLayerProps) {
   };
 
   const handleToolPointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
-    if (!toolDrawingRef.current) return;
+    if (!toolDrawingRef.current) {
+      const cand = marqueeCandidateRef.current;
+      if (!cand || cand.pointerId !== ev.pointerId) return;
+      const dist = Math.hypot(
+        ev.clientX - cand.startClient.x,
+        ev.clientY - cand.startClient.y,
+      );
+      const isFirstFrame = !marqueeActiveRef.current;
+      if (isFirstFrame) {
+        if (dist < 4) return;
+        marqueeActiveRef.current = true;
+        suppressNextClickRef.current = true;
+        clearHoverOverlays();
+        try {
+          ev.currentTarget.setPointerCapture(ev.pointerId);
+        } catch {
+          /* ignore synthetic pointer events */
+        }
+        props.onToolEvent?.({ type: 'marqueeStart', point: cand.startSurface });
+      }
+      ev.stopPropagation();
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const tf = transformRef.current;
+      const z = Math.max(0.05, tf.z || 1);
+      if (cand.spaceHeld) {
+        const dxWorld = (ev.clientX - cand.lastClient.x) / z;
+        const dyWorld = (ev.clientY - cand.lastClient.y) / z;
+        cand.startSurface = {
+          x: cand.startSurface.x + dxWorld,
+          y: cand.startSurface.y + dyWorld,
+        };
+        cand.currentSurface = {
+          x: cand.currentSurface.x + dxWorld,
+          y: cand.currentSurface.y + dyWorld,
+        };
+      } else {
+        const curScreen: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+        cand.currentSurface = toSurfacePoint(curScreen, tf);
+      }
+      cand.lastClient = { x: ev.clientX, y: ev.clientY };
+      cand.additive = ev.shiftKey;
+      cand.deep = ev.metaKey || ev.ctrlKey;
+      const phase = isFirstFrame ? 'start' : 'move';
+      setLiveMarquee({
+        startSurface: cand.startSurface,
+        currentSurface: cand.currentSurface,
+        additive: cand.additive,
+        deep: cand.deep,
+        spaceHeld: cand.spaceHeld,
+      });
+      props.onToolEvent?.({ type: 'marqueeMove', point: cand.currentSurface });
+      onMarqueeSelectRef.current?.({
+        start: cand.startSurface,
+        current: cand.currentSurface,
+        phase,
+        additive: cand.additive,
+        deep: cand.deep,
+      });
+      return;
+    }
     ev.stopPropagation();
     const rect = ev.currentTarget.getBoundingClientRect();
     const screenPt: readonly [number, number] = [ev.clientX - rect.left, ev.clientY - rect.top];
@@ -744,7 +1185,37 @@ export function ToolsLayer(props: ToolsLayerProps) {
   };
 
   const handleToolPointerUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
-    if (!toolDrawingRef.current) return;
+    if (!toolDrawingRef.current) {
+      const cand = marqueeCandidateRef.current;
+      const wasActive = marqueeActiveRef.current;
+      marqueeCandidateRef.current = null;
+      marqueeActiveRef.current = false;
+      if (!wasActive || !cand) return;
+      ev.stopPropagation();
+      if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+        try {
+          ev.currentTarget.releasePointerCapture(ev.pointerId);
+        } catch {
+          /* ignore */
+        }
+      }
+      let finalCurrent = cand.currentSurface;
+      if (!cand.spaceHeld) {
+        const rect = ev.currentTarget.getBoundingClientRect();
+        const curScreen: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+        finalCurrent = toSurfacePoint(curScreen, transformRef.current);
+      }
+      setLiveMarquee(null);
+      props.onToolEvent?.({ type: 'marqueeEnd' });
+      onMarqueeSelectRef.current?.({
+        start: cand.startSurface,
+        current: finalCurrent,
+        phase: 'commit',
+        additive: ev.shiftKey,
+        deep: ev.metaKey || ev.ctrlKey,
+      });
+      return;
+    }
     ev.stopPropagation();
     toolDrawingRef.current = false;
     const rawScreenPts = toolStrokeRef.current;
@@ -767,6 +1238,13 @@ export function ToolsLayer(props: ToolsLayerProps) {
       shiftKey: ev.shiftKey,
       altKey: ev.altKey,
     });
+  };
+
+  const handleToolPointerCancel = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    if (marqueeActiveRef.current || marqueeCandidateRef.current) {
+      ev.stopPropagation();
+      cancelActiveMarquee(ev);
+    }
   };
 
   const handleDoodlePointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
@@ -1016,10 +1494,10 @@ export function ToolsLayer(props: ToolsLayerProps) {
       onPointerDown={isDoodleActive ? handleDoodlePointerDown : handleToolPointerDown}
       onPointerMove={isDoodleActive ? handleDoodlePointerMove : handleToolPointerMove}
       onPointerUp={isDoodleActive ? handleDoodlePointerUp : handleToolPointerUp}
-      onPointerCancel={isDoodleActive ? handleDoodlePointerCancel : undefined}
-      onLostPointerCapture={isDoodleActive ? handleDoodlePointerCancel : undefined}
-      onMouseMove={isDoodleActive || isActiveDrawTool ? undefined : handlePointerMove}
-      onMouseLeave={isDoodleActive || isActiveDrawTool ? undefined : handlePointerLeave}
+      onPointerCancel={isDoodleActive ? handleDoodlePointerCancel : handleToolPointerCancel}
+      onLostPointerCapture={isDoodleActive ? handleDoodlePointerCancel : handleToolPointerCancel}
+      onMouseMove={isDoodleActive || isActiveDrawTool || liveMarquee || groupDragOffset ? undefined : handlePointerMove}
+      onMouseLeave={isDoodleActive || isActiveDrawTool || liveMarquee || groupDragOffset ? undefined : handlePointerLeave}
       onClick={isDoodleActive || isActiveDrawTool ? (e) => e.stopPropagation() : handleClick}
       onDoubleClick={isDoodleActive || isActiveDrawTool ? (e) => e.stopPropagation() : handleDoubleClick}
       onContextMenu={handleContextMenu}
@@ -1075,11 +1553,99 @@ export function ToolsLayer(props: ToolsLayerProps) {
           ) : null}
         </svg>
       ) : null}
+      {/* Live marquee / rubber-band selection rectangle (world-anchored so edge auto-pan stays pinned) */}
+      {liveMarquee
+        ? (() => {
+            const z = props.transform.z || 1;
+            const sx = liveMarquee.startSurface.x * z + props.transform.x;
+            const sy = liveMarquee.startSurface.y * z + props.transform.y;
+            const cx = liveMarquee.currentSurface.x * z + props.transform.x;
+            const cy = liveMarquee.currentSurface.y * z + props.transform.y;
+            const left = Math.min(sx, cx);
+            const top = Math.min(sy, cy);
+            const width = Math.max(1, Math.abs(cx - sx));
+            const height = Math.max(1, Math.abs(cy - sy));
+            const liveCount = (props.selected ? 1 : 0) + (props.extraSelected?.length ?? 0);
+            const modeTag = liveMarquee.spaceHeld
+              ? 'Move box'
+              : liveMarquee.deep
+                ? '⌘ Deep'
+                : liveMarquee.additive
+                  ? '⇧ Add'
+                  : null;
+            const hudText =
+              modeTag && liveCount > 0
+                ? `${modeTag} · ${liveCount}`
+                : modeTag
+                  ? modeTag
+                  : liveCount > 0
+                    ? `${liveCount}`
+                    : null;
+            return (
+              <div
+                data-testid="marquee-selection-box"
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  left: `${left}px`,
+                  top: `${top}px`,
+                  width: `${width}px`,
+                  height: `${height}px`,
+                  border: liveMarquee.deep
+                    ? '1px solid rgba(168, 85, 247, 0.95)'
+                    : '1px solid rgba(96, 149, 255, 0.92)',
+                  background: liveMarquee.deep
+                    ? 'rgba(168, 85, 247, 0.14)'
+                    : 'rgba(96, 149, 255, 0.14)',
+                  borderRadius: 2,
+                  pointerEvents: 'none',
+                  zIndex: 28,
+                  boxSizing: 'border-box',
+                }}
+              >
+                {hudText && width >= 28 && height >= 18 ? (
+                  <span
+                    data-testid="marquee-hud-pill"
+                    style={{
+                      position: 'absolute',
+                      right: 4,
+                      bottom: 4,
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      background: liveMarquee.deep
+                        ? 'rgba(126, 34, 206, 0.92)'
+                        : 'rgba(30, 58, 138, 0.9)',
+                      color: '#f8fafc',
+                      fontSize: 10,
+                      fontWeight: 600,
+                      letterSpacing: '0.02em',
+                      whiteSpace: 'nowrap',
+                      lineHeight: '14px',
+                      boxShadow: '0 2px 6px rgba(0, 0, 0, 0.35)',
+                    }}
+                  >
+                    {hudText}
+                  </span>
+                ) : null}
+              </div>
+            );
+          })()
+        : null}
+
       {/* Crisp artboard frame title strips (Paperclip / Figma style — click to select, drag to move) */}
       {(props.frameHeaders ?? []).map((fh) => {
         const isDraggingThis = draggingFrame?.id === fh.id;
-        const dxW = isDraggingThis ? draggingFrame.dxWorld : 0;
-        const dyW = isDraggingThis ? draggingFrame.dyWorld : 0;
+        const isGroupDraggingThis = Boolean(groupDragOffset && fh.selected);
+        const dxW = isDraggingThis
+          ? draggingFrame.dxWorld
+          : isGroupDraggingThis
+            ? (groupDragOffset?.dxWorld ?? 0)
+            : 0;
+        const dyW = isDraggingThis
+          ? draggingFrame.dyWorld
+          : isGroupDraggingThis
+            ? (groupDragOffset?.dyWorld ?? 0)
+            : 0;
         const left = (fh.box.x + dxW) * props.transform.z + props.transform.x;
         const top = (fh.box.y + dyW) * props.transform.z + props.transform.y - 22;
         return (
@@ -1091,6 +1657,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
               left: `${left}px`,
               top: `${top}px`,
               cursor: props.onMoveFrame ? (isDraggingThis ? 'grabbing' : 'grab') : 'pointer',
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
             }}
             onMouseDown={(e) => {
               if (e.button !== 0 || !props.onMoveFrame || e.shiftKey) return;
@@ -1367,7 +1936,15 @@ export function ToolsLayer(props: ToolsLayerProps) {
       {props.selected && observedOverlays.length === 0 ? (
         <Selectable
           label={props.selected.label}
-          box={props.selected.box}
+          box={
+            groupDragOffset
+              ? {
+                  ...props.selected.box,
+                  x: props.selected.box.x + groupDragOffset.dxWorld,
+                  y: props.selected.box.y + groupDragOffset.dyWorld,
+                }
+              : props.selected.box
+          }
           rotationDeg={props.selected.rotationDeg}
           snapBounds={
             props.stageSize.width > 0 && props.stageSize.height > 0
@@ -1425,12 +2002,20 @@ export function ToolsLayer(props: ToolsLayerProps) {
         );
       })}
 
-      {/* Secondary outlines + subtle group bounding frame during Batch/AI multi-selection */}
+      {/* Secondary outlines + interactive group bounding frame during Batch/Marquee multi-selection */}
       {(props.extraSelected ?? []).map((item) => (
         <Selectable
           key={`multi-${item.id}`}
           label={item.label}
-          box={item.box}
+          box={
+            groupDragOffset
+              ? {
+                  ...item.box,
+                  x: item.box.x + groupDragOffset.dxWorld,
+                  y: item.box.y + groupDragOffset.dyWorld,
+                }
+              : item.box
+          }
           transform={props.transform}
           variant="selected"
           interactive={false}
@@ -1450,22 +2035,134 @@ export function ToolsLayer(props: ToolsLayerProps) {
               if (b.y + b.height > maxY) maxY = b.y + b.height;
             }
             if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
-            const left = minX * props.transform.z + props.transform.x;
-            const top = minY * props.transform.z + props.transform.y;
-            const width = (maxX - minX) * props.transform.z;
-            const height = (maxY - minY) * props.transform.z;
+            const groupWorldBox: Box = {
+              x: minX,
+              y: minY,
+              width: maxX - minX,
+              height: maxY - minY,
+            };
+            const dxW = groupDragOffset?.dxWorld ?? 0;
+            const dyW = groupDragOffset?.dyWorld ?? 0;
+            const left = (minX + dxW) * props.transform.z + props.transform.x;
+            const top = (minY + dyW) * props.transform.z + props.transform.y;
+            const width = groupWorldBox.width * props.transform.z;
+            const height = groupWorldBox.height * props.transform.z;
+            const canMoveGroup = Boolean(props.onMoveSelectedGroup && !props.placingComment);
+            const handleGroupPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+              if (!canMoveGroup || e.button !== 0 || e.pointerType === 'touch') return;
+              // Allow Shift/Cmd/Ctrl+drag on the group box to start a marquee instead of moving.
+              if (e.shiftKey || e.metaKey || e.ctrlKey) return;
+              e.stopPropagation();
+              const startX = e.clientX;
+              const startY = e.clientY;
+              const z = Math.max(0.1, transformRef.current.z || 1);
+              const snapBounds =
+                props.stageSize.width > 0 && props.stageSize.height > 0
+                  ? { x: 0, y: 0, width: props.stageSize.width, height: props.stageSize.height }
+                  : null;
+              let moved = false;
+              let lastDxWorld = 0;
+              let lastDyWorld = 0;
+
+              const resetUi = () => {
+                setGroupDragOffset(null);
+                setSnapGuides(null);
+                setSelectionGestureActive(false);
+              };
+
+              const onMove = (ev: PointerEvent) => {
+                let dxScreen = ev.clientX - startX;
+                let dyScreen = ev.clientY - startY;
+                if (!moved && Math.hypot(dxScreen, dyScreen) < 3) return;
+                if (!moved) {
+                  moved = true;
+                  suppressNextClickRef.current = true;
+                  clearHoverOverlays();
+                  setSelectionGestureActive(true);
+                  props.onMoveSelectedGroup?.(0, 0, 'start');
+                }
+                if (ev.shiftKey) {
+                  if (Math.abs(dxScreen) >= Math.abs(dyScreen)) dyScreen = 0;
+                  else dxScreen = 0;
+                }
+                const snapped = computeGroupSnapDelta({
+                  groupBox: groupWorldBox,
+                  dxWorld: dxScreen / z,
+                  dyWorld: dyScreen / z,
+                  zoom: z,
+                  snapBounds,
+                  snapTargets: props.snapTargets,
+                  disableSnap: ev.altKey,
+                });
+                lastDxWorld = Math.round(snapped.dxWorld);
+                lastDyWorld = Math.round(snapped.dyWorld);
+                setSnapGuides(
+                  snapped.guideX !== null || snapped.guideY !== null
+                    ? { x: snapped.guideX, y: snapped.guideY }
+                    : null,
+                );
+                setGroupDragOffset({ dxWorld: lastDxWorld, dyWorld: lastDyWorld });
+                props.onMoveSelectedGroup?.(lastDxWorld, lastDyWorld, 'move');
+              };
+
+              const onKeyDown = (ev: KeyboardEvent) => {
+                if (ev.key !== 'Escape') return;
+                ev.preventDefault();
+                ev.stopPropagation();
+                cleanup();
+                resetUi();
+                if (moved) {
+                  suppressNextClickRef.current = true;
+                  props.onMoveSelectedGroup?.(0, 0, 'cancel');
+                }
+              };
+
+              const onUp = () => {
+                cleanup();
+                resetUi();
+                if (moved && (lastDxWorld !== 0 || lastDyWorld !== 0)) {
+                  suppressNextClickRef.current = true;
+                  props.onMoveSelectedGroup?.(lastDxWorld, lastDyWorld, 'end');
+                }
+              };
+
+              const cleanup = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+                window.removeEventListener('pointercancel', onUp);
+                window.removeEventListener('keydown', onKeyDown, true);
+                if (groupDragCleanupRef.current === cleanup) {
+                  groupDragCleanupRef.current = null;
+                }
+              };
+
+              groupDragCleanupRef.current?.();
+              groupDragCleanupRef.current = cleanup;
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+              window.addEventListener('pointercancel', onUp);
+              window.addEventListener('keydown', onKeyDown, true);
+            };
+            const pillText = groupDragOffset
+              ? `${groupDragOffset.dxWorld >= 0 ? '+' : ''}${groupDragOffset.dxWorld}, ${groupDragOffset.dyWorld >= 0 ? '+' : ''}${groupDragOffset.dyWorld}`
+              : `${allBoxes.length} selected`;
             return (
               <div
                 data-testid="multi-selection-group-box"
+                onPointerDown={handleGroupPointerDown}
                 style={{
                   position: 'absolute',
                   left: `${left}px`,
                   top: `${top}px`,
                   width: `${width}px`,
                   height: `${height}px`,
-                  border: '1px dashed rgba(96, 149, 255, 0.72)',
+                  border: groupDragOffset
+                    ? '1.5px solid rgba(96, 149, 255, 0.95)'
+                    : '1px dashed rgba(96, 149, 255, 0.72)',
+                  background: groupDragOffset ? 'rgba(96, 149, 255, 0.06)' : 'transparent',
                   borderRadius: 4,
-                  pointerEvents: 'none',
+                  pointerEvents: canMoveGroup ? 'auto' : 'none',
+                  cursor: canMoveGroup ? (groupDragOffset ? 'grabbing' : 'grab') : 'default',
                   zIndex: 14,
                 }}
               >
@@ -1482,10 +2179,11 @@ export function ToolsLayer(props: ToolsLayerProps) {
                     fontWeight: 600,
                     letterSpacing: '0.02em',
                     whiteSpace: 'nowrap',
+                    pointerEvents: 'none',
                     boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
                   }}
                 >
-                  {allBoxes.length} selected
+                  {pillText}
                 </span>
               </div>
             );

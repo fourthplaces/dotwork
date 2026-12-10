@@ -20,6 +20,27 @@ export function selectMountedArtifactsCommand(
 }
 
 /**
+ * Returns `true` when the server explicitly evaluated `preferredPc` and emitted an empty patch
+ * array (`htmlPatchesByCanvas[preferredPc] === []`), proving the client DOM is already in exact
+ * sync (e.g. final commit matched the last streamed preview) so no full `compilePcFile` fallback
+ * should be fired.
+ */
+export function isHtmlCanvasNoOpUpdate(
+  payload: Record<string, unknown>,
+  preferredPc?: string,
+): boolean {
+  if (!preferredPc) return false;
+  const byCanvas = payload.htmlPatchesByCanvas as Record<string, unknown[]> | undefined;
+  if (byCanvas && Object.prototype.hasOwnProperty.call(byCanvas, preferredPc)) {
+    const patches = byCanvas[preferredPc];
+    const outputsByCanvas = payload.htmlOutputsByCanvas as Record<string, unknown> | undefined;
+    const hasOutput = Boolean(outputsByCanvas && outputsByCanvas[preferredPc]);
+    return Array.isArray(patches) && patches.length === 0 && !hasOutput;
+  }
+  return false;
+}
+
+/**
  * Pure, stateless mapping from a server `pc_updated` event payload to the explicit
  * `RendererCommand` for an HTML StageHost. Hydration vs incremental patching is owned
  * solely by `HtmlStageHost` via `fallbackPayload`.

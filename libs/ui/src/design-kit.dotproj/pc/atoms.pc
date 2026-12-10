@@ -343,6 +343,7 @@ public component Chip {
     slot children {
       text "Filter"
     }
+    slot trailing
   }
 }
 
@@ -673,5 +674,262 @@ public component Swatch {
     style variant selected {
       border: { width: 2px, style: solid, color: t.inkPrimary }
     }
+  }
+}
+
+/**
+ * Multi-line text area atom for AI prompts, pin comments, and token descriptions.
+ * @aka("textarea", "multiline input", "comment input")
+ */
+public component Textarea {
+  variant focused
+  variant invalid
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      minHeight: 68px
+      padding: { x: t.space4, y: t.space3 }
+      radius: t.radiusMd
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgControl
+      color: t.inkPrimary
+      font: { family: t.fontSans, size: t.textBody }
+      lineHeight: 1.45
+      transition: border-color 100ms ease, background 100ms ease
+    }
+    style variant focused {
+      border: { width: 1px, style: solid, color: t.borderFocus }
+      background: t.bgControlHover
+    }
+    style variant invalid {
+      border: { width: 1px, style: solid, color: t.danger }
+    }
+
+    slot children {
+      text "Tighten padding on mobile and soften border contrast..."
+    }
+  }
+}
+
+/**
+ * Compact L2 floating tooltip with optional keyboard shortcut hint.
+ * @aka("tooltip", "hint", "hover label")
+ */
+public component Tooltip {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space3
+      padding: { x: t.space4, y: t.space2 }
+      radius: t.radiusSm
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgOverlayGlass
+      backdropFilter: "blur(18px)"
+      color: t.inkPrimary
+      font: { family: t.fontSans, size: t.textCaption, weight: 500 }
+      shadow: { x: 0, y: 8px, blur: 20px, color: rgba(0, 0, 0, 0.42) }
+      whiteSpace: nowrap
+    }
+    slot children {
+      text "Inspect layer"
+    }
+    slot shortcut
+  }
+}
+
+/**
+ * Compact circular loading spinner atom.
+ * @aka("spinner", "loading indicator", "activity ring")
+ */
+public component Spinner {
+  variant size = sm | xs | md
+  variant tone = muted | accent | solid
+
+  render span root {
+    style {
+      display: inline-block
+      width: 14px
+      height: 14px
+      radius: t.radiusPill
+      border: { width: 1.5px, style: solid, color: t.borderStrong }
+      borderTop: { width: 1.5px, style: solid, color: t.inkPrimary }
+      flexShrink: 0
+    }
+    style variant xs {
+      width: 11px
+      height: 11px
+    }
+    style variant md {
+      width: 18px
+      height: 18px
+      border: { width: 2px, style: solid, color: t.borderStrong }
+      borderTop: { width: 2px, style: solid, color: t.inkPrimary }
+    }
+    style variant accent {
+      borderTop: { width: 1.5px, style: solid, color: t.accent }
+    }
+    style variant solid {
+      borderTop: { width: 1.5px, style: solid, color: t.solidFill }
+    }
+  }
+}
+
+/**
+ * Monospace code snippet / token readout surface.
+ * @aka("code block", "snippet", "pre", "source block")
+ */
+public component CodeBlock {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.space2
+      padding: { x: t.space5, y: t.space4 }
+      radius: t.radiusMd
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgSubtle
+      color: t.inkSecondary
+      font: { family: t.fontMono, size: t.textCaption }
+      lineHeight: 1.5
+      overflow: hidden
+    }
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: t.space3
+      }
+      slot header {
+        Text(role: "micro", tone: "muted", weight: "semibold") {
+          text "tokens.pc"
+        }
+      }
+      slot actions {
+        Badge(tone: "accent") {
+          text "PC"
+        }
+      }
+    }
+    div body {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space1
+      }
+      slot children {
+        Text(role: "mono", tone: "primary") {
+          text "background: t.bgOverlayGlass"
+        }
+        Text(role: "mono", tone: "accent") {
+          text "radius: t.radiusXl"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Panel edge resize splitter handle (vertical rail divider or horizontal drawer handle).
+ * @aka("resize handle", "splitter", "drag handle")
+ */
+public component ResizeHandle {
+  variant orientation = vertical | horizontal
+  variant active
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: center
+      width: 10px
+      height: 56px
+      cursor: col-resize
+      flexShrink: 0
+    }
+    style variant horizontal {
+      width: 56px
+      height: 10px
+      cursor: row-resize
+    }
+
+    div pill {
+      style {
+        width: 3px
+        height: 28px
+        radius: t.radiusPill
+        background: t.borderStrong
+        transition: background 100ms ease
+      }
+      style variant horizontal {
+        width: 28px
+        height: 3px
+      }
+      style variant active {
+        background: t.accent
+      }
+    }
+  }
+}
+
+/**
+ * Centered empty state card for unpopulated panels, libraries, and galleries.
+ * @aka("empty state", "placeholder", "zero state")
+ */
+public component EmptyState {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      alignItems: center
+      justifyContent: center
+      gap: t.space3
+      padding: { x: t.space7, y: t.space8 }
+      radius: t.radiusLg
+      border: { width: 1px, style: dashed, color: t.border }
+      background: t.bgSubtle
+      textAlign: center
+    }
+
+    div iconBox {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 34px
+        height: 34px
+        radius: t.radiusMd
+        border: { width: 1px, style: solid, color: t.border }
+        background: t.bgControl
+        color: t.inkMuted
+      }
+      slot icon {
+        i.IconComponent
+      }
+    }
+
+    div copy {
+      style {
+        display: flex
+        flexDirection: column
+        alignItems: center
+        gap: t.space1
+      }
+      slot title {
+        Text(role: "body", weight: "semibold") {
+          text "No layer selected"
+        }
+      }
+      slot caption {
+        Text(role: "caption", tone: "muted") {
+          text "Click an artboard or element on canvas to inspect styles."
+        }
+      }
+    }
+
+    slot action
   }
 }

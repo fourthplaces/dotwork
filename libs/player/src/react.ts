@@ -2,6 +2,11 @@
 // (not JSX) so it compiles as plain `.ts` without a JSX transform.
 
 import { createElement, useEffect, useRef, useState, useMemo, type ReactElement } from 'react';
+export {
+  DotworkSurface,
+  type DotworkSurfaceEngineModule,
+  type DotworkSurfaceProps,
+} from './surface.ts';
 import { createPlayer, type DotworkPlayer, type PlayerOptions } from './player.ts';
 import { containerStyle, posterStyle, parseAspect } from './layout.ts';
 import { posterOf } from './container.ts';

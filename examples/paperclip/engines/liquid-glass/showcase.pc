@@ -1,0 +1,120 @@
+target html
+
+import "../../themes/midnight.pc" as t
+import "./scene.pc" as fx
+
+/**
+ * Mixed-Media Liquid Glass Button — real accessible HTML `<button>` wrapped inside a pooled
+ * WebGL2 liquid-glass refraction shader sharing live `.pc` tokens and variants.
+ * @frame(x: 40, y: 40, width: 240, height: 64)
+ */
+public component LiquidButton {
+  prop label: string = "Launch Mission"
+  prop viscosity: number = 0.42 { range: 0.05..1.0, step: 0.01 }
+  prop refraction: number = 0.72 { range: 0.0..1.5, step: 0.02 }
+  prop edgeGlow: number = 0.95 { range: 0.0..2.0, step: 0.05 }
+
+  variant hover
+  variant press
+
+  render fx.LiquidSurface shell(
+    viscosity: viscosity,
+    refraction: refraction,
+    edgeGlow: edgeGlow,
+    radius: 14,
+    accent: t.hot2,
+    surfaceColor: t.surface
+  ) {
+    style {
+      display: inline-flex
+      borderRadius: t.radius
+    }
+    style variant hover {
+      transform: translateY(-1px)
+    }
+    style variant press {
+      transform: scale(0.985)
+    }
+    button trigger(type: "button") {
+      style {
+        appearance: none
+        background: transparent
+        border: none
+        color: t.ink
+        fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+        fontSize: 15px
+        fontWeight: 600
+        letterSpacing: -0.01em
+        padding: 14px 26px
+        minHeight: 44px
+        cursor: pointer
+        borderRadius: t.radius
+      }
+      slot children {
+        text label
+      }
+    }
+  }
+}
+
+/**
+ * Mixed-Media Liquid Glass Card — real HTML typography and interactive CTA wrapped in WebGL2 refraction.
+ * @frame(x: 320, y: 40, width: 380, height: 220)
+ */
+public component LiquidCard {
+  prop title: string = "Mixed-Media UI"
+  prop body: string = "Real selectable text, focus rings, and slots wrapped inside a pooled WebGL2 shader."
+  prop ctaLabel: string = "Try Liquid Glass"
+
+  render fx.LiquidSurface cardShell(
+    viscosity: 0.55,
+    refraction: 0.52,
+    edgeGlow: 0.95,
+    radius: 22,
+    accent: t.hot2,
+    surfaceColor: t.surface
+  ) {
+    style {
+      width: 100%
+      maxWidth: 336px
+      borderRadius: t.radius
+    }
+    article inner {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 14px
+        padding: 24px
+        color: t.ink
+        fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+      }
+      h2 heading {
+        style {
+          margin: 0
+          fontSize: 20px
+          fontWeight: 700
+          letterSpacing: -0.02em
+          color: t.ink
+        }
+        text title
+      }
+      p copy {
+        style {
+          margin: 0
+          fontSize: 14px
+          lineHeight: 1.5
+          color: t.chrome
+        }
+        text body
+      }
+      div actions {
+        style {
+          display: flex
+          alignItems: center
+          paddingTop: 4px
+        }
+        LiquidButton cta(label: ctaLabel)
+      }
+    }
+  }
+}

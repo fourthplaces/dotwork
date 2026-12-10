@@ -290,6 +290,12 @@ pub fn synthesize_agent_briefing(req: &AgentContextRequest) -> AgentBriefing {
         md.push_str("- **Theme Explorer:** `dotwork explore --visual` renders side-by-side design directions; `dotwork explore --apply obsidian|editorial|swiss|aurora|forest|latte` locks `tokens.pc` in one command.\n\n");
         md.push_str("### Web Target Notes (`target html`)\n");
         md.push_str("- Pass HTML/ARIA attrs as element args (`button closeBtn(type: \"button\", aria-label: \"Close\")`); always include `type: \"button\"`, `minHeight: 44px`, and `style variant focus { ... }` on interactive controls.\n\n");
+        md.push_str("### Mixed-Media Custom Renderers (WebGL2 / WebGPU / DOM Wrappers)\n");
+        md.push_str("Paperclip provides the bones (layout, slots, tokens, variants, SSR-safe React codegen); custom engines fill in unconstrained shaders, physics, or bespoke visuals:\n");
+        md.push_str("- **1-Step Scaffold:** `dotwork new engine <name> --surface webgl2 --wrapper` (or MCP `dotwork_engine_scaffold`) — generates `schema.json` (`embedModes: [\"wrapper\"]`, `acceptsChildrenFrom: [\"html\"]`), pooled WebGL2 `engine.ts`, `scene.pc`, and `wrapper.pc`.\n");
+        md.push_str("- **40-Line GLSL Wrapper (`defineShaderEngine`):** Export `defineShaderEngine({ schema, fragment, overlayFragment?, onFrame? })` from `@dotwork/engine-kit`. Auto-shares 1 WebGL2 context across 50+ instances (`SharedWebGl2Pool`) and auto-binds `uSize`, `uBleed`, `uDpr`, `uTime`, `uPointer`, `uVelocity`, `uState` (hover/press/focus/ripple), `uChildRects[0..7]`, and every `schema.json` arg/token as `u<Arg>`. Use `defineWebEngine({ surface: 'webgl2' | 'webgpu' | 'dom' | 'custom', layer: 'underlay' | 'overlay' | 'both' })` for Three.js, WebGPU, or hybrid DOM.\n");
+        md.push_str("- **Wrap Real HTML in `.pc`:** `render fx.MySurface shell(accent: t.accent) { button trigger(type: \"button\") { slot children } }` compiles directly to SSR-safe `<DotworkSurface engine={...}>` with real accessible DOM in Layer 1 and `pointer-events: none` effects in Layers 0 & 2.\n");
+        md.push_str("- **Verify Visually Headless & Graduate to Metal:** `dotwork verify <file.pc> --visual --json` bundles `engine.ts` via `oxc` into headless Chrome WebGL2 and flags shader compile errors, throws, blank/uniform canvases, and overlay pointer hijacks; `dotwork check --portable engines/<name>` audits native Apple Metal readiness.\n\n");
     }
     if targets_vec.iter().any(|t| t == "swiftui") {
         md.push_str("### SwiftUI Target Notes (`target swiftui`)\n");

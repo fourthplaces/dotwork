@@ -5,6 +5,13 @@ export type SelectionMode = 'replace' | 'toggle';
 
 export type SelectionEvent =
   | { type: 'ui/entitySelected'; entityId: string | null; ref?: NodeRef | null; mode?: SelectionMode }
+  | {
+      type: 'ui/entitiesMarqueeSelected';
+      entityIds: string[];
+      baseEntityIds?: string[];
+      additive?: boolean;
+      primaryRef?: NodeRef | null;
+    }
   | { type: 'ui/entitySelectionRemoved'; entityId: string }
   | { type: 'ui/scopePushed'; scope: EditingScope }
   | { type: 'ui/scopePopped' }

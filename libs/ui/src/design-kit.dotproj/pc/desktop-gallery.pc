@@ -1,0 +1,863 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+import "./atoms.pc" as a
+import "./molecules.pc" as m
+import "./organisms.pc" as o
+
+/**
+ * 03b · Desktop Shell, Gallery, Preview HUD & History Reel Organisms.
+ * Every surface strictly binds to L0–L3 tokens (bgChrome / bgOverlayGlass / bgControl).
+ */
+
+/**
+ * Single open project tab inside the DesktopTabBar.
+ * @aka("desktop tab", "window tab", "project tab")
+ */
+public component DesktopTab {
+  variant active
+  variant dirty
+
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space3
+      height: 28px
+      padding: { x: t.space4, y: 0 }
+      radius: t.radiusSm
+      border: { width: 1px, style: solid, color: transparent }
+      background: transparent
+      color: t.inkMuted
+      font: { family: t.fontSans, size: t.textCaption, weight: 500 }
+      cursor: pointer
+      userSelect: none
+    }
+    style variant active {
+      background: t.bgControl
+      border: { width: 1px, style: solid, color: t.border }
+      color: t.inkPrimary
+    }
+
+    slot icon {
+      i.IconLayers(size: "xs")
+    }
+    slot children {
+      text "Design Kit"
+    }
+    span dirtyDot {
+      style {
+        display: none
+        width: 6px
+        height: 6px
+        radius: t.radiusPill
+        background: t.accent
+      }
+      style variant dirty {
+        display: inline-block
+      }
+    }
+    a.IconButton(tone: "ghost", size: "xs") {
+      i.IconClose(size: "xs")
+    }
+  }
+}
+
+/**
+ * Native macOS / Desktop window title bar with traffic lights, Home button, project tabs & export CTA.
+ * @aka("desktop tab bar", "window titlebar", "desktop chrome")
+ */
+public component DesktopTabBar {
+  render header root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: t.space4
+      height: 40px
+      padding: { x: t.space5, y: 0 }
+      radius: t.radiusLg
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgChrome
+      color: t.inkPrimary
+    }
+
+    div leftCluster {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: t.space4
+        minWidth: 0
+      }
+
+      div trafficLights {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: t.space3
+          padding: { top: 0, right: t.space2, bottom: 0, left: 0 }
+        }
+        span tlClose { style { width: 11px; height: 11px; radius: t.radiusPill; background: t.danger; opacity: 0.85 } }
+        span tlMin { style { width: 11px; height: 11px; radius: t.radiusPill; background: t.warning; opacity: 0.85 } }
+        span tlMax { style { width: 11px; height: 11px; radius: t.radiusPill; background: t.success; opacity: 0.85 } }
+      }
+
+      a.IconButton(tone: "subtle", size: "xs") {
+        i.IconFolder(size: "xs")
+      }
+
+      div tabs {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: t.space2
+        }
+        slot tabs {
+          DesktopTab(active: true, dirty: true) { text "design-kit.dotproj" }
+          DesktopTab { text "prism-phone" }
+        }
+        a.IconButton(tone: "ghost", size: "xs") {
+          i.IconPlus(size: "xs")
+        }
+      }
+    }
+
+    div rightCluster {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: t.space3
+      }
+      slot actions {
+        a.Button(tone: "subtle", size: "xs") {
+          insert icon { i.IconCode(size: "xs") }
+          text "Export"
+        }
+        a.Button(tone: "solid", size: "xs") {
+          insert icon { i.IconPlay(size: "xs") }
+          text "Preview"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Multi-target export popover (Web React/CSS, SwiftUI, Jetpack Compose, .dotwork bundle).
+ * @aka("export popover", "export card", "build targets")
+ */
+public component ExportPopoverCard {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.space4
+      width: 276px
+      padding: t.space5
+      radius: t.radiusXl
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgOverlayGlass
+      backdropFilter: "blur(24px)"
+      shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.54) }
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+      }
+      a.Text(role: "body", weight: "semibold") { text "Export Project" }
+      a.Badge(tone: "success") { text "0 errors" }
+    }
+
+    div targets {
+      style {
+        display: flex
+        flexWrap: wrap
+        gap: t.space2
+      }
+      a.Chip(active: true) { text "React + CSS" }
+      a.Chip { text "SwiftUI" }
+      a.Chip { text "Compose" }
+      a.Chip { text ".dotwork" }
+    }
+
+    a.CodeBlock {
+      insert header { a.Text(role: "micro", tone: "muted", weight: "semibold") { text "OUTPUT" } }
+      insert actions { a.Badge(tone: "neutral") { text "ESM" } }
+      a.Text(role: "mono", tone: "secondary") { text "dist/design-kit/index.js" }
+      a.Text(role: "mono", tone: "accent") { text "dist/design-kit/tokens.css" }
+    }
+
+    div foot {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: t.space3
+      }
+      a.Text(role: "caption", tone: "muted") { text "10 .pc modules" }
+      a.Button(tone: "solid", size: "sm") { text "Export Bundle" }
+    }
+  }
+}
+
+/**
+ * Home Gallery header bar with filter chips, search field, and New Project primary action.
+ * @aka("home header", "gallery header", "library toolbar")
+ */
+public component HomeLibraryHeader {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      flexWrap: wrap
+      gap: t.space3
+      padding: { x: t.space5, y: t.space4 }
+      radius: t.radiusLg
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgChrome
+    }
+
+    div filters {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: t.space2
+      }
+      a.Chip(active: true) { text "All Projects" }
+      a.Chip { text "UI Kits" }
+      a.Chip { text "Shaders" }
+      a.Chip { text "Native" }
+    }
+
+    div right {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: t.space3
+      }
+      div searchWrap {
+        style { width: 196px }
+        m.SearchField { text "Filter projects..." }
+      }
+      a.Button(tone: "solid", size: "sm") {
+        insert icon { i.IconPlus(size: "xs") }
+        text "New Project"
+      }
+    }
+  }
+}
+
+/**
+ * Gallery project card with live preview well, engine badge, and metadata footer.
+ * @aka("project card", "gallery tile", "recent project")
+ */
+public component ProjectCard {
+  variant selected
+  variant accentTone = indigo | violet | emerald
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      width: 200px
+      radius: t.radiusLg
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgChrome
+      overflow: hidden
+      transition: border-color 120ms ease
+    }
+    style variant selected {
+      border: { width: 1px, style: solid, color: t.accentBorder }
+    }
+
+    div thumb {
+      style {
+        position: relative
+        display: flex
+        alignItems: center
+        justifyContent: center
+        height: 112px
+        padding: t.space5
+        background: t.bgCanvas
+        borderBottom: { width: 1px, style: solid, color: t.borderSubtle }
+      }
+
+      div miniMock {
+        style {
+          display: flex
+          flexDirection: column
+          gap: t.space2
+          width: 132px
+          padding: t.space4
+          radius: t.radiusMd
+          border: { width: 1px, style: solid, color: t.borderStrong }
+          background: t.bgOverlay
+        }
+        div bar {
+          style {
+            width: 52px
+            height: 6px
+            radius: t.radiusPill
+            background: t.accent
+          }
+          style variant violet { background: t.component }
+          style variant emerald { background: t.success }
+        }
+        div line1 { style { width: 92px; height: 5px; radius: t.radiusPill; background: t.bgControlActive } }
+        div line2 { style { width: 68px; height: 5px; radius: t.radiusPill; background: t.bgControl } }
+      }
+    }
+
+    div meta {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space2
+        padding: { x: t.space4, y: t.space4 }
+      }
+      div titleRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: t.space2
+        }
+        slot title {
+          a.Text(role: "body", weight: "semibold") { text "Design Kit" }
+        }
+        slot badge {
+          a.Badge(tone: "accent") { text "HTML" }
+        }
+      }
+      div subRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+        }
+        slot subtitle {
+          a.Text(role: "caption", tone: "muted") { text "10 boards · 2m ago" }
+        }
+        a.StatusDot(tone: "success")
+      }
+    }
+  }
+}
+
+/**
+ * Left Sidebar component library preview tile.
+ * @aka("component preview card", "library tile", "component card")
+ */
+public component ComponentPreviewCard {
+  variant selected
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      width: 148px
+      radius: t.radiusMd
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgSubtle
+      overflow: hidden
+    }
+    style variant selected {
+      border: { width: 1px, style: solid, color: t.component }
+    }
+
+    div well {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: center
+        height: 66px
+        padding: t.space3
+        background: t.bgCanvas
+        borderBottom: { width: 1px, style: solid, color: t.borderSubtle }
+      }
+      slot preview {
+        a.Button(tone: "solid", size: "xs") { text "Primary" }
+      }
+    }
+
+    div info {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: t.space2
+        padding: { x: t.space3, y: t.space3 }
+      }
+      div nameWrap {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: t.space2
+          minWidth: 0
+        }
+        i.IconComponent(size: "xs")
+        slot name {
+          a.Text(role: "caption", weight: "medium") { text "Button" }
+        }
+      }
+      slot meta {
+        a.Badge(tone: "component") { text "5v" }
+      }
+    }
+  }
+}
+
+/**
+ * Floating Preview Mode HUD bar with viewport width presets, accessibility toggles, and launch/exit controls.
+ * @aka("preview hud", "device bar", "responsive toolbar")
+ */
+public component PreviewHudBar {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+    }
+    o.FloatingToolbar(tone: "neutral") {
+      a.IconButton(tone: "ghost", size: "xs") { i.IconArrowLeft(size: "xs") }
+      a.Divider(orientation: "vertical")
+      m.SegmentedControl(surface: "inline") {
+        m.SegmentItem(active: true) { text "Auto" }
+        m.SegmentItem { text "390" }
+        m.SegmentItem { text "768" }
+        m.SegmentItem { text "1440" }
+      }
+      a.Divider(orientation: "vertical")
+      a.Chip { text "Contrast" }
+      a.Chip { text "RTL" }
+      a.Divider(orientation: "vertical")
+      a.Button(tone: "subtle", size: "xs") {
+        insert icon { i.IconPlay(size: "xs") }
+        text "Pop Out"
+      }
+    }
+  }
+}
+
+/**
+ * Stage-native Change Reel / History scrubber bar (revisions, playhead, diff pills, restore CTA).
+ * @aka("history reel", "timeline scrubber", "change reel bar")
+ */
+public component HistoryReelBar {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.space3
+      width: 430px
+      padding: { x: t.space5, y: t.space4 }
+      radius: t.radiusXl
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgOverlayGlass
+      backdropFilter: "blur(24px)"
+      shadow: { x: 0, y: 14px, blur: 36px, color: rgba(0, 0, 0, 0.48) }
+    }
+
+    div topRow {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: t.space3
+      }
+      div titleGroup {
+        style { display: inline-flex; alignItems: center; gap: t.space2 }
+        i.IconHistory(size: "sm")
+        a.Text(role: "body", weight: "semibold") { text "Change Reel" }
+        a.Badge(tone: "accent") { text "12 / 14" }
+      }
+      div actions {
+        style { display: inline-flex; alignItems: center; gap: t.space2 }
+        a.Button(tone: "ghost", size: "xs") { text "Diff" }
+        a.Button(tone: "solid", size: "xs") { text "Restore" }
+      }
+    }
+
+    div timeline {
+      style {
+        display: flex
+        alignItems: center
+        gap: t.space2
+        padding: { x: t.space3, y: t.space3 }
+        radius: t.radiusMd
+        background: t.bgSubtle
+        border: { width: 1px, style: solid, color: t.borderSubtle }
+      }
+      a.IconButton(tone: "subtle", size: "xs") { i.IconPlay(size: "xs") }
+      div ticks {
+        style {
+          display: flex
+          alignItems: center
+          gap: t.space2
+          flex: 1
+        }
+        div t1 { style { flex: 1; height: 6px; radius: t.radiusPill; background: t.bgControlActive } }
+        div t2 { style { flex: 1; height: 6px; radius: t.radiusPill; background: t.bgControlActive } }
+        div t3 { style { flex: 1; height: 6px; radius: t.radiusPill; background: t.accent } }
+        div t4 { style { flex: 1; height: 6px; radius: t.radiusPill; background: t.accent } }
+        div t5 { style { flex: 1; height: 10px; radius: t.radiusPill; background: t.solidFill } }
+        div t6 { style { flex: 1; height: 6px; radius: t.radiusPill; background: t.bgControl } }
+      }
+      a.Text(role: "mono", tone: "muted") { text "21:14" }
+    }
+
+    div noteRow {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: t.space3
+      }
+      a.Text(role: "caption", tone: "secondary") { text "Unified L2 bgOverlayGlass across Popovers & Bars" }
+      a.Text(role: "mono", tone: "success") { text "+6 files" }
+    }
+  }
+}
+
+/**
+ * New Study / Project modal built on ModalCard with title input and engine starter cards.
+ * @aka("new project modal", "new study modal", "create project dialog")
+ */
+public component NewStudyModal {
+  render div wrap {
+    o.ModalCard {
+      insert title { a.Text(role: "title") { text "New Study" } }
+      m.FieldRow {
+        insert label { a.Text(role: "caption", tone: "secondary") { text "Title" } }
+        insert control { a.Input(focused: true) { text "Editorial Design System" } }
+      }
+      div starters {
+        style {
+          display: flex
+          flexWrap: wrap
+          gap: t.space2
+        }
+        a.Chip(active: true) { text "HTML + CSS" }
+        a.Chip { text "SwiftUI App" }
+        a.Chip { text "Compose" }
+        a.Chip { text "WGSL Shader" }
+      }
+      insert footer {
+        a.Button(tone: "ghost", size: "xs") { text "Cancel" }
+        a.Button(tone: "solid", size: "xs") { text "Create Study" }
+      }
+    }
+  }
+}
+
+/**
+ * Colours / Palette role modal built on ModalCard with role swatch grid.
+ * @aka("colours modal", "palette modal", "theme roles dialog")
+ */
+public component ColoursPaletteModal {
+  render div wrap {
+    o.ModalCard {
+      insert title { a.Text(role: "title") { text "Colours & Roles" } }
+      div grid {
+        style {
+          display: flex
+          flexWrap: wrap
+          gap: t.space3
+        }
+        div c1 {
+          style { display: flex; alignItems: center; gap: t.space2; width: 136px; padding: t.space3; radius: t.radiusSm; background: t.bgControl; border: { width: 1px, style: solid, color: t.border } }
+          div sw1 { style { width: 16px; height: 16px; radius: t.radiusXs; background: t.accent } }
+          a.Text(role: "caption", weight: "medium") { text "Accent" }
+        }
+        div c2 {
+          style { display: flex; alignItems: center; gap: t.space2; width: 136px; padding: t.space3; radius: t.radiusSm; background: t.bgControl; border: { width: 1px, style: solid, color: t.border } }
+          div sw2 { style { width: 16px; height: 16px; radius: t.radiusXs; background: t.component } }
+          a.Text(role: "caption", weight: "medium") { text "Component" }
+        }
+        div c3 {
+          style { display: flex; alignItems: center; gap: t.space2; width: 136px; padding: t.space3; radius: t.radiusSm; background: t.bgControl; border: { width: 1px, style: solid, color: t.border } }
+          div sw3 { style { width: 16px; height: 16px; radius: t.radiusXs; background: t.slot } }
+          a.Text(role: "caption", weight: "medium") { text "Slot" }
+        }
+        div c4 {
+          style { display: flex; alignItems: center; gap: t.space2; width: 136px; padding: t.space3; radius: t.radiusSm; background: t.bgControl; border: { width: 1px, style: solid, color: t.border } }
+          div sw4 { style { width: 16px; height: 16px; radius: t.radiusXs; background: t.success } }
+          a.Text(role: "caption", weight: "medium") { text "Success" }
+        }
+      }
+      insert footer {
+        a.Button(tone: "ghost", size: "xs") { text "Reset" }
+        a.Button(tone: "solid", size: "xs") { text "Apply Palette" }
+      }
+    }
+  }
+}
+
+/**
+ * Engine & Editor Refinements modal for logging workflow notes and primitives.
+ * @aka("refinements modal", "feedback modal", "editor notes")
+ */
+public component RefinementsModalCard {
+  render div wrap {
+    o.ModalCard {
+      insert title { a.Text(role: "title") { text "Refinements (2 open)" } }
+      a.Textarea { text "What felt off, or what primitive would make this easier?" }
+      div item1 {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: t.space2
+          padding: { x: t.space3, y: t.space3 }
+          radius: t.radiusSm
+          background: t.bgSubtle
+          border: { width: 1px, style: solid, color: t.borderSubtle }
+        }
+        a.Text(role: "caption", tone: "secondary") { text "Snap angle dial to 15° steps on Shift" }
+        a.Badge(tone: "accent") { text "Open" }
+      }
+      insert footer {
+        a.Button(tone: "ghost", size: "xs") { text "Close" }
+        a.Button(tone: "solid", size: "xs") { text "Add Note" }
+      }
+    }
+  }
+}
+
+/**
+ * Desktop Media Ingestion loader & Export Progress floating overlays (L2 bgOverlayGlass).
+ * @aka("desktop overlays", "export progress", "ingestion loader")
+ */
+public component DesktopProgressOverlay {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      flexWrap: wrap
+      gap: t.space4
+    }
+
+    div loader {
+      style {
+        display: flex
+        alignItems: center
+        gap: t.space4
+        padding: { x: t.space5, y: t.space4 }
+        radius: t.radiusXl
+        border: { width: 1px, style: solid, color: t.borderStrong }
+        background: t.bgOverlayGlass
+        backdropFilter: "blur(24px)"
+      }
+      a.Spinner(size: "md", tone: "accent")
+      div copy {
+        style { display: flex; flexDirection: column; gap: t.space1 }
+        a.Text(role: "caption", weight: "semibold") { text "Reading reference.png…" }
+        a.Text(role: "micro", tone: "muted") { text "Preparing style previews" }
+      }
+    }
+
+    div exportToast {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space2
+        width: 244px
+        padding: { x: t.space5, y: t.space4 }
+        radius: t.radiusXl
+        border: { width: 1px, style: solid, color: t.borderStrong }
+        background: t.bgOverlayGlass
+        backdropFilter: "blur(24px)"
+      }
+      div head {
+        style { display: flex; alignItems: center; justifyContent: space-between }
+        div left {
+          style { display: inline-flex; alignItems: center; gap: t.space2 }
+          a.Spinner(size: "xs", tone: "solid")
+          a.Text(role: "caption", weight: "semibold") { text "design-kit.dotwork" }
+        }
+        a.Text(role: "mono", tone: "accent") { text "72%" }
+      }
+      div track {
+        style { width: 100%; height: 4px; radius: t.radiusPill; background: t.bgControlActive; overflow: hidden }
+        div bar { style { width: 72%; height: 100%; radius: t.radiusPill; background: t.accent } }
+      }
+    }
+  }
+}
+
+/**
+ * Brushwork & Storyboard media preview cards used in Desktop gallery tiles.
+ * @aka("media preview", "storyboard strip", "brushwork card")
+ */
+public component MediaPreviewCard {
+  variant kind = storyboard | brushwork
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.space3
+      width: 248px
+      padding: t.space4
+      radius: t.radiusLg
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgChrome
+    }
+
+    div head {
+      style { display: flex; alignItems: center; justifyContent: space-between }
+      slot title { a.Text(role: "caption", weight: "semibold") { text "Storyboard · 4 Frames" } }
+      slot badge { a.Badge(tone: "component") { text "Motion" } }
+    }
+
+    div strip {
+      style {
+        display: flex
+        alignItems: center
+        gap: t.space2
+        padding: t.space3
+        radius: t.radiusMd
+        background: t.bgCanvas
+        border: { width: 1px, style: solid, color: t.borderSubtle }
+      }
+      div f1 {
+        style { flex: 1; height: 46px; radius: t.radiusXs; background: t.accentSoft; border: { width: 1px, style: solid, color: t.accentBorder }; display: flex; alignItems: flex-end; padding: t.space1 }
+        a.Text(role: "mono", tone: "accent") { text "01" }
+      }
+      div f2 {
+        style { flex: 1; height: 46px; radius: t.radiusXs; background: t.componentSoft; border: { width: 1px, style: solid, color: t.border }; display: flex; alignItems: flex-end; padding: t.space1 }
+        a.Text(role: "mono", tone: "component") { text "02" }
+      }
+      div f3 {
+        style { flex: 1; height: 46px; radius: t.radiusXs; background: t.slotSoft; border: { width: 1px, style: solid, color: t.border }; display: flex; alignItems: flex-end; padding: t.space1 }
+        a.Text(role: "mono", tone: "slot") { text "03" }
+      }
+      div f4 {
+        style { flex: 1; height: 46px; radius: t.radiusXs; background: t.successSoft; border: { width: 1px, style: solid, color: t.border }; display: flex; alignItems: flex-end; padding: t.space1 }
+        a.Text(role: "mono", tone: "success") { text "04" }
+      }
+    }
+  }
+}
+
+/**
+ * Floating horizontal Artwork / Skin Layers Strip Drawer (L2 bgOverlayGlass).
+ * @aka("layers drawer", "layers strip", "thumbnail drawer")
+ */
+public component LayersStripDrawer {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.space3
+      width: 100%
+      padding: t.space4
+      radius: t.radiusXl
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgOverlayGlass
+      backdropFilter: "blur(24px)"
+    }
+
+    div head {
+      style { display: flex; alignItems: center; justifyContent: space-between }
+      div left {
+        style { display: inline-flex; alignItems: center; gap: t.space2 }
+        i.IconLayers(size: "sm")
+        a.Text(role: "body", weight: "semibold") { text "Artwork Layers" }
+        a.Badge { text "4 passes" }
+      }
+      a.Button(tone: "subtle", size: "xs") {
+        insert icon { i.IconPlus(size: "xs") }
+        text "Add Layer"
+      }
+    }
+
+    div strip {
+      style { display: flex; alignItems: center; gap: t.space3; flexWrap: wrap }
+      div l1 {
+        style { display: flex; flexDirection: column; gap: t.space2; width: 112px; padding: t.space2; radius: t.radiusMd; border: { width: 1px, style: solid, color: t.accentBorder }; background: t.accentSoft }
+        div th1 { style { height: 42px; radius: t.radiusXs; background: t.bgCanvas; border: { width: 1px, style: solid, color: t.border } } }
+        a.Text(role: "caption", weight: "semibold") { text "01 · Backdrop" }
+      }
+      div l2 {
+        style { display: flex; flexDirection: column; gap: t.space2; width: 112px; padding: t.space2; radius: t.radiusMd; border: { width: 1px, style: solid, color: t.border }; background: t.bgSubtle }
+        div th2 { style { height: 42px; radius: t.radiusXs; background: t.bgControl; border: { width: 1px, style: solid, color: t.borderSubtle } } }
+        a.Text(role: "caption", tone: "secondary") { text "02 · Pigment" }
+      }
+      div l3 {
+        style { display: flex; flexDirection: column; gap: t.space2; width: 112px; padding: t.space2; radius: t.radiusMd; border: { width: 1px, style: solid, color: t.border }; background: t.bgSubtle }
+        div th3 { style { height: 42px; radius: t.radiusXs; background: t.bgControl; border: { width: 1px, style: solid, color: t.borderSubtle } } }
+        a.Text(role: "caption", tone: "secondary") { text "03 · Grain" }
+      }
+      div l4 {
+        style { display: flex; flexDirection: column; gap: t.space2; width: 112px; padding: t.space2; radius: t.radiusMd; border: { width: 1px, style: solid, color: t.border }; background: t.bgSubtle }
+        div th4 { style { height: 42px; radius: t.radiusXs; background: t.bgControl; border: { width: 1px, style: solid, color: t.borderSubtle } } }
+        a.Text(role: "caption", tone: "secondary") { text "04 · Glaze" }
+      }
+    }
+  }
+}
+
+/**
+ * Prepare Commit / Scoped Impact Gallery Drawer (L2 bgOverlayGlass) showing affected artboards before restoring or committing.
+ * @aka("impact gallery", "prepare commit drawer", "scoped impact")
+ */
+public component ImpactGalleryDrawerCard {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.space4
+      width: 100%
+      padding: t.space5
+      radius: t.radiusXl
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgOverlayGlass
+      backdropFilter: "blur(24px)"
+      shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.54) }
+    }
+
+    div head {
+      style { display: flex; alignItems: center; justifyContent: space-between; gap: t.space3 }
+      div titleGroup {
+        style { display: flex; flexDirection: column; gap: t.space1 }
+        a.Text(role: "title") { text "Prepare History Commit" }
+        a.Text(role: "caption", tone: "muted") { text "3 artboards impacted by token update to t.bgOverlayGlass" }
+      }
+      div right {
+        style { display: inline-flex; alignItems: center; gap: t.space3 }
+        a.Badge(tone: "success") { text "Compatible" }
+        a.IconButton(tone: "ghost", size: "xs") { i.IconClose(size: "xs") }
+      }
+    }
+
+    div previews {
+      style { display: flex; gap: t.space3; flexWrap: wrap }
+      div p1 {
+        style { flex: 1; minWidth: 160px; display: flex; flexDirection: column; gap: t.space2; padding: t.space3; radius: t.radiusMd; background: t.bgSubtle; border: { width: 1px, style: solid, color: t.border } }
+        div box1 { style { height: 52px; radius: t.radiusSm; background: t.bgCanvas; border: { width: 1px, style: solid, color: t.accentBorder } } }
+        div m1 { style { display: flex; justifyContent: space-between } a.Text(role: "caption", weight: "medium") { text "TopBars" } a.Text(role: "mono", tone: "success") { text "0 drift" } }
+      }
+      div p2 {
+        style { flex: 1; minWidth: 160px; display: flex; flexDirection: column; gap: t.space2; padding: t.space3; radius: t.radiusMd; background: t.bgSubtle; border: { width: 1px, style: solid, color: t.border } }
+        div box2 { style { height: 52px; radius: t.radiusSm; background: t.bgCanvas; border: { width: 1px, style: solid, color: t.border } } }
+        div m2 { style { display: flex; justifyContent: space-between } a.Text(role: "caption", weight: "medium") { text "Popovers" } a.Text(role: "mono", tone: "success") { text "0 drift" } }
+      }
+      div p3 {
+        style { flex: 1; minWidth: 160px; display: flex; flexDirection: column; gap: t.space2; padding: t.space3; radius: t.radiusMd; background: t.bgSubtle; border: { width: 1px, style: solid, color: t.border } }
+        div box3 { style { height: 52px; radius: t.radiusSm; background: t.bgCanvas; border: { width: 1px, style: solid, color: t.border } } }
+        div m3 { style { display: flex; justifyContent: space-between } a.Text(role: "caption", weight: "medium") { text "Modals" } a.Text(role: "mono", tone: "success") { text "0 drift" } }
+      }
+    }
+
+    div foot {
+      style { display: flex; alignItems: center; justifyContent: flex-end; gap: t.space3 }
+      a.Button(tone: "ghost", size: "sm") { text "Cancel" }
+      a.Button(tone: "solid", size: "sm") { text "Commit Snapshot" }
+    }
+  }
+}

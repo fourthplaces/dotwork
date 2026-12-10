@@ -49,6 +49,20 @@
       "active": false
     },
     {
+      "id": "desktop-gallery",
+      "path": "desktop-gallery.pc",
+      "target": "html",
+      "label": "03b · Desktop, Gallery & HUD",
+      "active": false
+    },
+    {
+      "id": "room",
+      "path": "room.pc",
+      "target": "html",
+      "label": "03c · Room, Pins & AI Chat",
+      "active": false
+    },
+    {
       "id": "bar-compositions",
       "path": "bar-compositions.pc",
       "target": "html",

@@ -1,0 +1,24 @@
+target custom/liquid-glass
+
+/**
+ * Reusable pooled WebGL2 liquid-glass surface wrapper.
+ * Mounts cleanly inside `target html` components around real interactive HTML children.
+ * @frame(x: 40, y: 40, width: 320, height: 120)
+ */
+public component LiquidSurface {
+  prop viscosity: number = 0.45 { range: 0.05..1.0, step: 0.01 }
+  prop refraction: number = 0.62 { range: 0.0..1.5, step: 0.02 }
+  prop edgeGlow: number = 0.8 { range: 0.0..2.0, step: 0.05 }
+  prop radius: number = 16 { range: 0..48, step: 1 }
+  prop accent: color = #52ffd8
+  prop surfaceColor: color = #121828
+
+  render Surface(
+    viscosity: viscosity,
+    refraction: refraction,
+    edgeGlow: edgeGlow,
+    radius: radius,
+    accent: accent,
+    surfaceColor: surfaceColor
+  )
+}

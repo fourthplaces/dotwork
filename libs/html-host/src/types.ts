@@ -15,6 +15,9 @@ export type HtmlCssRule = {
   media?: string;
   container?: string;
   supports?: string;
+  layer?: string;
+  startingStyle?: boolean;
+  positionTry?: string;
   declarations: Array<[string, string]>;
 };
 
@@ -74,6 +77,7 @@ export type HtmlNode =
       bindings?: Record<string, BindingSource>;
       pins?: Record<string, VariantPin>;
       variants?: Record<string, boolean>;
+      children?: HtmlNode[];
     };
 
 export type HtmlLoweredScript = {

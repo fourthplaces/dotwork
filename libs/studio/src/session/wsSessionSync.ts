@@ -27,7 +27,11 @@ import {
   yieldToMainThread,
   type PatchPoliteness,
 } from './focusAndPatch.ts';
-import { selectHtmlCanvasCommand, selectMountedArtifactsCommand } from './pcHtmlUpdate.ts';
+import {
+  isHtmlCanvasNoOpUpdate,
+  selectHtmlCanvasCommand,
+  selectMountedArtifactsCommand,
+} from './pcHtmlUpdate.ts';
 import type { LiveCssEnvelope, LiveCssOverlayController } from './pcSelfHostHmr.ts';
 import {
   filterDoodleStrokesForDoc,
@@ -195,6 +199,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   const { sessionClient } = deps;
   let disposed = false;
   let engineReloadGen = 0;
+  let htmlPatchGen = 0;
 
   const captureCurrentPngAsync = async (): Promise<string | null> => {
     const candidate = deps.findActiveCanvas();
@@ -642,16 +647,26 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           }
           const cmd = selectHtmlCanvasCommand(payload, activeEntryPath);
           if (cmd) {
+            htmlPatchGen += 1;
             if (deps.isDragLocked()) {
               deps.pushBufferedCommand(cmd);
             } else {
               host.send(cmd);
             }
-          } else if (activeEntryPath) {
+          } else if (
+            activeEntryPath &&
+            !isHtmlCanvasNoOpUpdate(payload, activeEntryPath)
+          ) {
+            const reqGen = ++htmlPatchGen;
             void sessionClient
               .compilePcFile(activeEntryPath)
               .then((compiled) => {
-                if (compiled && deps.getHost() === host) {
+                if (
+                  !disposed &&
+                  reqGen === htmlPatchGen &&
+                  compiled &&
+                  deps.getHost() === host
+                ) {
                   host.send({ kind: 'applyPayload', payload: compiled.payload });
                 }
               })

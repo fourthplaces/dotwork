@@ -29,7 +29,13 @@ import {
   type PipelineStudyOption,
   type PreviewCanvasOption,
   type StageFrameHeader,
+  type StageMarqueeSelectPayload,
 } from '@dotwork/ui';
+import {
+  canMoveSelectedGroup,
+  planMultiSelectionMove,
+  resolveMarqueeSelection,
+} from '../domains/selection/marquee.ts';
 import {
   resolveActiveBarCapabilities,
   translateTimelineEditToPcOp,
@@ -298,6 +304,11 @@ export function Stage(props: {
   const designerTurn = useDotwork((s) => s.designer.turn);
 
   const transformStartBoxRef = useRef<Box | null>(null);
+  const marqueeBaseSelectionRef = useRef<{
+    entityIds: string[];
+    selectedRef: NodeRef | null;
+  }>({ entityIds: [], selectedRef: null });
+  const lastMarqueeSigRef = useRef<string>('');
   const [inlineTextEdit, setInlineTextEdit] = useState<{ id: string; text: string; box: Box } | null>(
     null,
   );
@@ -414,6 +425,39 @@ export function Stage(props: {
     activeManipulator && manipulatorCtx
       ? activeManipulator.describeSelection(manipulatorCtx)
       : { canMove: false, canResizeBox: false, canScale: false, canRotate: false };
+
+  const multiMoveItems = useMemo(() => {
+    if (!selected || extraSelected.length === 0) return [];
+    return [
+      { id: selected.entity.id, label: selected.entity.name, box: selected.box },
+      ...extraSelected.map((item) => ({ id: item.id, label: item.label, box: item.box })),
+    ];
+  }, [selected, extraSelected]);
+
+  const multiMoveCtx = useMemo(
+    () => ({
+      manipulator: activeManipulator,
+      items: multiMoveItems,
+      stageSize,
+      zoom: transform.z || 1,
+      inspectorSections,
+      pcInterface,
+      pcTree,
+      rects: stageRects,
+    }),
+    [
+      activeManipulator,
+      multiMoveItems,
+      stageSize,
+      transform.z,
+      inspectorSections,
+      pcInterface,
+      pcTree,
+      stageRects,
+    ],
+  );
+
+  const canMoveGroup = useMemo(() => canMoveSelectedGroup(multiMoveCtx), [multiMoveCtx]);
 
   const commitTransformPlan = (plan: SelectionTransformPlan | null) => {
     if (!plan) return;
@@ -686,16 +730,16 @@ export function Stage(props: {
 
   const siblingSnapTargets = useMemo<Box[]>(() => {
     if (!selected) return [];
-    const selId = selected.entity.id;
+    const excluded = new Set<string>([selected.entity.id, ...selectedEntityIds]);
     const out: Box[] = [];
     for (const [id, rect] of Object.entries(stageRects)) {
-      if (id === selId) continue;
+      if (excluded.has(id)) continue;
       if (rect.width <= 4 || rect.height <= 4) continue;
       out.push(rect);
       if (out.length >= 60) break;
     }
     return out;
-  }, [selected, stageRects]);
+  }, [selected, selectedEntityIds, stageRects]);
 
   const effectiveTransform = previewMode ? { x: 0, y: 0, z: 1 } : transform;
 
@@ -1017,6 +1061,80 @@ export function Stage(props: {
                 mode: opts?.additive ? 'toggle' : 'replace',
               });
             }}
+            onMarqueeSelect={
+              canvases.length === 0 && (isSurfaceEngine || Boolean(props.stageHost?.interaction))
+                ? (payload: StageMarqueeSelectPayload) => {
+                    if (payload.phase === 'start') {
+                      marqueeBaseSelectionRef.current = {
+                        entityIds: [...selectedEntityIds],
+                        selectedRef,
+                      };
+                      lastMarqueeSigRef.current = '';
+                    }
+                    if (payload.phase === 'cancel') {
+                      const prev = marqueeBaseSelectionRef.current;
+                      lastMarqueeSigRef.current = '';
+                      send({
+                        type: 'ui/entitiesMarqueeSelected',
+                        entityIds: prev.entityIds,
+                        primaryRef: prev.selectedRef,
+                        additive: false,
+                      });
+                      return;
+                    }
+                    const hits = resolveMarqueeSelection({
+                      start: payload.start,
+                      current: payload.current,
+                      pcTree,
+                      nodeRects: stageNodeRects,
+                      rects: stageRects,
+                      scopeStack,
+                      deep: payload.deep,
+                    });
+                    const sig = `${payload.additive ? '1' : '0'}:${hits.join(',')}`;
+                    if (payload.phase !== 'commit' && sig === lastMarqueeSigRef.current) {
+                      return;
+                    }
+                    lastMarqueeSigRef.current = sig;
+                    const baseIds = marqueeBaseSelectionRef.current.entityIds;
+                    const willBeSingle =
+                      hits.length === 1 && (!payload.additive || baseIds.length === 0);
+                    let primaryRef: NodeRef | null = null;
+                    if (willBeSingle) {
+                      const singleId = hits[0]!;
+                      const pcNode = resolvePcNodeByRuntimeId(pcTree, singleId, activeSceneIndex);
+                      const rectMeta = stageNodeRects[singleId];
+                      primaryRef = {
+                        targetId: project?.targetId ?? activeScopeTargetId ?? 'html',
+                        surfaceId: 'main',
+                        mountPath: [],
+                        runtimeId: rectMeta?.nodeId ?? singleId,
+                        virtId: pcNode?.virtId ?? singleId,
+                        sourceId: pcNode?.sourceId ?? rectMeta?.sourceId ?? singleId,
+                      };
+                    }
+                    send({
+                      type: 'ui/entitiesMarqueeSelected',
+                      entityIds: hits,
+                      baseEntityIds: baseIds,
+                      additive: payload.additive,
+                      primaryRef,
+                    });
+                  }
+                : undefined
+            }
+            onPanViewport={
+              previewMode
+                ? undefined
+                : (dxScreen, dyScreen) =>
+                    send({
+                      type: 'ui/canvasPanned',
+                      delta: { x: dxScreen, y: dyScreen },
+                      mousePosition: { x: stageSize.width / 2, y: stageSize.height / 2 },
+                      metaKey: false,
+                      ctrlKey: false,
+                    })
+            }
             onSelectFrame={(frameId, opts) =>
               send({
                 type: 'ui/entitySelected',
@@ -1054,6 +1172,35 @@ export function Stage(props: {
                       ),
                     );
                     if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
+                  }
+                : undefined
+            }
+            onMoveSelectedGroup={
+              canMoveGroup
+                ? (dxWorld, dyWorld, phase) => {
+                    if (phase !== 'end') return;
+                    const plans = planMultiSelectionMove(multiMoveCtx, {
+                      dxWorld,
+                      dyWorld,
+                      mode: 'move',
+                    });
+                    for (const plan of plans) {
+                      commitTransformPlan(plan);
+                    }
+                  }
+                : undefined
+            }
+            onNudgeSelectedGroup={
+              canMoveGroup
+                ? (dxPx, dyPx) => {
+                    const plans = planMultiSelectionMove(multiMoveCtx, {
+                      dxWorld: dxPx,
+                      dyWorld: dyPx,
+                      mode: 'nudge',
+                    });
+                    for (const plan of plans) {
+                      commitTransformPlan(plan);
+                    }
                   }
                 : undefined
             }

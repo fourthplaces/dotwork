@@ -247,6 +247,9 @@ export function Selectable({
 
   const handleBodyPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!canInteract || !onDragMove || e.button !== 0) return;
+    // Allow Shift/Cmd/Ctrl+drag inside an already-selected artboard to initiate marquee selection
+    // instead of moving the artboard.
+    if (e.shiftKey || e.metaKey || e.ctrlKey) return;
     e.stopPropagation();
     e.preventDefault();
     const startX = e.clientX;
