@@ -170,6 +170,60 @@ pub fn code_actions(ws: &mut Workspace, doc_path: &str, request_range: Range) ->
                     }
                 }
             }
+            "pc.lint.slot-non-ambient-style" => {
+                if let Some(doc) = graph.documents.get(&norm) {
+                    let mut staged_doc = doc.clone();
+                    if let Some((prop_name, parent_tag)) =
+                        lift_slot_decl_to_enclosing_element(&mut staged_doc, d.line, d.col)
+                    {
+                        let new_text = serialize_document(&staged_doc);
+                        let end_pos = open.index.position_at(&open.text, open.text.len());
+                        let mut changes = BTreeMap::new();
+                        changes.insert(
+                            uri.clone(),
+                            vec![TextEdit {
+                                range: Range::new(Position { line: 0, character: 0 }, end_pos),
+                                new_text,
+                            }],
+                        );
+                        actions.push(CodeAction {
+                            title: format!("Move `{prop_name}` to enclosing `<{parent_tag}>`"),
+                            kind: Some("quickfix".to_string()),
+                            is_preferred: Some(true),
+                            diagnostics: vec![lsp_diag],
+                            edit: Some(WorkspaceEdit { changes }),
+                        });
+                    }
+                }
+            }
+            "pc.lint.style-global-escape" => {
+                let line0 = d.line.saturating_sub(1);
+                if let Some(src_line) = open.text.lines().nth(line0) {
+                    let indent: String = src_line
+                        .chars()
+                        .take_while(|c| c.is_whitespace())
+                        .collect();
+                    let insert_pos = Position {
+                        line: line0 as u32,
+                        character: 0,
+                    };
+                    let mut changes = BTreeMap::new();
+                    changes.insert(
+                        uri.clone(),
+                        vec![TextEdit {
+                            range: Range::new(insert_pos, insert_pos),
+                            new_text: format!("{indent}// pc-allow(style-global-escape)\n"),
+                        }],
+                    );
+                    actions.push(CodeAction {
+                        title: "Allow with `// pc-allow(style-global-escape)`".to_string(),
+                        kind: Some("quickfix".to_string()),
+                        is_preferred: Some(false),
+                        diagnostics: vec![lsp_diag],
+                        edit: Some(WorkspaceEdit { changes }),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -276,4 +330,124 @@ fn find_component_variant_insert_pos(text: &str, diag_line: usize) -> Option<Pos
         line: line as u32,
         character: 0,
     })
+}
+
+/// Move a non-ambient declaration on `decl_line` (1-based) out of a `ChildNode::Slot`'s ambient
+/// `style` block into its enclosing `ElementNode`'s matching `StyleBlock`.
+fn lift_slot_decl_to_enclosing_element(
+    doc: &mut paperclip::Document,
+    decl_line: usize,
+    decl_col: usize,
+) -> Option<(String, String)> {
+    fn visit_el(
+        el: &mut paperclip::ElementNode,
+        decl_line: usize,
+        decl_col: usize,
+    ) -> Option<(String, String)> {
+        let mut lifted: Option<(Vec<Vec<String>>, paperclip::Decl)> = None;
+        for ch in &mut el.children {
+            match ch {
+                paperclip::ChildNode::Slot { styles, children, .. } => {
+                    for st_idx in 0..styles.len() {
+                        if styles[st_idx].global_target.is_some()
+                            || styles[st_idx].pseudo.is_some()
+                        {
+                            continue;
+                        }
+                        if let Some(d_idx) = styles[st_idx]
+                            .declarations
+                            .iter()
+                            .position(|d| d.span.line == decl_line && d.span.col == decl_col)
+                            .or_else(|| {
+                                styles[st_idx]
+                                    .declarations
+                                    .iter()
+                                    .position(|d| d.span.line == decl_line)
+                            })
+                        {
+                            let decl = styles[st_idx].declarations.remove(d_idx);
+                            let combos = styles[st_idx].variant_combos.clone();
+                            if styles[st_idx].declarations.is_empty()
+                                && styles[st_idx].extends.is_empty()
+                            {
+                                styles.remove(st_idx);
+                            }
+                            lifted = Some((combos, decl));
+                            break;
+                        }
+                    }
+                    if lifted.is_some() {
+                        break;
+                    }
+                    for sub in children {
+                        if let paperclip::ChildNode::Element(cel) = sub {
+                            if let Some(res) = visit_el(cel, decl_line, decl_col) {
+                                return Some(res);
+                            }
+                        }
+                    }
+                }
+                paperclip::ChildNode::Element(cel) => {
+                    if let Some(res) = visit_el(cel, decl_line, decl_col) {
+                        return Some(res);
+                    }
+                }
+                paperclip::ChildNode::Insert { children, .. } => {
+                    for sub in children {
+                        if let paperclip::ChildNode::Element(cel) = sub {
+                            if let Some(res) = visit_el(cel, decl_line, decl_col) {
+                                return Some(res);
+                            }
+                        }
+                    }
+                }
+                paperclip::ChildNode::Text { .. } => {}
+            }
+        }
+        if let Some((combos, decl)) = lifted {
+            let prop_name = decl.name.clone();
+            let parent_tag = el.tag.clone();
+            if let Some(st) = el.styles.iter_mut().find(|s| {
+                s.variant_combos == combos && s.pseudo.is_none() && s.global_target.is_none()
+            }) {
+                if let Some(existing) = st.declarations.iter_mut().find(|d| d.name == prop_name) {
+                    existing.value = decl.value;
+                } else {
+                    st.declarations.push(decl);
+                }
+            } else {
+                el.styles.insert(
+                    0,
+                    paperclip::StyleBlock {
+                        id: format!("{}:lifted:{}", el.id, el.styles.len()),
+                        is_public: false,
+                        name: None,
+                        variant_combos: combos,
+                        pseudo: None,
+                        global_target: None,
+                        extends: Vec::new(),
+                        declarations: vec![decl],
+                        nested_styles: Vec::new(),
+                        span: paperclip::Span::default(),
+                    },
+                );
+            }
+            return Some((prop_name, parent_tag));
+        }
+        None
+    }
+
+    for comp in &mut doc.components {
+        if let Some(ref mut render) = comp.render {
+            if let Some(res) = visit_el(render, decl_line, decl_col) {
+                return Some(res);
+            }
+        }
+    }
+    for frame in &mut doc.frames {
+        if let Some(res) = visit_el(frame, decl_line, decl_col) {
+            return Some(res);
+        }
+    }
+    None
 }

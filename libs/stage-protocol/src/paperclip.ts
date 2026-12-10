@@ -303,6 +303,7 @@ export interface PcInspectedNode {
   args: Record<string, PcEvaluatedValue>;
   styles: Record<string, PcEvaluatedValue>;
   pseudoStyles?: Record<string, Record<string, PcEvaluatedValue>>;
+  globalStyles?: Record<string, Record<string, PcEvaluatedValue>>;
   styleExtends?: string[];
   text?: PcEvaluatedValue | null;
   activeVariants?: string[];
@@ -458,6 +459,54 @@ export type PcMutationOp =
       elementId: string;
       variantCombo?: string[];
       pseudo: string;
+      property: string;
+    }
+  | {
+      op: 'setSlotStyleDecl';
+      slotId: string;
+      variantCombo?: string[];
+      property: string;
+      value: PcExpr;
+      styleIndex?: number;
+    }
+  | {
+      op: 'removeSlotStyleDecl';
+      slotId: string;
+      variantCombo?: string[];
+      property: string;
+    }
+  | {
+      op: 'setNodeGlobalStyleDecl';
+      nodeId: string;
+      variantCombo?: string[];
+      globalTarget: string;
+      property: string;
+      value: PcExpr;
+      styleIndex?: number;
+    }
+  | {
+      op: 'removeNodeGlobalStyleDecl';
+      nodeId: string;
+      variantCombo?: string[];
+      globalTarget: string;
+      property: string;
+    }
+  | {
+      op: 'setStyleMixinNestedDecl';
+      mixinName: string;
+      variantCombo?: string[];
+      pseudo?: string | null;
+      globalTarget?: string | null;
+      property: string;
+      value: PcExpr;
+      styleIndex?: number;
+    }
+  | {
+      op: 'removeStyleMixinNestedDecl';
+      mixinName: string;
+      variantCombo?: string[];
+      pseudo?: string | null;
+      globalTarget?: string | null;
       property: string;
     }
   | { op: 'duplicateNode'; nodeId: string }

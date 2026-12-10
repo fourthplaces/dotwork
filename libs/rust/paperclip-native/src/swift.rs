@@ -1207,7 +1207,10 @@ impl<'a> SwiftCtx<'a> {
 
         let motion_plan = self.build_swift_motion_plan(file, comp);
         let env_needs = scan_swift_env_needs(self.graph, file, render);
-        if motion_plan.time_animator.is_some() || env_needs.reduce_motion {
+        if motion_plan.time_animator.is_some()
+            || motion_plan.uses_reduce_motion
+            || env_needs.reduce_motion
+        {
             out.push_str("    @Environment(\\.accessibilityReduceMotion) private var _pcReduceMotion\n");
         }
         if env_needs.display_scale {
@@ -5136,6 +5139,7 @@ struct SwiftMotionPlan {
     element_bindings: BTreeMap<String, SwiftElementMotionBinding>,
     transition_modifiers: Vec<String>,
     uses_prop_eval: bool,
+    uses_reduce_motion: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -5352,6 +5356,42 @@ impl<'a> SwiftCtx<'a> {
         let Some(ref render) = comp.render else {
             return plan;
         };
+
+        // 1b. Lifecycle `transition enter -> <state>` + `style variant enter` -> SwiftUI `.transition(...)`
+        let has_enter_transition = comp.transitions.iter().any(|tr| tr.from == "enter");
+        if has_enter_transition {
+            let enter_pose = self.extract_swift_stop_pose(file, render, "enter");
+            let mut parts: Vec<String> = Vec::new();
+            if enter_pose.opacity.is_some() {
+                parts.push("AnyTransition.opacity".to_string());
+            }
+            if let Some(sc) = enter_pose.scale {
+                parts.push(format!("AnyTransition.scale(scale: CGFloat({}))", format_swift_float(sc)));
+            }
+            if enter_pose.offset_x.is_some() || enter_pose.offset_y.is_some() {
+                let ox = enter_pose.offset_x.unwrap_or(0.0);
+                let oy = enter_pose.offset_y.unwrap_or(0.0);
+                parts.push(format!(
+                    "AnyTransition.offset(x: CGFloat({}), y: CGFloat({}))",
+                    format_swift_float(ox),
+                    format_swift_float(oy)
+                ));
+            }
+            let full_tr = if parts.is_empty() {
+                "AnyTransition.opacity".to_string()
+            } else {
+                let mut acc = parts[0].clone();
+                for p in &parts[1..] {
+                    acc = format!("{acc}.combined(with: {p})");
+                }
+                acc
+            };
+            plan.uses_reduce_motion = true;
+            plan.transition_modifiers.push(format!(
+                ".transition(_pcReduceMotion ? AnyTransition.opacity : {full_tr})"
+            ));
+        }
+
         let mut owned_els = Vec::new();
         self.collect_swift_owned_elements(file, render, &mut owned_els);
 

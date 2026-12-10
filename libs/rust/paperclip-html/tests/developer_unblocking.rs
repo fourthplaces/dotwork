@@ -238,6 +238,18 @@ public component Popover {
     assert!(out.css.contains(":nth-child(2n)"), "{}", out.css);
     assert!(out.css.contains("::details-content"), "{}", out.css);
     assert!(out.css.contains("transition-behavior: allow-discrete;"), "{}", out.css);
+    assert!(
+        out.css.contains("@media (prefers-reduced-motion: reduce)")
+            && out.css.contains("transition-duration: 0.01ms;"),
+        "expected automatic prefers-reduced-motion guard on transition:\n{}",
+        out.css
+    );
+
+    // Zero false `pc.unknown_motion_variant` warning on `enter` / `open`!
+    assert!(
+        !diags.iter().any(|d| d.code == "pc.unknown_motion_variant"),
+        "enter/open must not emit pc.unknown_motion_variant: {diags:#?}"
+    );
 
     // `@starting-style` MUST appear strictly after the active `open` rule!
     let open_pos = out

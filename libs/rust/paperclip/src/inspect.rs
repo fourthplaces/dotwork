@@ -79,6 +79,9 @@ pub struct InspectedNode {
     /// Evaluated element-local pseudo-element / pseudo-class styles (e.g. `":hover"`, `"::placeholder"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pseudo_styles: BTreeMap<String, BTreeMap<String, EvaluatedValue>>,
+    /// Evaluated explicit `style global "<target>"` rules on this node (e.g. `"h1, h2"` on HTML, `"Button"` on SwiftUI).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub global_styles: BTreeMap<String, BTreeMap<String, EvaluatedValue>>,
     /// Ordered list of active `style extends <mixin>` names declared directly on this node
     /// (preserving non-typography mixins when switching or detaching a Text Style).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -219,6 +222,7 @@ pub fn inspect_node_with_registry(
                 args: BTreeMap::new(),
                 styles: BTreeMap::new(),
                 pseudo_styles: BTreeMap::new(),
+                global_styles: BTreeMap::new(),
                 style_extends: Vec::new(),
                 text: None,
                 active_variants: global_active_variants.iter().cloned().collect(),
@@ -375,6 +379,7 @@ fn search_element(
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
                     pseudo_styles: BTreeMap::new(),
+                    global_styles: BTreeMap::new(),
                     style_extends: Vec::new(),
                     text: None,
                     active_variants: inst_variants.iter().cloned().collect(),
@@ -435,6 +440,7 @@ fn search_element(
                             args: BTreeMap::new(),
                             styles: BTreeMap::new(),
                             pseudo_styles: BTreeMap::new(),
+                            global_styles: BTreeMap::new(),
                             style_extends: Vec::new(),
                             text: None,
                             active_variants: ctx.active_variants.iter().cloned().collect(),
@@ -531,16 +537,46 @@ fn search_child(
         ChildNode::Slot {
             id,
             name,
+            styles: slot_styles,
             children,
             span,
-            ..
         } => {
             let slot_virt = make_virt_id(id, &ctx.instance_stack);
             if slot_virt == target_virt_id {
-                let mut lines = BTreeSet::new();
-                if span.line > 0 {
-                    lines.insert(span.line);
-                }
+                let mut resolved_tokens = BTreeMap::new();
+                let mut styles = BTreeMap::new();
+                let mut pseudo_styles = BTreeMap::new();
+                let mut global_styles = BTreeMap::new();
+                eval_element_styles(
+                    graph,
+                    ctx.file,
+                    slot_styles,
+                    &ctx.active_variants,
+                    &ctx.bindings,
+                    &mut styles,
+                    &mut resolved_tokens,
+                );
+                eval_pseudo_styles(
+                    graph,
+                    ctx.file,
+                    slot_styles,
+                    &ctx.active_variants,
+                    &ctx.bindings,
+                    &mut pseudo_styles,
+                    &mut resolved_tokens,
+                );
+                eval_global_styles(
+                    graph,
+                    ctx.file,
+                    slot_styles,
+                    &ctx.active_variants,
+                    &ctx.bindings,
+                    &mut global_styles,
+                    &mut resolved_tokens,
+                );
+                let style_extends =
+                    collect_active_style_extends(slot_styles, &ctx.active_variants);
+                let lines = collect_element_lines(span, slot_styles);
                 return Some(InspectedNode {
                     virt_id: slot_virt,
                     source_id: Some(id.clone()),
@@ -557,12 +593,13 @@ fn search_child(
                     component_file: None,
                     slot_info: ctx.enclosing_slot_info.clone(),
                     args: BTreeMap::new(),
-                    styles: BTreeMap::new(),
-                    pseudo_styles: BTreeMap::new(),
-                    style_extends: Vec::new(),
+                    styles,
+                    pseudo_styles,
+                    global_styles,
+                    style_extends,
                     text: None,
                     active_variants: ctx.active_variants.iter().cloned().collect(),
-                    resolved_tokens: BTreeMap::new(),
+                    resolved_tokens,
                     warnings: Vec::new(),
                     diagnostics: collect_node_diagnostics(graph, ctx.file, &lines, ctx.registry),
                 });
@@ -605,6 +642,7 @@ fn search_child(
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
                     pseudo_styles: BTreeMap::new(),
+                    global_styles: BTreeMap::new(),
                     style_extends: Vec::new(),
                     text: None,
                     active_variants: ctx.active_variants.iter().cloned().collect(),
@@ -743,6 +781,7 @@ fn eval_instance_node(
     let mut resolved_tokens = BTreeMap::new();
     let mut styles = BTreeMap::new();
     let mut pseudo_styles = BTreeMap::new();
+    let mut global_styles = BTreeMap::new();
 
     // 1. Defining component's root styles under per-instance variants + prop bindings,
     //    explicitly tagged as `InheritedComponentStyle` so Studio never treats them as removable local decls!
@@ -774,6 +813,21 @@ fn eval_instance_node(
             tag_inherited_component_styles(decls, &target_comp.name);
         }
         pseudo_styles = comp_root_pseudo;
+
+        let mut comp_root_global = BTreeMap::new();
+        eval_global_styles(
+            graph,
+            target_file,
+            &def_root.styles,
+            &inst_variants,
+            &inst_bindings,
+            &mut comp_root_global,
+            &mut resolved_tokens,
+        );
+        for decls in comp_root_global.values_mut() {
+            tag_inherited_component_styles(decls, &target_comp.name);
+        }
+        global_styles = comp_root_global;
     }
 
     // 2. Instance's own `style {}` block layered on top (caller scope — local & removable!)
@@ -793,6 +847,15 @@ fn eval_instance_node(
         &caller_ctx.active_variants,
         &caller_ctx.bindings,
         &mut pseudo_styles,
+        &mut resolved_tokens,
+    );
+    eval_global_styles(
+        graph,
+        caller_ctx.file,
+        &instance.styles,
+        &caller_ctx.active_variants,
+        &caller_ctx.bindings,
+        &mut global_styles,
         &mut resolved_tokens,
     );
 
@@ -841,6 +904,7 @@ fn eval_instance_node(
         args,
         styles,
         pseudo_styles,
+        global_styles,
         style_extends,
         text: text_override,
         active_variants: inst_variants.into_iter().collect(),
@@ -867,6 +931,7 @@ fn eval_single_element(
     );
     let mut styles = BTreeMap::new();
     let mut pseudo_styles = BTreeMap::new();
+    let mut global_styles = BTreeMap::new();
     eval_element_styles(
         graph,
         ctx.file,
@@ -883,6 +948,15 @@ fn eval_single_element(
         &ctx.active_variants,
         &ctx.bindings,
         &mut pseudo_styles,
+        &mut resolved_tokens,
+    );
+    eval_global_styles(
+        graph,
+        ctx.file,
+        &el.styles,
+        &ctx.active_variants,
+        &ctx.bindings,
+        &mut global_styles,
         &mut resolved_tokens,
     );
 
@@ -923,6 +997,7 @@ fn eval_single_element(
         args,
         styles,
         pseudo_styles,
+        global_styles,
         style_extends,
         text: text_override,
         active_variants: ctx.active_variants.iter().cloned().collect(),
@@ -961,6 +1036,7 @@ fn eval_text_node(
     };
     let mut styles = BTreeMap::new();
     let mut pseudo_styles = BTreeMap::new();
+    let mut global_styles = BTreeMap::new();
     eval_element_styles(
         graph,
         ctx.file,
@@ -977,6 +1053,15 @@ fn eval_text_node(
         &ctx.active_variants,
         &ctx.bindings,
         &mut pseudo_styles,
+        &mut resolved_tokens,
+    );
+    eval_global_styles(
+        graph,
+        ctx.file,
+        tstyles,
+        &ctx.active_variants,
+        &ctx.bindings,
+        &mut global_styles,
         &mut resolved_tokens,
     );
 
@@ -1018,6 +1103,7 @@ fn eval_text_node(
         args,
         styles,
         pseudo_styles,
+        global_styles,
         style_extends,
         text: text_override.or(Some(EvaluatedValue {
             value: val,
@@ -1038,7 +1124,7 @@ fn collect_active_style_extends(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for sb in styles {
-        if sb.pseudo.is_some() {
+        if sb.pseudo.is_some() || sb.global_target.is_some() {
             continue;
         }
         let matches_active = sb.variant_combos.is_empty()
@@ -1108,7 +1194,7 @@ fn eval_element_styles(
 ) {
     let mut matched: Vec<(usize, Option<Vec<String>>, &StyleBlock)> = Vec::new();
     for st in raw_styles {
-        if st.pseudo.is_some() {
+        if st.pseudo.is_some() || st.global_target.is_some() {
             continue;
         }
         if st.variant_combos.is_empty() {
@@ -1246,6 +1332,9 @@ fn eval_pseudo_styles(
     type PseudoStyleEntry<'a> = (usize, Option<Vec<String>>, &'a StyleBlock);
     let mut by_pseudo: BTreeMap<String, Vec<PseudoStyleEntry<'_>>> = BTreeMap::new();
     for st in raw_styles {
+        if st.global_target.is_some() {
+            continue;
+        }
         let Some(ref pseudo) = st.pseudo else {
             continue;
         };
@@ -1280,6 +1369,157 @@ fn eval_pseudo_styles(
             out.remove(&pseudo);
         }
     }
+}
+
+/// Evaluate explicit `style global "<target>"` blocks under the current active variants and prop bindings.
+#[allow(clippy::too_many_arguments)]
+fn eval_global_styles(
+    graph: &PcGraph,
+    file: &str,
+    raw_styles: &[StyleBlock],
+    active_variants: &BTreeSet<String>,
+    bindings: &BTreeMap<String, PropBinding>,
+    out: &mut BTreeMap<String, BTreeMap<String, EvaluatedValue>>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+) {
+    type GlobalStyleEntry<'a> = (usize, Option<Vec<String>>, &'a StyleBlock);
+    let mut by_target: BTreeMap<String, Vec<GlobalStyleEntry<'_>>> = BTreeMap::new();
+    for st in raw_styles {
+        let Some(ref gt) = st.global_target else {
+            continue;
+        };
+        if st.variant_combos.is_empty() {
+            by_target.entry(gt.clone()).or_default().push((0, None, st));
+        } else if let Some(best_combo) = best_matching_combo(&st.variant_combos, active_variants) {
+            by_target
+                .entry(gt.clone())
+                .or_default()
+                .push((best_combo.len(), Some(best_combo), st));
+        }
+    }
+    for (target, mut matched) in by_target {
+        matched.sort_by_key(|(spec, _, _)| *spec);
+        let entry = out.entry(target.clone()).or_default();
+        for (_spec, combo, st) in matched {
+            apply_style_block_with_provenance(
+                graph,
+                file,
+                st,
+                combo.as_deref(),
+                bindings,
+                entry,
+                resolved_tokens,
+                &mut BTreeSet::new(),
+            );
+        }
+        if entry.is_empty() {
+            out.remove(&target);
+        }
+    }
+}
+
+/// Evaluated inspection snapshot for a named top-level `style` / `public style` block,
+/// including its 1-level nested `style variant ...`, `style "::..."`, and `style global "..."` states.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedStyleMixin {
+    pub id: String,
+    pub name: String,
+    pub is_public: bool,
+    pub source_file: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub styles: BTreeMap<String, EvaluatedValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pseudo_styles: BTreeMap<String, BTreeMap<String, EvaluatedValue>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub global_styles: BTreeMap<String, BTreeMap<String, EvaluatedValue>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_variants: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_tokens: BTreeMap<String, Value>,
+}
+
+/// Inspect a top-level named `style` / `public style` block under `active_variants`.
+pub fn inspect_style_mixin(
+    graph: &PcGraph,
+    file: &str,
+    mixin_name: &str,
+    active_variants: &BTreeSet<String>,
+) -> Option<InspectedStyleMixin> {
+    let doc = graph.documents.get(file)?;
+    let st = doc
+        .styles
+        .iter()
+        .find(|s| s.name.as_deref() == Some(mixin_name))?;
+    let bindings = BTreeMap::new();
+    let mut resolved_tokens = BTreeMap::new();
+    let mut styles = BTreeMap::new();
+    let mut pseudo_styles = BTreeMap::new();
+    let mut global_styles = BTreeMap::new();
+
+    apply_style_block_with_provenance(
+        graph,
+        file,
+        st,
+        None,
+        &bindings,
+        &mut styles,
+        &mut resolved_tokens,
+        &mut BTreeSet::new(),
+    );
+    eval_element_styles(
+        graph,
+        file,
+        &st.nested_styles,
+        active_variants,
+        &bindings,
+        &mut styles,
+        &mut resolved_tokens,
+    );
+    eval_pseudo_styles(
+        graph,
+        file,
+        &st.nested_styles,
+        active_variants,
+        &bindings,
+        &mut pseudo_styles,
+        &mut resolved_tokens,
+    );
+    eval_global_styles(
+        graph,
+        file,
+        &st.nested_styles,
+        active_variants,
+        &bindings,
+        &mut global_styles,
+        &mut resolved_tokens,
+    );
+
+    let mut nested_variants = Vec::new();
+    for ns in &st.nested_styles {
+        if ns.pseudo.is_none() && ns.global_target.is_none() {
+            for combo in &ns.variant_combos {
+                if !nested_variants.contains(combo) {
+                    nested_variants.push(combo.clone());
+                }
+            }
+        }
+    }
+
+    Some(InspectedStyleMixin {
+        id: st.id.clone(),
+        name: mixin_name.to_string(),
+        is_public: st.is_public,
+        source_file: file.to_string(),
+        extends: st.extends.iter().map(|p| p.display()).collect(),
+        styles,
+        pseudo_styles,
+        global_styles,
+        nested_variants,
+        resolved_tokens,
+    })
 }
 
 /// Collect exact 1-based source line numbers belonging directly to a node (its own tag/text span

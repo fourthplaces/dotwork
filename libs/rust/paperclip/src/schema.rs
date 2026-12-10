@@ -1856,7 +1856,12 @@ fn validate_component_motion(
     let variant_list: Vec<String> = declared_variants.iter().cloned().collect();
 
     let check_state = |state: &str, span: Span, context: &str, diags: &mut Vec<Diagnostic>| {
-        if state == "*" || state == "base" || declared_variants.contains(state) {
+        if state == "*"
+            || state == "base"
+            || declared_variants.contains(state)
+            || crate::ast::is_lifecycle_variant_name(state)
+            || crate::ast::is_portable_trigger_name(state)
+        {
             return;
         }
         let dym = did_you_mean_suffix(state, &variant_list);
@@ -2090,6 +2095,19 @@ fn validate_style_block(
                 code: "pc.empty_global_style_target".to_string(),
                 message: "Empty target in `style global \"\"`.".to_string(),
                 hint: Some("Specify the descendant target to style, e.g. `style global \"blockquote\"`.".to_string()),
+            });
+        } else if let Err(reason) = crate::ast::validate_global_style_target(trimmed) {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Style,
+                file: file.to_string(),
+                line: style.span.line,
+                col: style.span.col,
+                code: "pc.invalid_global_style_target".to_string(),
+                message: format!("Invalid `style global \"{trimmed}\"`: {reason}."),
+                hint: Some(
+                    "Use a plain descendant selector (e.g. `h1, h2`, `blockquote`, `.cm-scroller`) without `{`, `}`, `;`, `@`, `<`, or unbalanced delimiters.".to_string(),
+                ),
             });
         } else if let Some(sch) = schema {
             let allowed = sch.allow_arbitrary_global_style_targets

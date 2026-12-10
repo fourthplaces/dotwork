@@ -10,6 +10,7 @@ import {
   type EntityStatesScope,
   type LiveChatOptionsProps,
   type PcInspectorAttrItem,
+  type PcInspectorGlobalStyleGroup,
   type PcInspectorPseudoStyleGroup,
   type PcInspectorStyleItem,
   type PcInspectorUsedByItem,
@@ -749,6 +750,36 @@ export function RightPanel(props: {
       }))
     : [];
 
+  const pcGlobalStyles: PcInspectorGlobalStyleGroup[] = activePcNode?.globalStyles
+    ? Object.entries(activePcNode.globalStyles).map(([target, decls]) => ({
+        target,
+        styles: Object.entries(decls).map(([property, val]) => {
+          const cls = classifyPcOrigin(val);
+          const displayValue = formatPcValue(val);
+          return {
+            property,
+            displayValue,
+            originKind: cls.kind,
+            originSummary: cls.summary,
+            removable:
+              !pcIsReadOnly &&
+              (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
+          };
+        }),
+      }))
+    : [];
+
+  const pcGlobalTargetSuggestions: string[] = (() => {
+    switch (pcInterface?.target) {
+      case 'swiftui':
+        return ['Button', 'TextField', 'Toggle', 'Label', 'Picker', 'List', 'ProgressView'];
+      case 'compose':
+        return ['Text', 'Link'];
+      default:
+        return ['a', 'h1, h2', 'blockquote', 'code', 'p', 'button'];
+    }
+  })();
+
   const pcAttrs: PcInspectorAttrItem[] = activePcNode
     ? Object.entries(activePcNode.args ?? {}).map(([name, val]) => {
         const cls = classifyPcOrigin(val);
@@ -798,6 +829,8 @@ export function RightPanel(props: {
     frameBounds: isRootFrameSelection ? selectedFrameRect : null,
     styles: pcStyles,
     pseudoStyles: pcPseudoStyles,
+    globalStyles: pcGlobalStyles,
+    globalTargetSuggestions: pcGlobalTargetSuggestions,
     attributes: pcAttrs,
     usedBy: pcUsedBy,
     tokenSuggestions: pcTokenSuggestions,
@@ -808,8 +841,13 @@ export function RightPanel(props: {
     warnings: [],
     diagnostics: [],
     suppressDiagnosticsCard: true,
-    styleSectionTitle: hasStructuredStyleSections ? 'All Declarations' : 'Style',
-    defaultStyleCollapsed: hasStructuredStyleSections,
+    styleSectionTitle:
+      activePcNode?.kind === 'slot'
+        ? 'Ambient Style'
+        : hasStructuredStyleSections
+          ? 'All Declarations'
+          : 'Style',
+    defaultStyleCollapsed: activePcNode?.kind === 'slot' ? false : hasStructuredStyleSections,
     onOverrideSlot: props.onOverridePcSlot,
     onResetSlot: props.onPcLayerMutate
       ? (insertId: string, slotName: string) =>
@@ -870,6 +908,19 @@ export function RightPanel(props: {
             );
             return;
           }
+          if (activePcNode?.kind === 'slot') {
+            props.onPcLayerMutate!(
+              {
+                op: 'setSlotStyleDecl',
+                slotId: elementId,
+                ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                property,
+                value: parseRawToPcExpr(rawValue),
+              },
+              `Set slot ${property}`,
+            );
+            return;
+          }
           props.onPcLayerMutate!(
             {
               op: 'setElementStyleDecl',
@@ -896,6 +947,18 @@ export function RightPanel(props: {
                 property,
               },
               `Reset override ${property}`,
+            );
+            return;
+          }
+          if (activePcNode?.kind === 'slot') {
+            props.onPcLayerMutate!(
+              {
+                op: 'removeSlotStyleDecl',
+                slotId: elementId,
+                ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                property,
+              },
+              `Remove slot ${property}`,
             );
             return;
           }
@@ -935,6 +998,33 @@ export function RightPanel(props: {
               property,
             },
             `Remove ${pseudo} ${property}`,
+          )
+      : undefined,
+    onSetGlobalStyleDecl: props.onPcLayerMutate
+      ? (nodeId: string, globalTarget: string, property: string, rawValue: string) =>
+          props.onPcLayerMutate!(
+            {
+              op: 'setNodeGlobalStyleDecl',
+              nodeId,
+              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+              globalTarget,
+              property,
+              value: parseRawToPcExpr(rawValue),
+            },
+            `Set global "${globalTarget}" ${property}`,
+          )
+      : undefined,
+    onRemoveGlobalStyleDecl: props.onPcLayerMutate
+      ? (nodeId: string, globalTarget: string, property: string) =>
+          props.onPcLayerMutate!(
+            {
+              op: 'removeNodeGlobalStyleDecl',
+              nodeId,
+              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+              globalTarget,
+              property,
+            },
+            `Remove global "${globalTarget}" ${property}`,
           )
       : undefined,
     onSetAttr: props.onPcLayerMutate

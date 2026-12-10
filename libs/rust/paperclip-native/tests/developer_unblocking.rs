@@ -21,7 +21,14 @@ public style glassChrome {
 }
 
 public component Surface {
+  variant open trigger { open }
+  transition enter -> open { duration: 0.18s; easing: easeOut }
   render VStack {
+    style variant enter {
+      opacity: 0
+      offsetY: 6px
+      scale: 0.96
+    }
     slot children {
       style {
         color: #111827
@@ -105,6 +112,8 @@ public component Surface {
         ".listStyle(.plain)",
         ".scrollContentBackground(.hidden)",
         ".progressViewStyle(.linear)",
+        "@Environment(\\.accessibilityReduceMotion) private var _pcReduceMotion",
+        ".transition(_pcReduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: AnyTransition.scale(scale: CGFloat(0.96))).combined(with: AnyTransition.offset(x: CGFloat(0.0), y: CGFloat(6.0))))",
     ] {
         assert!(
             out.swift.contains(expected),

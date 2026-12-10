@@ -385,3 +385,136 @@ public component StrictRoot {
         "expected incompatible_child_target error, got: {d_strict:?}"
     );
 }
+
+#[test]
+fn inspect_and_invertible_mutations_cover_slot_styles_global_styles_and_mixin_nested_states() {
+    use std::collections::BTreeSet;
+    use paperclip::{
+        apply_mutation_with_inverse, inspect_node, inspect_style_mixin, parse_document,
+        serialize_document, ChildNode, Expr, MutationOp,
+    };
+
+    let src = r#"target html
+
+public style cardChrome {
+  padding: 16px
+  style variant hover {
+    background: #1e293b
+  }
+  style "::before" {
+    content: ""
+  }
+  style global ".cm-scroller" {
+    fontSize: 13px
+  }
+}
+
+public component Article {
+  render article {
+    slot children {
+      style {
+        color: #111827
+      }
+      style global "h2" {
+        fontWeight: 700
+      }
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("article.pc", src);
+    let graph = PcGraph::load("article.pc", &loader).expect("load article.pc");
+    let doc_orig = graph.documents.get("article.pc").unwrap();
+    let root_el = doc_orig.components[0].render.as_ref().unwrap();
+    let slot_id = match &root_el.children[0] {
+        ChildNode::Slot { id, .. } => id.clone(),
+        _ => panic!("expected slot child"),
+    };
+
+    // 1. `inspect_node` returns ambient `styles` and `global_styles` on `Slot`
+    let slot_insp = inspect_node(&graph, &slot_id, &BTreeSet::new())
+        .expect("inspect slot node");
+    assert_eq!(slot_insp.styles["color"].value.as_str(), Some("#111827"));
+    assert!(
+        slot_insp.global_styles.contains_key("h2")
+            && slot_insp.global_styles["h2"]["fontWeight"].value.as_f64() == Some(700.0),
+        "expected slot global_styles['h2']: {:#?}",
+        slot_insp.global_styles
+    );
+
+    // 2. `inspect_style_mixin` returns base + nested variant/pseudo/global styles
+    let mut active = BTreeSet::new();
+    active.insert("hover".to_string());
+    let mx_insp = inspect_style_mixin(&graph, "article.pc", "cardChrome", &active)
+        .expect("inspect cardChrome");
+    assert_eq!(mx_insp.styles["background"].value.as_str(), Some("#1e293b"));
+    assert!(mx_insp.pseudo_styles.contains_key("::before"));
+    assert!(mx_insp.global_styles.contains_key(".cm-scroller"));
+    assert_eq!(mx_insp.nested_variants, vec![vec!["hover".to_string()]]);
+
+    // 3. Strict algebraic invertibility for all 6 new MutationOps
+    let mut doc = parse_document(src, "article.pc").expect("parse");
+    let baseline = serialize_document(&doc);
+
+    let ops = vec![
+        MutationOp::SetSlotStyleDecl {
+            slot_id: slot_id.clone(),
+            variant_combo: Vec::new(),
+            property: "fontSize".to_string(),
+            value: Expr::Measurement {
+                value: 16.0,
+                unit: "px".to_string(),
+            },
+            style_index: None,
+        },
+        MutationOp::SetNodeGlobalStyleDecl {
+            node_id: slot_id.clone(),
+            variant_combo: Vec::new(),
+            global_target: "blockquote".to_string(),
+            property: "paddingLeft".to_string(),
+            value: Expr::Measurement {
+                value: 12.0,
+                unit: "px".to_string(),
+            },
+            style_index: None,
+        },
+        MutationOp::SetStyleMixinNestedDecl {
+            mixin_name: "cardChrome".to_string(),
+            variant_combo: vec!["hover".to_string()],
+            pseudo: None,
+            global_target: None,
+            property: "color".to_string(),
+            value: Expr::HexColor("#ffffff".to_string()),
+            style_index: None,
+        },
+        MutationOp::SetStyleMixinNestedDecl {
+            mixin_name: "cardChrome".to_string(),
+            variant_combo: Vec::new(),
+            pseudo: None,
+            global_target: Some("a".to_string()),
+            property: "color".to_string(),
+            value: Expr::HexColor("#2563eb".to_string()),
+            style_index: None,
+        },
+    ];
+
+    let mut inverses = Vec::new();
+    for op in &ops {
+        let inv = apply_mutation_with_inverse(&mut doc, op)
+            .unwrap_or_else(|| panic!("op failed: {op:?}"));
+        inverses.push(inv);
+    }
+    let mutated = serialize_document(&doc);
+    assert!(mutated.contains("fontSize: 16px"), "{mutated}");
+    assert!(mutated.contains("style global \"blockquote\""), "{mutated}");
+    assert!(mutated.contains("style global \"a\""), "{mutated}");
+
+    for inv in inverses.into_iter().rev() {
+        apply_mutation_with_inverse(&mut doc, &inv).expect("inverse op failed");
+    }
+    assert_eq!(
+        serialize_document(&doc),
+        baseline,
+        "undoing all slot/global/mixin-nested ops must restore exact original document"
+    );
+}

@@ -1042,3 +1042,97 @@ Evaluate [A2UI v1.0](https://a2ui.org/) as both **(1)** a standard declarative w
 
 ### Done when
 A short decision memo in `docs/` settles whether to adopt A2UI (full or subset) for cross-app interactive agent cards, whether to add a Paperclip `a2ui-catalog` export target, and any follow-up implementation tickets.
+
+---
+
+## T55 — Cross-Engine Computed Style & Cascade Provenance Layer (Runtime Calculation + Inspector Attribution)
+**Priority:** High (P1) · **Size:** L  
+**Scope:** `libs/stage-protocol`, `libs/html-host`, `libs/rust/paperclip-native`, `libs/rust/dotwork-server`, `libs/studio`, `libs/ui`
+
+### Goal
+Give every rendering engine (Web/HTML, SwiftUI, Jetpack Compose, and embedded host components like React widgets) a unified **invisible runtime calculation & cascade provenance layer** so Studio's Inspector always shows what *actually rendered* — including undeclared system/browser defaults (e.g. `Times New Roman`, `box-sizing`, `<ul>` bullet/list padding, SwiftUI Dynamic Type / `VStack` spacing, embedded React defaults) and *where* cascaded properties came from (Webflow-style origin colors + upstream attribution) — without bending `.pc` syntax to fight platform cascading rules.
+
+### Requirements
+- [ ] **Expand `@dotwork/stage-protocol` `ComputedNodeState` provenance:**
+  - Extend `InspectorControlProvenance` / `ComputedNodeState` with structured upstream attribution distinguishing:
+    - Local authored (`baseStyle`, `variant`, `override`, `token`, `mixin`),
+    - Upstream `.pc` cascade (`inherited` from ancestor / `slot { style }`, or `global` from `style global "<target>"`) with clickable source `virtId` / rule label,
+    - Platform / UA default (`browser-ua`, `swiftui-system`, `compose-material3`), and
+    - Embedded host component defaults (e.g., third-party React component mounted inside the canvas).
+- [ ] **Broaden `@dotwork/html-host` live `getComputedStyle` extraction (`htmlStyleSchema.ts` / `patcher.ts`):**
+  - Expand beyond the current 7 typography props + `width`/`height`/`opacity` to surface undeclared computed `display`, `box-sizing`, `list-style`, UA `padding`/`margin`/`border`/`background`, and cascaded styles from upstream `style global` or embedded React components.
+  - Attribute cascaded values to their matching upstream `.pc` ancestor / `slot` / `style global` rule vs. browser UA default.
+- [ ] **Native engine runtime calculation (`SwiftUI` & `Compose`):**
+  - Report resolved system/environment defaults (e.g., SF Pro / Dynamic Type `.body`, `.tint`, `Button`/`List` insets, `VStack` default spacing; Material3 `LocalContentColor` / `LocalTextStyle`) into the same `ComputedNodeState` contract so native elements are never displayed as "styleless" in Studio.
+- [ ] **Studio Inspector UX (`libs/ui`):**
+  - Visually distinguish local overrides, tokens, upstream `.pc` cascade, `style global` escapes, and platform defaults in property label colors/tooltips, with click-to-jump to upstream source and 1-click AI/quick-fix actions for cascade smells (`style-global-escape`, `slot-non-ambient-style`).
+
+### Done when
+Dropping an unstyled text/list/button element or embedded React/SwiftUI control onto the stage displays its real computed font, spacing, box model, and cascade provenance in the Inspector with clear origin coloring and jump-to-source attribution — with zero changes required to `.pc` source files.
+
+---
+
+## T56 — Studio Visual Authoring for `public style` States & `slot` Ambient / `style global` Rules
+**Priority:** High (P1) · **Size:** M  
+**Scope:** `libs/rust/paperclip/src/inspect.rs`, `libs/rust/paperclip/src/mutate.rs`, `libs/rust/paperclip-lsp`, `libs/studio`, `libs/ui`
+
+### Goal
+Wire the newly landed Paperclip developer-unblocking syntax (`public style` 1-level nested states, `slot { style / style global }`, `prefer(..., fallback: ...)`, portable triggers `open`/`focusWithin`/`disabled`/`checked`, and `enter` transitions) into Studio's visual editing workflow with 1:1 Inspector parity.
+
+### Requirements
+- [x] **AST inspection & invertible mutations (`inspect.rs` / `mutate.rs`):**
+  - Added `global_styles` on `InspectedNode`, `Slot` ambient/`global` inspection, `inspect_style_mixin`, and 6 strictly invertible `MutationOp`s (`SetSlotStyleDecl`/`RemoveSlotStyleDecl`, `SetNodeGlobalStyleDecl`/`RemoveNodeGlobalStyleDecl`, `SetStyleMixinNestedDecl`/`RemoveStyleMixinNestedDecl`).
+- [ ] **`public style` Inspector view (`libs/ui` / `libs/studio`):**
+  - Selecting a `public style` in the Left Sidebar opens the Right Inspector with a live interactive preview swatch and the same flat state bar used by elements: `[ Default ] [ hover ] [ ::before ] [ ⚠ global "..." ] [ + ]` (backend `inspect_style_mixin` + `SetStyleMixinNestedDecl` are already landed).
+- [x] **`slot` styling Inspector view (`libs/ui` / `libs/studio`):**
+  - Selecting a `slot` in Layers shows **Ambient Style** alongside the amber-badged **Global Targets** (`⚠ global "<target>"`) section backed by target-aware suggestions (`html`, `swiftui`, `compose`) and undoable mutations.
+- [x] **Linter quick-fixes in Studio & LSP (`paperclip-lsp/src/actions.rs`):**
+  - Added 1-click LSP code actions for `slot-non-ambient-style` (*Move `<prop>` to enclosing `<tag>`*) and `style-global-escape` (*Allow with `// pc-allow(style-global-escape)`*).
+
+### Done when
+Designers can author, preview, and undo/redo `public style` states and `slot` ambient/`global` styles visually in Studio without hand-editing `.pc` code, and every state maps 1:1 to a flat Inspector pill.
+
+---
+
+## T57 — Jetpack Compose Motion Parity (`transition`, `enter` / `exit`, `blend`, Reduced Motion)
+**Priority:** Medium (P2) · **Size:** M  
+**Scope:** `libs/rust/paperclip-native/src/compose.rs`, `libs/rust/paperclip-native/tests/`
+
+### Goal
+Bring `target compose` to full motion parity with `target html` (`@keyframes` / `@starting-style` / `prefers-reduced-motion`) and `target swiftui` (`.keyframeAnimator` / `.spring` / `.transition` / `accessibilityReduceMotion`).
+
+### Requirements
+- [ ] Lower `transition a <-> b { duration; easing; motion: spring(...) }` into Jetpack Compose `animateColorAsState` / `animateDpAsState` / `animateFloatAsState` with `spring(...)` / `tween(...)`.
+- [ ] Lower lifecycle `transition enter -> <state>` + `style variant enter` into `AnimatedVisibility(visible = ..., enter = fadeIn() + slideInVertically(...) / scaleIn(...), exit = ...)`.
+- [ ] Lower `blend time` / `blend <prop>` into Compose `rememberInfiniteTransition` / `lerp(...)` keyframes.
+- [ ] Respect Android reduced-motion / animator duration scale (`LocalContext` / `Settings.Global.ANIMATOR_DURATION_SCALE == 0f`) cleanly.
+
+### Done when
+The same `.pc` `transition`, `enter`, and `blend` declarations compile cleanly to Web CSS, SwiftUI, and Jetpack Compose with reduced-motion safety across all three platforms.
+
+---
+
+## T58 — Guardrailed No-Code App Ecosystem (Dotwork + Tinker Tank `.machine` Circuit Board & Infra Lego Blocks) `[exploration]`
+**Priority:** Medium (P2 — Horizon / outside immediate core scope) · **Size:** L (Design Homework + Architecture + Vertical Slice)  
+**Scope:** `docs/`, `../tinkertank/state-machine-language/`, `libs/rust/paperclip`, `libs/studio`, `../shared`
+
+### Goal
+Explore a guardrailed, no-code / AI-directed application ecosystem pairing **Dotwork + Paperclip (`.pc`)** with **Tinker Tank's `.machine` state-machine circuit board** so people can build scalable multi-platform software without wrestling with "fuzzy infrastructure" — serving as a drop-in replacement for free-form vibe-coding tools by replacing unrestricted code generation with **compiler-enforced Lego blocks** (covering ~95–99% of app needs mechanically) plus **scoped, sensible escape hatches** for the last ~5%.
+
+### Core Hypothesis & Architecture Pillars
+- **Mechanical guardrails over prompt rules:** Instead of letting an LLM write arbitrary cross-wired code (`useEffect` / `@State` sprawl, tangled I/O, ad-hoc backend glue), the compiler enforces architecture by construction — keeping LLM context bounded and features strictly additive past screen 10.
+- **Clean split between ephemeral & semantic state:**
+  - **Paperclip (`.pc`) + Dotwork** own typed UI, tokens, layout, and 60fps ephemeral interaction/motion state (`variant`, `trigger`, `transition`, `blend`) across Web, SwiftUI, Compose, and GPU/Lottie engines.
+  - **`.machine` circuit board** owns typed domain state slices, pure single-writer reducers, capability-injected side effects (`latest` / `queue` / `drop` concurrency + mandatory failure handling), and projected UI bindings (`reads` + `ui/*` intents).
+- **Typed Capability Packs for "fuzzy infrastructure":** Package the error-prone infra layer (auth/permissions, persisted storage/migrations, realtime sync, durable jobs, budgets, typed AI calls, HTTP, clocks — building on domain-free primitives in `fourthplaces/shared` such as `durable`, `live-view`, `collab-guard`, `ai-client`, `budget`, `clock`) as pluggable, schema-declared capability blocks with zero-config local emulators for Studio preview.
+- **Sensible escape hatches for the last ~5%:** Keep custom logic strictly scoped inside bounded slots (pure leaf reducer/effect scripts, custom capability adapters, or custom Dotwork `engines/<name>/` visual engines) so stepping outside defaults never requires ejecting or collapsing the guardrails around the rest of the app.
+
+### Exploration Checklist
+- [ ] **Design homework (`docs/`):** Run structured design homework enumerating user flows, the boundary between client vs. server/durable domains, capability pack schemas, and escape-hatch ergonomics.
+- [ ] **Unified `.pc` ↔ `.machine` project graph:** Define how `.pc` components bind typed state projections and `ui/*` dispatchers to `.machine` domains, and how Studio clicks/scrubs circuit-board states directly onto live `.pc` artboards.
+- [ ] **Sandboxed preview & deterministic replay:** Evaluate compiling pure `.machine` reducers to `.wasm` (enforcing zero-I/O purity at the Wasm boundary for instant live preview + `(initialState, eventLog[])` time-travel replay and automated AI self-verification in Studio, with native `XCFramework` / Swift / TS targets for production).
+- [ ] **Full-stack "fuzzy infra" contract:** Prototype how a persisted/synced domain compiles wire/auth/sync glue automatically (e.g., over `live-view` + `durable`) vs. local client-only domains.
+- [ ] **Litmus-test vertical slice:** Pick one concrete multi-screen app (CRUD + auth + realtime + AI) that typically rots in vibe-coding tools and validate the Lego block set + escape hatches end-to-end.
+
+### Done when
+A design homework doc and architecture spec settle the `.pc` ↔ `.machine` contract, the starter capability-pack set, and the scoped escape-hatch model, backed by a concrete vertical-slice plan (or follow-up implementation tickets) for Dotwork Studio.

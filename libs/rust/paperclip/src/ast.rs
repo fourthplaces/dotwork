@@ -603,6 +603,54 @@ pub fn is_lifecycle_variant_name(name: &str) -> bool {
     matches!(name, "enter" | "exit")
 }
 
+/// Validate a `style global "<target>"` string against CSS breakout / HTML tag injection.
+/// Allows all normal CSS selectors (`h1, h2`, `ul > li`, `a[href^="https"]`, `:not(.x)`) and
+/// native control names (`Button`, `TextField`, `Text`, `Link`), while rejecting `{`, `}`, `;`,
+/// `@`, `<`, comment tokens (`/*`, `*/`), control characters, and unbalanced `()` / `[]`.
+pub fn validate_global_style_target(raw: &str) -> Result<&str, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("target cannot be empty");
+    }
+    if trimmed.contains("/*") || trimmed.contains("*/") {
+        return Err("target cannot contain CSS comment delimiters (`/*` or `*/`)");
+    }
+    let mut paren_depth: i32 = 0;
+    let mut bracket_depth: i32 = 0;
+    for ch in trimmed.chars() {
+        if ch.is_control() {
+            return Err("target cannot contain control characters");
+        }
+        match ch {
+            '{' | '}' | ';' | '@' | '<' => {
+                return Err("target cannot contain `{`, `}`, `;`, `@`, or `<`");
+            }
+            '(' => paren_depth += 1,
+            ')' => {
+                paren_depth -= 1;
+                if paren_depth < 0 {
+                    return Err("target has unbalanced parentheses");
+                }
+            }
+            '[' => bracket_depth += 1,
+            ']' => {
+                bracket_depth -= 1;
+                if bracket_depth < 0 {
+                    return Err("target has unbalanced brackets");
+                }
+            }
+            _ => {}
+        }
+    }
+    if paren_depth != 0 {
+        return Err("target has unbalanced parentheses");
+    }
+    if bracket_depth != 0 {
+        return Err("target has unbalanced brackets");
+    }
+    Ok(trimmed)
+}
+
 /// Strictly validate an element-local `style "<pseudo>"` suffix: only self-targeting
 /// pseudo-elements (`::...`) and pseudo-classes (`:...`) are allowed — never combinators,
 /// tag names, classes, or cascade selectors.

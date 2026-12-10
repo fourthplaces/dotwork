@@ -1459,5 +1459,87 @@ fn completes_and_hovers_style_global_portable_triggers_and_enter_pose() {
         );
     }
 
+    // 5. Quick-fixes for `slot-non-ambient-style` and `style-global-escape`
+    let fix_path = tmp.join("slot_fix.pc");
+    let fix_src = concat!(
+        "target html\n",
+        "public component Article {\n",
+        "  render article {\n",
+        "    style global \"a\" {\n",
+        "      color: #2563eb\n",
+        "    }\n",
+        "    slot children {\n",
+        "      style {\n",
+        "        color: #111827\n",
+        "        padding: 16px\n",
+        "      }\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+    );
+    fs::write(&fix_path, fix_src).unwrap();
+    let (fix_uri, _, _) = open_file(&mut server, &fix_path);
+
+    // 5a. Quick-fix on line 9 (`padding: 16px` inside ambient slot style) -> move to enclosing `<article>`
+    let slot_actions = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 205,
+        "method": "textDocument/codeAction",
+        "params": {
+            "textDocument": { "uri": fix_uri },
+            "range": {
+                "start": { "line": 9, "character": 0 },
+                "end": { "line": 9, "character": 20 }
+            },
+            "context": { "diagnostics": [] }
+        }
+    }));
+    let s_acts = slot_actions[0]["result"]
+        .as_array()
+        .expect("slot quickfix actions");
+    let move_act = s_acts
+        .iter()
+        .find(|a| {
+            a["title"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Move `padding` to enclosing `<article>`")
+        })
+        .unwrap_or_else(|| panic!("expected Move padding quickfix, got: {s_acts:?}"));
+    let new_src = move_act["edit"]["changes"][&fix_uri][0]["newText"]
+        .as_str()
+        .expect("newText");
+    assert!(
+        new_src.contains("render article {\n    style {\n      padding: 16px"),
+        "expected padding lifted onto enclosing article:\n{new_src}"
+    );
+
+    // 5b. Quick-fix on line 3 (`style global "a"` on regular element) -> `// pc-allow(style-global-escape)`
+    let global_actions = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 206,
+        "method": "textDocument/codeAction",
+        "params": {
+            "textDocument": { "uri": fix_uri },
+            "range": {
+                "start": { "line": 3, "character": 0 },
+                "end": { "line": 3, "character": 20 }
+            },
+            "context": { "diagnostics": [] }
+        }
+    }));
+    let g_acts = global_actions[0]["result"]
+        .as_array()
+        .expect("global quickfix actions");
+    assert!(
+        g_acts.iter().any(|a| {
+            a["title"]
+                .as_str()
+                .unwrap_or("")
+                .contains("pc-allow(style-global-escape)")
+        }),
+        "expected pc-allow(style-global-escape) quickfix, got: {g_acts:?}"
+    );
+
     let _ = fs::remove_dir_all(&tmp);
 }

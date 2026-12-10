@@ -45,7 +45,7 @@ pub use assets::{
 };
 pub use ast::{
     expr_to_json_value, expr_to_seconds, is_lifecycle_variant_name, is_portable_trigger_name,
-    validate_style_pseudo, BlendDecl, BlendStopDecl, CallArg,
+    validate_global_style_target, validate_style_pseudo, BlendDecl, BlendStopDecl, CallArg,
     ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment,
     DocVariantDecl, Document, ElementNode, Expr, FontDecl, ImportDecl, LintAllowDirective,
     NamespaceDecl, OverrideNode, PcFileKind, PrimitiveType, PropDecl, PropNamespaceDecl, RefPath,
@@ -110,8 +110,8 @@ pub use infer::{
     TokenCategory, TokenDependent, TypeOrigin,
 };
 pub use inspect::{
-    inspect_node, inspect_node_with_registry, materialize_slot_fallback, InspectedNode,
-    InspectedSlotInfo,
+    inspect_node, inspect_node_with_registry, inspect_style_mixin, materialize_slot_fallback,
+    InspectedNode, InspectedSlotInfo, InspectedStyleMixin,
 };
 pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, MutationOp};
 pub use outline::{outline_graph, AstOutline, OutlineOptions};

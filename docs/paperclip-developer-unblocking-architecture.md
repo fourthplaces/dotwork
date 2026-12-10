@@ -19,9 +19,10 @@ Only **3 small, 100% additive extensions** to `paperclip::ast`:
    - Add target validation for `style global "<target>"`:
      - Disallowed at bare document root (must be anchored to a `slot`, `public style`, or element).
      - Validated per `TargetSchema`: `html` accepts non-empty CSS selectors; `swiftui` accepts `Button`, `TextField`, `Toggle`, `Label`, `Picker`, `List`, `ProgressView`; `compose` accepts `Text`, `Link`; other targets reject with clear diagnostic.
-   - Add `style-global-escape` lint rule in `paperclip/src/lint/` (default `warn` on regular elements, configurable `off`/`warn`/`error` + `global_style_allowed_in: Vec<String>` in `dotwork.toml`).
+   - Add `style-global-escape` and `slot-non-ambient-style` lint rules in `paperclip/src/lint/` (default `warn`, configurable `off`/`warn`/`error` + `global_style_allowed_in: Vec<String>` in `dotwork.toml`), with full recursion across `nested_styles` and `slot.styles` for style rules, variant tracking, and dead-code analysis.
    - Treat `public style` as exported API (never flagged as unused private style).
-   - Add `css_mode: CssMode` (`Standard` | `Atomic`) to `PaperclipConfig` in `config.rs`.
+   - Add `css_mode: CssMode` (`Standard` | `Atomic`) to `PaperclipProjectConfig` in `config.rs`.
+   - Add target-aware `style global "..."`, portable trigger, `enter`, and `prefer()` completions + hover docs in `paperclip-lsp`.
 
 ---
 
@@ -46,23 +47,25 @@ Only **3 small, 100% additive extensions** to `paperclip::ast`:
    - Add `html_element_type_for_tag(tag)` (`HTMLButtonElement`, `HTMLInputElement`, `HTMLDialogElement`, `HTMLAnchorElement`, `SVGSVGElement`, etc.) and emit `React.forwardRef<HTMLButtonElement, Base*Props>` + matching `.d.ts`.
    - Split `Base*Props` into own Paperclip props + `Omit<React.<Tag>HTMLAttributes<<El>>, keyof OwnProps | "className" | "style" | "children">` + `pcStyle?: PcStyleInput`.
    - Forward remaining root HTML/ARIA/`data-*`/event props onto the root JSX element via `_omit(props, OWN_PROP_KEYS)`, merging `rootClasses`, `pcStyle(props.pcStyle)`, `props.root?.className`, `props.className`, and `rootStyle` + `props.root?.style` + `props.style` deterministically.
-5. **Opt-In Atomic CSS Mode (`css.rs`, `pc-react.rs`):**
+5. **Opt-In Atomic CSS Mode (`css.rs`, `pc-react.rs`, `build_cmd.rs`):**
    - `HtmlLowerOptions.css_mode: CssMode` (`Standard` | `Atomic`).
-   - In `Atomic` mode, plain single-class element rules (`@layer pc.base` / unlayered overrides without complex descendant selectors) deduplicate per `(layer, media, container, supports, starting_style, pseudo, prop, value)` into deterministic `.p-<hash8>` classes while retaining the element's readable marker class on the DOM node.
+   - In `Atomic` mode, plain single-class element rules expand shorthands to canonical longhands, deduplicate per `(media, container, supports, prop, value)` into `.p-<hash8>` classes, and sort stably by cascade tier (`0` broad shorthands → `1` directional shorthands → `2` longhands) before component variants and post-component `public style` rules, while retaining each element's readable marker class on DOM nodes.
 
 ---
 
 ## 3. Native Targets Parity (`libs/rust/paperclip-native`)
 
 1. **SwiftUI (`swift.rs`):**
-   - Emit exported `public style` blocks as `public extension PaperclipStylePatch { static let <name> = PaperclipStylePatch(...) }` + `View.paperclipStyle(_ styles: PaperclipStylePatch?...)` helper.
-   - Lower `slot { style { ... } }` to `.foregroundStyle(...)` / `.font(...)` modifiers on the slot's `content()` call.
-   - Lower `style global "Button"` etc. inside `slot` to SwiftUI environment/style modifiers where supported, and validate legal global targets in `swiftui_schema()`.
-   - Lower `transition enter -> <state>` + `style variant enter` to SwiftUI `.transition(...)` + `.animation(...)`, and support portable triggers `open`, `focusWithin`, `disabled`, `checked`.
+   - Emit exported `public style` blocks as `public enum <Name>Styles { public static let <name> = PaperclipStylePatch(...) }` (with `in_view_body = false` so hairlines/tokens emit static Swift 6 expressions and non-patchable `glass(...)` is cleanly skipped) + `View.paperclipStyle(_ styles: PaperclipStylePatch?...)` helper.
+   - Lower `slot { style { ... } }` to `.foregroundStyle(...)` / `.font(.system(size:, weight:))` / `.tint(...)` on `content()`.
+   - Validate and lower all 7 `swiftui_schema()` `style global` targets (`Button`, `TextField`, `Toggle`, `Label`, `Picker`, `List`, `ProgressView`) to native SwiftUI environment/control-style modifiers.
+   - Resolve `prefer(preferred, fallback: fb)` natively (automatically using `fallback:` for web-only viewport units).
+   - *(Follow-up)*: Native SwiftUI `enter` → `.transition(...)` and nested `style variant` inside exported `public style`s.
 2. **Jetpack Compose (`compose.rs`):**
-   - Emit exported `public style` blocks as `val <name> = PaperclipStylePatch(...)` + `Modifier.paperclipStyle(vararg styles: PaperclipStylePatch?)` helper.
-   - Lower `slot { style { ... } }` to `CompositionLocalProvider(LocalContentColor provides ..., LocalTextStyle provides ...) { content() }`.
-   - Validate legal global targets (`"Text"`, `"Link"`) in `compose_schema()`, lower `style global "Text"` to `ProvideTextStyle(...)`, and support portable triggers `open`, `focusWithin`, `disabled`, `checked` + `enter` transitions (`AnimatedVisibility`).
+   - Emit exported `public style` blocks as `object <Name>Styles { val <name>: PaperclipStylePatch = ... }` + `Modifier.paperclipStyle(vararg styles: PaperclipStylePatch?)` helper.
+   - Lower `slot { style { ... } }` and `style global "Text"` to `CompositionLocalProvider(LocalContentColor provides ..., LocalTextStyle provides ...) { content() }`, and `style global "Link"` to `MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(primary = ...))` + `TextDecoration.Underline`.
+   - Resolve `prefer(preferred, fallback: fb)` natively to `Dp` / scalar expressions.
+   - *(Follow-up)*: Native Compose `enter` → `AnimatedVisibility` and nested `style variant` inside exported `public style`s.
 
 ---
 

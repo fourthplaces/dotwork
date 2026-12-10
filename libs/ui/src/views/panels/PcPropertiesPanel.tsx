@@ -70,6 +70,11 @@ export type PcInspectorPseudoStyleGroup = {
   styles: PcInspectorStyleItem[];
 };
 
+export type PcInspectorGlobalStyleGroup = {
+  target: string;
+  styles: PcInspectorStyleItem[];
+};
+
 export type PcPropertiesPanelMode = 'all' | 'design' | 'properties';
 
 export type PcPropertiesPanelProps = {
@@ -82,6 +87,8 @@ export type PcPropertiesPanelProps = {
   frameBounds?: PcInspectorFrameBounds | null;
   styles: PcInspectorStyleItem[];
   pseudoStyles?: PcInspectorPseudoStyleGroup[];
+  globalStyles?: PcInspectorGlobalStyleGroup[];
+  globalTargetSuggestions?: string[];
   attributes: PcInspectorAttrItem[];
   usedBy: PcInspectorUsedByItem[];
   tokenSuggestions?: string[];
@@ -101,6 +108,8 @@ export type PcPropertiesPanelProps = {
   onRemoveStyleDecl?: (nodeId: string, property: string) => void;
   onSetPseudoStyleDecl?: (nodeId: string, pseudo: string, property: string, rawValue: string) => void;
   onRemovePseudoStyleDecl?: (nodeId: string, pseudo: string, property: string) => void;
+  onSetGlobalStyleDecl?: (nodeId: string, globalTarget: string, property: string, rawValue: string) => void;
+  onRemoveGlobalStyleDecl?: (nodeId: string, globalTarget: string, property: string) => void;
   onSetAttr?: (nodeId: string, attrName: string, rawValue: string) => void;
   onRemoveAttr?: (nodeId: string, attrName: string) => void;
   onSetTextValue?: (nodeId: string, nextText: string) => void;
@@ -176,12 +185,15 @@ type PcPropsUiState = {
   forNodeId: string | null;
   expandedDecl: string | null;
   collapsedSections: Record<string, boolean>;
-  adding: 'style' | 'pseudo' | 'attr' | null;
+  adding: 'style' | 'pseudo' | 'global' | 'attr' | null;
   newPropName: string;
   newPropVal: string;
   newPseudoSelector: string;
   newPseudoProp: string;
   newPseudoVal: string;
+  newGlobalTarget: string;
+  newGlobalProp: string;
+  newGlobalVal: string;
   newAttrName: string;
   newAttrVal: string;
 };
@@ -189,7 +201,7 @@ type PcPropsUiState = {
 type PcPropsUiAction =
   | { type: 'toggleSection'; key: string; current?: boolean }
   | { type: 'toggleDecl'; nodeId: string | null; property: string }
-  | { type: 'toggleAdd'; nodeId: string | null; kind: 'style' | 'pseudo' | 'attr' }
+  | { type: 'toggleAdd'; nodeId: string | null; kind: 'style' | 'pseudo' | 'global' | 'attr' }
   | { type: 'closeAdd' }
   | { type: 'setNewPropName'; value: string }
   | { type: 'setNewPropVal'; value: string }
@@ -198,6 +210,10 @@ type PcPropsUiAction =
   | { type: 'setNewPseudoProp'; value: string }
   | { type: 'setNewPseudoVal'; value: string }
   | { type: 'resetNewPseudo' }
+  | { type: 'setNewGlobalTarget'; value: string }
+  | { type: 'setNewGlobalProp'; value: string }
+  | { type: 'setNewGlobalVal'; value: string }
+  | { type: 'resetNewGlobal' }
   | { type: 'setNewAttrName'; value: string }
   | { type: 'setNewAttrVal'; value: string }
   | { type: 'resetNewAttr' };
@@ -212,6 +228,9 @@ const INITIAL_PC_PROPS_UI: PcPropsUiState = {
   newPseudoSelector: ':hover',
   newPseudoProp: '',
   newPseudoVal: '',
+  newGlobalTarget: '',
+  newGlobalProp: '',
+  newGlobalVal: '',
   newAttrName: '',
   newAttrVal: '',
 };
@@ -255,7 +274,13 @@ function pcPropsUiReducer(state: PcPropsUiState, action: PcPropsUiAction): PcPro
       const sameNode = state.forNodeId === action.nodeId;
       const curAdding = sameNode ? state.adding : null;
       const sectionKey =
-        action.kind === 'style' ? 'style' : action.kind === 'pseudo' ? 'pseudoStyles' : 'attrs';
+        action.kind === 'style'
+          ? 'style'
+          : action.kind === 'pseudo'
+            ? 'pseudoStyles'
+            : action.kind === 'global'
+              ? 'globalStyles'
+              : 'attrs';
       return {
         ...state,
         forNodeId: action.nodeId,
@@ -279,6 +304,14 @@ function pcPropsUiReducer(state: PcPropsUiState, action: PcPropsUiAction): PcPro
       return { ...state, newPseudoVal: action.value };
     case 'resetNewPseudo':
       return { ...state, adding: null, newPseudoProp: '', newPseudoVal: '' };
+    case 'setNewGlobalTarget':
+      return { ...state, newGlobalTarget: action.value };
+    case 'setNewGlobalProp':
+      return { ...state, newGlobalProp: action.value };
+    case 'setNewGlobalVal':
+      return { ...state, newGlobalVal: action.value };
+    case 'resetNewGlobal':
+      return { ...state, adding: null, newGlobalProp: '', newGlobalVal: '' };
     case 'setNewAttrName':
       return { ...state, newAttrName: action.value };
     case 'setNewAttrVal':
@@ -298,6 +331,8 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     frameBounds,
     styles,
     pseudoStyles = [],
+    globalStyles = [],
+    globalTargetSuggestions = [],
     attributes,
     usedBy,
     tokenSuggestions = [],
@@ -316,6 +351,8 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     onRemoveStyleDecl: rawOnRemoveStyleDecl,
     onSetPseudoStyleDecl: rawOnSetPseudoStyleDecl,
     onRemovePseudoStyleDecl: rawOnRemovePseudoStyleDecl,
+    onSetGlobalStyleDecl: rawOnSetGlobalStyleDecl,
+    onRemoveGlobalStyleDecl: rawOnRemoveGlobalStyleDecl,
     onSetAttr: rawOnSetAttr,
     onRemoveAttr: rawOnRemoveAttr,
     onSetTextValue: rawOnSetTextValue,
@@ -331,6 +368,8 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   const onRemoveStyleDecl = isReadOnly ? undefined : rawOnRemoveStyleDecl;
   const onSetPseudoStyleDecl = isReadOnly ? undefined : rawOnSetPseudoStyleDecl;
   const onRemovePseudoStyleDecl = isReadOnly ? undefined : rawOnRemovePseudoStyleDecl;
+  const onSetGlobalStyleDecl = isReadOnly ? undefined : rawOnSetGlobalStyleDecl;
+  const onRemoveGlobalStyleDecl = isReadOnly ? undefined : rawOnRemoveGlobalStyleDecl;
   const onSetAttr = isReadOnly ? undefined : rawOnSetAttr;
   const onRemoveAttr = isReadOnly ? undefined : rawOnRemoveAttr;
   const onSetTextValue = isReadOnly ? undefined : rawOnSetTextValue;
@@ -340,11 +379,14 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   const expandedDecl = sameNode ? ui.expandedDecl : null;
   const addingStyle = sameNode && ui.adding === 'style';
   const addingPseudo = sameNode && ui.adding === 'pseudo';
+  const addingGlobal = sameNode && ui.adding === 'global';
   const addingAttr = sameNode && ui.adding === 'attr';
   const collapsedSections = ui.collapsedSections;
   const isStyleCollapsed = collapsedSections.style ?? Boolean(defaultStyleCollapsed);
   const isPseudoCollapsed =
     collapsedSections.pseudoStyles ?? (mode === 'design' && pseudoStyles.length === 0);
+  const isGlobalCollapsed =
+    collapsedSections.globalStyles ?? (mode === 'design' && globalStyles.length === 0);
   const toggleSection = (key: string, current?: boolean) =>
     dispatch({ type: 'toggleSection', key, current });
 
@@ -357,12 +399,14 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     !nodeId &&
     styles.length === 0 &&
     pseudoStyles.length === 0 &&
+    globalStyles.length === 0 &&
     !frameBounds
   ) {
     return null;
   }
 
   const tokenListId = 'dw-pc-token-suggestions';
+  const globalTargetListId = 'dw-pc-global-target-suggestions';
 
   const commitNewStyle = () => {
     if (!nodeId || !onSetStyleDecl) return;
@@ -382,6 +426,17 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     if (sel && p && v) {
       onSetPseudoStyleDecl(nodeId, sel, p, v);
       dispatch({ type: 'resetNewPseudo' });
+    }
+  };
+
+  const commitNewGlobal = () => {
+    if (!nodeId || !onSetGlobalStyleDecl) return;
+    const target = ui.newGlobalTarget.trim();
+    const p = ui.newGlobalProp.trim();
+    const v = ui.newGlobalVal.trim();
+    if (target && p && v) {
+      onSetGlobalStyleDecl(nodeId, target, p, v);
+      dispatch({ type: 'resetNewGlobal' });
     }
   };
 
@@ -951,6 +1006,184 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                     border: '1px solid var(--dw-border, rgba(255,255,255,0.14))',
                     background: 'transparent',
                     color: 'inherit',
+                    fontSize: 10.5,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Add
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </SidebarSectionPanel>
+      ) : null}
+
+      {/* Explicit `style global "<target>"` Descendant Escapes (amber-badged, target-validated) */}
+      {showDesign &&
+      (globalStyles.length > 0 || (nodeId && nodeTag === 'slot' && onSetGlobalStyleDecl)) ? (
+        <SidebarSectionPanel
+          collapsed={isGlobalCollapsed}
+          toggleBtn={{ onClick: () => toggleSection('globalStyles', isGlobalCollapsed) }}
+          chevron={<IconChevron open={!isGlobalCollapsed} />}
+          title="Global Targets"
+          count={globalStyles.length > 0 ? <BadgePill>{globalStyles.length}</BadgePill> : null}
+          body={{ style: { gap: '8px', padding: '4px 10px 10px' } }}
+          actions={
+            nodeId && onSetGlobalStyleDecl ? (
+              <RowIconAction
+                root={{
+                  title: 'Add style global target (pierces encapsulation)',
+                  'aria-label': 'Add style global target',
+                  'data-testid': 'pc-global-add-btn',
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    dispatch({ type: 'toggleAdd', nodeId, kind: 'global' });
+                  },
+                }}
+              >
+                <IconPlus />
+              </RowIconAction>
+            ) : null
+          }
+        >
+          {globalTargetSuggestions.length > 0 ? (
+            <datalist id={globalTargetListId}>
+              {globalTargetSuggestions.map((t) => (
+                <option key={t} value={t} />
+              ))}
+            </datalist>
+          ) : null}
+          {globalStyles.map((group) => (
+            <div
+              key={group.target}
+              data-testid={`pc-global-group-${group.target}`}
+              style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  padding: '2px 6px',
+                  borderRadius: 5,
+                  background: 'rgba(245, 158, 11, 0.14)',
+                  border: '1px solid rgba(245, 158, 11, 0.32)',
+                  color: 'var(--dw-warn-ink, #fbbf24)',
+                  fontSize: 10.5,
+                  fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+                }}
+                title="Explicit style global escape (audited by style-global-escape)"
+              >
+                <span>⚠ global &quot;{group.target}&quot;</span>
+                <BadgePill>{group.styles.length}</BadgePill>
+              </div>
+              {group.styles.map((st) => (
+                <div
+                  key={`${group.target}:${st.property}`}
+                  style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                >
+                  <DeclProvenancePill
+                    origin={st.originKind}
+                    root={{ title: st.originSummary }}
+                  >
+                    {st.property}
+                  </DeclProvenancePill>
+                  {nodeId && onSetGlobalStyleDecl ? (
+                    <InlineValueInput
+                      value={st.displayValue}
+                      listId={tokenSuggestions.length > 0 ? tokenListId : undefined}
+                      testId={`pc-global-val-${group.target}-${st.property}`}
+                      onCommit={(val) => onSetGlobalStyleDecl(nodeId, group.target, st.property, val)}
+                    />
+                  ) : (
+                    <span
+                      style={{
+                        flex: 1,
+                        textAlign: 'right',
+                        fontSize: 11,
+                        fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+                        opacity: 0.85,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {st.displayValue}
+                    </span>
+                  )}
+                  {nodeId && st.removable && onRemoveGlobalStyleDecl ? (
+                    <RowIconAction
+                      tone="danger"
+                      root={{
+                        title: `Remove global "${group.target}" ${st.property}`,
+                        'data-testid': `pc-global-del-${group.target}-${st.property}`,
+                        onClick: () => onRemoveGlobalStyleDecl(nodeId, group.target, st.property),
+                      }}
+                    >
+                      ×
+                    </RowIconAction>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ))}
+
+          {addingGlobal && nodeId && onSetGlobalStyleDecl ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitNewGlobal();
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 2 }}
+            >
+              <input
+                type="text"
+                autoFocus
+                list={globalTargetSuggestions.length > 0 ? globalTargetListId : undefined}
+                placeholder='target (e.g. "h1, h2" or "Button")'
+                value={ui.newGlobalTarget}
+                data-testid="pc-global-new-target"
+                style={INPUT_STYLE}
+                onChange={(e) => dispatch({ type: 'setNewGlobalTarget', value: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
+                }}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <input
+                  type="text"
+                  placeholder="property"
+                  value={ui.newGlobalProp}
+                  data-testid="pc-global-new-prop"
+                  style={{ ...INPUT_STYLE, maxWidth: 92 }}
+                  onChange={(e) => dispatch({ type: 'setNewGlobalProp', value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
+                  }}
+                />
+                <input
+                  type="text"
+                  list={tokenSuggestions.length > 0 ? tokenListId : undefined}
+                  placeholder="value"
+                  value={ui.newGlobalVal}
+                  data-testid="pc-global-new-val"
+                  style={INPUT_STYLE}
+                  onChange={(e) => dispatch({ type: 'setNewGlobalVal', value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
+                  }}
+                />
+                <button
+                  type="submit"
+                  data-testid="pc-global-new-submit"
+                  style={{
+                    height: 24,
+                    padding: '0 7px',
+                    borderRadius: 6,
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    background: 'rgba(245, 158, 11, 0.12)',
+                    color: 'var(--dw-warn-ink, #fbbf24)',
                     fontSize: 10.5,
                     cursor: 'pointer',
                   }}

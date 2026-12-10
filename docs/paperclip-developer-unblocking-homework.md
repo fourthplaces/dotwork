@@ -89,3 +89,28 @@ When an engineering team adopts Paperclip alongside an existing React, SwiftUI, 
 8. **Deterministic, diff-friendly output** (no random class hashes).
 9. **Studio & Inspector compatibility preserved** (live DOM/CSS diffing, variant preview, provenance, non-HTML targets).
 10. **Visual parity between standard and atomic CSS modes.**
+11. **Strict 1-level style nesting (flat Inspector parity):** Nested `style variant` / `style "::..."` / `style global` blocks are permitted only 1 level deep inside named top-level styles — elements always use flat sibling blocks (`pc.nested_style_only_in_named_style`, `pc.nested_style_max_depth`).
+12. **Ambient-only `slot { style }` discipline:** Ambient `slot { style { ... } }` carries inherited properties (`color`, typography, `accentColor`); box/layout properties on ambient slots are flagged by `slot-non-ambient-style` rather than silently mutating the parent container on Web and doing nothing on native targets.
+13. **Preferred-first progressive fallbacks (T53 alignment):** `prefer(preferred, fallback: fb)` mirrors `glass(fallback: t.overlay)` so every fallback construct in `.pc` puts the preferred value first and explicit `fallback:` second.
+14. **Invisible runtime calculation vs. `.pc` syntax (T55 alignment):** Undeclared platform/UA defaults (`Times New Roman`, `box-sizing`, bullet lists, SwiftUI Dynamic Type / `VStack` spacing, embedded React defaults) and upstream cascade attribution belong to each engine's live `ComputedNodeState` layer + linter smells — never by warping `.pc` syntax to fight CSS/platform reality.
+
+---
+
+## 6. Acceptance Criteria & Verification Matrix
+
+Every use case below must remain green as Paperclip evolves:
+
+| # | Use Case / Criterion | Status | Enforced By / Next Ticket |
+|---|---|---|---|
+| AC-1 | Exported `public style` → React `PcStyle` + `pcStyle(...)` + `.pc.d.ts` (including nested states, shorthand expansion, transitive `extends`, caller-wins ordering) | `[x] Landed` | `paperclip-html/tests/developer_unblocking.rs` (incl. strict `tsc --noEmit`) |
+| AC-2 | Exported `public style` → SwiftUI (`<Name>Styles` + `View.paperclipStyle`) & Compose (`<Name>Styles` + `Modifier.paperclipStyle`) | `[x] Landed (base patches)` | `paperclip-native/tests/developer_unblocking.rs` (incl. macOS `swiftc -typecheck`); nested variant patches on native = follow-up |
+| AC-3 | Portable triggers (`open`, `focusWithin`, `disabled`, `checked`), `enter` → `@starting-style` + `allow-discrete` + `prefers-reduced-motion` (Web) and `.transition(_pcReduceMotion ? ...)` (SwiftUI), `@property` typed tokens, `@position-try`, modern pseudo-elements | `[x] Landed (Web + SwiftUI)` | `paperclip-html` & `paperclip-native` `developer_unblocking.rs`; Compose motion tracked in **[T57](./outstanding-tickets.md)** |
+| AC-4 | Preferred-first `prefer(100dvh, fallback: 100vh)` across HTML, SwiftUI, Compose, and LSP | `[x] Landed` | `paperclip-html` & `paperclip-native` `developer_unblocking.rs` |
+| AC-5 | Exact React DOM `ref`s (`ref={ref}` on specialized tags), direct root HTML/ARIA/`data-*`/event props (`Omit<..., ownKeys>`), `pcStyle` prop | `[x] Landed` | `paperclip-html/tests/developer_unblocking.rs` + Studio `pnpm check:fast` (`tsc`) |
+| AC-6 | Ambient `slot { style }` & explicit `style global "<target>"` (`@layer pc.inner { :where(...) }` on Web; 7 SwiftUI targets; 2 Compose targets) | `[x] Landed` | `paperclip-html` & `paperclip-native` `developer_unblocking.rs`, `paperclip/tests/lint_core.rs` |
+| AC-7 | Whole-graph linter & validator guardrails (`pc.top_level_global_style`, `pc.invalid_global_style_target`, `pc.unsupported_global_style_target`, `pc.nested_style_*`, `style-global-escape`, `slot-non-ambient-style`, motion `enter`/`exit` validation, nested/slot dead-code & variant tracking, CSS/XSS breakout hardening) | `[x] Landed` | `paperclip/tests/lint_core.rs`, `paperclip-html/tests/developer_unblocking.rs`, `paperclip-html/tests/developer_unblocking_fuzz.rs` |
+| AC-8 | Opt-in `css_mode = "atomic"` (`dotwork.toml` + `pc-react --atomic`) with cascade-tier shorthand→longhand ordering, readable marker classes, and preserved `@keyframes`/`@starting-style` | `[x] Landed` | `paperclip-html/tests/developer_unblocking.rs`, `paperclip-html/tests/developer_unblocking_fuzz.rs` |
+| AC-9 | LSP completions, hover docs (`style global`, portable triggers, `enter`, `prefer`), and quick-fixes (`slot-non-ambient-style`, `style-global-escape`) + fresh `docs/paperclip-llms.txt` within budget | `[x] Landed` | `paperclip-lsp/tests/lsp_integration.rs`, `paperclip/tests/ai_dx.rs` |
+| AC-10 | Studio visual authoring (`inspect.rs`, strictly invertible `mutate.rs` with index-preserving undo, Right Inspector for `slot` ambient & amber `Global Targets`, LSP quick-fixes for `slot-non-ambient-style` & `style-global-escape`) | `[x] Landed (Core + Slot/Global Inspector + LSP)` | `paperclip/tests/core.rs`, `paperclip-html/tests/developer_unblocking_fuzz.rs`, `paperclip-lsp/tests/lsp_integration.rs`, `pnpm check:fast`; standalone `public style` Assets Inspector tab = follow-up in **[T56](./outstanding-tickets.md)** |
+| AC-11 | Cross-engine live computed defaults & Webflow-style upstream cascade attribution (`ComputedNodeState` across HTML, SwiftUI, Compose, embedded React) | `[ ] Planned` | Tracked in **[T55](./outstanding-tickets.md)** |
+| AC-12 | Universal motion & reduced-motion parity across Web (`prefers-reduced-motion`), SwiftUI (`accessibilityReduceMotion` + `.transition` / `.keyframeAnimator`), and Compose (`AnimatedVisibility`) | `[x] Web + SwiftUI / [ ] Compose` | `paperclip-html` & `paperclip-native` tests; Compose tracked in **[T57](./outstanding-tickets.md)** |

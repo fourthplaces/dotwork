@@ -341,6 +341,78 @@ pub enum MutationOp {
         pseudo: String,
         property: String,
     },
+    /// Set or insert an ambient style declaration inside `slot { style [variant ...] { ... } }`.
+    /// Exact inverse is `SetSlotStyleDecl` (prior value) or `RemoveSlotStyleDecl`.
+    SetSlotStyleDecl {
+        #[serde(alias = "slotId")]
+        slot_id: String,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        property: String,
+        value: Expr,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "styleIndex")]
+        style_index: Option<usize>,
+    },
+    /// Remove an ambient style declaration from `slot { style [variant ...] { ... } }`.
+    RemoveSlotStyleDecl {
+        #[serde(alias = "slotId")]
+        slot_id: String,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        property: String,
+    },
+    /// Set or insert a declaration inside `style [variant ...] global "<target>" { ... }` on an
+    /// element or `slot`. Exact inverse is `SetNodeGlobalStyleDecl` or `RemoveNodeGlobalStyleDecl`.
+    SetNodeGlobalStyleDecl {
+        #[serde(alias = "nodeId")]
+        node_id: String,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        #[serde(alias = "globalTarget")]
+        global_target: String,
+        property: String,
+        value: Expr,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "styleIndex")]
+        style_index: Option<usize>,
+    },
+    /// Remove a declaration from `style [variant ...] global "<target>" { ... }` on an element or `slot`.
+    RemoveNodeGlobalStyleDecl {
+        #[serde(alias = "nodeId")]
+        node_id: String,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        #[serde(alias = "globalTarget")]
+        global_target: String,
+        property: String,
+    },
+    /// Set or insert a declaration inside a 1-level nested `style` block of a named top-level
+    /// `style` / `public style` (scoped by `variant_combo`, optional `pseudo`, and/or `global_target`).
+    SetStyleMixinNestedDecl {
+        #[serde(alias = "mixinName")]
+        mixin_name: String,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        #[serde(default)]
+        pseudo: Option<String>,
+        #[serde(default, alias = "globalTarget")]
+        global_target: Option<String>,
+        property: String,
+        value: Expr,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "styleIndex")]
+        style_index: Option<usize>,
+    },
+    /// Remove a declaration from a 1-level nested `style` block of a named top-level `style`.
+    RemoveStyleMixinNestedDecl {
+        #[serde(alias = "mixinName")]
+        mixin_name: String,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        #[serde(default)]
+        pseudo: Option<String>,
+        #[serde(default, alias = "globalTarget")]
+        global_target: Option<String>,
+        property: String,
+    },
     /// Duplicate a Component, Element, Instance, Slot, Insert, or Text node right after itself
     /// with freshly assigned unique IDs. Exact inverse is `DeleteNode` on the new duplicate ID.
     DuplicateNode {
@@ -751,6 +823,72 @@ impl MutationOp {
                 segs.push(combo_key(variant_combo));
                 segs.push(property.clone());
                 segs
+            }
+            MutationOp::SetSlotStyleDecl {
+                slot_id,
+                variant_combo,
+                property,
+                ..
+            }
+            | MutationOp::RemoveSlotStyleDecl {
+                slot_id,
+                variant_combo,
+                property,
+            } => {
+                vec![
+                    "slot".to_string(),
+                    slot_id.clone(),
+                    "style".to_string(),
+                    combo_key(variant_combo),
+                    property.clone(),
+                ]
+            }
+            MutationOp::SetNodeGlobalStyleDecl {
+                node_id,
+                variant_combo,
+                global_target,
+                property,
+                ..
+            }
+            | MutationOp::RemoveNodeGlobalStyleDecl {
+                node_id,
+                variant_combo,
+                global_target,
+                property,
+            } => {
+                vec![
+                    "node".to_string(),
+                    node_id.clone(),
+                    "global".to_string(),
+                    global_target.clone(),
+                    combo_key(variant_combo),
+                    property.clone(),
+                ]
+            }
+            MutationOp::SetStyleMixinNestedDecl {
+                mixin_name,
+                variant_combo,
+                pseudo,
+                global_target,
+                property,
+                ..
+            }
+            | MutationOp::RemoveStyleMixinNestedDecl {
+                mixin_name,
+                variant_combo,
+                pseudo,
+                global_target,
+                property,
+            } => {
+                vec![
+                    "mixin".to_string(),
+                    mixin_name.clone(),
+                    "nested".to_string(),
+                    combo_key(variant_combo),
+                    pseudo.clone().unwrap_or_default(),
+                    global_target.clone().unwrap_or_default(),
+                    property.clone(),
+                ]
             }
             MutationOp::DuplicateNode { node_id } => {
                 vec!["duplicate".to_string(), node_id.clone()]
@@ -2090,6 +2228,340 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 value: removed.value,
             })
         }
+        MutationOp::SetSlotStyleDecl {
+            slot_id,
+            variant_combo,
+            property,
+            value,
+            style_index,
+        } => {
+            let target_combos = combos_for(variant_combo);
+            let styles = find_slot_styles_mut(doc, slot_id)?;
+            if let Some(style) = styles.iter_mut().find(|s| {
+                s.variant_combos == target_combos
+                    && s.pseudo.is_none()
+                    && s.global_target.is_none()
+            }) {
+                if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property) {
+                    let old = std::mem::replace(&mut decl.value, value.clone());
+                    return Some(MutationOp::SetSlotStyleDecl {
+                        slot_id: slot_id.clone(),
+                        variant_combo: variant_combo.clone(),
+                        property: property.clone(),
+                        value: old,
+                        style_index: None,
+                    });
+                }
+                style.declarations.push(Decl {
+                    id: format!("{}:decl:{property}", style.id),
+                    name: property.clone(),
+                    value: value.clone(),
+                    span: Span::default(),
+                });
+            } else {
+                let idx = styles.len();
+                let block = StyleBlock {
+                    id: format!("{slot_id}:style:{idx}"),
+                    is_public: false,
+                    name: None,
+                    variant_combos: target_combos,
+                    pseudo: None,
+                    global_target: None,
+                    extends: Vec::new(),
+                    declarations: vec![Decl {
+                        id: format!("{slot_id}:decl:{property}"),
+                        name: property.clone(),
+                        value: value.clone(),
+                        span: Span::default(),
+                    }],
+                    nested_styles: Vec::new(),
+                    span: Span::default(),
+                };
+                if let Some(pos) = style_index.filter(|&p| p <= styles.len()) {
+                    styles.insert(pos, block);
+                } else {
+                    styles.push(block);
+                }
+            }
+            Some(MutationOp::RemoveSlotStyleDecl {
+                slot_id: slot_id.clone(),
+                variant_combo: variant_combo.clone(),
+                property: property.clone(),
+            })
+        }
+        MutationOp::RemoveSlotStyleDecl {
+            slot_id,
+            variant_combo,
+            property,
+        } => {
+            let target_combos = combos_for(variant_combo);
+            let styles = find_slot_styles_mut(doc, slot_id)?;
+            let style_idx = styles.iter().position(|s| {
+                s.variant_combos == target_combos
+                    && s.pseudo.is_none()
+                    && s.global_target.is_none()
+            })?;
+            let decl_idx = styles[style_idx]
+                .declarations
+                .iter()
+                .position(|d| d.name == *property)?;
+            let removed = styles[style_idx].declarations.remove(decl_idx);
+            let removed_block_idx =
+                if styles[style_idx].declarations.is_empty() && styles[style_idx].extends.is_empty() {
+                    styles.remove(style_idx);
+                    Some(style_idx)
+                } else {
+                    None
+                };
+            Some(MutationOp::SetSlotStyleDecl {
+                slot_id: slot_id.clone(),
+                variant_combo: variant_combo.clone(),
+                property: property.clone(),
+                value: removed.value,
+                style_index: removed_block_idx,
+            })
+        }
+        MutationOp::SetNodeGlobalStyleDecl {
+            node_id,
+            variant_combo,
+            global_target,
+            property,
+            value,
+            style_index,
+        } => {
+            let clean_target = crate::ast::validate_global_style_target(global_target)
+                .ok()?
+                .to_string();
+            let target_combos = combos_for(variant_combo);
+            let styles = find_node_styles_mut(doc, node_id)?;
+            if let Some(style) = styles.iter_mut().find(|s| {
+                s.variant_combos == target_combos
+                    && s.pseudo.is_none()
+                    && s.global_target.as_deref() == Some(clean_target.as_str())
+            }) {
+                if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property) {
+                    let old = std::mem::replace(&mut decl.value, value.clone());
+                    return Some(MutationOp::SetNodeGlobalStyleDecl {
+                        node_id: node_id.clone(),
+                        variant_combo: variant_combo.clone(),
+                        global_target: clean_target,
+                        property: property.clone(),
+                        value: old,
+                        style_index: None,
+                    });
+                }
+                style.declarations.push(Decl {
+                    id: format!("{}:decl:{property}", style.id),
+                    name: property.clone(),
+                    value: value.clone(),
+                    span: Span::default(),
+                });
+            } else {
+                let idx = styles.len();
+                let block = StyleBlock {
+                    id: format!("{node_id}:global:{idx}"),
+                    is_public: false,
+                    name: None,
+                    variant_combos: target_combos,
+                    pseudo: None,
+                    global_target: Some(clean_target.clone()),
+                    extends: Vec::new(),
+                    declarations: vec![Decl {
+                        id: format!("{node_id}:decl:{property}"),
+                        name: property.clone(),
+                        value: value.clone(),
+                        span: Span::default(),
+                    }],
+                    nested_styles: Vec::new(),
+                    span: Span::default(),
+                };
+                if let Some(pos) = style_index.filter(|&p| p <= styles.len()) {
+                    styles.insert(pos, block);
+                } else {
+                    styles.push(block);
+                }
+            }
+            Some(MutationOp::RemoveNodeGlobalStyleDecl {
+                node_id: node_id.clone(),
+                variant_combo: variant_combo.clone(),
+                global_target: clean_target,
+                property: property.clone(),
+            })
+        }
+        MutationOp::RemoveNodeGlobalStyleDecl {
+            node_id,
+            variant_combo,
+            global_target,
+            property,
+        } => {
+            let clean_target = global_target.trim().to_string();
+            let target_combos = combos_for(variant_combo);
+            let styles = find_node_styles_mut(doc, node_id)?;
+            let style_idx = styles.iter().position(|s| {
+                s.variant_combos == target_combos
+                    && s.pseudo.is_none()
+                    && s.global_target.as_deref() == Some(clean_target.as_str())
+            })?;
+            let decl_idx = styles[style_idx]
+                .declarations
+                .iter()
+                .position(|d| d.name == *property)?;
+            let removed = styles[style_idx].declarations.remove(decl_idx);
+            let removed_block_idx =
+                if styles[style_idx].declarations.is_empty() && styles[style_idx].extends.is_empty() {
+                    styles.remove(style_idx);
+                    Some(style_idx)
+                } else {
+                    None
+                };
+            Some(MutationOp::SetNodeGlobalStyleDecl {
+                node_id: node_id.clone(),
+                variant_combo: variant_combo.clone(),
+                global_target: clean_target,
+                property: property.clone(),
+                value: removed.value,
+                style_index: removed_block_idx,
+            })
+        }
+        MutationOp::SetStyleMixinNestedDecl {
+            mixin_name,
+            variant_combo,
+            pseudo,
+            global_target,
+            property,
+            value,
+            style_index,
+        } => {
+            let clean_pseudo = pseudo
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(ref p) = clean_pseudo {
+                if validate_style_pseudo(p).is_err() {
+                    return None;
+                }
+            }
+            let clean_global = match global_target.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => {
+                    Some(crate::ast::validate_global_style_target(raw).ok()?.to_string())
+                }
+                _ => None,
+            };
+            let target_combos = combos_for(variant_combo);
+            if target_combos.is_empty() && clean_pseudo.is_none() && clean_global.is_none() {
+                return None;
+            }
+            let mixin = doc
+                .styles
+                .iter_mut()
+                .find(|s| s.name.as_deref() == Some(mixin_name.as_str()))?;
+            if let Some(nested) = mixin.nested_styles.iter_mut().find(|s| {
+                s.variant_combos == target_combos
+                    && s.pseudo == clean_pseudo
+                    && s.global_target == clean_global
+            }) {
+                if let Some(decl) = nested.declarations.iter_mut().find(|d| d.name == *property) {
+                    let old = std::mem::replace(&mut decl.value, value.clone());
+                    return Some(MutationOp::SetStyleMixinNestedDecl {
+                        mixin_name: mixin_name.clone(),
+                        variant_combo: variant_combo.clone(),
+                        pseudo: clean_pseudo,
+                        global_target: clean_global,
+                        property: property.clone(),
+                        value: old,
+                        style_index: None,
+                    });
+                }
+                nested.declarations.push(Decl {
+                    id: format!("{}:decl:{property}", nested.id),
+                    name: property.clone(),
+                    value: value.clone(),
+                    span: Span::default(),
+                });
+            } else {
+                let idx = mixin.nested_styles.len();
+                let block = StyleBlock {
+                    id: format!("{}:nested:{idx}", mixin.id),
+                    is_public: false,
+                    name: None,
+                    variant_combos: target_combos,
+                    pseudo: clean_pseudo.clone(),
+                    global_target: clean_global.clone(),
+                    extends: Vec::new(),
+                    declarations: vec![Decl {
+                        id: format!("{}:decl:{property}", mixin.id),
+                        name: property.clone(),
+                        value: value.clone(),
+                        span: Span::default(),
+                    }],
+                    nested_styles: Vec::new(),
+                    span: Span::default(),
+                };
+                if let Some(pos) = style_index.filter(|&p| p <= mixin.nested_styles.len()) {
+                    mixin.nested_styles.insert(pos, block);
+                } else {
+                    mixin.nested_styles.push(block);
+                }
+            }
+            Some(MutationOp::RemoveStyleMixinNestedDecl {
+                mixin_name: mixin_name.clone(),
+                variant_combo: variant_combo.clone(),
+                pseudo: clean_pseudo,
+                global_target: clean_global,
+                property: property.clone(),
+            })
+        }
+        MutationOp::RemoveStyleMixinNestedDecl {
+            mixin_name,
+            variant_combo,
+            pseudo,
+            global_target,
+            property,
+        } => {
+            let clean_pseudo = pseudo
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let clean_global = global_target
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let target_combos = combos_for(variant_combo);
+            let mixin = doc
+                .styles
+                .iter_mut()
+                .find(|s| s.name.as_deref() == Some(mixin_name.as_str()))?;
+            let nested_idx = mixin.nested_styles.iter().position(|s| {
+                s.variant_combos == target_combos
+                    && s.pseudo == clean_pseudo
+                    && s.global_target == clean_global
+            })?;
+            let decl_idx = mixin.nested_styles[nested_idx]
+                .declarations
+                .iter()
+                .position(|d| d.name == *property)?;
+            let removed = mixin.nested_styles[nested_idx].declarations.remove(decl_idx);
+            let removed_block_idx = if mixin.nested_styles[nested_idx].declarations.is_empty()
+                && mixin.nested_styles[nested_idx].extends.is_empty()
+            {
+                mixin.nested_styles.remove(nested_idx);
+                Some(nested_idx)
+            } else {
+                None
+            };
+            Some(MutationOp::SetStyleMixinNestedDecl {
+                mixin_name: mixin_name.clone(),
+                variant_combo: variant_combo.clone(),
+                pseudo: clean_pseudo,
+                global_target: clean_global,
+                property: property.clone(),
+                value: removed.value,
+                style_index: removed_block_idx,
+            })
+        }
         MutationOp::DuplicateNode { node_id } => {
             // 1. Top-level Component duplicate
             if let Some(idx) = doc
@@ -2924,6 +3396,74 @@ fn element_matches_segment(el: &ElementNode, seg: &str) -> bool {
 
 fn is_override_empty(ov: &OverrideNode) -> bool {
     ov.styles.is_empty() && ov.attrs.is_empty() && ov.variants.is_empty() && ov.text.is_none()
+}
+
+fn find_slot_styles_in_el_mut<'a>(
+    el: &'a mut ElementNode,
+    slot_id: &str,
+) -> Option<&'a mut Vec<StyleBlock>> {
+    for ch in &mut el.children {
+        match ch {
+            ChildNode::Slot {
+                id,
+                styles,
+                children,
+                ..
+            } => {
+                if id == slot_id {
+                    return Some(styles);
+                }
+                for sub in children {
+                    if let ChildNode::Element(cel) = sub {
+                        if let Some(found) = find_slot_styles_in_el_mut(cel, slot_id) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            ChildNode::Element(cel) => {
+                if let Some(found) = find_slot_styles_in_el_mut(cel, slot_id) {
+                    return Some(found);
+                }
+            }
+            ChildNode::Insert { children, .. } => {
+                for sub in children {
+                    if let ChildNode::Element(cel) = sub {
+                        if let Some(found) = find_slot_styles_in_el_mut(cel, slot_id) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+    None
+}
+
+fn find_slot_styles_mut<'a>(doc: &'a mut Document, slot_id: &str) -> Option<&'a mut Vec<StyleBlock>> {
+    for comp in &mut doc.components {
+        if let Some(ref mut render) = comp.render {
+            if let Some(found) = find_slot_styles_in_el_mut(render, slot_id) {
+                return Some(found);
+            }
+        }
+    }
+    for frame in &mut doc.frames {
+        if let Some(found) = find_slot_styles_in_el_mut(frame, slot_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_node_styles_mut<'a>(doc: &'a mut Document, node_id: &str) -> Option<&'a mut Vec<StyleBlock>> {
+    // Check elements first; if not found, check slots.
+    let is_element = find_element_mut(doc, node_id).is_some();
+    if is_element {
+        return find_element_mut(doc, node_id).map(|el| &mut el.styles);
+    }
+    find_slot_styles_mut(doc, node_id)
 }
 
 fn find_element_mut<'a>(doc: &'a mut Document, id: &str) -> Option<&'a mut ElementNode> {

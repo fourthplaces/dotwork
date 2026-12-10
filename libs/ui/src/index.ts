@@ -164,6 +164,7 @@ export {
   type PcInspectorWarningItem,
   type PcInspectorDiagnosticItem,
   type PcInspectorPseudoStyleGroup,
+  type PcInspectorGlobalStyleGroup,
 } from './views/panels/PcPropertiesPanel.tsx';
 export {
   StatesSection,

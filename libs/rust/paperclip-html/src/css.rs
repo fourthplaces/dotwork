@@ -2865,11 +2865,13 @@ impl<'a> CssLowerCtx<'a> {
         }
 
         let style_pseudo = style.pseudo.as_deref().map(str::trim).unwrap_or("");
-        let global_target = style
-            .global_target
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let global_target = match style.global_target.as_deref() {
+            Some(raw) => match paperclip::validate_global_style_target(raw) {
+                Ok(safe) => Some(safe),
+                Err(_) => return,
+            },
+            None => None,
+        };
 
         let rule_layer = if global_target.is_some() {
             Some("pc.inner".to_string())
@@ -3718,11 +3720,13 @@ impl<'a> CssLowerCtx<'a> {
         }
 
         let style_pseudo = style.pseudo.as_deref().map(str::trim).unwrap_or("");
-        let global_target = style
-            .global_target
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let global_target = match style.global_target.as_deref() {
+            Some(raw) => match paperclip::validate_global_style_target(raw) {
+                Ok(safe) => Some(safe),
+                Err(_) => return,
+            },
+            None => None,
+        };
 
         if style.variant_combos.is_empty() {
             for (prop, val) in expanded_decls {
@@ -4655,9 +4659,10 @@ impl<'a> CssLowerCtx<'a> {
                 if tr.from == "enter" {
                     decls.push(("transition-behavior".to_string(), "allow-discrete".to_string()));
                 }
+                let selector = format!(".{root_class}");
                 self.rules.push(CssRule {
-                    selector: format!(".{root_class}"),
-                    layer,
+                    selector: selector.clone(),
+                    layer: layer.clone(),
                     media: None,
                     container: None,
                     supports: None,
@@ -4665,6 +4670,7 @@ impl<'a> CssLowerCtx<'a> {
                     position_try: None,
                     declarations: decls,
                 });
+                self.push_reduced_motion_rule(selector, layer, "transition-duration", "0.01ms");
             }
         }
     }
@@ -6084,6 +6090,12 @@ pub struct ReactCodegenOptions {
     /// Extension appended to relative `.pc` module imports (defaults to `".tsx"` when `None`).
     /// Published npm package builds (`dotwork build --package`) set this to `Some(".js")`.
     pub relative_pc_import_ext: Option<String>,
+    /// When `Some(rel_file)` (dev-only), emits Paperclip provenance attributes
+    /// (`data-pc-node="<file>#<source_id>"`, `data-pc-comp="<Component>"`,
+    /// `data-pc-name="<name>"`, and `data-pc-inst="<file>#<source_id>@<Caller>"`) onto rendered
+    /// JSX elements so live dev overlays can map any DOM element deterministically back to its
+    /// exact `.pc` AST node. Strictly `None` by default so production builds emit zero attributes.
+    pub dev_provenance_file: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -7260,6 +7272,7 @@ pub fn emit_react_tsx_with_options(
             &own_prop_keys,
             &meta,
             &required_props,
+            &comp.name,
             opts,
         );
         out.push_str("  );\n});\n\n");
@@ -7527,6 +7540,7 @@ fn write_jsx_node(
     root_own_keys: &[String],
     meta: &ComponentReactMeta,
     required_props: &BTreeSet<String>,
+    comp_name: &str,
     opts: &ReactCodegenOptions,
 ) {
     let named_nodes = &meta.named_nodes;
@@ -7550,6 +7564,16 @@ fn write_jsx_node(
                 };
                 out.push_str(&format!("{pad}<{tag_ref}"));
                 out.push_str(&format!(" $$scopeClassName=\"{}\"", call.scope_class));
+                if let Some(ref dev_file) = opts.dev_provenance_file {
+                    if !dev_file.is_empty() && !source_id.is_empty() {
+                        out.push_str(&format!(
+                            " data-pc-inst=\"{}#{}@{}\"",
+                            escape_html(dev_file),
+                            escape_html(source_id),
+                            escape_html(comp_name)
+                        ));
+                    }
+                }
                 for (k, v) in &call.static_args {
                     if let Some(pname) = call.prop_args.get(k) {
                         let def_ts = call
@@ -7600,7 +7624,7 @@ fn write_jsx_node(
                         continue;
                     }
                     out.push_str(&format!(" {slot_name}={{<>"));
-                    write_jsx_children(out, slot_nodes, 0, meta, required_props, opts);
+                    write_jsx_children(out, slot_nodes, 0, meta, required_props, comp_name, opts);
                     out.push_str("</>}");
                 }
                 if let Some(inst_name) = exposed_inst_name {
@@ -7622,6 +7646,7 @@ fn write_jsx_node(
                             indent_lvl + 1,
                             meta,
                             required_props,
+                            comp_name,
                             opts,
                         );
                         out.push_str(&format!("{pad}</{tag_ref}>\n"));
@@ -7719,6 +7744,21 @@ fn write_jsx_node(
             } else {
                 out.push_str(&format!(" className=\"{class_name}\""));
             }
+            if let Some(ref dev_file) = opts.dev_provenance_file {
+                if !dev_file.is_empty() && !source_id.is_empty() {
+                    out.push_str(&format!(
+                        " data-pc-node=\"{}#{}\"",
+                        escape_html(dev_file),
+                        escape_html(source_id)
+                    ));
+                }
+                if is_root && !comp_name.is_empty() {
+                    out.push_str(&format!(" data-pc-comp=\"{}\"", escape_html(comp_name)));
+                }
+                if let Some(el_name) = name.as_deref().filter(|s| !s.is_empty()) {
+                    out.push_str(&format!(" data-pc-name=\"{}\"", escape_html(el_name)));
+                }
+            }
             if children.is_empty() {
                 out.push_str(" />\n");
             } else if let Some(el_name) = exposed_name {
@@ -7726,12 +7766,28 @@ fn write_jsx_node(
                 out.push_str(&format!(
                     "{pad}  {{props.{el_name}?.children !== undefined ? props.{el_name}.children : (<>\n"
                 ));
-                write_jsx_children(out, children, indent_lvl + 2, meta, required_props, opts);
+                write_jsx_children(
+                    out,
+                    children,
+                    indent_lvl + 2,
+                    meta,
+                    required_props,
+                    comp_name,
+                    opts,
+                );
                 out.push_str(&format!("{pad}  </>)}}\n"));
                 out.push_str(&format!("{pad}</{jsx_tag}>\n"));
             } else {
                 out.push_str(">\n");
-                write_jsx_children(out, children, indent_lvl + 1, meta, required_props, opts);
+                write_jsx_children(
+                    out,
+                    children,
+                    indent_lvl + 1,
+                    meta,
+                    required_props,
+                    comp_name,
+                    opts,
+                );
                 out.push_str(&format!("{pad}</{jsx_tag}>\n"));
             }
         }
@@ -7870,6 +7926,7 @@ fn write_jsx_children(
     indent_lvl: usize,
     meta: &ComponentReactMeta,
     required_props: &BTreeSet<String>,
+    comp_name: &str,
     opts: &ReactCodegenOptions,
 ) {
     let pad = "  ".repeat(indent_lvl);
@@ -7895,7 +7952,15 @@ fn write_jsx_children(
                 } else {
                     out.push_str(&format!("{pad}{{props.{name} ?? (\n"));
                     out.push_str(&format!("{pad}  <>\n"));
-                    write_jsx_children(out, inner, indent_lvl + 2, meta, required_props, opts);
+                    write_jsx_children(
+                        out,
+                        inner,
+                        indent_lvl + 2,
+                        meta,
+                        required_props,
+                        comp_name,
+                        opts,
+                    );
                     out.push_str(&format!("{pad}  </>\n"));
                     out.push_str(&format!("{pad})}}\n"));
                 }
@@ -7914,6 +7979,7 @@ fn write_jsx_children(
                     &[],
                     meta,
                     required_props,
+                    comp_name,
                     opts,
                 );
                 i += 1;
