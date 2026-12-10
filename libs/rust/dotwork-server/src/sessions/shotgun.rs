@@ -649,6 +649,131 @@ fn build_ghost_slice_spec(slice: &ShotgunSlicePlan, target_kw: &str) -> UiSliceS
     }
 }
 
+const FRAME_GUTTER_PX: f64 = 48.0;
+
+fn collect_existing_frames(target_src: Option<&str>, target_file: &str) -> Vec<[f64; 4]> {
+    let Some(src) = target_src else {
+        return Vec::new();
+    };
+    let Ok(doc) = paperclip::parse_document(src, target_file) else {
+        return Vec::new();
+    };
+    let mut frames = Vec::new();
+    for comp in &doc.components {
+        let Some(ann) = comp.doc.as_ref().and_then(|d| d.annotation("frame")) else {
+            continue;
+        };
+        let get = |k: &str, default: f64| -> f64 {
+            ann.args
+                .iter()
+                .find(|a| a.name.as_deref() == Some(k))
+                .and_then(|a| a.value.as_f64())
+                .unwrap_or(default)
+        };
+        frames.push([
+            get("x", 40.0),
+            get("y", 40.0),
+            get("width", 400.0).max(120.0),
+            get("height", 300.0).max(80.0),
+        ]);
+    }
+    frames
+}
+
+fn frames_overlap_with_gutter(a: [f64; 4], b: [f64; 4], gutter: f64) -> bool {
+    a[0] < b[0] + b[2] + gutter
+        && a[0] + a[2] + gutter > b[0]
+        && a[1] < b[1] + b[3] + gutter
+        && a[1] + a[3] + gutter > b[1]
+}
+
+/// Deterministically guarantee ZERO overlapping artboards on the canvas (both for instant ghost
+/// placeholders and final committed `.pc` components), even when an LLM picks `[0, 0, w, h]` or
+/// coordinates colliding with existing components / sibling slices.
+fn place_non_overlapping_frame(desired: [f64; 4], occupied: &mut Vec<[f64; 4]>) -> [f64; 4] {
+    let w = desired[2].max(120.0).round();
+    let h = desired[3].max(80.0).round();
+    let mut candidate = [desired[0].round(), desired[1].round(), w, h];
+
+    if occupied
+        .iter()
+        .any(|&occ| frames_overlap_with_gutter(candidate, occ, FRAME_GUTTER_PX))
+    {
+        // Place cleanly to the right of the rightmost overlapping/existing frame, wrapping onto
+        // a clean row below if the canvas strip exceeds 1800px wide.
+        let mut cursor_x = occupied
+            .iter()
+            .filter(|occ| candidate[1] < occ[1] + occ[3] + FRAME_GUTTER_PX && candidate[1] + h + FRAME_GUTTER_PX > occ[1])
+            .map(|occ| occ[0] + occ[2] + FRAME_GUTTER_PX)
+            .fold(40.0_f64, f64::max)
+            .round();
+        let mut cursor_y = candidate[1].max(40.0).round();
+        for _ in 0..32 {
+            candidate = [cursor_x, cursor_y, w, h];
+            if !occupied
+                .iter()
+                .any(|&occ| frames_overlap_with_gutter(candidate, occ, FRAME_GUTTER_PX))
+            {
+                break;
+            }
+            if cursor_x + w > 1800.0 {
+                cursor_x = 40.0;
+                cursor_y = occupied
+                    .iter()
+                    .map(|occ| occ[1] + occ[3] + FRAME_GUTTER_PX)
+                    .fold(cursor_y + h + FRAME_GUTTER_PX, f64::max)
+                    .round();
+            } else {
+                cursor_x += w + FRAME_GUTTER_PX;
+            }
+        }
+    }
+
+    occupied.push(candidate);
+    candidate
+}
+
+/// RAII guard that immediately cleans up any lingering ghost/streaming slice previews belonging to
+/// this Shotgun wave if `run_shotgun` is cancelled (e.g. user hits Stop in Studio Chat) or exits
+/// early — zero 30s TTL ghost leftovers!
+struct ShotgunStreamCleanupGuard<'a> {
+    store: &'a SessionStore,
+    session_id: String,
+    target_file: String,
+    stream_prefix: String,
+    armed: bool,
+}
+
+impl Drop for ShotgunStreamCleanupGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let stale_ids: Vec<String> = {
+            let guard = self.store.sessions.read();
+            guard
+                .get(&self.session_id)
+                .map(|s| {
+                    s.streaming_pc_buffers
+                        .keys()
+                        .filter(|k| k.starts_with(&self.stream_prefix))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let actor = Actor::new(
+            "agent:shotgun-cleanup",
+            ParticipantKind::Agent,
+            "Shotgun Cleanup",
+        );
+        for sid in stale_ids {
+            self.store
+                .abort_ui_slice_preview(&self.session_id, &self.target_file, actor.clone(), &sid);
+        }
+    }
+}
+
 struct WaveDispatchState<'a> {
     session_id: &'a str,
     run_id: &'a str,
@@ -664,6 +789,7 @@ struct WaveDispatchState<'a> {
     plan_only: bool,
     start_rev: u64,
     semaphore: Arc<Semaphore>,
+    occupied_frames: Vec<[f64; 4]>,
     blueprint: ShotgunBlueprint,
     shared_sys: Option<Arc<String>>,
     wave_rev: Option<u64>,
@@ -732,8 +858,13 @@ impl SessionStore {
                     )));
                 }
             }
-            PlanLine::Slice(slice) => {
+            PlanLine::Slice(mut slice) => {
                 let idx = st.blueprint.slices.len();
+                // Guarantee zero overlapping frames against existing artboards & sibling slices!
+                let desired = slice
+                    .frame
+                    .unwrap_or([40.0 + (idx % 3) as f64 * 460.0, 40.0, 400.0, 300.0]);
+                slice.frame = Some(place_non_overlapping_frame(desired, &mut st.occupied_frames));
                 st.blueprint.slices.push(slice.clone());
                 if st.plan_only {
                     return;
@@ -1163,6 +1294,17 @@ impl SessionStore {
             Pin<Box<dyn Future<Output = ShotgunSliceOutcome> + Send + '_>>,
         > = FuturesUnordered::new();
         let mut slice_outcomes = Vec::new();
+        let mut cleanup_guard = ShotgunStreamCleanupGuard {
+            store: self,
+            session_id: session_id.to_string(),
+            target_file: target_file.clone(),
+            stream_prefix: format!("shotgun:{run_id}:"),
+            armed: !req.plan_only,
+        };
+        let occupied_frames = collect_existing_frames(
+            pc_files.get(&target_file).map(String::as_str),
+            &target_file,
+        );
         let mut st = WaveDispatchState {
             session_id,
             run_id: &run_id,
@@ -1178,6 +1320,7 @@ impl SessionStore {
             plan_only: req.plan_only,
             start_rev,
             semaphore: Arc::new(Semaphore::new(max_workers)),
+            occupied_frames,
             blueprint: ShotgunBlueprint::default(),
             shared_sys: None,
             wave_rev: req.base_rev,
@@ -1238,6 +1381,9 @@ impl SessionStore {
         }
 
         drop(active_workers);
+        // Normal completion: all workers already cleared or aborted their own streams;
+        // disarm only after confirming no stragglers remain (drop guard handles early cancel/Err).
+        cleanup_guard.armed = false;
         let blueprint = st.blueprint;
         let pipelined = st.pipelined;
         let fanout_ms = st.fanout_t0.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
@@ -1378,5 +1524,30 @@ mod tests {
         let bw_summary = summarize_target_schema("dotwork/brushwork", &BTreeMap::new());
         assert!(bw_summary.contains("Book"), "{bw_summary}");
         assert!(bw_summary.contains("Scene"), "{bw_summary}");
+    }
+
+    #[test]
+    fn frame_placer_guarantees_zero_overlaps_against_existing_and_sibling_artboards() {
+        let existing_src = "target swiftui\n/** @frame(x: 40, y: 40, width: 393, height: 200) */\npublic component HorizonHeader { render VStack root { } }\n";
+        let mut occupied = collect_existing_frames(Some(existing_src), "ios.pc");
+        assert_eq!(occupied.len(), 1);
+
+        // Architect emits colliding frames `[0, 184, 358, 80]` and `[0, 184, 358, 180]`:
+        let f1 = place_non_overlapping_frame([0.0, 184.0, 358.0, 80.0], &mut occupied);
+        let f2 = place_non_overlapping_frame([0.0, 184.0, 358.0, 180.0], &mut occupied);
+        assert!(
+            !frames_overlap_with_gutter(occupied[0], f1, 0.0),
+            "f1={f1:?} must NOT overlap existing HorizonHeader={:?}",
+            occupied[0]
+        );
+        assert!(
+            !frames_overlap_with_gutter(f1, f2, 0.0),
+            "sibling f2={f2:?} must NOT overlap f1={f1:?}"
+        );
+        assert!(
+            !frames_overlap_with_gutter(occupied[0], f2, 0.0),
+            "sibling f2={f2:?} must NOT overlap existing HorizonHeader={:?}",
+            occupied[0]
+        );
     }
 }

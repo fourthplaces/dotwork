@@ -1736,99 +1736,108 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
             has_selection,
         );
 
+        // Register cooperative SteeringMailbox + Cancellation handle for this turn BEFORE any
+        // fast-path execution (including parallel Shotgun) so Studio's Stop button cancels cleanly
+        // and RAII drop guards immediately clear any active ghost artboards!
+        let turn_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
+        let (steer_tx, mut steer_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        {
+            let mut guard = self.active_turns.lock();
+            guard.insert(
+                session_id.to_string(),
+                ActiveTurnHandle {
+                    turn_id: turn_id.clone(),
+                    cancelled: turn_cancelled.clone(),
+                    cancel_notify: cancel_notify.clone(),
+                    steer_tx,
+                },
+            );
+        }
+        let _turn_guard = ActiveTurnGuard {
+            store: self,
+            session_id: session_id.to_string(),
+            turn_id: turn_id.clone(),
+        };
+
         // Tier 2 Fast Path: automatically route multi-component / greenfield Studio Chat prompts
-        // to parallel pipelined Shotgun (with instant ghost artboards + 30fps per-slice streaming
-        // + full conversation history & non-overlapping `nextFrameOrigin` context).
+        // on `.pc` sessions to parallel pipelined Shotgun (with instant ghost artboards + 30fps
+        // per-slice streaming + full conversation history & non-overlapping `nextFrameOrigin`).
         // Falls through seamlessly to the standard agent loop if Shotgun fails or commits 0 slices.
         if chat_route == StudioChatRoute::Shotgun {
-            let active_pc_file = brief
+            if let Some(active_pc_file) = brief
                 .get("pcEntry")
                 .and_then(Value::as_str)
-                .map(str::to_string);
-            let mut ctx_parts: Vec<String> = Vec::new();
-            if recent_history.len() > 1 {
-                let prior = &recent_history[..recent_history.len().saturating_sub(1)];
-                let tail: Vec<String> = prior
-                    .iter()
-                    .rev()
-                    .take(4)
-                    .rev()
-                    .filter_map(|m| {
-                        let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
-                        let text = m.get("text").and_then(Value::as_str)?.trim();
-                        if text.is_empty() {
-                            None
-                        } else {
-                            Some(format!("{role}: {}", truncate_label(text, 140)))
-                        }
-                    })
-                    .collect();
-                if !tail.is_empty() {
-                    ctx_parts.push(format!("Recent chat:\n{}", tail.join("\n")));
+                .map(str::to_string)
+            {
+                let mut ctx_parts: Vec<String> = Vec::new();
+                if recent_history.len() > 1 {
+                    let prior = &recent_history[..recent_history.len().saturating_sub(1)];
+                    let tail: Vec<String> = prior
+                        .iter()
+                        .rev()
+                        .take(4)
+                        .rev()
+                        .filter_map(|m| {
+                            let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
+                            let text = m.get("text").and_then(Value::as_str)?.trim();
+                            if text.is_empty() {
+                                None
+                            } else {
+                                Some(format!("{role}: {}", truncate_label(text, 140)))
+                            }
+                        })
+                        .collect();
+                    if !tail.is_empty() {
+                        ctx_parts.push(format!("Recent chat:\n{}", tail.join("\n")));
+                    }
                 }
-            }
-            if let Some(origin) = brief.get("nextFrameOrigin") {
-                ctx_parts.push(format!(
-                    "Start new artboard @frame origins at or right of nextFrameOrigin={origin} so frames never overlap existing artboards."
-                ));
-            }
-            let shotgun_context = if ctx_parts.is_empty() {
-                None
-            } else {
-                Some(ctx_parts.join("\n"))
-            };
-            self.set_agent_activity_connection(
-                session_id,
-                &chat_ctx.actor.id,
-                Some(&chat_ctx.connection_id),
-                &chat_ctx.actor.name,
-                ParticipantActivity {
-                    status: ActivityStatus::Thinking,
-                    label: Some("Planning parallel UI slices…".to_string()),
-                    target_scope: target_scope.clone(),
-                },
-                Some(90_000),
-            );
-            let shotgun_res = self
-                .run_shotgun(
+                if let Some(origin) = brief.get("nextFrameOrigin") {
+                    ctx_parts.push(format!(
+                        "Start new artboard @frame origins at or right of nextFrameOrigin={origin} so frames never overlap existing artboards."
+                    ));
+                }
+                let shotgun_context = if ctx_parts.is_empty() {
+                    None
+                } else {
+                    Some(ctx_parts.join("\n"))
+                };
+                self.set_agent_activity_connection(
+                    session_id,
+                    &chat_ctx.actor.id,
+                    Some(&chat_ctx.connection_id),
+                    &chat_ctx.actor.name,
+                    ParticipantActivity {
+                        status: ActivityStatus::Thinking,
+                        label: Some("Planning parallel UI slices…".to_string()),
+                        target_scope: target_scope.clone(),
+                    },
+                    Some(90_000),
+                );
+                let shotgun_fut = self.run_shotgun(
                     session_id,
                     ShotgunRequest {
                         prompt: prompt.to_string(),
                         target: Some(brief_target.to_string()),
-                        file: active_pc_file,
+                        file: Some(active_pc_file),
                         max_workers: Some(4),
                         context: shotgun_context,
                         ..Default::default()
                     },
-                )
-                .await;
-            if let Ok(outcome) = shotgun_res {
-                if !outcome.committed_components.is_empty() {
+                );
+                let shotgun_res = tokio::select! {
+                    biased;
+                    _ = cancel_notify.notified() => None,
+                    res = shotgun_fut => Some(res),
+                };
+                if shotgun_res.is_none() || turn_cancelled.load(Ordering::SeqCst) {
                     self.remove_presence_connection(
                         session_id,
                         &chat_ctx.actor.id,
                         Some(&chat_ctx.connection_id),
                     );
-                    let reply = format!(
-                        "Built {} component{} in parallel ({:.1}s): {}.",
-                        outcome.committed_components.len(),
-                        if outcome.committed_components.len() == 1 { "" } else { "s" },
-                        outcome.elapsed_ms as f64 / 1000.0,
-                        outcome.committed_components.join(", "),
-                    );
+                    let reply = "Stopped — ready for your next direction.".to_string();
                     let (rev, snap) = self.snapshot(session_id)?;
-                    let agent_steps = vec![json!({
-                        "step": 1,
-                        "tool": "dotwork_shotgun",
-                        "summary": format!(
-                            "Parallel Shotgun ({}, pipelined={}): {} slices in {}ms",
-                            outcome.worker_model,
-                            outcome.pipelined,
-                            outcome.committed_components.len(),
-                            outcome.elapsed_ms
-                        ),
-                        "ok": true,
-                    })];
                     let _ = self.post_room_message_with_blocks(
                         session_id,
                         MAIN_THREAD_ID,
@@ -1836,7 +1845,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         reply.clone(),
                         None,
                         None,
-                        vec![outcome.file.clone()],
+                        Vec::new(),
                         Vec::new(),
                         Vec::new(),
                     );
@@ -1846,21 +1855,18 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         rev,
                         json!({
                             "provider": caps.provider,
-                            "model": outcome.worker_model,
+                            "model": caps.model,
                             "reply": reply,
                             "patch": {},
                             "resynthesized": false,
-                            "shotgun": true,
-                            "pipelined": outcome.pipelined,
-                            "elapsedMs": outcome.elapsed_ms,
-                            "committedComponents": outcome.committed_components,
-                            "agentSteps": agent_steps,
+                            "cancelled": true,
+                            "agentSteps": [],
                         }),
                     );
                     return Ok((
                         ChatTurnOutcome {
                             provider: caps.provider,
-                            model: outcome.worker_model,
+                            model: caps.model,
                             reply,
                             patch: DesignerPatch::default(),
                             resynthesized: false,
@@ -1872,10 +1878,86 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                 .map(str::to_string),
                             checkpoint_id: None,
                             quick_replies: Vec::new(),
-                            agent_steps,
+                            agent_steps: Vec::new(),
                         },
                         snap,
                     ));
+                }
+                if let Some(Ok(outcome)) = shotgun_res {
+                    if !outcome.committed_components.is_empty() {
+                        self.remove_presence_connection(
+                            session_id,
+                            &chat_ctx.actor.id,
+                            Some(&chat_ctx.connection_id),
+                        );
+                        let reply = format!(
+                            "Built {} component{} in parallel ({:.1}s): {}.",
+                            outcome.committed_components.len(),
+                            if outcome.committed_components.len() == 1 { "" } else { "s" },
+                            outcome.elapsed_ms as f64 / 1000.0,
+                            outcome.committed_components.join(", "),
+                        );
+                        let (rev, snap) = self.snapshot(session_id)?;
+                        let agent_steps = vec![json!({
+                            "step": 1,
+                            "tool": "dotwork_shotgun",
+                            "summary": format!(
+                                "Parallel Shotgun ({}, pipelined={}): {} slices in {}ms",
+                                outcome.worker_model,
+                                outcome.pipelined,
+                                outcome.committed_components.len(),
+                                outcome.elapsed_ms
+                            ),
+                            "ok": true,
+                        })];
+                        let _ = self.post_room_message_with_blocks(
+                            session_id,
+                            MAIN_THREAD_ID,
+                            chat_ctx.actor.clone(),
+                            reply.clone(),
+                            None,
+                            None,
+                            vec![outcome.file.clone()],
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                        self.emit(
+                            session_id,
+                            "designer_turn",
+                            rev,
+                            json!({
+                                "provider": caps.provider,
+                                "model": outcome.worker_model,
+                                "reply": reply,
+                                "patch": {},
+                                "resynthesized": false,
+                                "shotgun": true,
+                                "pipelined": outcome.pipelined,
+                                "elapsedMs": outcome.elapsed_ms,
+                                "committedComponents": outcome.committed_components,
+                                "agentSteps": agent_steps,
+                            }),
+                        );
+                        return Ok((
+                            ChatTurnOutcome {
+                                provider: caps.provider,
+                                model: outcome.worker_model,
+                                reply,
+                                patch: DesignerPatch::default(),
+                                resynthesized: false,
+                                style_id: None,
+                                engine: current_engine,
+                                render_module_id: snap
+                                    .get("renderModuleId")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                checkpoint_id: None,
+                                quick_replies: Vec::new(),
+                                agent_steps,
+                            },
+                            snap,
+                        ));
+                    }
                 }
             }
         }
@@ -1956,28 +2038,6 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
         let mut final_reply: Option<String> = None;
         let mut quick_replies: Vec<crate::dotproj::QuickReplyOption> = Vec::new();
         let mut final_blocks: Vec<crate::room::MessageBlock> = Vec::new();
-
-        // Register cooperative SteeringMailbox + Cancellation handle for this turn (RAII cleanup on drop).
-        let turn_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cancel_notify = Arc::new(tokio::sync::Notify::new());
-        let (steer_tx, mut steer_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        {
-            let mut guard = self.active_turns.lock();
-            guard.insert(
-                session_id.to_string(),
-                ActiveTurnHandle {
-                    turn_id: turn_id.clone(),
-                    cancelled: turn_cancelled.clone(),
-                    cancel_notify: cancel_notify.clone(),
-                    steer_tx,
-                },
-            );
-        }
-        let _turn_guard = ActiveTurnGuard {
-            store: self,
-            session_id: session_id.to_string(),
-            turn_id: turn_id.clone(),
-        };
         let mut steering_notes: Vec<String> = Vec::new();
 
         for step_idx in 0..MAX_AGENT_STEPS {

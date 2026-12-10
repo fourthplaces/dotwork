@@ -1109,7 +1109,8 @@ pub fn tools_list() -> Value {
                     "file": { "type": "string", "description": "Optional target `.pc` file (defaults to active session entry)." },
                     "tokensFile": { "type": "string", "description": "Optional tokens file (defaults to `tokens.pc` or `theme.pc`)." },
                     "maxWorkers": { "type": "integer", "description": "Max parallel slice workers (default 8, max 16)." },
-                    "planOnly": { "type": "boolean", "description": "If true, return only the Architect blueprint without spawning workers." }
+                    "planOnly": { "type": "boolean", "description": "If true, return only the Architect blueprint without spawning workers." },
+                    "context": { "type": "string", "description": "Optional recent conversation / selection / layout context forwarded to Architect and workers." }
                 },
                 "required": ["sessionId", "prompt"]
             }
