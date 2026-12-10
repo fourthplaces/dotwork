@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dotwork-studio-machine",
+    "crates/dotwork-gpui-studio",
+    "crates/dotwork-gpui-desktop",
+    "crates/dotwork-gpui-web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+dotwork-studio-machine = { path = "crates/dotwork-studio-machine" }
+dotwork-gpui-studio = { path = "crates/dotwork-gpui-studio" }
+dotwork-runtime = { path = "../../libs/rust/dotwork-runtime", default-features = false }
+
+# Upstream standalone GPUI 0.3.0 — single pinned revision supporting BOTH macOS native Metal
+# and Web WASM (`gpui_platform_web` on stable Rust when `multithreaded` is off).
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "94babd9d69f9efda955c070fe2022416ce93183b", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "94babd9d69f9efda955c070fe2022416ce93183b", default-features = false, features = ["runtime_shaders"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+smallvec = "1.13"
+
+[profile.dev.package.gpui-macros]
+opt-level = 3
+
+[profile.dev.package.taffy]
+opt-level = 3

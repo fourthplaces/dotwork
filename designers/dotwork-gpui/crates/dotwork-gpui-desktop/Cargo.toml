@@ -1,0 +1,13 @@
+[package]
+name = "dotwork-gpui-desktop"
+description = "Native macOS Desktop Dotwork Studio shell (Gallery + embedded GPUI Studio + native menus)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dotwork-gpui-studio.workspace = true
+dotwork-studio-machine.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

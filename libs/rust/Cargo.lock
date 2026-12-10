@@ -2532,6 +2532,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "paperclip-gpui"
+version = "0.1.0"
+dependencies = [
+ "paperclip",
+ "serde_json",
+]
+
+[[package]]
 name = "paperclip-html"
 version = "0.1.0"
 dependencies = [

@@ -23,6 +23,8 @@ members = [
     "paperclip-html",
     # First-party Native (SwiftUI & Jetpack Compose) codegen target for Paperclip's Portable Core.
     "paperclip-native",
+    # First-party GPUI (Rust macOS Metal + Web WASM RenderOnce) codegen target for Paperclip.
+    "paperclip-gpui",
     # Dotwork target adapter for Paperclip (`dotwork/skin` and `dotwork/brushwork`).
     "dotwork-paperclip",
     # Paperclip (.pc) Language Server Protocol (LSP) server (`pc-lsp`) for IDE DX.
@@ -68,5 +70,6 @@ dotwork-player-ffi = { path = "dotwork-player-ffi" }
 paperclip = { path = "paperclip" }
 paperclip-html = { path = "paperclip-html" }
 paperclip-native = { path = "paperclip-native" }
+paperclip-gpui = { path = "paperclip-gpui" }
 dotwork-paperclip = { path = "dotwork-paperclip" }
 paperclip-lsp = { path = "paperclip-lsp" }

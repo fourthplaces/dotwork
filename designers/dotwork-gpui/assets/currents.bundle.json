@@ -1,0 +1,2264 @@
+{
+  "format": "dotwork.bundle",
+  "version": 1,
+  "runtimeClass": "sandboxed-gpu",
+  "skinHash": "sha256:0032ac24f18bed64e0ef8de13dc6dc5f485c54c414bcc3b43aff0485e8c7c545",
+  "skin": {
+    "document": {
+      "schema": "render-document/v2",
+      "id": "doc-currents",
+      "nodes": [
+        {
+          "id": "main",
+          "module": "currents",
+          "params": {},
+          "preset": "currents-classic"
+        }
+      ],
+      "edges": [],
+      "output": {
+        "node": "main",
+        "port": "out"
+      },
+      "interface": {
+        "params": [
+          {
+            "id": "tilt",
+            "label": "Tilt",
+            "target": {
+              "node": "main",
+              "param": "tilt"
+            }
+          },
+          {
+            "id": "fov",
+            "label": "Lens",
+            "target": {
+              "node": "main",
+              "param": "fov"
+            }
+          },
+          {
+            "id": "flow",
+            "label": "Flow angle",
+            "target": {
+              "node": "main",
+              "param": "flow"
+            }
+          },
+          {
+            "id": "lines",
+            "label": "Lines",
+            "target": {
+              "node": "main",
+              "param": "lines"
+            }
+          },
+          {
+            "id": "duty",
+            "label": "Line weight",
+            "target": {
+              "node": "main",
+              "param": "duty"
+            }
+          },
+          {
+            "id": "wake",
+            "label": "Wake",
+            "target": {
+              "node": "main",
+              "param": "wake"
+            }
+          },
+          {
+            "id": "swirl",
+            "label": "Swirl size",
+            "target": {
+              "node": "main",
+              "param": "swirl"
+            }
+          },
+          {
+            "id": "fold",
+            "label": "Fold",
+            "target": {
+              "node": "main",
+              "param": "fold"
+            }
+          },
+          {
+            "id": "islands",
+            "label": "Islands",
+            "target": {
+              "node": "main",
+              "param": "islands"
+            }
+          },
+          {
+            "id": "reach",
+            "label": "Reach",
+            "target": {
+              "node": "main",
+              "param": "reach"
+            }
+          },
+          {
+            "id": "bend",
+            "label": "Bend",
+            "target": {
+              "node": "main",
+              "param": "bend"
+            }
+          },
+          {
+            "id": "speed",
+            "label": "Speed",
+            "target": {
+              "node": "main",
+              "param": "speed"
+            }
+          },
+          {
+            "id": "seed",
+            "label": "Seed",
+            "target": {
+              "node": "main",
+              "param": "seed"
+            }
+          },
+          {
+            "id": "ballX",
+            "label": "Ball across",
+            "target": {
+              "node": "main",
+              "param": "ballX"
+            }
+          },
+          {
+            "id": "ballY",
+            "label": "Ball down",
+            "target": {
+              "node": "main",
+              "param": "ballY"
+            }
+          },
+          {
+            "id": "ballSize",
+            "label": "Ball size",
+            "target": {
+              "node": "main",
+              "param": "ballSize"
+            }
+          },
+          {
+            "id": "pool",
+            "label": "Pool",
+            "target": {
+              "node": "main",
+              "param": "pool"
+            }
+          },
+          {
+            "id": "chrome",
+            "label": "Chrome",
+            "target": {
+              "node": "main",
+              "param": "chrome"
+            }
+          },
+          {
+            "id": "stream",
+            "label": "Stream width",
+            "target": {
+              "node": "main",
+              "param": "stream"
+            }
+          },
+          {
+            "id": "hot1",
+            "label": "Stream far",
+            "target": {
+              "node": "main",
+              "param": "hot1"
+            }
+          },
+          {
+            "id": "hot2",
+            "label": "Stream at ball",
+            "target": {
+              "node": "main",
+              "param": "hot2"
+            }
+          },
+          {
+            "id": "hot3",
+            "label": "Stream near",
+            "target": {
+              "node": "main",
+              "param": "hot3"
+            }
+          },
+          {
+            "id": "ink",
+            "label": "Lines",
+            "target": {
+              "node": "main",
+              "param": "ink"
+            }
+          },
+          {
+            "id": "deep",
+            "label": "Line shade",
+            "target": {
+              "node": "main",
+              "param": "deep"
+            }
+          },
+          {
+            "id": "far",
+            "label": "Far tint",
+            "target": {
+              "node": "main",
+              "param": "far"
+            }
+          },
+          {
+            "id": "gap",
+            "label": "Gaps",
+            "target": {
+              "node": "main",
+              "param": "gap"
+            }
+          },
+          {
+            "id": "relief",
+            "label": "Relief",
+            "target": {
+              "node": "main",
+              "param": "relief"
+            }
+          },
+          {
+            "id": "gloss",
+            "label": "Gloss",
+            "target": {
+              "node": "main",
+              "param": "gloss"
+            }
+          },
+          {
+            "id": "grain",
+            "label": "Grain",
+            "target": {
+              "node": "main",
+              "param": "grain"
+            }
+          },
+          {
+            "id": "dusk",
+            "label": "Dusk",
+            "target": {
+              "node": "main",
+              "param": "dusk"
+            }
+          }
+        ],
+        "roles": [
+          {
+            "role": "chrome",
+            "targets": [
+              {
+                "node": "main",
+                "param": "chrome"
+              }
+            ]
+          },
+          {
+            "role": "accent",
+            "targets": [
+              {
+                "node": "main",
+                "param": "hot1"
+              }
+            ]
+          },
+          {
+            "role": "ink",
+            "targets": [
+              {
+                "node": "main",
+                "param": "ink"
+              }
+            ]
+          },
+          {
+            "role": "paper",
+            "targets": [
+              {
+                "node": "main",
+                "param": "gap"
+              }
+            ]
+          }
+        ],
+        "slots": [],
+        "cues": [
+          {
+            "id": "tap",
+            "label": "Stir / Calm"
+          }
+        ],
+        "drivers": [
+          {
+            "id": "scroll",
+            "label": "Scroll",
+            "kind": "scalar",
+            "max": 1.0,
+            "min": 0.0
+          }
+        ]
+      },
+      "scenes": [
+        {
+          "id": "currents-classic",
+          "label": "Currents Classic",
+          "body": {
+            "kind": "overrides",
+            "params": {
+              "main": {
+                "chrome": "#b9b9bd",
+                "deep": "#5a2c96",
+                "far": "#7b3fd0",
+                "gap": "#0a0410",
+                "hot1": "#e3202b",
+                "hot2": "#ff5a93",
+                "hot3": "#ffab1f",
+                "ink": "#c9a3ea",
+                "lines": 118,
+                "wake": 0.18
+              }
+            }
+          }
+        },
+        {
+          "id": "cyan-wake",
+          "label": "Cyan Wake",
+          "body": {
+            "kind": "overrides",
+            "params": {
+              "main": {
+                "chrome": "#9fb6c9",
+                "deep": "#1f5d8c",
+                "far": "#2f7fd0",
+                "gap": "#041010",
+                "hot1": "#2bd6c4",
+                "hot2": "#6ee7ff",
+                "hot3": "#b7ff5a",
+                "ink": "#a3d5ea",
+                "lines": 132,
+                "wake": 0.21
+              }
+            }
+          }
+        },
+        {
+          "id": "amber-dusk",
+          "label": "Amber Dusk",
+          "body": {
+            "kind": "overrides",
+            "params": {
+              "main": {
+                "chrome": "#d8c9a8",
+                "deep": "#8c4a1f",
+                "far": "#d03f6b",
+                "gap": "#100804",
+                "hot1": "#ffe14a",
+                "hot2": "#ff9a3c",
+                "hot3": "#ff5a5a",
+                "ink": "#eac7a3",
+                "lines": 96,
+                "wake": 0.16
+              }
+            }
+          }
+        },
+        {
+          "id": "state-water-calm",
+          "label": "Calm",
+          "body": {
+            "kind": "overrides",
+            "params": {},
+            "states": {
+              "main": {
+                "water": "calm"
+              }
+            }
+          }
+        },
+        {
+          "id": "state-water-stirred",
+          "label": "Stirred",
+          "body": {
+            "kind": "overrides",
+            "params": {},
+            "states": {
+              "main": {
+                "water": "stirred"
+              }
+            }
+          }
+        },
+        {
+          "id": "state-scroll_sweep-scroll_start",
+          "label": "Scroll start",
+          "body": {
+            "kind": "overrides",
+            "params": {},
+            "states": {
+              "main": {
+                "scroll_sweep": "scroll_start"
+              }
+            }
+          }
+        },
+        {
+          "id": "state-scroll_sweep-scroll_mid",
+          "label": "Scroll mid",
+          "body": {
+            "kind": "overrides",
+            "params": {},
+            "states": {
+              "main": {
+                "scroll_sweep": "scroll_mid"
+              }
+            }
+          }
+        },
+        {
+          "id": "state-scroll_sweep-scroll_end",
+          "label": "Scroll end",
+          "body": {
+            "kind": "overrides",
+            "params": {},
+            "states": {
+              "main": {
+                "scroll_sweep": "scroll_end"
+              }
+            }
+          }
+        }
+      ],
+      "cues": [
+        {
+          "id": "tap",
+          "label": "Stir / Calm",
+          "action": {
+            "action": "trigger_input",
+            "node": "main",
+            "input": "tap"
+          }
+        }
+      ],
+      "drivers": []
+    },
+    "modules": {
+      "currents": {
+        "schema": "render-module/v2",
+        "id": "currents",
+        "name": "Currents (Tame Impala)",
+        "description": "Flow lines on a tilted plane, parted by a chrome ball and stirred into a wake behind it, with one hot stream through the middle. Study after the Tame Impala Currents cover (art by Robert Beatty).",
+        "temporal": "continuous",
+        "targets": [
+          {
+            "backend": "wgsl",
+            "entry": "shaders/currents.wgsl",
+            "libs": [
+              "lt::hash",
+              "lt::noise"
+            ],
+            "scale": 1.0
+          }
+        ],
+        "inputs": [
+          {
+            "id": "tap",
+            "label": "Stir / Calm",
+            "required": false,
+            "port": "signal",
+            "kind": "trigger"
+          },
+          {
+            "id": "scroll",
+            "label": "Scroll",
+            "required": false,
+            "port": "signal",
+            "kind": "scalar",
+            "max": 1.0,
+            "min": 0.0
+          }
+        ],
+        "outputs": [
+          {
+            "id": "out",
+            "label": "Output",
+            "port": "surface",
+            "format": "rgba8_unorm",
+            "role": "color"
+          }
+        ],
+        "params": [
+          {
+            "id": "tilt",
+            "label": "Tilt",
+            "group": "Camera",
+            "type": "number",
+            "unit": "deg",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 40.0,
+              "max": 55.0
+            },
+            "min": 25.0,
+            "max": 80.0,
+            "step": 0.5,
+            "default": 47
+          },
+          {
+            "id": "fov",
+            "label": "Lens",
+            "group": "Camera",
+            "type": "number",
+            "unit": "deg",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 28.0,
+              "max": 42.0
+            },
+            "min": 15.0,
+            "max": 70.0,
+            "step": 0.5,
+            "default": 34
+          },
+          {
+            "id": "flow",
+            "label": "Flow angle",
+            "group": "Flow",
+            "type": "number",
+            "unit": "deg",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 15.0,
+              "max": 40.0
+            },
+            "min": -90.0,
+            "max": 90.0,
+            "step": 1.0,
+            "default": 31
+          },
+          {
+            "id": "lines",
+            "label": "Lines",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 80.0,
+              "max": 150.0
+            },
+            "min": 20.0,
+            "max": 260.0,
+            "step": 1.0,
+            "default": 118
+          },
+          {
+            "id": "duty",
+            "label": "Line weight",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.5,
+              "max": 0.65
+            },
+            "min": 0.2,
+            "max": 0.9,
+            "step": 0.01,
+            "default": 0.56
+          },
+          {
+            "id": "wake",
+            "label": "Wake",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.1,
+              "max": 0.22
+            },
+            "min": 0.0,
+            "max": 0.3,
+            "step": 0.005,
+            "default": 0.18
+          },
+          {
+            "id": "swirl",
+            "label": "Swirl size",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 2.2,
+              "max": 4.5
+            },
+            "min": 1.0,
+            "max": 14.0,
+            "step": 0.1,
+            "default": 3
+          },
+          {
+            "id": "fold",
+            "label": "Fold",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.5,
+              "max": 1.1
+            },
+            "min": 0.0,
+            "max": 1.5,
+            "step": 0.02,
+            "default": 0.9
+          },
+          {
+            "id": "islands",
+            "label": "Islands",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.05,
+              "max": 0.25
+            },
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "default": 0.12
+          },
+          {
+            "id": "reach",
+            "label": "Reach",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": -0.1,
+              "max": 0.15
+            },
+            "min": -0.6,
+            "max": 0.6,
+            "step": 0.01,
+            "default": 0.03
+          },
+          {
+            "id": "bend",
+            "label": "Bend",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.02,
+              "max": 0.1
+            },
+            "min": 0.0,
+            "max": 0.3,
+            "step": 0.005,
+            "default": 0.05
+          },
+          {
+            "id": "speed",
+            "label": "Speed",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.0,
+              "max": 0.35
+            },
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "default": 0.18
+          },
+          {
+            "id": "seed",
+            "label": "Seed",
+            "group": "Flow",
+            "type": "seed",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "rollable"
+            },
+            "default": "currents"
+          },
+          {
+            "id": "ballX",
+            "label": "Ball across",
+            "group": "Ball",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.4,
+              "max": 0.65
+            },
+            "min": 0.1,
+            "max": 0.9,
+            "step": 0.005,
+            "default": 0.545
+          },
+          {
+            "id": "ballY",
+            "label": "Ball down",
+            "group": "Ball",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.5,
+              "max": 0.7
+            },
+            "min": 0.1,
+            "max": 0.9,
+            "step": 0.005,
+            "default": 0.672
+          },
+          {
+            "id": "ballSize",
+            "label": "Ball size",
+            "group": "Ball",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.08,
+              "max": 0.14
+            },
+            "min": 0.02,
+            "max": 0.3,
+            "step": 0.002,
+            "default": 0.086
+          },
+          {
+            "id": "pool",
+            "label": "Pool",
+            "group": "Ball",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 1.1,
+              "max": 1.5
+            },
+            "min": 0.8,
+            "max": 2.5,
+            "step": 0.02,
+            "default": 1.08
+          },
+          {
+            "id": "chrome",
+            "label": "Chrome",
+            "group": "Ball",
+            "type": "color",
+            "role": "chrome",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_palette",
+              "colors": [
+                "#b9b9bd",
+                "#d8c9a8",
+                "#9fb6c9"
+              ]
+            },
+            "default": "#b9b9bd"
+          },
+          {
+            "id": "stream",
+            "label": "Stream width",
+            "group": "Stream",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.008,
+              "max": 0.02
+            },
+            "min": 0.0,
+            "max": 0.06,
+            "step": 0.001,
+            "default": 0.0125
+          },
+          {
+            "id": "hot1",
+            "label": "Stream far",
+            "group": "Stream",
+            "type": "color",
+            "role": "accent",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_palette",
+              "colors": [
+                "#e3202b",
+                "#2bd6c4",
+                "#ffe14a"
+              ]
+            },
+            "default": "#e3202b"
+          },
+          {
+            "id": "hot2",
+            "label": "Stream at ball",
+            "group": "Stream",
+            "type": "color",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_palette",
+              "colors": [
+                "#ff5a93",
+                "#6ee7ff",
+                "#ff9a3c"
+              ]
+            },
+            "default": "#ff5a93"
+          },
+          {
+            "id": "hot3",
+            "label": "Stream near",
+            "group": "Stream",
+            "type": "color",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_palette",
+              "colors": [
+                "#ffab1f",
+                "#b7ff5a",
+                "#ff5a5a"
+              ]
+            },
+            "default": "#ffab1f"
+          },
+          {
+            "id": "ink",
+            "label": "Lines",
+            "group": "Ink",
+            "type": "color",
+            "role": "ink",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_palette",
+              "colors": [
+                "#c9a3ea",
+                "#a3d5ea",
+                "#eac7a3",
+                "#b9eaa3"
+              ]
+            },
+            "default": "#c9a3ea"
+          },
+          {
+            "id": "deep",
+            "label": "Line shade",
+            "group": "Ink",
+            "type": "color",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_palette",
+              "colors": [
+                "#5a2c96",
+                "#1f5d8c",
+                "#8c4a1f"
+              ]
+            },
+            "default": "#5a2c96"
+          },
+          {
+            "id": "far",
+            "label": "Far tint",
+            "group": "Ink",
+            "type": "color",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_palette",
+              "colors": [
+                "#7b3fd0",
+                "#2f7fd0",
+                "#d03f6b"
+              ]
+            },
+            "default": "#7b3fd0"
+          },
+          {
+            "id": "gap",
+            "label": "Gaps",
+            "group": "Ink",
+            "type": "color",
+            "role": "paper",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_palette",
+              "colors": [
+                "#0a0410",
+                "#041010",
+                "#100804"
+              ]
+            },
+            "default": "#0a0410"
+          },
+          {
+            "id": "relief",
+            "label": "Relief",
+            "group": "Finish",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.6,
+              "max": 1.0
+            },
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.02,
+            "default": 0.9
+          },
+          {
+            "id": "gloss",
+            "label": "Gloss",
+            "group": "Finish",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.4,
+              "max": 0.8
+            },
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.02,
+            "default": 0.6
+          },
+          {
+            "id": "grain",
+            "label": "Grain",
+            "group": "Finish",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.3,
+              "max": 0.6
+            },
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.02,
+            "default": 0.5
+          },
+          {
+            "id": "dusk",
+            "label": "Dusk",
+            "group": "Finish",
+            "type": "number",
+            "cost": "live",
+            "hidden": false,
+            "press": {
+              "policy": "sweet_range",
+              "min": 0.6,
+              "max": 1.0
+            },
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.02,
+            "default": 0.85
+          },
+          {
+            "id": "stir",
+            "label": "Stir",
+            "group": "Flow",
+            "type": "number",
+            "cost": "live",
+            "hidden": true,
+            "press": {
+              "policy": "fixed"
+            },
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "default": 1
+          }
+        ],
+        "presets": {
+          "currents-classic": {
+            "label": "Currents Classic",
+            "values": {
+              "chrome": "#b9b9bd",
+              "deep": "#5a2c96",
+              "far": "#7b3fd0",
+              "gap": "#0a0410",
+              "hot1": "#e3202b",
+              "hot2": "#ff5a93",
+              "hot3": "#ffab1f",
+              "ink": "#c9a3ea",
+              "lines": 118,
+              "wake": 0.18
+            }
+          },
+          "cyan-wake": {
+            "label": "Cyan Wake",
+            "values": {
+              "chrome": "#9fb6c9",
+              "deep": "#1f5d8c",
+              "far": "#2f7fd0",
+              "gap": "#041010",
+              "hot1": "#2bd6c4",
+              "hot2": "#6ee7ff",
+              "hot3": "#b7ff5a",
+              "ink": "#a3d5ea",
+              "lines": 132,
+              "wake": 0.21
+            }
+          },
+          "amber-dusk": {
+            "label": "Amber Dusk",
+            "values": {
+              "chrome": "#d8c9a8",
+              "deep": "#8c4a1f",
+              "far": "#d03f6b",
+              "gap": "#100804",
+              "hot1": "#ffe14a",
+              "hot2": "#ff9a3c",
+              "hot3": "#ff5a5a",
+              "ink": "#eac7a3",
+              "lines": 96,
+              "wake": 0.16
+            }
+          }
+        },
+        "states": [
+          {
+            "id": "calm",
+            "layer": "water",
+            "values": {
+              "stir": 0
+            }
+          },
+          {
+            "id": "stirred",
+            "layer": "water",
+            "values": {
+              "stir": 1
+            }
+          },
+          {
+            "id": "scroll_start",
+            "layer": "scroll_sweep",
+            "values": {
+              "ballX": 0.545,
+              "flow": 31,
+              "tilt": 47,
+              "wake": 0.18
+            }
+          },
+          {
+            "id": "scroll_mid",
+            "layer": "scroll_sweep",
+            "values": {
+              "ballX": 0.48,
+              "flow": 18,
+              "tilt": 56,
+              "wake": 0.22
+            }
+          },
+          {
+            "id": "scroll_end",
+            "layer": "scroll_sweep",
+            "values": {
+              "ballX": 0.42,
+              "flow": 5,
+              "tilt": 64,
+              "wake": 0.24
+            }
+          }
+        ],
+        "transitions": [
+          {
+            "from": "calm",
+            "to": "stirred",
+            "layer": "water",
+            "duration": 2.4,
+            "curve": "spring(0)",
+            "when": "tap",
+            "motion": {
+              "bounce": 0.0,
+              "duration": 2.4,
+              "kind": "spring"
+            }
+          },
+          {
+            "from": "stirred",
+            "to": "calm",
+            "layer": "water",
+            "duration": 1.6,
+            "curve": "spring(0)",
+            "when": "tap",
+            "motion": {
+              "bounce": 0.0,
+              "duration": 1.6,
+              "kind": "spring"
+            }
+          }
+        ],
+        "layers": [
+          {
+            "id": "water",
+            "dials": [
+              "stir"
+            ],
+            "initial": "stirred"
+          },
+          {
+            "id": "scroll_sweep",
+            "label": "Scroll Sweep",
+            "dials": [
+              "tilt",
+              "flow",
+              "wake",
+              "ballX"
+            ],
+            "blend": {
+              "input": "scroll",
+              "stops": [
+                {
+                  "at": 0.0,
+                  "state": "scroll_start"
+                },
+                {
+                  "at": 0.5,
+                  "state": "scroll_mid"
+                },
+                {
+                  "at": 1.0,
+                  "state": "scroll_end"
+                }
+              ]
+            }
+          }
+        ],
+        "extra": {
+          "sizes": [
+            "1:1",
+            "4:5",
+            "9:16"
+          ]
+        }
+      }
+    },
+    "slots": [],
+    "stages": [
+      {
+        "id": "shaders",
+        "tier": "rebake",
+        "after": [],
+        "slots": [],
+        "params": [],
+        "run": "dotwork/shaders"
+      }
+    ],
+    "recipe": {
+      "about": "Flow lines on a tilted plane, parted by a chrome ball and stirred into a wake behind it, with one hot stream through the middle. Study after the Tame Impala Currents cover (art by Robert Beatty).",
+      "format": "dotwork.skin",
+      "id": "currents",
+      "layers": [
+        {
+          "id": "water",
+          "initial": "stirred",
+          "owns": [
+            "stir"
+          ]
+        },
+        {
+          "blend": {
+            "input": "scroll",
+            "stops": [
+              {
+                "at": 0.0,
+                "state": "scroll_start"
+              },
+              {
+                "at": 0.5,
+                "state": "scroll_mid"
+              },
+              {
+                "at": 1.0,
+                "state": "scroll_end"
+              }
+            ]
+          },
+          "id": "scroll_sweep",
+          "label": "Scroll Sweep",
+          "owns": [
+            "tilt",
+            "flow",
+            "wake",
+            "ballX"
+          ]
+        }
+      ],
+      "name": "Currents (Tame Impala)",
+      "output": "main.out",
+      "params": [
+        {
+          "default": 47,
+          "group": "Camera",
+          "id": "tilt",
+          "label": "Tilt",
+          "max": 80.0,
+          "min": 25.0,
+          "step": 0.5,
+          "sweet": [
+            40,
+            55
+          ],
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "default": 34,
+          "group": "Camera",
+          "id": "fov",
+          "label": "Lens",
+          "max": 70.0,
+          "min": 15.0,
+          "step": 0.5,
+          "sweet": [
+            28,
+            42
+          ],
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "default": 31,
+          "group": "Flow",
+          "id": "flow",
+          "label": "Flow angle",
+          "max": 90.0,
+          "min": -90.0,
+          "step": 1.0,
+          "sweet": [
+            15,
+            40
+          ],
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "default": 118,
+          "group": "Flow",
+          "id": "lines",
+          "label": "Lines",
+          "max": 260.0,
+          "min": 20.0,
+          "step": 1.0,
+          "sweet": [
+            80,
+            150
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.56,
+          "group": "Flow",
+          "id": "duty",
+          "label": "Line weight",
+          "max": 0.9,
+          "min": 0.2,
+          "step": 0.01,
+          "sweet": [
+            0.5,
+            0.65
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.18,
+          "group": "Flow",
+          "id": "wake",
+          "label": "Wake",
+          "max": 0.3,
+          "min": 0.0,
+          "step": 0.005,
+          "sweet": [
+            0.1,
+            0.22
+          ],
+          "type": "number"
+        },
+        {
+          "default": 3,
+          "group": "Flow",
+          "id": "swirl",
+          "label": "Swirl size",
+          "max": 14.0,
+          "min": 1.0,
+          "step": 0.1,
+          "sweet": [
+            2.2,
+            4.5
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.9,
+          "group": "Flow",
+          "id": "fold",
+          "label": "Fold",
+          "max": 1.5,
+          "min": 0.0,
+          "step": 0.02,
+          "sweet": [
+            0.5,
+            1.1
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.12,
+          "group": "Flow",
+          "id": "islands",
+          "label": "Islands",
+          "max": 1.0,
+          "min": 0.0,
+          "step": 0.01,
+          "sweet": [
+            0.05,
+            0.25
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.03,
+          "group": "Flow",
+          "id": "reach",
+          "label": "Reach",
+          "max": 0.6,
+          "min": -0.6,
+          "step": 0.01,
+          "sweet": [
+            -0.1,
+            0.15
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.05,
+          "group": "Flow",
+          "id": "bend",
+          "label": "Bend",
+          "max": 0.3,
+          "min": 0.0,
+          "step": 0.005,
+          "sweet": [
+            0.02,
+            0.1
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.18,
+          "group": "Flow",
+          "id": "speed",
+          "label": "Speed",
+          "max": 1.0,
+          "min": 0.0,
+          "step": 0.01,
+          "sweet": [
+            0,
+            0.35
+          ],
+          "type": "number"
+        },
+        {
+          "default": "currents",
+          "group": "Flow",
+          "id": "seed",
+          "label": "Seed",
+          "type": "seed"
+        },
+        {
+          "default": 0.545,
+          "group": "Ball",
+          "id": "ballX",
+          "label": "Ball across",
+          "max": 0.9,
+          "min": 0.1,
+          "step": 0.005,
+          "sweet": [
+            0.4,
+            0.65
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.672,
+          "group": "Ball",
+          "id": "ballY",
+          "label": "Ball down",
+          "max": 0.9,
+          "min": 0.1,
+          "step": 0.005,
+          "sweet": [
+            0.5,
+            0.7
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.086,
+          "group": "Ball",
+          "id": "ballSize",
+          "label": "Ball size",
+          "max": 0.3,
+          "min": 0.02,
+          "step": 0.002,
+          "sweet": [
+            0.08,
+            0.14
+          ],
+          "type": "number"
+        },
+        {
+          "default": 1.08,
+          "group": "Ball",
+          "id": "pool",
+          "label": "Pool",
+          "max": 2.5,
+          "min": 0.8,
+          "step": 0.02,
+          "sweet": [
+            1.1,
+            1.5
+          ],
+          "type": "number"
+        },
+        {
+          "default": "#b9b9bd",
+          "group": "Ball",
+          "id": "chrome",
+          "label": "Chrome",
+          "role": "chrome",
+          "sweet": [
+            "#b9b9bd",
+            "#d8c9a8",
+            "#9fb6c9"
+          ],
+          "type": "color"
+        },
+        {
+          "default": 0.0125,
+          "group": "Stream",
+          "id": "stream",
+          "label": "Stream width",
+          "max": 0.06,
+          "min": 0.0,
+          "step": 0.001,
+          "sweet": [
+            0.008,
+            0.02
+          ],
+          "type": "number"
+        },
+        {
+          "default": "#e3202b",
+          "group": "Stream",
+          "id": "hot1",
+          "label": "Stream far",
+          "role": "accent",
+          "sweet": [
+            "#e3202b",
+            "#2bd6c4",
+            "#ffe14a"
+          ],
+          "type": "color"
+        },
+        {
+          "default": "#ff5a93",
+          "group": "Stream",
+          "id": "hot2",
+          "label": "Stream at ball",
+          "sweet": [
+            "#ff5a93",
+            "#6ee7ff",
+            "#ff9a3c"
+          ],
+          "type": "color"
+        },
+        {
+          "default": "#ffab1f",
+          "group": "Stream",
+          "id": "hot3",
+          "label": "Stream near",
+          "sweet": [
+            "#ffab1f",
+            "#b7ff5a",
+            "#ff5a5a"
+          ],
+          "type": "color"
+        },
+        {
+          "default": "#c9a3ea",
+          "group": "Ink",
+          "id": "ink",
+          "label": "Lines",
+          "role": "ink",
+          "sweet": [
+            "#c9a3ea",
+            "#a3d5ea",
+            "#eac7a3",
+            "#b9eaa3"
+          ],
+          "type": "color"
+        },
+        {
+          "default": "#5a2c96",
+          "group": "Ink",
+          "id": "deep",
+          "label": "Line shade",
+          "sweet": [
+            "#5a2c96",
+            "#1f5d8c",
+            "#8c4a1f"
+          ],
+          "type": "color"
+        },
+        {
+          "default": "#7b3fd0",
+          "group": "Ink",
+          "id": "far",
+          "label": "Far tint",
+          "sweet": [
+            "#7b3fd0",
+            "#2f7fd0",
+            "#d03f6b"
+          ],
+          "type": "color"
+        },
+        {
+          "default": "#0a0410",
+          "group": "Ink",
+          "id": "gap",
+          "label": "Gaps",
+          "role": "paper",
+          "sweet": [
+            "#0a0410",
+            "#041010",
+            "#100804"
+          ],
+          "type": "color"
+        },
+        {
+          "default": 0.9,
+          "group": "Finish",
+          "id": "relief",
+          "label": "Relief",
+          "max": 1.0,
+          "min": 0.0,
+          "step": 0.02,
+          "sweet": [
+            0.6,
+            1
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.6,
+          "group": "Finish",
+          "id": "gloss",
+          "label": "Gloss",
+          "max": 1.0,
+          "min": 0.0,
+          "step": 0.02,
+          "sweet": [
+            0.4,
+            0.8
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.5,
+          "group": "Finish",
+          "id": "grain",
+          "label": "Grain",
+          "max": 1.0,
+          "min": 0.0,
+          "step": 0.02,
+          "sweet": [
+            0.3,
+            0.6
+          ],
+          "type": "number"
+        },
+        {
+          "default": 0.85,
+          "group": "Finish",
+          "id": "dusk",
+          "label": "Dusk",
+          "max": 1.0,
+          "min": 0.0,
+          "step": 0.02,
+          "sweet": [
+            0.6,
+            1
+          ],
+          "type": "number"
+        },
+        {
+          "default": 1,
+          "group": "Flow",
+          "hidden": true,
+          "id": "stir",
+          "label": "Stir",
+          "max": 1.0,
+          "min": 0.0,
+          "step": 0.01,
+          "type": "number"
+        }
+      ],
+      "passes": [
+        {
+          "entry": "shaders/currents.wgsl",
+          "id": "main",
+          "kind": "wgsl",
+          "output": {
+            "format": "rgba8_unorm",
+            "id": "out",
+            "scale": 1.0
+          },
+          "stage": "live",
+          "uses": [
+            "lt::hash",
+            "lt::noise"
+          ]
+        }
+      ],
+      "runtimeClass": "sandboxed-gpu",
+      "scenes": [
+        {
+          "id": "currents-classic",
+          "label": "Currents Classic",
+          "params": {
+            "chrome": "#b9b9bd",
+            "deep": "#5a2c96",
+            "far": "#7b3fd0",
+            "gap": "#0a0410",
+            "hot1": "#e3202b",
+            "hot2": "#ff5a93",
+            "hot3": "#ffab1f",
+            "ink": "#c9a3ea",
+            "lines": 118,
+            "wake": 0.18
+          }
+        },
+        {
+          "id": "cyan-wake",
+          "label": "Cyan Wake",
+          "params": {
+            "chrome": "#9fb6c9",
+            "deep": "#1f5d8c",
+            "far": "#2f7fd0",
+            "gap": "#041010",
+            "hot1": "#2bd6c4",
+            "hot2": "#6ee7ff",
+            "hot3": "#b7ff5a",
+            "ink": "#a3d5ea",
+            "lines": 132,
+            "wake": 0.21
+          }
+        },
+        {
+          "id": "amber-dusk",
+          "label": "Amber Dusk",
+          "params": {
+            "chrome": "#d8c9a8",
+            "deep": "#8c4a1f",
+            "far": "#d03f6b",
+            "gap": "#100804",
+            "hot1": "#ffe14a",
+            "hot2": "#ff9a3c",
+            "hot3": "#ff5a5a",
+            "ink": "#eac7a3",
+            "lines": 96,
+            "wake": 0.16
+          }
+        }
+      ],
+      "signals": [
+        {
+          "id": "tap",
+          "kind": "cue",
+          "label": "Stir / Calm"
+        },
+        {
+          "id": "scroll",
+          "kind": "driver",
+          "label": "Scroll",
+          "max": 1.0,
+          "min": 0.0,
+          "type": "number"
+        }
+      ],
+      "sizes": [
+        "1:1",
+        "4:5",
+        "9:16"
+      ],
+      "states": [
+        {
+          "id": "calm",
+          "layer": "water",
+          "values": {
+            "stir": 0
+          }
+        },
+        {
+          "id": "stirred",
+          "layer": "water",
+          "values": {
+            "stir": 1
+          }
+        },
+        {
+          "id": "scroll_start",
+          "layer": "scroll_sweep",
+          "values": {
+            "ballX": 0.545,
+            "flow": 31,
+            "tilt": 47,
+            "wake": 0.18
+          }
+        },
+        {
+          "id": "scroll_mid",
+          "layer": "scroll_sweep",
+          "values": {
+            "ballX": 0.48,
+            "flow": 18,
+            "tilt": 56,
+            "wake": 0.22
+          }
+        },
+        {
+          "id": "scroll_end",
+          "layer": "scroll_sweep",
+          "values": {
+            "ballX": 0.42,
+            "flow": 5,
+            "tilt": 64,
+            "wake": 0.24
+          }
+        }
+      ],
+      "temporal": "continuous",
+      "transitions": [
+        {
+          "from": "calm",
+          "layer": "water",
+          "motion": {
+            "bounce": 0.0,
+            "duration": 2.4,
+            "kind": "spring"
+          },
+          "to": "stirred",
+          "when": "tap"
+        },
+        {
+          "from": "stirred",
+          "layer": "water",
+          "motion": {
+            "bounce": 0.0,
+            "duration": 1.6,
+            "kind": "spring"
+          },
+          "to": "calm",
+          "when": "tap"
+        }
+      ],
+      "version": 1
+    }
+  },
+  "config": {
+    "params": {},
+    "roles": {},
+    "states": {},
+    "locks": [],
+    "slots": {}
+  },
+  "baked": {
+    "outputs": [
+      {
+        "id": "shaders",
+        "stage": "shaders",
+        "inputHash": "sha256:e4d0b862e8be23c9a561881ed45547a13577496bd4d48a1697e1bdd6fac5f778",
+        "runnerHash": "sha256:15d583e7c39c896d2c141f5f9f3dbf66c604402350c6dfb9415140f26f1f7380",
+        "assets": [
+          "sha256:a2e0cc9a5d74e9105323b2e4cb58369e04bfc5650ecf9283e50f04e6c6f3a7ca"
+        ],
+        "shaders": [
+          "currents"
+        ]
+      }
+    ],
+    "shaders": {
+      "currents": {
+        "targets": {
+          "glsl_es300": "#version 300 es\n\nprecision highp float;\nprecision highp int;\n\nstruct FrameUniforms {\n    vec2 resolution;\n    float backing_scale;\n    float mm_per_px;\n    float ambient_secs;\n    float cue_secs;\n    float transition_secs;\n    float calm;\n    float aspect;\n    float y_sign;\n    uint frame_index;\n    uint _pad0_;\n};\nstruct Params {\n    float tilt;\n    float fov;\n    float flow;\n    float lines;\n    float duty;\n    float wake;\n    float swirl;\n    float fold;\n    float islands;\n    float reach;\n    float bend;\n    float speed;\n    vec4 seed;\n    float ballX;\n    float ballY;\n    float ballSize;\n    float pool;\n    vec4 chrome;\n    float stream;\n    float _pad0_;\n    float _pad1_;\n    float _pad2_;\n    vec4 hot1_;\n    vec4 hot2_;\n    vec4 hot3_;\n    vec4 ink;\n    vec4 deep;\n    vec4 far;\n    vec4 gap;\n    float relief;\n    float gloss;\n    float grain;\n    float dusk;\n    float stir;\n    float _pad3_;\n    float _pad4_;\n    float _pad5_;\n};\nstruct VsOut {\n    vec4 pos;\n    vec2 uv;\n};\nconst float CURRENTS_PI = 3.1415927;\nconst vec3 CURRENTS_EYE = vec3(0.0, 1.0, 0.0);\n\nuniform FrameUniforms_block_0Fragment { FrameUniforms _group_0_binding_0_fs; };\n\nuniform Params_block_1Fragment { Params _group_0_binding_1_fs; };\n\nsmooth in vec2 _vs2fs_location0;\nlayout(location = 0) out vec4 _fs2p_location0;\n\nfloat lt_dpdy(float v_1) {\n    float _e1 = dFdy(v_1);\n    float _e4 = _group_0_binding_0_fs.y_sign;\n    return (_e1 * _e4);\n}\n\nvec2 lt_grad(float v_2) {\n    float _e1 = dFdx(v_2);\n    float _e2 = dFdy(v_2);\n    float _e5 = _group_0_binding_0_fs.y_sign;\n    return vec2(_e1, (_e2 * _e5));\n}\n\nfloat hash_11_(float p) {\n    float q = 0.0;\n    q = fract((p * 0.1031));\n    float _e5 = q;\n    float _e6 = q;\n    q = (_e5 * (_e6 + 33.33));\n    float _e10 = q;\n    float _e11 = q;\n    float _e12 = q;\n    q = (_e10 * (_e11 + _e12));\n    float _e15 = q;\n    return fract(_e15);\n}\n\nfloat hash_12_(vec2 p_1) {\n    vec3 p3_ = vec3(0.0);\n    p3_ = fract((p_1.xyx * 0.1031));\n    vec3 _e6 = p3_;\n    vec3 _e7 = p3_;\n    vec3 _e8 = p3_;\n    p3_ = (_e6 + vec3(dot(_e7, (_e8.yzx + vec3(33.33)))));\n    float _e17 = p3_.x;\n    float _e19 = p3_.y;\n    float _e22 = p3_.z;\n    return fract(((_e17 + _e19) * _e22));\n}\n\nfloat hash_13_(vec3 p_2) {\n    vec3 p3_1 = vec3(0.0);\n    p3_1 = fract((p_2 * 0.1031));\n    vec3 _e5 = p3_1;\n    vec3 _e6 = p3_1;\n    vec3 _e7 = p3_1;\n    p3_1 = (_e5 + vec3(dot(_e6, (_e7.zyx + vec3(31.32)))));\n    float _e16 = p3_1.x;\n    float _e18 = p3_1.y;\n    float _e21 = p3_1.z;\n    return fract(((_e16 + _e18) * _e21));\n}\n\nvec2 hash_21_(float p_3) {\n    vec3 p3_2 = vec3(0.0);\n    p3_2 = fract((vec3(p_3) * vec3(0.1031, 0.103, 0.0973)));\n    vec3 _e9 = p3_2;\n    vec3 _e10 = p3_2;\n    vec3 _e11 = p3_2;\n    p3_2 = (_e9 + vec3(dot(_e10, (_e11.yzx + vec3(33.33)))));\n    vec3 _e19 = p3_2;\n    vec3 _e21 = p3_2;\n    vec3 _e24 = p3_2;\n    return fract(((_e19.xx + _e21.yz) * _e24.zy));\n}\n\nvec2 hash_22_(vec2 p_4) {\n    vec3 p3_3 = vec3(0.0);\n    p3_3 = fract((p_4.xyx * vec3(0.1031, 0.103, 0.0973)));\n    vec3 _e9 = p3_3;\n    vec3 _e10 = p3_3;\n    vec3 _e11 = p3_3;\n    p3_3 = (_e9 + vec3(dot(_e10, (_e11.yzx + vec3(33.33)))));\n    vec3 _e19 = p3_3;\n    vec3 _e21 = p3_3;\n    vec3 _e24 = p3_3;\n    return fract(((_e19.xx + _e21.yz) * _e24.zy));\n}\n\nvec2 hash_23_(vec3 p_5) {\n    vec3 p3_4 = vec3(0.0);\n    p3_4 = fract((p_5 * vec3(0.1031, 0.103, 0.0973)));\n    vec3 _e8 = p3_4;\n    vec3 _e9 = p3_4;\n    vec3 _e10 = p3_4;\n    p3_4 = (_e8 + vec3(dot(_e9, (_e10.yzx + vec3(33.33)))));\n    vec3 _e18 = p3_4;\n    vec3 _e20 = p3_4;\n    vec3 _e23 = p3_4;\n    return fract(((_e18.xx + _e20.yz) * _e23.zy));\n}\n\nvec3 hash_31_(float p_6) {\n    vec3 p3_5 = vec3(0.0);\n    p3_5 = fract((vec3(p_6) * vec3(0.1031, 0.103, 0.0973)));\n    vec3 _e9 = p3_5;\n    vec3 _e10 = p3_5;\n    vec3 _e11 = p3_5;\n    p3_5 = (_e9 + vec3(dot(_e10, (_e11.yzx + vec3(33.33)))));\n    vec3 _e19 = p3_5;\n    vec3 _e21 = p3_5;\n    vec3 _e24 = p3_5;\n    return fract(((_e19.xxy + _e21.yzz) * _e24.zyx));\n}\n\nvec3 hash_32_(vec2 p_7) {\n    vec3 p3_6 = vec3(0.0);\n    p3_6 = fract((p_7.xyx * vec3(0.1031, 0.103, 0.0973)));\n    vec3 _e9 = p3_6;\n    vec3 _e10 = p3_6;\n    vec3 _e11 = p3_6;\n    p3_6 = (_e9 + vec3(dot(_e10, (_e11.yxz + vec3(33.33)))));\n    vec3 _e19 = p3_6;\n    vec3 _e21 = p3_6;\n    vec3 _e24 = p3_6;\n    return fract(((_e19.xxy + _e21.yzz) * _e24.zyx));\n}\n\nvec3 hash_33_(vec3 p_8) {\n    vec3 p3_7 = vec3(0.0);\n    p3_7 = fract((p_8 * vec3(0.1031, 0.103, 0.0973)));\n    vec3 _e8 = p3_7;\n    vec3 _e9 = p3_7;\n    vec3 _e10 = p3_7;\n    p3_7 = (_e8 + vec3(dot(_e9, (_e10.yxz + vec3(33.33)))));\n    vec3 _e18 = p3_7;\n    vec3 _e20 = p3_7;\n    vec3 _e23 = p3_7;\n    return fract(((_e18.xxy + _e20.yxx) * _e23.zyx));\n}\n\nvec4 hash_42_(vec2 p_9) {\n    vec4 p4_ = vec4(0.0);\n    p4_ = fract((p_9.xyxy * vec4(0.1031, 0.103, 0.0973, 0.1099)));\n    vec4 _e10 = p4_;\n    vec4 _e11 = p4_;\n    vec4 _e12 = p4_;\n    p4_ = (_e10 + vec4(dot(_e11, (_e12.wzxy + vec4(33.33)))));\n    vec4 _e20 = p4_;\n    vec4 _e22 = p4_;\n    vec4 _e25 = p4_;\n    return fract(((_e20.xxyz + _e22.yzzw) * _e25.zywx));\n}\n\nuint hash_pcg(uint v_3) {\n    uint state = ((v_3 * 747796405u) + 2891336453u);\n    uint word = (((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u);\n    return ((word >> 22u) ^ word);\n}\n\nuvec2 hash_pcg2_(uvec2 v_4) {\n    uvec2 w = uvec2(0u);\n    w = ((v_4 * 1664525u) + uvec2(1013904223u));\n    uint _e9 = w.x;\n    uint _e11 = w.y;\n    w.x = (_e9 + (_e11 * 1664525u));\n    uint _e17 = w.y;\n    uint _e19 = w.x;\n    w.y = (_e17 + (_e19 * 1664525u));\n    uvec2 _e23 = w;\n    uvec2 _e24 = w;\n    w = (_e23 ^ (_e24 >> uvec2(16u)));\n    uint _e31 = w.x;\n    uint _e33 = w.y;\n    w.x = (_e31 + (_e33 * 1664525u));\n    uint _e39 = w.y;\n    uint _e41 = w.x;\n    w.y = (_e39 + (_e41 * 1664525u));\n    uvec2 _e45 = w;\n    uvec2 _e46 = w;\n    w = (_e45 ^ (_e46 >> uvec2(16u)));\n    uvec2 _e51 = w;\n    return _e51;\n}\n\nfloat hash_cell(ivec2 c) {\n    uvec2 _e2 = hash_pcg2_(uvec2(c));\n    return (float((_e2.x >> 8u)) * 5.9604645e-8);\n}\n\nuvec3 hash_pcg3_(uvec3 v_5) {\n    uvec3 w_1 = uvec3(0u);\n    w_1 = ((v_5 * 1664525u) + uvec3(1013904223u));\n    uint _e9 = w_1.x;\n    uint _e11 = w_1.y;\n    uint _e13 = w_1.z;\n    w_1.x = (_e9 + (_e11 * _e13));\n    uint _e18 = w_1.y;\n    uint _e20 = w_1.z;\n    uint _e22 = w_1.x;\n    w_1.y = (_e18 + (_e20 * _e22));\n    uint _e27 = w_1.z;\n    uint _e29 = w_1.x;\n    uint _e31 = w_1.y;\n    w_1.z = (_e27 + (_e29 * _e31));\n    uvec3 _e34 = w_1;\n    uvec3 _e35 = w_1;\n    w_1 = (_e34 ^ (_e35 >> uvec3(16u)));\n    uint _e42 = w_1.x;\n    uint _e44 = w_1.y;\n    uint _e46 = w_1.z;\n    w_1.x = (_e42 + (_e44 * _e46));\n    uint _e51 = w_1.y;\n    uint _e53 = w_1.z;\n    uint _e55 = w_1.x;\n    w_1.y = (_e51 + (_e53 * _e55));\n    uint _e60 = w_1.z;\n    uint _e62 = w_1.x;\n    uint _e64 = w_1.y;\n    w_1.z = (_e60 + (_e62 * _e64));\n    uvec3 _e67 = w_1;\n    return _e67;\n}\n\nvec3 hash_cell3_(ivec3 c_1) {\n    uvec3 _e2 = hash_pcg3_(uvec3(c_1));\n    return (vec3((_e2 >> uvec3(8u))) * 5.9604645e-8);\n}\n\nfloat noise_value2_(vec2 p_10) {\n    vec2 i_6 = floor(p_10);\n    vec2 f = fract(p_10);\n    vec2 u = ((f * f) * (vec2(3.0) - (2.0 * f)));\n    float _e10 = hash_12_(i_6);\n    float _e15 = hash_12_((i_6 + vec2(1.0, 0.0)));\n    float _e20 = hash_12_((i_6 + vec2(0.0, 1.0)));\n    float _e25 = hash_12_((i_6 + vec2(1.0, 1.0)));\n    return mix(mix(_e10, _e15, u.x), mix(_e20, _e25, u.x), u.y);\n}\n\nfloat noise_value3_(vec3 p_11) {\n    vec3 i_7 = floor(p_11);\n    vec3 f_1 = fract(p_11);\n    vec3 u_1 = ((f_1 * f_1) * (vec3(3.0) - (2.0 * f_1)));\n    float _e10 = hash_13_(i_7);\n    float _e16 = hash_13_((i_7 + vec3(1.0, 0.0, 0.0)));\n    float a = mix(_e10, _e16, u_1.x);\n    float _e24 = hash_13_((i_7 + vec3(0.0, 1.0, 0.0)));\n    float _e30 = hash_13_((i_7 + vec3(1.0, 1.0, 0.0)));\n    float b = mix(_e24, _e30, u_1.x);\n    float _e38 = hash_13_((i_7 + vec3(0.0, 0.0, 1.0)));\n    float _e44 = hash_13_((i_7 + vec3(1.0, 0.0, 1.0)));\n    float c_4 = mix(_e38, _e44, u_1.x);\n    float _e52 = hash_13_((i_7 + vec3(0.0, 1.0, 1.0)));\n    float _e58 = hash_13_((i_7 + vec3(1.0, 1.0, 1.0)));\n    float d = mix(_e52, _e58, u_1.x);\n    return mix(mix(a, b, u_1.y), mix(c_4, d, u_1.y), u_1.z);\n}\n\nvec2 noise_grad2_(vec2 i) {\n    float _e1 = hash_12_(i);\n    float a_1 = (_e1 * 6.2831855);\n    return vec2(cos(a_1), sin(a_1));\n}\n\nfloat noise_gradient2_(vec2 p_12) {\n    vec2 i_8 = floor(p_12);\n    vec2 f_2 = fract(p_12);\n    vec2 u_2 = (((f_2 * f_2) * f_2) * ((f_2 * ((f_2 * 6.0) - vec2(15.0))) + vec2(10.0)));\n    vec2 _e15 = noise_grad2_(i_8);\n    float a_2 = dot(_e15, f_2);\n    vec2 _e21 = noise_grad2_((i_8 + vec2(1.0, 0.0)));\n    float b_1 = dot(_e21, (f_2 - vec2(1.0, 0.0)));\n    vec2 _e31 = noise_grad2_((i_8 + vec2(0.0, 1.0)));\n    float c_5 = dot(_e31, (f_2 - vec2(0.0, 1.0)));\n    vec2 _e41 = noise_grad2_((i_8 + vec2(1.0, 1.0)));\n    float d_1 = dot(_e41, (f_2 - vec2(1.0, 1.0)));\n    return (1.4142137 * mix(mix(a_2, b_1, u_2.x), mix(c_5, d_1, u_2.x), u_2.y));\n}\n\nvec3 noise_grad3_(vec3 i_1) {\n    vec3 _e1 = hash_33_(i_1);\n    return normalize((((_e1 * 2.0) - vec3(1.0)) + vec3(0.0001)));\n}\n\nfloat noise_gradient3_(vec3 p_13) {\n    vec3 i_9 = floor(p_13);\n    vec3 f_3 = fract(p_13);\n    vec3 u_3 = (((f_3 * f_3) * f_3) * ((f_3 * ((f_3 * 6.0) - vec3(15.0))) + vec3(10.0)));\n    vec3 _e15 = noise_grad3_(i_9);\n    vec3 _e22 = noise_grad3_((i_9 + vec3(1.0, 0.0, 0.0)));\n    float a_3 = mix(dot(_e15, f_3), dot(_e22, (f_3 - vec3(1.0, 0.0, 0.0))), u_3.x);\n    vec3 _e36 = noise_grad3_((i_9 + vec3(0.0, 1.0, 0.0)));\n    vec3 _e48 = noise_grad3_((i_9 + vec3(1.0, 1.0, 0.0)));\n    float b_2 = mix(dot(_e36, (f_3 - vec3(0.0, 1.0, 0.0))), dot(_e48, (f_3 - vec3(1.0, 1.0, 0.0))), u_3.x);\n    vec3 _e62 = noise_grad3_((i_9 + vec3(0.0, 0.0, 1.0)));\n    vec3 _e74 = noise_grad3_((i_9 + vec3(1.0, 0.0, 1.0)));\n    float c_6 = mix(dot(_e62, (f_3 - vec3(0.0, 0.0, 1.0))), dot(_e74, (f_3 - vec3(1.0, 0.0, 1.0))), u_3.x);\n    vec3 _e88 = noise_grad3_((i_9 + vec3(0.0, 1.0, 1.0)));\n    vec3 _e100 = noise_grad3_((i_9 + vec3(1.0, 1.0, 1.0)));\n    float d_2 = mix(dot(_e88, (f_3 - vec3(0.0, 1.0, 1.0))), dot(_e100, (f_3 - vec3(1.0, 1.0, 1.0))), u_3.x);\n    return (1.1547005 * mix(mix(a_3, b_2, u_3.y), mix(c_6, d_2, u_3.y), u_3.z));\n}\n\nvec2 noise_octave2_(vec2 p_14) {\n    return ((vec2(((1.6 * p_14.x) - (1.2 * p_14.y)), ((1.2 * p_14.x) + (1.6 * p_14.y))) * 1.015) + vec2(17.1));\n}\n\nfloat noise_fbm2_(vec2 p_15, int octaves) {\n    vec2 q_1 = vec2(0.0);\n    float s = 0.0;\n    float w_2 = 0.5;\n    float sum = 0.0;\n    int i_2 = 0;\n    q_1 = p_15;\n    bool loop_init = true;\n    while(true) {\n        if (!loop_init) {\n            int _e28 = i_2;\n            i_2 = (_e28 + 1);\n        }\n        loop_init = false;\n        int _e11 = i_2;\n        if ((_e11 < octaves)) {\n        } else {\n            break;\n        }\n        {\n            float _e13 = w_2;\n            vec2 _e14 = q_1;\n            float _e15 = noise_gradient2_(_e14);\n            float _e17 = s;\n            s = (_e17 + (_e13 * _e15));\n            float _e19 = w_2;\n            float _e20 = sum;\n            sum = (_e20 + _e19);\n            vec2 _e22 = q_1;\n            vec2 _e23 = noise_octave2_(_e22);\n            q_1 = _e23;\n            float _e25 = w_2;\n            w_2 = (_e25 * 0.5);\n        }\n    }\n    float _e30 = s;\n    float _e31 = sum;\n    return (_e30 / max(_e31, 1e-6));\n}\n\nfloat noise_fbm3_(vec3 p_16, int octaves_1) {\n    vec3 q_2 = vec3(0.0);\n    float s_1 = 0.0;\n    float w_3 = 0.5;\n    float sum_1 = 0.0;\n    int i_3 = 0;\n    q_2 = p_16;\n    bool loop_init_1 = true;\n    while(true) {\n        if (!loop_init_1) {\n            int _e36 = i_3;\n            i_3 = (_e36 + 1);\n        }\n        loop_init_1 = false;\n        int _e11 = i_3;\n        if ((_e11 < octaves_1)) {\n        } else {\n            break;\n        }\n        {\n            float _e13 = w_3;\n            vec3 _e14 = q_2;\n            float _e15 = noise_gradient3_(_e14);\n            float _e17 = s_1;\n            s_1 = (_e17 + (_e13 * _e15));\n            float _e19 = w_3;\n            float _e20 = sum_1;\n            sum_1 = (_e20 + _e19);\n            vec3 _e22 = q_2;\n            vec2 _e24 = noise_octave2_(_e22.xy);\n            float _e26 = q_2.z;\n            q_2 = vec3(_e24, ((_e26 * 2.03) + 11.3));\n            float _e33 = w_3;\n            w_3 = (_e33 * 0.5);\n        }\n    }\n    float _e38 = s_1;\n    float _e39 = sum_1;\n    return (_e38 / max(_e39, 1e-6));\n}\n\nfloat noise_fbmValue2_(vec2 p_17, int octaves_2) {\n    vec2 q_3 = vec2(0.0);\n    float s_2 = 0.0;\n    float w_4 = 0.5;\n    float sum_2 = 0.0;\n    int i_4 = 0;\n    q_3 = p_17;\n    bool loop_init_2 = true;\n    while(true) {\n        if (!loop_init_2) {\n            int _e28 = i_4;\n            i_4 = (_e28 + 1);\n        }\n        loop_init_2 = false;\n        int _e11 = i_4;\n        if ((_e11 < octaves_2)) {\n        } else {\n            break;\n        }\n        {\n            float _e13 = w_4;\n            vec2 _e14 = q_3;\n            float _e15 = noise_value2_(_e14);\n            float _e17 = s_2;\n            s_2 = (_e17 + (_e13 * _e15));\n            float _e19 = w_4;\n            float _e20 = sum_2;\n            sum_2 = (_e20 + _e19);\n            vec2 _e22 = q_3;\n            vec2 _e23 = noise_octave2_(_e22);\n            q_3 = _e23;\n            float _e25 = w_4;\n            w_4 = (_e25 * 0.5);\n        }\n    }\n    float _e30 = s_2;\n    float _e31 = sum_2;\n    return (_e30 / max(_e31, 1e-6));\n}\n\nfloat noise_ridged2_(vec2 p_18, int octaves_3) {\n    vec2 q_4 = vec2(0.0);\n    float s_3 = 0.0;\n    float w_5 = 0.5;\n    float sum_3 = 0.0;\n    int i_5 = 0;\n    q_4 = p_18;\n    bool loop_init_3 = true;\n    while(true) {\n        if (!loop_init_3) {\n            int _e32 = i_5;\n            i_5 = (_e32 + 1);\n        }\n        loop_init_3 = false;\n        int _e11 = i_5;\n        if ((_e11 < octaves_3)) {\n        } else {\n            break;\n        }\n        {\n            vec2 _e13 = q_4;\n            float _e14 = noise_gradient2_(_e13);\n            float n = (1.0 - abs(_e14));\n            float _e18 = w_5;\n            float _e21 = s_3;\n            s_3 = (_e21 + ((_e18 * n) * n));\n            float _e23 = w_5;\n            float _e24 = sum_3;\n            sum_3 = (_e24 + _e23);\n            vec2 _e26 = q_4;\n            vec2 _e27 = noise_octave2_(_e26);\n            q_4 = _e27;\n            float _e29 = w_5;\n            w_5 = (_e29 * 0.5);\n        }\n    }\n    float _e34 = s_3;\n    float _e35 = sum_3;\n    return (_e34 / max(_e35, 1e-6));\n}\n\nvec2 noise_warp2_(vec2 p_19, int octaves_4) {\n    float _e2 = noise_fbm2_(p_19, octaves_4);\n    float _e7 = noise_fbm2_((p_19 + vec2(5.2, 1.3)), octaves_4);\n    return vec2(_e2, _e7);\n}\n\nfloat noise_cellValue2_(vec2 p_20) {\n    vec2 i_10 = floor(p_20);\n    vec2 f_4 = fract(p_20);\n    vec2 u_4 = ((f_4 * f_4) * (vec2(3.0) - (2.0 * f_4)));\n    ivec2 c_7 = ivec2(i_10);\n    float _e11 = hash_cell(c_7);\n    float _e16 = hash_cell((c_7 + ivec2(1, 0)));\n    float _e21 = hash_cell((c_7 + ivec2(0, 1)));\n    float _e26 = hash_cell((c_7 + ivec2(1, 1)));\n    return mix(mix(_e11, _e16, u_4.x), mix(_e21, _e26, u_4.x), u_4.y);\n}\n\nfloat noise_cellValue3_(vec3 p_21) {\n    vec3 i_11 = floor(p_21);\n    vec3 f_5 = fract(p_21);\n    vec3 u_5 = ((f_5 * f_5) * (vec3(3.0) - (2.0 * f_5)));\n    ivec3 c_8 = ivec3(i_11);\n    vec3 _e11 = hash_cell3_(c_8);\n    vec3 _e18 = hash_cell3_((c_8 + ivec3(1, 0, 0)));\n    float a_4 = mix(_e11.x, _e18.x, u_5.x);\n    vec3 _e27 = hash_cell3_((c_8 + ivec3(0, 1, 0)));\n    vec3 _e34 = hash_cell3_((c_8 + ivec3(1, 1, 0)));\n    float b_3 = mix(_e27.x, _e34.x, u_5.x);\n    vec3 _e43 = hash_cell3_((c_8 + ivec3(0, 0, 1)));\n    vec3 _e50 = hash_cell3_((c_8 + ivec3(1, 0, 1)));\n    float c2_ = mix(_e43.x, _e50.x, u_5.x);\n    vec3 _e59 = hash_cell3_((c_8 + ivec3(0, 1, 1)));\n    vec3 _e66 = hash_cell3_((c_8 + ivec3(1, 1, 1)));\n    float d_3 = mix(_e59.x, _e66.x, u_5.x);\n    return mix(mix(a_4, b_3, u_5.y), mix(c2_, d_3, u_5.y), u_5.z);\n}\n\nvec2 noise_cellGrad2_(ivec2 c_2) {\n    float _e1 = hash_cell(c_2);\n    float a_5 = (_e1 * 6.2831855);\n    return vec2(cos(a_5), sin(a_5));\n}\n\nfloat noise_cellGradient2_(vec2 p_22) {\n    vec2 i_12 = floor(p_22);\n    vec2 f_6 = fract(p_22);\n    vec2 u_6 = (((f_6 * f_6) * f_6) * ((f_6 * ((f_6 * 6.0) - vec2(15.0))) + vec2(10.0)));\n    ivec2 c_9 = ivec2(i_12);\n    vec2 _e16 = noise_cellGrad2_(c_9);\n    float a_6 = dot(_e16, f_6);\n    vec2 _e22 = noise_cellGrad2_((c_9 + ivec2(1, 0)));\n    float b_4 = dot(_e22, (f_6 - vec2(1.0, 0.0)));\n    vec2 _e32 = noise_cellGrad2_((c_9 + ivec2(0, 1)));\n    float c2_1 = dot(_e32, (f_6 - vec2(0.0, 1.0)));\n    vec2 _e42 = noise_cellGrad2_((c_9 + ivec2(1, 1)));\n    float d_4 = dot(_e42, (f_6 - vec2(1.0, 1.0)));\n    return (1.4142137 * mix(mix(a_6, b_4, u_6.x), mix(c2_1, d_4, u_6.x), u_6.y));\n}\n\nvec3 noise_cellGrad3_(ivec3 c_3) {\n    vec3 _e1 = hash_cell3_(c_3);\n    return normalize((((_e1 * 2.0) - vec3(1.0)) + vec3(0.0001)));\n}\n\nfloat noise_cellGradient3_(vec3 p_23) {\n    vec3 i_13 = floor(p_23);\n    vec3 f_7 = fract(p_23);\n    vec3 u_7 = (((f_7 * f_7) * f_7) * ((f_7 * ((f_7 * 6.0) - vec3(15.0))) + vec3(10.0)));\n    ivec3 c_10 = ivec3(i_13);\n    vec3 _e16 = noise_cellGrad3_(c_10);\n    vec3 _e23 = noise_cellGrad3_((c_10 + ivec3(1, 0, 0)));\n    float a_7 = mix(dot(_e16, f_7), dot(_e23, (f_7 - vec3(1.0, 0.0, 0.0))), u_7.x);\n    vec3 _e37 = noise_cellGrad3_((c_10 + ivec3(0, 1, 0)));\n    vec3 _e49 = noise_cellGrad3_((c_10 + ivec3(1, 1, 0)));\n    float b_5 = mix(dot(_e37, (f_7 - vec3(0.0, 1.0, 0.0))), dot(_e49, (f_7 - vec3(1.0, 1.0, 0.0))), u_7.x);\n    vec3 _e63 = noise_cellGrad3_((c_10 + ivec3(0, 0, 1)));\n    vec3 _e75 = noise_cellGrad3_((c_10 + ivec3(1, 0, 1)));\n    float c2_2 = mix(dot(_e63, (f_7 - vec3(0.0, 0.0, 1.0))), dot(_e75, (f_7 - vec3(1.0, 0.0, 1.0))), u_7.x);\n    vec3 _e89 = noise_cellGrad3_((c_10 + ivec3(0, 1, 1)));\n    vec3 _e101 = noise_cellGrad3_((c_10 + ivec3(1, 1, 1)));\n    float d_5 = mix(dot(_e89, (f_7 - vec3(0.0, 1.0, 1.0))), dot(_e101, (f_7 - vec3(1.0, 1.0, 1.0))), u_7.x);\n    return (1.1547005 * mix(mix(a_7, b_5, u_7.y), mix(c2_2, d_5, u_7.y), u_7.z));\n}\n\nvec3 curr_ray_through(vec2 uv) {\n    float _e3 = _group_0_binding_1_fs.tilt;\n    float t = radians(_e3);\n    vec3 forward = vec3(0.0, -(sin(t)), cos(t));\n    vec3 up = vec3(0.0, cos(t), sin(t));\n    float _e16 = _group_0_binding_1_fs.fov;\n    float k = tan((radians(_e16) * 0.5));\n    float _e24 = _group_0_binding_0_fs.resolution.x;\n    float _e28 = _group_0_binding_0_fs.resolution.y;\n    float aspect = (_e24 / max(_e28, 1.0));\n    vec2 s_4 = vec2((((uv.x - 0.5) * 2.0) * aspect), ((0.5 - uv.y) * 2.0));\n    return normalize((forward + (k * ((s_4.x * vec3(1.0, 0.0, 0.0)) + (s_4.y * up)))));\n}\n\nvec2 curr_on_plane(vec3 origin, vec3 dir) {\n    float denom = ((abs(dir.y) < 0.0001) ? -0.0001 : dir.y);\n    vec3 hit = (origin + (dir * (-(origin.y) / denom)));\n    return vec2(hit.x, hit.z);\n}\n\nvec2 curr_stream_at(vec2 p_24, vec2 ball, float drift_t) {\n    float along = 0.0;\n    float across = 0.0;\n    float psi = 0.0;\n    float _e5 = _group_0_binding_1_fs.flow;\n    float a_8 = radians(_e5);\n    vec2 f_8 = vec2(sin(a_8), -(cos(a_8)));\n    vec2 n_1 = vec2(-(f_8.y), f_8.x);\n    vec2 q_5 = (p_24 - ball);\n    along = dot(q_5, f_8);\n    across = dot(q_5, n_1);\n    float _e22 = _group_0_binding_1_fs.pool;\n    float _e25 = _group_0_binding_1_fs.ballSize;\n    float rb = max((_e22 * _e25), 0.001);\n    float _e31 = along;\n    float _e32 = across;\n    float _e39 = _group_0_binding_1_fs.reach;\n    float behind = smoothstep(-0.12, 0.5, ((_e31 + (0.12 * abs(_e32))) + _e39));\n    float envelope = (behind * ((smoothstep(0.9, 1.7, (length(q_5) / rb)) * 0.9) + 0.1));\n    float _e52 = along;\n    float _e56 = across;\n    float _e60 = _group_0_binding_1_fs.swirl;\n    vec4 _e64 = _group_0_binding_1_fs.seed;\n    vec2 w_6 = ((vec2(((_e52 * 0.62) - drift_t), _e56) * _e60) + (_e64.zw * 91.0));\n    float _e75 = noise_fbm2_(((w_6 * 0.8) + vec2(11.3)), 3);\n    float _e82 = noise_fbm2_(((w_6 * 0.8) - vec2(7.9)), 3);\n    vec2 warp = vec2(_e75, _e82);\n    float _e86 = _group_0_binding_1_fs.fold;\n    vec2 w2_ = (w_6 + ((_e86 * 2.2) * warp));\n    float _e95 = noise_fbm2_((w2_ + vec2(3.1)), 4);\n    float _e100 = noise_fbm2_((w2_ - vec2(5.7)), 4);\n    vec2 push = vec2(_e95, _e100);\n    float _e104 = _group_0_binding_1_fs.wake;\n    float _e107 = _group_0_binding_1_fs.stir;\n    float amount = ((_e104 * _e107) * envelope);\n    float _e114 = along;\n    along = (_e114 + ((amount * 1.6) * push.x));\n    float _e120 = across;\n    across = (_e120 + ((amount * 2.2) * push.y));\n    float _e122 = along;\n    float _e123 = along;\n    float _e125 = across;\n    float _e126 = across;\n    float r2_ = ((_e122 * _e123) + (_e125 * _e126));\n    float _e129 = across;\n    psi = (_e129 * (1.0 - ((rb * rb) / max(r2_, (rb * rb)))));\n    vec4 _e140 = _group_0_binding_1_fs.seed;\n    vec2 s0_ = (_e140.xy * 37.0);\n    float _e146 = _group_0_binding_1_fs.bend;\n    float _e152 = noise_gradient2_(((q_5 * 0.9) + s0_));\n    float _e156 = noise_gradient2_(((q_5 * 2.1) - s0_));\n    float _e161 = psi;\n    psi = (_e161 + ((_e146 * 0.5) * (_e152 + (0.5 * _e156))));\n    float _e165 = _group_0_binding_1_fs.islands;\n    float _e172 = noise_gradient2_(((w2_ * 1.3) + vec2(9.0)));\n    float _e174 = psi;\n    psi = (_e174 + ((amount * _e165) * _e172));\n    float _e176 = psi;\n    return vec2(_e176, dot(q_5, f_8));\n}\n\nvec3 curr_hot_color(float along_1) {\n    vec4 _e3 = _group_0_binding_1_fs.hot1_;\n    vec4 _e7 = _group_0_binding_1_fs.hot2_;\n    vec3 c_11 = mix(_e3.xyz, _e7.xyz, smoothstep(-0.55, -0.02, along_1));\n    vec4 _e15 = _group_0_binding_1_fs.hot3_;\n    return mix(c_11, _e15.xyz, smoothstep(0.08, 0.42, along_1));\n}\n\nvec3 curr_plane_color(vec2 pa, float aa, vec2 g, float aa_psi, float depth) {\n    float mask = 0.0;\n    vec3 line = vec3(0.0);\n    vec3 col = vec3(0.0);\n    float psi_1 = pa.x;\n    float _e8 = _group_0_binding_1_fs.lines;\n    float c_12 = (psi_1 * _e8);\n    float f_9 = fract(c_12);\n    float _e13 = _group_0_binding_1_fs.duty;\n    float u_8 = clamp((f_9 / max(_e13, 0.01)), 0.0, 1.0);\n    float _e26 = _group_0_binding_1_fs.duty;\n    float _e29 = _group_0_binding_1_fs.duty;\n    mask = (smoothstep(0.0, max(aa, 0.0001), f_9) - smoothstep(_e26, (_e29 + max(aa, 0.0001)), f_9));\n    float _e36 = mask;\n    float _e39 = _group_0_binding_1_fs.duty;\n    mask = mix(_e36, _e39, smoothstep(0.45, 1.1, aa));\n    vec2 light = normalize(vec2(-0.55, 0.83));\n    float facing = (cos((CURRENTS_PI * u_8)) * dot(-(g), light));\n    float sharp = (1.0 - smoothstep(0.3, 0.9, aa));\n    vec4 _e61 = _group_0_binding_1_fs.far;\n    vec4 _e65 = _group_0_binding_1_fs.ink;\n    vec3 body = mix(_e61.xyz, _e65.xyz, smoothstep(3.1, 1.7, depth));\n    float _e73 = _group_0_binding_1_fs.relief;\n    float tone = (0.62 + (((0.38 * _e73) * facing) * sharp));\n    vec4 _e82 = _group_0_binding_1_fs.deep;\n    line = mix((_e82.xyz * 0.6), (body * 0.93), smoothstep(0.02, 0.56, tone));\n    float rim_light = (smoothstep(0.74, 0.96, tone) * sin((CURRENTS_PI * u_8)));\n    vec3 _e100 = line;\n    float _e109 = _group_0_binding_1_fs.gloss;\n    line = mix(_e100, mix(body, vec3(1.0, 0.95, 1.0), 0.45), ((_e109 * 1.4) * rim_light));\n    vec3 _e121 = line;\n    line = (_e121 * (0.88 + (0.12 * sin((CURRENTS_PI * u_8)))));\n    vec4 _e125 = _group_0_binding_1_fs.gap;\n    vec3 _e127 = line;\n    float _e128 = mask;\n    col = mix(_e125.xyz, _e127, _e128);\n    float st = _group_0_binding_1_fs.stream;\n    float band = (1.0 - smoothstep((st - aa_psi), (st + aa_psi), abs(psi_1)));\n    float rim = smoothstep((st * 0.55), max(st, 1e-5), abs(psi_1));\n    vec3 _e147 = curr_hot_color(pa.y);\n    vec3 hot = (_e147 * (1.0 - (0.28 * rim)));\n    float edge = (smoothstep(st, (st + (2.0 * aa_psi)), abs(psi_1)) * (1.0 - smoothstep((st + (2.0 * aa_psi)), (st + (5.0 * aa_psi)), abs(psi_1))));\n    float has_stream = step(0.0001, st);\n    vec3 _e171 = col;\n    vec4 _e174 = _group_0_binding_1_fs.gap;\n    col = mix(_e171, _e174.xyz, ((edge * 0.8) * has_stream));\n    vec3 _e180 = col;\n    col = mix(_e180, hot, (band * has_stream));\n    vec3 _e183 = col;\n    return _e183;\n}\n\nvec4 shade(vec2 uv_1) {\n    vec3 col_1 = vec3(0.0);\n    vec3 env = vec3(0.0);\n    vec3 paint = vec3(0.0);\n    vec2 _e3 = _group_0_binding_0_fs.resolution;\n    vec2 px = (uv_1 * _e3);\n    float _e7 = _group_0_binding_0_fs.ambient_secs;\n    float _e10 = _group_0_binding_1_fs.speed;\n    float _e14 = _group_0_binding_0_fs.calm;\n    float drift_t_1 = ((_e7 * _e10) * (1.0 - _e14));\n    vec3 _e18 = curr_ray_through(uv_1);\n    float _e22 = _group_0_binding_1_fs.ballX;\n    float _e25 = _group_0_binding_1_fs.ballY;\n    vec3 _e27 = curr_ray_through(vec2(_e22, _e25));\n    vec2 _e28 = curr_on_plane(CURRENTS_EYE, _e27);\n    float _e32 = _group_0_binding_1_fs.ballSize;\n    vec3 center = vec3(_e28.x, _e32, _e28.y);\n    vec2 _e36 = curr_on_plane(CURRENTS_EYE, _e18);\n    float depth_1 = length((vec3(_e36.x, 0.0, _e36.y) - CURRENTS_EYE));\n    vec2 _e44 = curr_stream_at(_e36, _e28, drift_t_1);\n    vec2 _e46 = lt_grad(_e44.x);\n    float aa_psi_1 = max(length(_e46), 1e-6);\n    vec2 g_1 = (_e46 / vec2(aa_psi_1));\n    float _e54 = _group_0_binding_1_fs.lines;\n    vec3 _e56 = curr_plane_color(_e44, (aa_psi_1 * _e54), g_1, aa_psi_1, depth_1);\n    col_1 = _e56;\n    vec3 sun = normalize(vec3(-0.45, 0.8, 0.42));\n    vec3 to_center = (center - vec3(_e36.x, 0.0, _e36.y));\n    float tc = max(dot(to_center, sun), 0.0);\n    float miss = length((to_center - (sun * tc)));\n    float _e78 = _group_0_binding_1_fs.ballSize;\n    float _e83 = _group_0_binding_1_fs.ballSize;\n    vec3 _e88 = col_1;\n    col_1 = (_e88 * mix(0.45, 1.0, smoothstep((_e78 * 0.5), (_e83 * 1.15), miss)));\n    float corner = length(((uv_1 - vec2(1.02, -0.04)) * vec2(0.85, 1.25)));\n    float night = smoothstep(0.78, 0.12, corner);\n    float _e106 = _group_0_binding_1_fs.dusk;\n    vec3 _e109 = col_1;\n    col_1 = (_e109 * mix(1.0, 0.04, (_e106 * night)));\n    vec3 _e111 = col_1;\n    vec3 _e112 = col_1;\n    vec4 _e115 = _group_0_binding_1_fs.far;\n    float _e122 = _group_0_binding_1_fs.dusk;\n    col_1 = mix(_e111, ((_e112 * _e115.xyz) * 1.6), ((0.35 * _e122) * smoothstep(1.4, 2.8, depth_1)));\n    vec3 oc = (CURRENTS_EYE - center);\n    float b_6 = dot(oc, _e18);\n    float _e137 = _group_0_binding_1_fs.ballSize;\n    float _e140 = _group_0_binding_1_fs.ballSize;\n    float disc = ((b_6 * b_6) - (dot(oc, oc) - (_e137 * _e140)));\n    float _e144 = fwidth(disc);\n    float fw_disc = max(_e144, 1e-6);\n    if ((disc > 0.0)) {\n        float t_1 = (-(b_6) - sqrt(disc));\n        vec3 hit_1 = (CURRENTS_EYE + (_e18 * t_1));\n        float _e158 = _group_0_binding_1_fs.ballSize;\n        vec3 n_2 = ((hit_1 - center) / vec3(max(_e158, 0.001)));\n        vec3 r = reflect(_e18, n_2);\n        if ((r.y < -0.02)) {\n            vec2 _e170 = curr_on_plane(hit_1, r);\n            vec2 _e171 = curr_stream_at(_e170, _e28, drift_t_1);\n            vec3 _e178 = curr_plane_color(_e171, 0.42, vec2(0.7, -0.7), 0.004, 1.2);\n            float lum = dot(_e178, vec3(0.3, 0.55, 0.15));\n            float _e190 = _group_0_binding_1_fs.ballSize;\n            float away = smoothstep(2.0, 9.0, (length((_e170 - _e28)) / max(_e190, 0.001)));\n            vec4 _e202 = _group_0_binding_1_fs.chrome;\n            env = mix((mix(vec3(lum), _e178, 0.5) * 0.5), (_e202.xyz * 0.62), away);\n        } else {\n            float h = smoothstep(-0.02, 0.95, r.y);\n            vec4 _e213 = _group_0_binding_1_fs.chrome;\n            env = (_e213.xyz * mix(0.12, 0.95, pow(max(h, 0.0), 0.8)));\n            vec3 _e231 = env;\n            env = (_e231 * (0.8 + (0.2 * smoothstep(-0.3, 0.6, r.x))));\n        }\n        vec3 lamp_at = normalize(vec3(-0.42, 0.84, -0.34));\n        float halo = smoothstep(0.55, 0.98, dot(r, lamp_at));\n        float lamp_a = smoothstep(0.93, 0.99, dot(r, lamp_at));\n        float lamp_b = smoothstep(0.965, 0.995, dot(r, normalize(vec3(0.16, 0.93, -0.33))));\n        vec3 _e267 = env;\n        env = (_e267 + (vec3(1.0) * ((((0.42 * halo) * halo) + (0.6 * lamp_a)) + (0.55 * lamp_b))));\n        float _e271 = _group_0_binding_1_fs.tilt;\n        float tl = radians(_e271);\n        vec3 cam_up = vec3(0.0, cos(tl), sin(tl));\n        vec2 nv = vec2(n_2.x, dot(n_2, cam_up));\n        float lam = dot(nv, normalize(vec2(-0.38, 0.92)));\n        vec4 _e287 = _group_0_binding_1_fs.chrome;\n        paint = (_e287.xyz * mix(0.02, 1.0, smoothstep(-0.7, 0.55, lam)));\n        vec4 _e299 = _group_0_binding_1_fs.chrome;\n        vec3 _e317 = paint;\n        paint = (_e317 + (((_e299.xyz * 0.35) * smoothstep(0.8, 0.99, length(nv))) * smoothstep(0.2, 0.9, dot(nv, normalize(vec2(0.75, -0.66))))));\n        vec3 _e319 = env;\n        vec3 _e320 = paint;\n        env = mix(_e319, (_e320 + (vec3(1.0) * ((((0.22 * halo) * halo) + (0.6 * lamp_a)) + (0.55 * lamp_b)))), 0.6);\n        float fres = pow((1.0 - max(dot(n_2, -(_e18)), 0.0)), 3.0);\n        vec3 _e344 = env;\n        vec4 _e347 = _group_0_binding_1_fs.chrome;\n        env = mix(_e344, (_e347.xyz * 0.75), (fres * 0.55));\n        vec4 _e356 = _group_0_binding_1_fs.seed;\n        float _e361 = hash_12_((px + (_e356.xy * 500.0)));\n        vec3 _e368 = env;\n        env = (_e368 * (1.0 + ((_e361 - 0.5) * 0.22)));\n        float cover = smoothstep(0.0, (2.0 * fw_disc), disc);\n        vec3 _e374 = col_1;\n        vec3 _e375 = env;\n        col_1 = mix(_e374, _e375, cover);\n    }\n    vec4 _e382 = _group_0_binding_1_fs.seed;\n    float _e387 = hash_12_(((px + vec2(17.0)) + (_e382.zw * 300.0)));\n    float gr = (_e387 - 0.5);\n    vec4 _e394 = _group_0_binding_1_fs.seed;\n    float _e399 = noise_value2_(((px * 0.35) + (_e394.xy * 50.0)));\n    float mottled = (_e399 - 0.5);\n    vec4 _e407 = _group_0_binding_1_fs.seed;\n    float _e412 = hash_12_((floor((px * 0.75)) + (_e407.xy * 211.0)));\n    float stipple = (_e412 - 0.5);\n    float _e417 = _group_0_binding_1_fs.grain;\n    vec3 _e429 = col_1;\n    col_1 = (_e429 * (1.0 + (_e417 * (((0.22 * gr) + (0.16 * mottled)) + (0.3 * stipple)))));\n    vec3 _e431 = col_1;\n    return vec4(clamp(_e431, vec3(0.0), vec3(1.0)), 1.0);\n}\n\nvoid main() {\n    VsOut v = VsOut(gl_FragCoord, _vs2fs_location0);\n    vec4 _e2 = shade(v.uv);\n    _fs2p_location0 = _e2;\n    return;\n}\n\n",
+          "metal_msl": "// language: metal2.4\n#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing metal::uint;\n\nstruct FrameUniforms {\n    metal::float2 resolution;\n    float backing_scale;\n    float mm_per_px;\n    float ambient_secs;\n    float cue_secs;\n    float transition_secs;\n    float calm;\n    float aspect;\n    float y_sign;\n    uint frame_index;\n    uint _pad0_;\n};\nstruct Params {\n    float tilt;\n    float fov;\n    float flow;\n    float lines;\n    float duty;\n    float wake;\n    float swirl;\n    float fold;\n    float islands;\n    float reach;\n    float bend;\n    float speed;\n    metal::float4 seed;\n    float ballX;\n    float ballY;\n    float ballSize;\n    float pool;\n    metal::float4 chrome;\n    float stream;\n    float _pad0_;\n    float _pad1_;\n    float _pad2_;\n    metal::float4 hot1_;\n    metal::float4 hot2_;\n    metal::float4 hot3_;\n    metal::float4 ink;\n    metal::float4 deep;\n    metal::float4 far;\n    metal::float4 gap;\n    float relief;\n    float gloss;\n    float grain;\n    float dusk;\n    float stir;\n    float _pad3_;\n    float _pad4_;\n    float _pad5_;\n};\nstruct VsOut {\n    metal::float4 pos;\n    metal::float2 uv;\n};\nconstant float CURRENTS_PI = 3.1415927;\nconstant metal::float3 CURRENTS_EYE = metal::float3(0.0, 1.0, 0.0);\n\nfloat lt_dpdy(\n    float v_1,\n    constant FrameUniforms& frame\n) {\n    float _e1 = metal::dfdy(v_1);\n    float _e4 = frame.y_sign;\n    return _e1 * _e4;\n}\n\nmetal::float2 lt_grad(\n    float v_2,\n    constant FrameUniforms& frame\n) {\n    float _e1 = metal::dfdx(v_2);\n    float _e2 = metal::dfdy(v_2);\n    float _e5 = frame.y_sign;\n    return metal::float2(_e1, _e2 * _e5);\n}\n\nfloat hash_11_(\n    float p\n) {\n    float q = {};\n    q = metal::fract(p * 0.1031);\n    float _e5 = q;\n    float _e6 = q;\n    q = _e5 * (_e6 + 33.33);\n    float _e10 = q;\n    float _e11 = q;\n    float _e12 = q;\n    q = _e10 * (_e11 + _e12);\n    float _e15 = q;\n    return metal::fract(_e15);\n}\n\nfloat hash_12_(\n    metal::float2 p_1\n) {\n    metal::float3 p3_ = {};\n    p3_ = metal::fract(p_1.xyx * 0.1031);\n    metal::float3 _e6 = p3_;\n    metal::float3 _e7 = p3_;\n    metal::float3 _e8 = p3_;\n    p3_ = _e6 + metal::float3(metal::dot(_e7, _e8.yzx + metal::float3(33.33)));\n    float _e17 = p3_.x;\n    float _e19 = p3_.y;\n    float _e22 = p3_.z;\n    return metal::fract((_e17 + _e19) * _e22);\n}\n\nfloat hash_13_(\n    metal::float3 p_2\n) {\n    metal::float3 p3_1 = {};\n    p3_1 = metal::fract(p_2 * 0.1031);\n    metal::float3 _e5 = p3_1;\n    metal::float3 _e6 = p3_1;\n    metal::float3 _e7 = p3_1;\n    p3_1 = _e5 + metal::float3(metal::dot(_e6, _e7.zyx + metal::float3(31.32)));\n    float _e16 = p3_1.x;\n    float _e18 = p3_1.y;\n    float _e21 = p3_1.z;\n    return metal::fract((_e16 + _e18) * _e21);\n}\n\nmetal::float2 hash_21_(\n    float p_3\n) {\n    metal::float3 p3_2 = {};\n    p3_2 = metal::fract(metal::float3(p_3) * metal::float3(0.1031, 0.103, 0.0973));\n    metal::float3 _e9 = p3_2;\n    metal::float3 _e10 = p3_2;\n    metal::float3 _e11 = p3_2;\n    p3_2 = _e9 + metal::float3(metal::dot(_e10, _e11.yzx + metal::float3(33.33)));\n    metal::float3 _e19 = p3_2;\n    metal::float3 _e21 = p3_2;\n    metal::float3 _e24 = p3_2;\n    return metal::fract((_e19.xx + _e21.yz) * _e24.zy);\n}\n\nmetal::float2 hash_22_(\n    metal::float2 p_4\n) {\n    metal::float3 p3_3 = {};\n    p3_3 = metal::fract(p_4.xyx * metal::float3(0.1031, 0.103, 0.0973));\n    metal::float3 _e9 = p3_3;\n    metal::float3 _e10 = p3_3;\n    metal::float3 _e11 = p3_3;\n    p3_3 = _e9 + metal::float3(metal::dot(_e10, _e11.yzx + metal::float3(33.33)));\n    metal::float3 _e19 = p3_3;\n    metal::float3 _e21 = p3_3;\n    metal::float3 _e24 = p3_3;\n    return metal::fract((_e19.xx + _e21.yz) * _e24.zy);\n}\n\nmetal::float2 hash_23_(\n    metal::float3 p_5\n) {\n    metal::float3 p3_4 = {};\n    p3_4 = metal::fract(p_5 * metal::float3(0.1031, 0.103, 0.0973));\n    metal::float3 _e8 = p3_4;\n    metal::float3 _e9 = p3_4;\n    metal::float3 _e10 = p3_4;\n    p3_4 = _e8 + metal::float3(metal::dot(_e9, _e10.yzx + metal::float3(33.33)));\n    metal::float3 _e18 = p3_4;\n    metal::float3 _e20 = p3_4;\n    metal::float3 _e23 = p3_4;\n    return metal::fract((_e18.xx + _e20.yz) * _e23.zy);\n}\n\nmetal::float3 hash_31_(\n    float p_6\n) {\n    metal::float3 p3_5 = {};\n    p3_5 = metal::fract(metal::float3(p_6) * metal::float3(0.1031, 0.103, 0.0973));\n    metal::float3 _e9 = p3_5;\n    metal::float3 _e10 = p3_5;\n    metal::float3 _e11 = p3_5;\n    p3_5 = _e9 + metal::float3(metal::dot(_e10, _e11.yzx + metal::float3(33.33)));\n    metal::float3 _e19 = p3_5;\n    metal::float3 _e21 = p3_5;\n    metal::float3 _e24 = p3_5;\n    return metal::fract((_e19.xxy + _e21.yzz) * _e24.zyx);\n}\n\nmetal::float3 hash_32_(\n    metal::float2 p_7\n) {\n    metal::float3 p3_6 = {};\n    p3_6 = metal::fract(p_7.xyx * metal::float3(0.1031, 0.103, 0.0973));\n    metal::float3 _e9 = p3_6;\n    metal::float3 _e10 = p3_6;\n    metal::float3 _e11 = p3_6;\n    p3_6 = _e9 + metal::float3(metal::dot(_e10, _e11.yxz + metal::float3(33.33)));\n    metal::float3 _e19 = p3_6;\n    metal::float3 _e21 = p3_6;\n    metal::float3 _e24 = p3_6;\n    return metal::fract((_e19.xxy + _e21.yzz) * _e24.zyx);\n}\n\nmetal::float3 hash_33_(\n    metal::float3 p_8\n) {\n    metal::float3 p3_7 = {};\n    p3_7 = metal::fract(p_8 * metal::float3(0.1031, 0.103, 0.0973));\n    metal::float3 _e8 = p3_7;\n    metal::float3 _e9 = p3_7;\n    metal::float3 _e10 = p3_7;\n    p3_7 = _e8 + metal::float3(metal::dot(_e9, _e10.yxz + metal::float3(33.33)));\n    metal::float3 _e18 = p3_7;\n    metal::float3 _e20 = p3_7;\n    metal::float3 _e23 = p3_7;\n    return metal::fract((_e18.xxy + _e20.yxx) * _e23.zyx);\n}\n\nmetal::float4 hash_42_(\n    metal::float2 p_9\n) {\n    metal::float4 p4_ = {};\n    p4_ = metal::fract(p_9.xyxy * metal::float4(0.1031, 0.103, 0.0973, 0.1099));\n    metal::float4 _e10 = p4_;\n    metal::float4 _e11 = p4_;\n    metal::float4 _e12 = p4_;\n    p4_ = _e10 + metal::float4(metal::dot(_e11, _e12.wzxy + metal::float4(33.33)));\n    metal::float4 _e20 = p4_;\n    metal::float4 _e22 = p4_;\n    metal::float4 _e25 = p4_;\n    return metal::fract((_e20.xxyz + _e22.yzzw) * _e25.zywx);\n}\n\nuint hash_pcg(\n    uint v_3\n) {\n    uint state = (v_3 * 747796405u) + 2891336453u;\n    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;\n    return (word >> 22u) ^ word;\n}\n\nmetal::uint2 hash_pcg2_(\n    metal::uint2 v_4\n) {\n    metal::uint2 w = {};\n    w = (v_4 * 1664525u) + metal::uint2(1013904223u);\n    uint _e9 = w.x;\n    uint _e11 = w.y;\n    w.x = _e9 + (_e11 * 1664525u);\n    uint _e17 = w.y;\n    uint _e19 = w.x;\n    w.y = _e17 + (_e19 * 1664525u);\n    metal::uint2 _e23 = w;\n    metal::uint2 _e24 = w;\n    w = _e23 ^ (_e24 >> metal::uint2(16u));\n    uint _e31 = w.x;\n    uint _e33 = w.y;\n    w.x = _e31 + (_e33 * 1664525u);\n    uint _e39 = w.y;\n    uint _e41 = w.x;\n    w.y = _e39 + (_e41 * 1664525u);\n    metal::uint2 _e45 = w;\n    metal::uint2 _e46 = w;\n    w = _e45 ^ (_e46 >> metal::uint2(16u));\n    metal::uint2 _e51 = w;\n    return _e51;\n}\n\nfloat hash_cell(\n    metal::int2 c\n) {\n    metal::uint2 _e2 = hash_pcg2_(as_type<metal::uint2>(c));\n    return static_cast<float>(_e2.x >> 8u) * 0.000000059604645;\n}\n\nmetal::uint3 hash_pcg3_(\n    metal::uint3 v_5\n) {\n    metal::uint3 w_1 = {};\n    w_1 = (v_5 * 1664525u) + metal::uint3(1013904223u);\n    uint _e9 = w_1.x;\n    uint _e11 = w_1.y;\n    uint _e13 = w_1.z;\n    w_1.x = _e9 + (_e11 * _e13);\n    uint _e18 = w_1.y;\n    uint _e20 = w_1.z;\n    uint _e22 = w_1.x;\n    w_1.y = _e18 + (_e20 * _e22);\n    uint _e27 = w_1.z;\n    uint _e29 = w_1.x;\n    uint _e31 = w_1.y;\n    w_1.z = _e27 + (_e29 * _e31);\n    metal::uint3 _e34 = w_1;\n    metal::uint3 _e35 = w_1;\n    w_1 = _e34 ^ (_e35 >> metal::uint3(16u));\n    uint _e42 = w_1.x;\n    uint _e44 = w_1.y;\n    uint _e46 = w_1.z;\n    w_1.x = _e42 + (_e44 * _e46);\n    uint _e51 = w_1.y;\n    uint _e53 = w_1.z;\n    uint _e55 = w_1.x;\n    w_1.y = _e51 + (_e53 * _e55);\n    uint _e60 = w_1.z;\n    uint _e62 = w_1.x;\n    uint _e64 = w_1.y;\n    w_1.z = _e60 + (_e62 * _e64);\n    metal::uint3 _e67 = w_1;\n    return _e67;\n}\n\nmetal::float3 hash_cell3_(\n    metal::int3 c_1\n) {\n    metal::uint3 _e2 = hash_pcg3_(as_type<metal::uint3>(c_1));\n    return static_cast<metal::float3>(_e2 >> metal::uint3(8u)) * 0.000000059604645;\n}\n\nfloat noise_value2_(\n    metal::float2 p_10\n) {\n    metal::float2 i_6 = metal::floor(p_10);\n    metal::float2 f = metal::fract(p_10);\n    metal::float2 u = (f * f) * (metal::float2(3.0) - (2.0 * f));\n    float _e10 = hash_12_(i_6);\n    float _e15 = hash_12_(i_6 + metal::float2(1.0, 0.0));\n    float _e20 = hash_12_(i_6 + metal::float2(0.0, 1.0));\n    float _e25 = hash_12_(i_6 + metal::float2(1.0, 1.0));\n    return metal::mix(metal::mix(_e10, _e15, u.x), metal::mix(_e20, _e25, u.x), u.y);\n}\n\nfloat noise_value3_(\n    metal::float3 p_11\n) {\n    metal::float3 i_7 = metal::floor(p_11);\n    metal::float3 f_1 = metal::fract(p_11);\n    metal::float3 u_1 = (f_1 * f_1) * (metal::float3(3.0) - (2.0 * f_1));\n    float _e10 = hash_13_(i_7);\n    float _e16 = hash_13_(i_7 + metal::float3(1.0, 0.0, 0.0));\n    float a = metal::mix(_e10, _e16, u_1.x);\n    float _e24 = hash_13_(i_7 + metal::float3(0.0, 1.0, 0.0));\n    float _e30 = hash_13_(i_7 + metal::float3(1.0, 1.0, 0.0));\n    float b = metal::mix(_e24, _e30, u_1.x);\n    float _e38 = hash_13_(i_7 + metal::float3(0.0, 0.0, 1.0));\n    float _e44 = hash_13_(i_7 + metal::float3(1.0, 0.0, 1.0));\n    float c_4 = metal::mix(_e38, _e44, u_1.x);\n    float _e52 = hash_13_(i_7 + metal::float3(0.0, 1.0, 1.0));\n    float _e58 = hash_13_(i_7 + metal::float3(1.0, 1.0, 1.0));\n    float d = metal::mix(_e52, _e58, u_1.x);\n    return metal::mix(metal::mix(a, b, u_1.y), metal::mix(c_4, d, u_1.y), u_1.z);\n}\n\nmetal::float2 noise_grad2_(\n    metal::float2 i\n) {\n    float _e1 = hash_12_(i);\n    float a_1 = _e1 * 6.2831855;\n    return metal::float2(metal::cos(a_1), metal::sin(a_1));\n}\n\nfloat noise_gradient2_(\n    metal::float2 p_12\n) {\n    metal::float2 i_8 = metal::floor(p_12);\n    metal::float2 f_2 = metal::fract(p_12);\n    metal::float2 u_2 = ((f_2 * f_2) * f_2) * ((f_2 * ((f_2 * 6.0) - metal::float2(15.0))) + metal::float2(10.0));\n    metal::float2 _e15 = noise_grad2_(i_8);\n    float a_2 = metal::dot(_e15, f_2);\n    metal::float2 _e21 = noise_grad2_(i_8 + metal::float2(1.0, 0.0));\n    float b_1 = metal::dot(_e21, f_2 - metal::float2(1.0, 0.0));\n    metal::float2 _e31 = noise_grad2_(i_8 + metal::float2(0.0, 1.0));\n    float c_5 = metal::dot(_e31, f_2 - metal::float2(0.0, 1.0));\n    metal::float2 _e41 = noise_grad2_(i_8 + metal::float2(1.0, 1.0));\n    float d_1 = metal::dot(_e41, f_2 - metal::float2(1.0, 1.0));\n    return 1.4142137 * metal::mix(metal::mix(a_2, b_1, u_2.x), metal::mix(c_5, d_1, u_2.x), u_2.y);\n}\n\nmetal::float3 noise_grad3_(\n    metal::float3 i_1\n) {\n    metal::float3 _e1 = hash_33_(i_1);\n    return metal::normalize(((_e1 * 2.0) - metal::float3(1.0)) + metal::float3(0.0001));\n}\n\nfloat noise_gradient3_(\n    metal::float3 p_13\n) {\n    metal::float3 i_9 = metal::floor(p_13);\n    metal::float3 f_3 = metal::fract(p_13);\n    metal::float3 u_3 = ((f_3 * f_3) * f_3) * ((f_3 * ((f_3 * 6.0) - metal::float3(15.0))) + metal::float3(10.0));\n    metal::float3 _e15 = noise_grad3_(i_9);\n    metal::float3 _e22 = noise_grad3_(i_9 + metal::float3(1.0, 0.0, 0.0));\n    float a_3 = metal::mix(metal::dot(_e15, f_3), metal::dot(_e22, f_3 - metal::float3(1.0, 0.0, 0.0)), u_3.x);\n    metal::float3 _e36 = noise_grad3_(i_9 + metal::float3(0.0, 1.0, 0.0));\n    metal::float3 _e48 = noise_grad3_(i_9 + metal::float3(1.0, 1.0, 0.0));\n    float b_2 = metal::mix(metal::dot(_e36, f_3 - metal::float3(0.0, 1.0, 0.0)), metal::dot(_e48, f_3 - metal::float3(1.0, 1.0, 0.0)), u_3.x);\n    metal::float3 _e62 = noise_grad3_(i_9 + metal::float3(0.0, 0.0, 1.0));\n    metal::float3 _e74 = noise_grad3_(i_9 + metal::float3(1.0, 0.0, 1.0));\n    float c_6 = metal::mix(metal::dot(_e62, f_3 - metal::float3(0.0, 0.0, 1.0)), metal::dot(_e74, f_3 - metal::float3(1.0, 0.0, 1.0)), u_3.x);\n    metal::float3 _e88 = noise_grad3_(i_9 + metal::float3(0.0, 1.0, 1.0));\n    metal::float3 _e100 = noise_grad3_(i_9 + metal::float3(1.0, 1.0, 1.0));\n    float d_2 = metal::mix(metal::dot(_e88, f_3 - metal::float3(0.0, 1.0, 1.0)), metal::dot(_e100, f_3 - metal::float3(1.0, 1.0, 1.0)), u_3.x);\n    return 1.1547005 * metal::mix(metal::mix(a_3, b_2, u_3.y), metal::mix(c_6, d_2, u_3.y), u_3.z);\n}\n\nmetal::float2 noise_octave2_(\n    metal::float2 p_14\n) {\n    return (metal::float2((1.6 * p_14.x) - (1.2 * p_14.y), (1.2 * p_14.x) + (1.6 * p_14.y)) * 1.015) + metal::float2(17.1);\n}\n\nfloat noise_fbm2_(\n    metal::float2 p_15,\n    int octaves\n) {\n    metal::float2 q_1 = {};\n    float s = 0.0;\n    float w_2 = 0.5;\n    float sum = 0.0;\n    int i_2 = 0;\n    q_1 = p_15;\n    bool loop_init = true;\n    while(true) {\n        if (!loop_init) {\n            int _e28 = i_2;\n            i_2 = _e28 + 1;\n        }\n        loop_init = false;\n        int _e11 = i_2;\n        if (_e11 < octaves) {\n        } else {\n            break;\n        }\n        {\n            float _e13 = w_2;\n            metal::float2 _e14 = q_1;\n            float _e15 = noise_gradient2_(_e14);\n            float _e17 = s;\n            s = _e17 + (_e13 * _e15);\n            float _e19 = w_2;\n            float _e20 = sum;\n            sum = _e20 + _e19;\n            metal::float2 _e22 = q_1;\n            metal::float2 _e23 = noise_octave2_(_e22);\n            q_1 = _e23;\n            float _e25 = w_2;\n            w_2 = _e25 * 0.5;\n        }\n#define LOOP_IS_BOUNDED { volatile bool unpredictable_break_from_loop = false; if (unpredictable_break_from_loop) break; }\n        LOOP_IS_BOUNDED\n    }\n    float _e30 = s;\n    float _e31 = sum;\n    return _e30 / metal::max(_e31, 0.000001);\n}\n\nfloat noise_fbm3_(\n    metal::float3 p_16,\n    int octaves_1\n) {\n    metal::float3 q_2 = {};\n    float s_1 = 0.0;\n    float w_3 = 0.5;\n    float sum_1 = 0.0;\n    int i_3 = 0;\n    q_2 = p_16;\n    bool loop_init_1 = true;\n    while(true) {\n        if (!loop_init_1) {\n            int _e36 = i_3;\n            i_3 = _e36 + 1;\n        }\n        loop_init_1 = false;\n        int _e11 = i_3;\n        if (_e11 < octaves_1) {\n        } else {\n            break;\n        }\n        {\n            float _e13 = w_3;\n            metal::float3 _e14 = q_2;\n            float _e15 = noise_gradient3_(_e14);\n            float _e17 = s_1;\n            s_1 = _e17 + (_e13 * _e15);\n            float _e19 = w_3;\n            float _e20 = sum_1;\n            sum_1 = _e20 + _e19;\n            metal::float3 _e22 = q_2;\n            metal::float2 _e24 = noise_octave2_(_e22.xy);\n            float _e26 = q_2.z;\n            q_2 = metal::float3(_e24, (_e26 * 2.03) + 11.3);\n            float _e33 = w_3;\n            w_3 = _e33 * 0.5;\n        }\n        LOOP_IS_BOUNDED\n    }\n    float _e38 = s_1;\n    float _e39 = sum_1;\n    return _e38 / metal::max(_e39, 0.000001);\n}\n\nfloat noise_fbmValue2_(\n    metal::float2 p_17,\n    int octaves_2\n) {\n    metal::float2 q_3 = {};\n    float s_2 = 0.0;\n    float w_4 = 0.5;\n    float sum_2 = 0.0;\n    int i_4 = 0;\n    q_3 = p_17;\n    bool loop_init_2 = true;\n    while(true) {\n        if (!loop_init_2) {\n            int _e28 = i_4;\n            i_4 = _e28 + 1;\n        }\n        loop_init_2 = false;\n        int _e11 = i_4;\n        if (_e11 < octaves_2) {\n        } else {\n            break;\n        }\n        {\n            float _e13 = w_4;\n            metal::float2 _e14 = q_3;\n            float _e15 = noise_value2_(_e14);\n            float _e17 = s_2;\n            s_2 = _e17 + (_e13 * _e15);\n            float _e19 = w_4;\n            float _e20 = sum_2;\n            sum_2 = _e20 + _e19;\n            metal::float2 _e22 = q_3;\n            metal::float2 _e23 = noise_octave2_(_e22);\n            q_3 = _e23;\n            float _e25 = w_4;\n            w_4 = _e25 * 0.5;\n        }\n        LOOP_IS_BOUNDED\n    }\n    float _e30 = s_2;\n    float _e31 = sum_2;\n    return _e30 / metal::max(_e31, 0.000001);\n}\n\nfloat noise_ridged2_(\n    metal::float2 p_18,\n    int octaves_3\n) {\n    metal::float2 q_4 = {};\n    float s_3 = 0.0;\n    float w_5 = 0.5;\n    float sum_3 = 0.0;\n    int i_5 = 0;\n    q_4 = p_18;\n    bool loop_init_3 = true;\n    while(true) {\n        if (!loop_init_3) {\n            int _e32 = i_5;\n            i_5 = _e32 + 1;\n        }\n        loop_init_3 = false;\n        int _e11 = i_5;\n        if (_e11 < octaves_3) {\n        } else {\n            break;\n        }\n        {\n            metal::float2 _e13 = q_4;\n            float _e14 = noise_gradient2_(_e13);\n            float n = 1.0 - metal::abs(_e14);\n            float _e18 = w_5;\n            float _e21 = s_3;\n            s_3 = _e21 + ((_e18 * n) * n);\n            float _e23 = w_5;\n            float _e24 = sum_3;\n            sum_3 = _e24 + _e23;\n            metal::float2 _e26 = q_4;\n            metal::float2 _e27 = noise_octave2_(_e26);\n            q_4 = _e27;\n            float _e29 = w_5;\n            w_5 = _e29 * 0.5;\n        }\n        LOOP_IS_BOUNDED\n    }\n    float _e34 = s_3;\n    float _e35 = sum_3;\n    return _e34 / metal::max(_e35, 0.000001);\n}\n\nmetal::float2 noise_warp2_(\n    metal::float2 p_19,\n    int octaves_4\n) {\n    float _e2 = noise_fbm2_(p_19, octaves_4);\n    float _e7 = noise_fbm2_(p_19 + metal::float2(5.2, 1.3), octaves_4);\n    return metal::float2(_e2, _e7);\n}\n\nfloat noise_cellValue2_(\n    metal::float2 p_20\n) {\n    metal::float2 i_10 = metal::floor(p_20);\n    metal::float2 f_4 = metal::fract(p_20);\n    metal::float2 u_4 = (f_4 * f_4) * (metal::float2(3.0) - (2.0 * f_4));\n    metal::int2 c_7 = static_cast<metal::int2>(i_10);\n    float _e11 = hash_cell(c_7);\n    float _e16 = hash_cell(c_7 + metal::int2(1, 0));\n    float _e21 = hash_cell(c_7 + metal::int2(0, 1));\n    float _e26 = hash_cell(c_7 + metal::int2(1, 1));\n    return metal::mix(metal::mix(_e11, _e16, u_4.x), metal::mix(_e21, _e26, u_4.x), u_4.y);\n}\n\nfloat noise_cellValue3_(\n    metal::float3 p_21\n) {\n    metal::float3 i_11 = metal::floor(p_21);\n    metal::float3 f_5 = metal::fract(p_21);\n    metal::float3 u_5 = (f_5 * f_5) * (metal::float3(3.0) - (2.0 * f_5));\n    metal::int3 c_8 = static_cast<metal::int3>(i_11);\n    metal::float3 _e11 = hash_cell3_(c_8);\n    metal::float3 _e18 = hash_cell3_(c_8 + metal::int3(1, 0, 0));\n    float a_4 = metal::mix(_e11.x, _e18.x, u_5.x);\n    metal::float3 _e27 = hash_cell3_(c_8 + metal::int3(0, 1, 0));\n    metal::float3 _e34 = hash_cell3_(c_8 + metal::int3(1, 1, 0));\n    float b_3 = metal::mix(_e27.x, _e34.x, u_5.x);\n    metal::float3 _e43 = hash_cell3_(c_8 + metal::int3(0, 0, 1));\n    metal::float3 _e50 = hash_cell3_(c_8 + metal::int3(1, 0, 1));\n    float c2_ = metal::mix(_e43.x, _e50.x, u_5.x);\n    metal::float3 _e59 = hash_cell3_(c_8 + metal::int3(0, 1, 1));\n    metal::float3 _e66 = hash_cell3_(c_8 + metal::int3(1, 1, 1));\n    float d_3 = metal::mix(_e59.x, _e66.x, u_5.x);\n    return metal::mix(metal::mix(a_4, b_3, u_5.y), metal::mix(c2_, d_3, u_5.y), u_5.z);\n}\n\nmetal::float2 noise_cellGrad2_(\n    metal::int2 c_2\n) {\n    float _e1 = hash_cell(c_2);\n    float a_5 = _e1 * 6.2831855;\n    return metal::float2(metal::cos(a_5), metal::sin(a_5));\n}\n\nfloat noise_cellGradient2_(\n    metal::float2 p_22\n) {\n    metal::float2 i_12 = metal::floor(p_22);\n    metal::float2 f_6 = metal::fract(p_22);\n    metal::float2 u_6 = ((f_6 * f_6) * f_6) * ((f_6 * ((f_6 * 6.0) - metal::float2(15.0))) + metal::float2(10.0));\n    metal::int2 c_9 = static_cast<metal::int2>(i_12);\n    metal::float2 _e16 = noise_cellGrad2_(c_9);\n    float a_6 = metal::dot(_e16, f_6);\n    metal::float2 _e22 = noise_cellGrad2_(c_9 + metal::int2(1, 0));\n    float b_4 = metal::dot(_e22, f_6 - metal::float2(1.0, 0.0));\n    metal::float2 _e32 = noise_cellGrad2_(c_9 + metal::int2(0, 1));\n    float c2_1 = metal::dot(_e32, f_6 - metal::float2(0.0, 1.0));\n    metal::float2 _e42 = noise_cellGrad2_(c_9 + metal::int2(1, 1));\n    float d_4 = metal::dot(_e42, f_6 - metal::float2(1.0, 1.0));\n    return 1.4142137 * metal::mix(metal::mix(a_6, b_4, u_6.x), metal::mix(c2_1, d_4, u_6.x), u_6.y);\n}\n\nmetal::float3 noise_cellGrad3_(\n    metal::int3 c_3\n) {\n    metal::float3 _e1 = hash_cell3_(c_3);\n    return metal::normalize(((_e1 * 2.0) - metal::float3(1.0)) + metal::float3(0.0001));\n}\n\nfloat noise_cellGradient3_(\n    metal::float3 p_23\n) {\n    metal::float3 i_13 = metal::floor(p_23);\n    metal::float3 f_7 = metal::fract(p_23);\n    metal::float3 u_7 = ((f_7 * f_7) * f_7) * ((f_7 * ((f_7 * 6.0) - metal::float3(15.0))) + metal::float3(10.0));\n    metal::int3 c_10 = static_cast<metal::int3>(i_13);\n    metal::float3 _e16 = noise_cellGrad3_(c_10);\n    metal::float3 _e23 = noise_cellGrad3_(c_10 + metal::int3(1, 0, 0));\n    float a_7 = metal::mix(metal::dot(_e16, f_7), metal::dot(_e23, f_7 - metal::float3(1.0, 0.0, 0.0)), u_7.x);\n    metal::float3 _e37 = noise_cellGrad3_(c_10 + metal::int3(0, 1, 0));\n    metal::float3 _e49 = noise_cellGrad3_(c_10 + metal::int3(1, 1, 0));\n    float b_5 = metal::mix(metal::dot(_e37, f_7 - metal::float3(0.0, 1.0, 0.0)), metal::dot(_e49, f_7 - metal::float3(1.0, 1.0, 0.0)), u_7.x);\n    metal::float3 _e63 = noise_cellGrad3_(c_10 + metal::int3(0, 0, 1));\n    metal::float3 _e75 = noise_cellGrad3_(c_10 + metal::int3(1, 0, 1));\n    float c2_2 = metal::mix(metal::dot(_e63, f_7 - metal::float3(0.0, 0.0, 1.0)), metal::dot(_e75, f_7 - metal::float3(1.0, 0.0, 1.0)), u_7.x);\n    metal::float3 _e89 = noise_cellGrad3_(c_10 + metal::int3(0, 1, 1));\n    metal::float3 _e101 = noise_cellGrad3_(c_10 + metal::int3(1, 1, 1));\n    float d_5 = metal::mix(metal::dot(_e89, f_7 - metal::float3(0.0, 1.0, 1.0)), metal::dot(_e101, f_7 - metal::float3(1.0, 1.0, 1.0)), u_7.x);\n    return 1.1547005 * metal::mix(metal::mix(a_7, b_5, u_7.y), metal::mix(c2_2, d_5, u_7.y), u_7.z);\n}\n\nmetal::float3 curr_ray_through(\n    metal::float2 uv,\n    constant FrameUniforms& frame,\n    constant Params& params\n) {\n    float _e3 = params.tilt;\n    float t = ((_e3) * 0.017453292519943295474);\n    metal::float3 forward = metal::float3(0.0, -(metal::sin(t)), metal::cos(t));\n    metal::float3 up = metal::float3(0.0, metal::cos(t), metal::sin(t));\n    float _e16 = params.fov;\n    float k = metal::tan(((_e16) * 0.017453292519943295474) * 0.5);\n    float _e24 = frame.resolution.x;\n    float _e28 = frame.resolution.y;\n    float aspect = _e24 / metal::max(_e28, 1.0);\n    metal::float2 s_4 = metal::float2(((uv.x - 0.5) * 2.0) * aspect, (0.5 - uv.y) * 2.0);\n    return metal::normalize(forward + (k * ((s_4.x * metal::float3(1.0, 0.0, 0.0)) + (s_4.y * up))));\n}\n\nmetal::float2 curr_on_plane(\n    metal::float3 origin,\n    metal::float3 dir\n) {\n    float denom = (metal::abs(dir.y) < 0.0001) ? -0.0001 : dir.y;\n    metal::float3 hit = origin + (dir * (-(origin.y) / denom));\n    return metal::float2(hit.x, hit.z);\n}\n\nmetal::float2 curr_stream_at(\n    metal::float2 p_24,\n    metal::float2 ball,\n    float drift_t,\n    constant Params& params\n) {\n    float along = {};\n    float across = {};\n    float psi = {};\n    float _e5 = params.flow;\n    float a_8 = ((_e5) * 0.017453292519943295474);\n    metal::float2 f_8 = metal::float2(metal::sin(a_8), -(metal::cos(a_8)));\n    metal::float2 n_1 = metal::float2(-(f_8.y), f_8.x);\n    metal::float2 q_5 = p_24 - ball;\n    along = metal::dot(q_5, f_8);\n    across = metal::dot(q_5, n_1);\n    float _e22 = params.pool;\n    float _e25 = params.ballSize;\n    float rb = metal::max(_e22 * _e25, 0.001);\n    float _e31 = along;\n    float _e32 = across;\n    float _e39 = params.reach;\n    float behind = metal::smoothstep(-0.12, 0.5, (_e31 + (0.12 * metal::abs(_e32))) + _e39);\n    float envelope = behind * ((metal::smoothstep(0.9, 1.7, metal::length(q_5) / rb) * 0.9) + 0.1);\n    float _e52 = along;\n    float _e56 = across;\n    float _e60 = params.swirl;\n    metal::float4 _e64 = params.seed;\n    metal::float2 w_6 = (metal::float2((_e52 * 0.62) - drift_t, _e56) * _e60) + (_e64.zw * 91.0);\n    float _e75 = noise_fbm2_((w_6 * 0.8) + metal::float2(11.3), 3);\n    float _e82 = noise_fbm2_((w_6 * 0.8) - metal::float2(7.9), 3);\n    metal::float2 warp = metal::float2(_e75, _e82);\n    float _e86 = params.fold;\n    metal::float2 w2_ = w_6 + ((_e86 * 2.2) * warp);\n    float _e95 = noise_fbm2_(w2_ + metal::float2(3.1), 4);\n    float _e100 = noise_fbm2_(w2_ - metal::float2(5.7), 4);\n    metal::float2 push = metal::float2(_e95, _e100);\n    float _e104 = params.wake;\n    float _e107 = params.stir;\n    float amount = (_e104 * _e107) * envelope;\n    float _e114 = along;\n    along = _e114 + ((amount * 1.6) * push.x);\n    float _e120 = across;\n    across = _e120 + ((amount * 2.2) * push.y);\n    float _e122 = along;\n    float _e123 = along;\n    float _e125 = across;\n    float _e126 = across;\n    float r2_ = (_e122 * _e123) + (_e125 * _e126);\n    float _e129 = across;\n    psi = _e129 * (1.0 - ((rb * rb) / metal::max(r2_, rb * rb)));\n    metal::float4 _e140 = params.seed;\n    metal::float2 s0_ = _e140.xy * 37.0;\n    float _e146 = params.bend;\n    float _e152 = noise_gradient2_((q_5 * 0.9) + s0_);\n    float _e156 = noise_gradient2_((q_5 * 2.1) - s0_);\n    float _e161 = psi;\n    psi = _e161 + ((_e146 * 0.5) * (_e152 + (0.5 * _e156)));\n    float _e165 = params.islands;\n    float _e172 = noise_gradient2_((w2_ * 1.3) + metal::float2(9.0));\n    float _e174 = psi;\n    psi = _e174 + ((amount * _e165) * _e172);\n    float _e176 = psi;\n    return metal::float2(_e176, metal::dot(q_5, f_8));\n}\n\nmetal::float3 curr_hot_color(\n    float along_1,\n    constant Params& params\n) {\n    metal::float4 _e3 = params.hot1_;\n    metal::float4 _e7 = params.hot2_;\n    metal::float3 c_11 = metal::mix(_e3.xyz, _e7.xyz, metal::smoothstep(-0.55, -0.02, along_1));\n    metal::float4 _e15 = params.hot3_;\n    return metal::mix(c_11, _e15.xyz, metal::smoothstep(0.08, 0.42, along_1));\n}\n\nmetal::float3 curr_plane_color(\n    metal::float2 pa,\n    float aa,\n    metal::float2 g,\n    float aa_psi,\n    float depth,\n    constant Params& params\n) {\n    float mask = {};\n    metal::float3 line = {};\n    metal::float3 col = {};\n    float psi_1 = pa.x;\n    float _e8 = params.lines;\n    float c_12 = psi_1 * _e8;\n    float f_9 = metal::fract(c_12);\n    float _e13 = params.duty;\n    float u_8 = metal::clamp(f_9 / metal::max(_e13, 0.01), 0.0, 1.0);\n    float _e26 = params.duty;\n    float _e29 = params.duty;\n    mask = metal::smoothstep(0.0, metal::max(aa, 0.0001), f_9) - metal::smoothstep(_e26, _e29 + metal::max(aa, 0.0001), f_9);\n    float _e36 = mask;\n    float _e39 = params.duty;\n    mask = metal::mix(_e36, _e39, metal::smoothstep(0.45, 1.1, aa));\n    metal::float2 light = metal::normalize(metal::float2(-0.55, 0.83));\n    float facing = metal::cos(CURRENTS_PI * u_8) * metal::dot(-(g), light);\n    float sharp = 1.0 - metal::smoothstep(0.3, 0.9, aa);\n    metal::float4 _e61 = params.far;\n    metal::float4 _e65 = params.ink;\n    metal::float3 body = metal::mix(_e61.xyz, _e65.xyz, metal::smoothstep(3.1, 1.7, depth));\n    float _e73 = params.relief;\n    float tone = 0.62 + (((0.38 * _e73) * facing) * sharp);\n    metal::float4 _e82 = params.deep;\n    line = metal::mix(_e82.xyz * 0.6, body * 0.93, metal::smoothstep(0.02, 0.56, tone));\n    float rim_light = metal::smoothstep(0.74, 0.96, tone) * metal::sin(CURRENTS_PI * u_8);\n    metal::float3 _e100 = line;\n    float _e109 = params.gloss;\n    line = metal::mix(_e100, metal::mix(body, metal::float3(1.0, 0.95, 1.0), 0.45), (_e109 * 1.4) * rim_light);\n    metal::float3 _e121 = line;\n    line = _e121 * (0.88 + (0.12 * metal::sin(CURRENTS_PI * u_8)));\n    metal::float4 _e125 = params.gap;\n    metal::float3 _e127 = line;\n    float _e128 = mask;\n    col = metal::mix(_e125.xyz, _e127, _e128);\n    float st = params.stream;\n    float band = 1.0 - metal::smoothstep(st - aa_psi, st + aa_psi, metal::abs(psi_1));\n    float rim = metal::smoothstep(st * 0.55, metal::max(st, 0.00001), metal::abs(psi_1));\n    metal::float3 _e147 = curr_hot_color(pa.y, params);\n    metal::float3 hot = _e147 * (1.0 - (0.28 * rim));\n    float edge = metal::smoothstep(st, st + (2.0 * aa_psi), metal::abs(psi_1)) * (1.0 - metal::smoothstep(st + (2.0 * aa_psi), st + (5.0 * aa_psi), metal::abs(psi_1)));\n    float has_stream = metal::step(0.0001, st);\n    metal::float3 _e171 = col;\n    metal::float4 _e174 = params.gap;\n    col = metal::mix(_e171, _e174.xyz, (edge * 0.8) * has_stream);\n    metal::float3 _e180 = col;\n    col = metal::mix(_e180, hot, band * has_stream);\n    metal::float3 _e183 = col;\n    return _e183;\n}\n\nmetal::float4 shade(\n    metal::float2 uv_1,\n    constant FrameUniforms& frame,\n    constant Params& params\n) {\n    metal::float3 col_1 = {};\n    metal::float3 env = metal::float3(0.0);\n    metal::float3 paint = {};\n    metal::float2 _e3 = frame.resolution;\n    metal::float2 px = uv_1 * _e3;\n    float _e7 = frame.ambient_secs;\n    float _e10 = params.speed;\n    float _e14 = frame.calm;\n    float drift_t_1 = (_e7 * _e10) * (1.0 - _e14);\n    metal::float3 _e18 = curr_ray_through(uv_1, frame, params);\n    float _e22 = params.ballX;\n    float _e25 = params.ballY;\n    metal::float3 _e27 = curr_ray_through(metal::float2(_e22, _e25), frame, params);\n    metal::float2 _e28 = curr_on_plane(CURRENTS_EYE, _e27);\n    float _e32 = params.ballSize;\n    metal::float3 center = metal::float3(_e28.x, _e32, _e28.y);\n    metal::float2 _e36 = curr_on_plane(CURRENTS_EYE, _e18);\n    float depth_1 = metal::length(metal::float3(_e36.x, 0.0, _e36.y) - CURRENTS_EYE);\n    metal::float2 _e44 = curr_stream_at(_e36, _e28, drift_t_1, params);\n    metal::float2 _e46 = lt_grad(_e44.x, frame);\n    float aa_psi_1 = metal::max(metal::length(_e46), 0.000001);\n    metal::float2 g_1 = _e46 / metal::float2(aa_psi_1);\n    float _e54 = params.lines;\n    metal::float3 _e56 = curr_plane_color(_e44, aa_psi_1 * _e54, g_1, aa_psi_1, depth_1, params);\n    col_1 = _e56;\n    metal::float3 sun = metal::normalize(metal::float3(-0.45, 0.8, 0.42));\n    metal::float3 to_center = center - metal::float3(_e36.x, 0.0, _e36.y);\n    float tc = metal::max(metal::dot(to_center, sun), 0.0);\n    float miss = metal::length(to_center - (sun * tc));\n    float _e78 = params.ballSize;\n    float _e83 = params.ballSize;\n    metal::float3 _e88 = col_1;\n    col_1 = _e88 * metal::mix(0.45, 1.0, metal::smoothstep(_e78 * 0.5, _e83 * 1.15, miss));\n    float corner = metal::length((uv_1 - metal::float2(1.02, -0.04)) * metal::float2(0.85, 1.25));\n    float night = metal::smoothstep(0.78, 0.12, corner);\n    float _e106 = params.dusk;\n    metal::float3 _e109 = col_1;\n    col_1 = _e109 * metal::mix(1.0, 0.04, _e106 * night);\n    metal::float3 _e111 = col_1;\n    metal::float3 _e112 = col_1;\n    metal::float4 _e115 = params.far;\n    float _e122 = params.dusk;\n    col_1 = metal::mix(_e111, (_e112 * _e115.xyz) * 1.6, (0.35 * _e122) * metal::smoothstep(1.4, 2.8, depth_1));\n    metal::float3 oc = CURRENTS_EYE - center;\n    float b_6 = metal::dot(oc, _e18);\n    float _e137 = params.ballSize;\n    float _e140 = params.ballSize;\n    float disc = (b_6 * b_6) - (metal::dot(oc, oc) - (_e137 * _e140));\n    float _e144 = metal::fwidth(disc);\n    float fw_disc = metal::max(_e144, 0.000001);\n    if (disc > 0.0) {\n        float t_1 = -(b_6) - metal::sqrt(disc);\n        metal::float3 hit_1 = CURRENTS_EYE + (_e18 * t_1);\n        float _e158 = params.ballSize;\n        metal::float3 n_2 = (hit_1 - center) / metal::float3(metal::max(_e158, 0.001));\n        metal::float3 r = metal::reflect(_e18, n_2);\n        if (r.y < -0.02) {\n            metal::float2 _e170 = curr_on_plane(hit_1, r);\n            metal::float2 _e171 = curr_stream_at(_e170, _e28, drift_t_1, params);\n            metal::float3 _e178 = curr_plane_color(_e171, 0.42, metal::float2(0.7, -0.7), 0.004, 1.2, params);\n            float lum = metal::dot(_e178, metal::float3(0.3, 0.55, 0.15));\n            float _e190 = params.ballSize;\n            float away = metal::smoothstep(2.0, 9.0, metal::length(_e170 - _e28) / metal::max(_e190, 0.001));\n            metal::float4 _e202 = params.chrome;\n            env = metal::mix(metal::mix(metal::float3(lum), _e178, 0.5) * 0.5, _e202.xyz * 0.62, away);\n        } else {\n            float h = metal::smoothstep(-0.02, 0.95, r.y);\n            metal::float4 _e213 = params.chrome;\n            env = _e213.xyz * metal::mix(0.12, 0.95, metal::pow(metal::max(h, 0.0), 0.8));\n            metal::float3 _e231 = env;\n            env = _e231 * (0.8 + (0.2 * metal::smoothstep(-0.3, 0.6, r.x)));\n        }\n        metal::float3 lamp_at = metal::normalize(metal::float3(-0.42, 0.84, -0.34));\n        float halo = metal::smoothstep(0.55, 0.98, metal::dot(r, lamp_at));\n        float lamp_a = metal::smoothstep(0.93, 0.99, metal::dot(r, lamp_at));\n        float lamp_b = metal::smoothstep(0.965, 0.995, metal::dot(r, metal::normalize(metal::float3(0.16, 0.93, -0.33))));\n        metal::float3 _e267 = env;\n        env = _e267 + (metal::float3(1.0) * ((((0.42 * halo) * halo) + (0.6 * lamp_a)) + (0.55 * lamp_b)));\n        float _e271 = params.tilt;\n        float tl = ((_e271) * 0.017453292519943295474);\n        metal::float3 cam_up = metal::float3(0.0, metal::cos(tl), metal::sin(tl));\n        metal::float2 nv = metal::float2(n_2.x, metal::dot(n_2, cam_up));\n        float lam = metal::dot(nv, metal::normalize(metal::float2(-0.38, 0.92)));\n        metal::float4 _e287 = params.chrome;\n        paint = _e287.xyz * metal::mix(0.02, 1.0, metal::smoothstep(-0.7, 0.55, lam));\n        metal::float4 _e299 = params.chrome;\n        metal::float3 _e317 = paint;\n        paint = _e317 + (((_e299.xyz * 0.35) * metal::smoothstep(0.8, 0.99, metal::length(nv))) * metal::smoothstep(0.2, 0.9, metal::dot(nv, metal::normalize(metal::float2(0.75, -0.66)))));\n        metal::float3 _e319 = env;\n        metal::float3 _e320 = paint;\n        env = metal::mix(_e319, _e320 + (metal::float3(1.0) * ((((0.22 * halo) * halo) + (0.6 * lamp_a)) + (0.55 * lamp_b))), 0.6);\n        float fres = metal::pow(1.0 - metal::max(metal::dot(n_2, -(_e18)), 0.0), 3.0);\n        metal::float3 _e344 = env;\n        metal::float4 _e347 = params.chrome;\n        env = metal::mix(_e344, _e347.xyz * 0.75, fres * 0.55);\n        metal::float4 _e356 = params.seed;\n        float _e361 = hash_12_(px + (_e356.xy * 500.0));\n        metal::float3 _e368 = env;\n        env = _e368 * (1.0 + ((_e361 - 0.5) * 0.22));\n        float cover = metal::smoothstep(0.0, 2.0 * fw_disc, disc);\n        metal::float3 _e374 = col_1;\n        metal::float3 _e375 = env;\n        col_1 = metal::mix(_e374, _e375, cover);\n    }\n    metal::float4 _e382 = params.seed;\n    float _e387 = hash_12_((px + metal::float2(17.0)) + (_e382.zw * 300.0));\n    float gr = _e387 - 0.5;\n    metal::float4 _e394 = params.seed;\n    float _e399 = noise_value2_((px * 0.35) + (_e394.xy * 50.0));\n    float mottled = _e399 - 0.5;\n    metal::float4 _e407 = params.seed;\n    float _e412 = hash_12_(metal::floor(px * 0.75) + (_e407.xy * 211.0));\n    float stipple = _e412 - 0.5;\n    float _e417 = params.grain;\n    metal::float3 _e429 = col_1;\n    col_1 = _e429 * (1.0 + (_e417 * (((0.22 * gr) + (0.16 * mottled)) + (0.3 * stipple))));\n    metal::float3 _e431 = col_1;\n    return metal::float4(metal::clamp(_e431, metal::float3(0.0), metal::float3(1.0)), 1.0);\n}\n\nstruct vs_mainInput {\n};\nstruct vs_mainOutput {\n    metal::float4 pos [[position]];\n    metal::float2 uv [[user(loc0), center_perspective]];\n};\nvertex vs_mainOutput vs_main(\n  uint vid [[vertex_id]]\n) {\n    VsOut o = {};\n    float x = (static_cast<float>(static_cast<int>(vid) & 1) * 4.0) - 1.0;\n    float y = (static_cast<float>((static_cast<int>(vid) >> 1u) & 1) * 4.0) - 1.0;\n    o.pos = metal::float4(x, y, 0.0, 1.0);\n    o.uv = metal::float2((x * 0.5) + 0.5, 0.5 - (y * 0.5));\n    VsOut _e34 = o;\n    const auto _tmp = _e34;\n    return vs_mainOutput { _tmp.pos, _tmp.uv };\n}\n\n\nstruct fs_mainInput {\n    metal::float2 uv [[user(loc0), center_perspective]];\n};\nstruct fs_mainOutput {\n    metal::float4 member_1 [[color(0)]];\n};\nfragment fs_mainOutput fs_main(\n  fs_mainInput varyings_1 [[stage_in]]\n, metal::float4 pos [[position]]\n, constant FrameUniforms& frame [[buffer(0)]]\n, constant Params& params [[buffer(1)]]\n) {\n    const VsOut v = { pos, varyings_1.uv };\n    metal::float4 _e2 = shade(v.uv, frame, params);\n    return fs_mainOutput { _e2 };\n}\n",
+          "wgsl": "// Generated by dotwork-shader from the module manifest: what the host binds.\nstruct FrameUniforms {\n    resolution: vec2<f32>,\n    backing_scale: f32,\n    mm_per_px: f32,\n    ambient_secs: f32,\n    cue_secs: f32,\n    transition_secs: f32,\n    calm: f32,\n    aspect: f32,\n    y_sign: f32,\n    frame_index: u32,\n    _pad0: u32,\n}\n\nstruct Params {\n    tilt: f32,\n    fov: f32,\n    flow: f32,\n    lines: f32,\n    duty: f32,\n    wake: f32,\n    swirl: f32,\n    fold: f32,\n    islands: f32,\n    reach: f32,\n    bend: f32,\n    speed: f32,\n    seed: vec4<f32>,\n    ballX: f32,\n    ballY: f32,\n    ballSize: f32,\n    pool: f32,\n    chrome: vec4<f32>,\n    stream: f32,\n    _pad0: f32,\n    _pad1: f32,\n    _pad2: f32,\n    hot1: vec4<f32>,\n    hot2: vec4<f32>,\n    hot3: vec4<f32>,\n    ink: vec4<f32>,\n    deep: vec4<f32>,\n    far: vec4<f32>,\n    gap: vec4<f32>,\n    relief: f32,\n    gloss: f32,\n    grain: f32,\n    dusk: f32,\n    stir: f32,\n    _pad3: f32,\n    _pad4: f32,\n    _pad5: f32,\n}\n\nstruct VsOut {\n    @builtin(position) pos: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n}\n\n@group(0) @binding(0) var<uniform> frame: FrameUniforms;\n@group(0) @binding(1) var<uniform> params: Params;\n\nfn lt_dpdy(v: f32) -> f32 {\n    return dpdy(v) * frame.y_sign;\n}\n\nfn lt_grad(v: f32) -> vec2<f32> {\n    return vec2<f32>(dpdx(v), dpdy(v) * frame.y_sign);\n}\n// hash: fast pseudo-random numbers from positions, for noise, grain, jitter\n// and per-cell choices. Same input, same output, no state.\n//\n// Float hashes are Dave Hoskins' \"Hash without Sine\" (MIT,\n// https://www.shadertoy.com/view/4djSRW), named hash_<outputs><inputs>,\n// all 0 <= x < 1.\n//\n// Safe inputs: feed the float hashes whole numbers (cells, pixels) up to\n// about 100,000 each way. Measured on Apple GPUs with the Metal twin (same\n// formulas, also 32-bit floats): no visible pattern up to 262,000; past about\n// 100,000 they give fewer distinct values, and hash_11 shows stripes by\n// 1,000,000. Fractional inputs show the hash's own ripples. The integer\n// hashes (hash_pcg, hash_pcg2, hash_pcg3, hash_cell, hash_cell3) take any\n// whole number.\n//\n//   fn hash_11(p: f32) -> f32\n//   fn hash_12(p: vec2f) -> f32\n//   fn hash_13(p: vec3f) -> f32\n//   fn hash_21(p: f32) -> vec2f\n//   fn hash_22(p: vec2f) -> vec2f\n//   fn hash_23(p: vec3f) -> vec2f\n//   fn hash_31(p: f32) -> vec3f\n//   fn hash_32(p: vec2f) -> vec3f\n//   fn hash_33(p: vec3f) -> vec3f\n//   fn hash_42(p: vec2f) -> vec4f\n//   fn hash_pcg(v: u32) -> u32          PCG (Jarzynski and Olano, \"Hash\n//   fn hash_pcg2(v: vec2u) -> vec2u     Functions for GPU Rendering\", 2020)\n//   fn hash_pcg3(v: vec3u) -> vec3u     the same paper's pcg3d\n//   fn hash_cell(c: vec2i) -> f32       0 <= x < 1 for a whole-number cell, any size\n//   fn hash_cell3(c: vec3i) -> vec3f    three numbers, 0 <= x < 1, for a 3D cell, any size\n//\n// WGSL (WebGPU). Matches Spices/metal/hash.metal.\n\nfn hash_11(p: f32) -> f32 {\n    var q = fract(p * 0.1031);\n    q = q * (q + 33.33);\n    q = q * (q + q);\n    return fract(q);\n}\n\nfn hash_12(p: vec2f) -> f32 {\n    var p3 = fract(p.xyx * 0.1031);\n    p3 = p3 + dot(p3, p3.yzx + 33.33);\n    return fract((p3.x + p3.y) * p3.z);\n}\n\nfn hash_13(p: vec3f) -> f32 {\n    var p3 = fract(p * 0.1031);\n    p3 = p3 + dot(p3, p3.zyx + 31.32);\n    return fract((p3.x + p3.y) * p3.z);\n}\n\nfn hash_21(p: f32) -> vec2f {\n    var p3 = fract(vec3f(p) * vec3f(0.1031, 0.1030, 0.0973));\n    p3 = p3 + dot(p3, p3.yzx + 33.33);\n    return fract((p3.xx + p3.yz) * p3.zy);\n}\n\nfn hash_22(p: vec2f) -> vec2f {\n    var p3 = fract(p.xyx * vec3f(0.1031, 0.1030, 0.0973));\n    p3 = p3 + dot(p3, p3.yzx + 33.33);\n    return fract((p3.xx + p3.yz) * p3.zy);\n}\n\nfn hash_23(p: vec3f) -> vec2f {\n    var p3 = fract(p * vec3f(0.1031, 0.1030, 0.0973));\n    p3 = p3 + dot(p3, p3.yzx + 33.33);\n    return fract((p3.xx + p3.yz) * p3.zy);\n}\n\nfn hash_31(p: f32) -> vec3f {\n    var p3 = fract(vec3f(p) * vec3f(0.1031, 0.1030, 0.0973));\n    p3 = p3 + dot(p3, p3.yzx + 33.33);\n    return fract((p3.xxy + p3.yzz) * p3.zyx);\n}\n\nfn hash_32(p: vec2f) -> vec3f {\n    var p3 = fract(p.xyx * vec3f(0.1031, 0.1030, 0.0973));\n    p3 = p3 + dot(p3, p3.yxz + 33.33);\n    return fract((p3.xxy + p3.yzz) * p3.zyx);\n}\n\nfn hash_33(p: vec3f) -> vec3f {\n    var p3 = fract(p * vec3f(0.1031, 0.1030, 0.0973));\n    p3 = p3 + dot(p3, p3.yxz + 33.33);\n    return fract((p3.xxy + p3.yxx) * p3.zyx);\n}\n\nfn hash_42(p: vec2f) -> vec4f {\n    var p4 = fract(p.xyxy * vec4f(0.1031, 0.1030, 0.0973, 0.1099));\n    p4 = p4 + dot(p4, p4.wzxy + 33.33);\n    return fract((p4.xxyz + p4.yzzw) * p4.zywx);\n}\n\nfn hash_pcg(v: u32) -> u32 {\n    let state = v * 747796405u + 2891336453u;\n    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;\n    return (word >> 22u) ^ word;\n}\n\nfn hash_pcg2(v: vec2u) -> vec2u {\n    var w = v * 1664525u + 1013904223u;\n    w.x = w.x + w.y * 1664525u;\n    w.y = w.y + w.x * 1664525u;\n    w = w ^ (w >> vec2u(16u));\n    w.x = w.x + w.y * 1664525u;\n    w.y = w.y + w.x * 1664525u;\n    w = w ^ (w >> vec2u(16u));\n    return w;\n}\n\nfn hash_cell(c: vec2i) -> f32 {\n    return f32(hash_pcg2(bitcast<vec2u>(c)).x >> 8u) * (1.0 / 16777216.0);\n}\n\nfn hash_pcg3(v: vec3u) -> vec3u {\n    var w = v * 1664525u + 1013904223u;\n    w.x = w.x + w.y * w.z;\n    w.y = w.y + w.z * w.x;\n    w.z = w.z + w.x * w.y;\n    w = w ^ (w >> vec3u(16u));\n    w.x = w.x + w.y * w.z;\n    w.y = w.y + w.z * w.x;\n    w.z = w.z + w.x * w.y;\n    return w;\n}\n\nfn hash_cell3(c: vec3i) -> vec3f {\n    return vec3f(hash_pcg3(bitcast<vec3u>(c)) >> vec3u(8u)) * (1.0 / 16777216.0);\n}\n// noise: smooth random fields, for clouds, wobble, paper and anything that\n// should vary softly. Needs Spices/wgsl/hash.wgsl pasted in first.\n//\n//   fn noise_value2(p: vec2f) -> f32        value noise, 0..1, cubic between lattice points\n//   fn noise_value3(p: vec3f) -> f32        the same in 3D (use z for time)\n//   fn noise_gradient2(p: vec2f) -> f32     gradient (Perlin) noise, about -1..1, quintic fade\n//   fn noise_gradient3(p: vec3f) -> f32     the same in 3D\n//   fn noise_fbm2(p: vec2f, octaves: i32) -> f32       gradient noise in octaves, about -1..1\n//   fn noise_fbm3(p: vec3f, octaves: i32) -> f32\n//   fn noise_fbmValue2(p: vec2f, octaves: i32) -> f32  value noise in octaves, 0..1\n//   fn noise_ridged2(p: vec2f, octaves: i32) -> f32    sharp ridges where the noise\n//                                                      crosses zero, 0..1\n//   fn noise_warp2(p: vec2f, octaves: i32) -> vec2f    two unrelated fbm values,\n//                                                      about -1..1, to bend p with\n//\n//   fn noise_cellValue2(p: vec2f) -> f32      the same four lattice noises, with each\n//   fn noise_cellValue3(p: vec3f) -> f32      lattice point's random number from the\n//   fn noise_cellGradient2(p: vec2f) -> f32   integer hash of its cell (hash_cell,\n//   fn noise_cellGradient3(p: vec3f) -> f32   hash_cell3): a different pattern, same\n//                                             character, safe at any lattice point\n//\n// Octaves double in frequency and halve in weight, turning a little each step\n// so the lattice doesn't show. Results are scaled by the weights' sum, so more\n// octaves add detail without adding contrast.\n//\n// Safe inputs: the float-hash noises (value, gradient and everything built on\n// them) want |p| under about 100,000 at the finest octave, the float hashes'\n// range. Octave k samples about p * 2^k, so fbm with n octaves wants |p| under\n// 100,000 / 2^(n-1): about 3,000 for 6 octaves. The cell versions take any\n// lattice point; both kinds stay smooth to about 1,000,000, where fract(p)\n// still has 1/16 steps, and show steps by 4,000,000. Measured on Apple GPUs\n// with the Metal twin.\n//\n// WGSL (WebGPU). Matches Spices/metal/noise.metal.\n\nfn noise_value2(p: vec2f) -> f32 {\n    let i = floor(p);\n    let f = fract(p);\n    let u = f * f * (3.0 - 2.0 * f);\n    let a = hash_12(i);\n    let b = hash_12(i + vec2f(1.0, 0.0));\n    let c = hash_12(i + vec2f(0.0, 1.0));\n    let d = hash_12(i + vec2f(1.0, 1.0));\n    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);\n}\n\nfn noise_value3(p: vec3f) -> f32 {\n    let i = floor(p);\n    let f = fract(p);\n    let u = f * f * (3.0 - 2.0 * f);\n    let a = mix(hash_13(i), hash_13(i + vec3f(1.0, 0.0, 0.0)), u.x);\n    let b = mix(hash_13(i + vec3f(0.0, 1.0, 0.0)), hash_13(i + vec3f(1.0, 1.0, 0.0)), u.x);\n    let c = mix(hash_13(i + vec3f(0.0, 0.0, 1.0)), hash_13(i + vec3f(1.0, 0.0, 1.0)), u.x);\n    let d = mix(hash_13(i + vec3f(0.0, 1.0, 1.0)), hash_13(i + vec3f(1.0, 1.0, 1.0)), u.x);\n    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);\n}\n\nfn noise_grad2_(i: vec2f) -> vec2f {\n    let a = hash_12(i) * 6.2831853;\n    return vec2f(cos(a), sin(a));\n}\n\nfn noise_gradient2(p: vec2f) -> f32 {\n    let i = floor(p);\n    let f = fract(p);\n    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);\n    let a = dot(noise_grad2_(i), f);\n    let b = dot(noise_grad2_(i + vec2f(1.0, 0.0)), f - vec2f(1.0, 0.0));\n    let c = dot(noise_grad2_(i + vec2f(0.0, 1.0)), f - vec2f(0.0, 1.0));\n    let d = dot(noise_grad2_(i + vec2f(1.0, 1.0)), f - vec2f(1.0, 1.0));\n    // Unit gradients peak at 1/sqrt(2); stretch that to 1.\n    return 1.4142136 * mix(mix(a, b, u.x), mix(c, d, u.x), u.y);\n}\n\nfn noise_grad3_(i: vec3f) -> vec3f {\n    return normalize(hash_33(i) * 2.0 - 1.0 + 1e-4);\n}\n\nfn noise_gradient3(p: vec3f) -> f32 {\n    let i = floor(p);\n    let f = fract(p);\n    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);\n    let a = mix(dot(noise_grad3_(i), f), dot(noise_grad3_(i + vec3f(1.0, 0.0, 0.0)), f - vec3f(1.0, 0.0, 0.0)), u.x);\n    let b = mix(dot(noise_grad3_(i + vec3f(0.0, 1.0, 0.0)), f - vec3f(0.0, 1.0, 0.0)), dot(noise_grad3_(i + vec3f(1.0, 1.0, 0.0)), f - vec3f(1.0, 1.0, 0.0)), u.x);\n    let c = mix(dot(noise_grad3_(i + vec3f(0.0, 0.0, 1.0)), f - vec3f(0.0, 0.0, 1.0)), dot(noise_grad3_(i + vec3f(1.0, 0.0, 1.0)), f - vec3f(1.0, 0.0, 1.0)), u.x);\n    let d = mix(dot(noise_grad3_(i + vec3f(0.0, 1.0, 1.0)), f - vec3f(0.0, 1.0, 1.0)), dot(noise_grad3_(i + vec3f(1.0, 1.0, 1.0)), f - vec3f(1.0, 1.0, 1.0)), u.x);\n    return 1.1547005 * mix(mix(a, b, u.y), mix(c, d, u.y), u.z);\n}\n\n// One octave step: a turn of about 37 degrees, double the frequency, and a shift.\nfn noise_octave2_(p: vec2f) -> vec2f {\n    return vec2f(1.6 * p.x - 1.2 * p.y, 1.2 * p.x + 1.6 * p.y) * 1.015 + 17.1;\n}\n\nfn noise_fbm2(p: vec2f, octaves: i32) -> f32 {\n    var q = p;\n    var s = 0.0;\n    var w = 0.5;\n    var sum = 0.0;\n    for (var i = 0; i < octaves; i++) {\n        s += w * noise_gradient2(q);\n        sum += w;\n        q = noise_octave2_(q);\n        w *= 0.5;\n    }\n    return s / max(sum, 1e-6);\n}\n\nfn noise_fbm3(p: vec3f, octaves: i32) -> f32 {\n    var q = p;\n    var s = 0.0;\n    var w = 0.5;\n    var sum = 0.0;\n    for (var i = 0; i < octaves; i++) {\n        s += w * noise_gradient3(q);\n        sum += w;\n        q = vec3f(noise_octave2_(q.xy), q.z * 2.03 + 11.3);\n        w *= 0.5;\n    }\n    return s / max(sum, 1e-6);\n}\n\nfn noise_fbmValue2(p: vec2f, octaves: i32) -> f32 {\n    var q = p;\n    var s = 0.0;\n    var w = 0.5;\n    var sum = 0.0;\n    for (var i = 0; i < octaves; i++) {\n        s += w * noise_value2(q);\n        sum += w;\n        q = noise_octave2_(q);\n        w *= 0.5;\n    }\n    return s / max(sum, 1e-6);\n}\n\nfn noise_ridged2(p: vec2f, octaves: i32) -> f32 {\n    var q = p;\n    var s = 0.0;\n    var w = 0.5;\n    var sum = 0.0;\n    for (var i = 0; i < octaves; i++) {\n        let n = 1.0 - abs(noise_gradient2(q));\n        s += w * n * n;\n        sum += w;\n        q = noise_octave2_(q);\n        w *= 0.5;\n    }\n    return s / max(sum, 1e-6);\n}\n\nfn noise_warp2(p: vec2f, octaves: i32) -> vec2f {\n    return vec2f(noise_fbm2(p, octaves), noise_fbm2(p + vec2f(5.2, 1.3), octaves));\n}\n\n// The cell versions: as above, with hash_cell and hash_cell3 at whole-number cells.\n\nfn noise_cellValue2(p: vec2f) -> f32 {\n    let i = floor(p);\n    let f = fract(p);\n    let u = f * f * (3.0 - 2.0 * f);\n    let c = vec2i(i);\n    let a = hash_cell(c);\n    let b = hash_cell(c + vec2i(1, 0));\n    let c2 = hash_cell(c + vec2i(0, 1));\n    let d = hash_cell(c + vec2i(1, 1));\n    return mix(mix(a, b, u.x), mix(c2, d, u.x), u.y);\n}\n\nfn noise_cellValue3(p: vec3f) -> f32 {\n    let i = floor(p);\n    let f = fract(p);\n    let u = f * f * (3.0 - 2.0 * f);\n    let c = vec3i(i);\n    let a = mix(hash_cell3(c).x, hash_cell3(c + vec3i(1, 0, 0)).x, u.x);\n    let b = mix(hash_cell3(c + vec3i(0, 1, 0)).x, hash_cell3(c + vec3i(1, 1, 0)).x, u.x);\n    let c2 = mix(hash_cell3(c + vec3i(0, 0, 1)).x, hash_cell3(c + vec3i(1, 0, 1)).x, u.x);\n    let d = mix(hash_cell3(c + vec3i(0, 1, 1)).x, hash_cell3(c + vec3i(1, 1, 1)).x, u.x);\n    return mix(mix(a, b, u.y), mix(c2, d, u.y), u.z);\n}\n\nfn noise_cellGrad2_(c: vec2i) -> vec2f {\n    let a = hash_cell(c) * 6.2831853;\n    return vec2f(cos(a), sin(a));\n}\n\nfn noise_cellGradient2(p: vec2f) -> f32 {\n    let i = floor(p);\n    let f = fract(p);\n    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);\n    let c = vec2i(i);\n    let a = dot(noise_cellGrad2_(c), f);\n    let b = dot(noise_cellGrad2_(c + vec2i(1, 0)), f - vec2f(1.0, 0.0));\n    let c2 = dot(noise_cellGrad2_(c + vec2i(0, 1)), f - vec2f(0.0, 1.0));\n    let d = dot(noise_cellGrad2_(c + vec2i(1, 1)), f - vec2f(1.0, 1.0));\n    return 1.4142136 * mix(mix(a, b, u.x), mix(c2, d, u.x), u.y);\n}\n\nfn noise_cellGrad3_(c: vec3i) -> vec3f {\n    return normalize(hash_cell3(c) * 2.0 - 1.0 + 1e-4);\n}\n\nfn noise_cellGradient3(p: vec3f) -> f32 {\n    let i = floor(p);\n    let f = fract(p);\n    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);\n    let c = vec3i(i);\n    let a = mix(dot(noise_cellGrad3_(c), f), dot(noise_cellGrad3_(c + vec3i(1, 0, 0)), f - vec3f(1.0, 0.0, 0.0)), u.x);\n    let b = mix(dot(noise_cellGrad3_(c + vec3i(0, 1, 0)), f - vec3f(0.0, 1.0, 0.0)), dot(noise_cellGrad3_(c + vec3i(1, 1, 0)), f - vec3f(1.0, 1.0, 0.0)), u.x);\n    let c2 = mix(dot(noise_cellGrad3_(c + vec3i(0, 0, 1)), f - vec3f(0.0, 0.0, 1.0)), dot(noise_cellGrad3_(c + vec3i(1, 0, 1)), f - vec3f(1.0, 0.0, 1.0)), u.x);\n    let d = mix(dot(noise_cellGrad3_(c + vec3i(0, 1, 1)), f - vec3f(0.0, 1.0, 1.0)), dot(noise_cellGrad3_(c + vec3i(1, 1, 1)), f - vec3f(1.0, 1.0, 1.0)), u.x);\n    return 1.1547005 * mix(mix(a, b, u.y), mix(c2, d, u.y), u.z);\n}\n// Currents: flow lines on a tilted plane, parted by a chrome ball and stirred into a wake behind it,\n// with one hot stream through the middle. Study after the Tame Impala Currents cover (art by Robert\n// Beatty).\n//\n// A dotwork-shader kernel: `frame`, `params` (one field per skin param), `lt_grad` and the entry points\n// come from the compiler. `uv` is (0, 0) at the top left; `lt_grad` gives screen derivatives with y\n// growing up the picture on every target. Uses lt::hash (hash_12) and lt::noise (noise_value2,\n// noise_gradient2, noise_fbm2).\n\nconst CURRENTS_PI: f32 = 3.14159265;\nconst CURRENTS_EYE: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);\n\n// The camera ray through a point of the picture: tilted down by `tilt`, `fov` wide.\nfn curr_ray_through(uv: vec2<f32>) -> vec3<f32> {\n    let t = radians(params.tilt);\n    let forward = vec3<f32>(0.0, -sin(t), cos(t));\n    let up = vec3<f32>(0.0, cos(t), sin(t));\n    let k = tan(radians(params.fov) * 0.5);\n    let aspect = frame.resolution.x / max(frame.resolution.y, 1.0);\n    let s = vec2<f32>((uv.x - 0.5) * 2.0 * aspect, (0.5 - uv.y) * 2.0);\n    return normalize(forward + k * (s.x * vec3<f32>(1.0, 0.0, 0.0) + s.y * up));\n}\n\n// Where a ray meets the water plane (y = 0), as plane coordinates (x, z).\nfn curr_on_plane(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {\n    let denom = select(dir.y, -0.0001, abs(dir.y) < 0.0001);\n    let hit = origin + dir * (-origin.y / denom);\n    return vec2<f32>(hit.x, hit.z);\n}\n\n// The stream function at a plane point: x is psi (lines are its level sets), y how far along the flow.\n// Potential flow around the ball, a wake folded by noise behind it, bends and islands.\nfn curr_stream_at(p: vec2<f32>, ball: vec2<f32>, drift_t: f32) -> vec2<f32> {\n    let a = radians(params.flow);\n    let f = vec2<f32>(sin(a), -cos(a));\n    let n = vec2<f32>(-f.y, f.x);\n    let q = p - ball;\n    var along = dot(q, f);\n    var across = dot(q, n);\n    let rb = max(params.pool * params.ballSize, 0.001);\n    let behind = smoothstep(-0.12, 0.5, along + 0.12 * abs(across) + params.reach);\n    let envelope = behind * (smoothstep(0.9, 1.7, length(q) / rb) * 0.9 + 0.1);\n\n    let w = vec2<f32>(along * 0.62 - drift_t, across) * params.swirl + params.seed.zw * 91.0;\n    let warp = vec2<f32>(noise_fbm2(w * 0.8 + vec2<f32>(11.3), 3), noise_fbm2(w * 0.8 - vec2<f32>(7.9), 3));\n    let w2 = w + params.fold * 2.2 * warp;\n    let push = vec2<f32>(noise_fbm2(w2 + vec2<f32>(3.1), 4), noise_fbm2(w2 - vec2<f32>(5.7), 4));\n    let amount = params.wake * params.stir * envelope;\n    along += amount * 1.6 * push.x;\n    across += amount * 2.2 * push.y;\n\n    let r2 = along * along + across * across;\n    var psi = across * (1.0 - rb * rb / max(r2, rb * rb));\n    let s0 = params.seed.xy * 37.0;\n    psi += params.bend * 0.5 * (noise_gradient2(q * 0.9 + s0) + 0.5 * noise_gradient2(q * 2.1 - s0));\n    psi += amount * params.islands * noise_gradient2(w2 * 1.3 + vec2<f32>(9.0));\n    return vec2<f32>(psi, dot(q, f));\n}\n\n// The hot stream's colour, far to near.\nfn curr_hot_color(along: f32) -> vec3<f32> {\n    let c = mix(params.hot1.xyz, params.hot2.xyz, smoothstep(-0.55, -0.02, along));\n    return mix(c, params.hot3.xyz, smoothstep(0.08, 0.42, along));\n}\n\n// The plane's colour: embossed lines across psi, lit from the upper left. `g` is psi's screen\n// gradient direction (y up), `aa` the line spacing in pixels' worth of psi, `aa_psi` psi per pixel.\nfn curr_plane_color(pa: vec2<f32>, aa: f32, g: vec2<f32>, aa_psi: f32, depth: f32) -> vec3<f32> {\n    let psi = pa.x;\n    let c = psi * params.lines;\n    let f = fract(c);\n    let u = clamp(f / max(params.duty, 0.01), 0.0, 1.0);\n    var mask = smoothstep(0.0, max(aa, 0.0001), f) - smoothstep(params.duty, params.duty + max(aa, 0.0001), f);\n    mask = mix(mask, params.duty, smoothstep(0.45, 1.1, aa));\n\n    let light = normalize(vec2<f32>(-0.55, 0.83));\n    let facing = cos(CURRENTS_PI * u) * dot(-g, light);\n    let sharp = 1.0 - smoothstep(0.3, 0.9, aa);\n    let body = mix(params.far.xyz, params.ink.xyz, smoothstep(3.1, 1.7, depth));\n    let tone = 0.62 + 0.38 * params.relief * facing * sharp;\n    var line = mix(params.deep.xyz * 0.6, body * 0.93, smoothstep(0.02, 0.56, tone));\n    let rim_light = smoothstep(0.74, 0.96, tone) * sin(CURRENTS_PI * u);\n    line = mix(line, mix(body, vec3<f32>(1.0, 0.95, 1.0), 0.45), params.gloss * 1.4 * rim_light);\n    line *= 0.88 + 0.12 * sin(CURRENTS_PI * u);\n    var col = mix(params.gap.xyz, line, mask);\n\n    let st = params.stream;\n    let band = 1.0 - smoothstep(st - aa_psi, st + aa_psi, abs(psi));\n    let rim = smoothstep(st * 0.55, max(st, 0.00001), abs(psi));\n    let hot = curr_hot_color(pa.y) * (1.0 - 0.28 * rim);\n    let edge = smoothstep(st, st + 2.0 * aa_psi, abs(psi))\n        * (1.0 - smoothstep(st + 2.0 * aa_psi, st + 5.0 * aa_psi, abs(psi)));\n    let has_stream = step(0.0001, st);\n    col = mix(col, params.gap.xyz, edge * 0.8 * has_stream);\n    col = mix(col, hot, band * has_stream);\n    return col;\n}\n\nfn shade(uv: vec2<f32>) -> vec4<f32> {\n    let px = uv * frame.resolution;\n    let drift_t = frame.ambient_secs * params.speed * (1.0 - frame.calm);\n    let ray = curr_ray_through(uv);\n    let ball = curr_on_plane(CURRENTS_EYE, curr_ray_through(vec2<f32>(params.ballX, params.ballY)));\n    let center = vec3<f32>(ball.x, params.ballSize, ball.y);\n    let ground = curr_on_plane(CURRENTS_EYE, ray);\n    let depth = length(vec3<f32>(ground.x, 0.0, ground.y) - CURRENTS_EYE);\n\n    let pa = curr_stream_at(ground, ball, drift_t);\n    let grad = lt_grad(pa.x);\n    let aa_psi = max(length(grad), 0.000001);\n    let g = grad / aa_psi;\n    var col = curr_plane_color(pa, aa_psi * params.lines, g, aa_psi, depth);\n\n    // The ball's shadow, the dusk in the top right corner, and the far tint.\n    let sun = normalize(vec3<f32>(-0.45, 0.8, 0.42));\n    let to_center = center - vec3<f32>(ground.x, 0.0, ground.y);\n    let tc = max(dot(to_center, sun), 0.0);\n    let miss = length(to_center - sun * tc);\n    col *= mix(0.45, 1.0, smoothstep(params.ballSize * 0.5, params.ballSize * 1.15, miss));\n    let corner = length((uv - vec2<f32>(1.02, -0.04)) * vec2<f32>(0.85, 1.25));\n    let night = smoothstep(0.78, 0.12, corner);\n    col *= mix(1.0, 0.04, params.dusk * night);\n    col = mix(col, col * params.far.xyz * 1.6, 0.35 * params.dusk * smoothstep(1.4, 2.8, depth));\n\n    // The chrome ball: the plane reflected below its horizon, the sky above, lamps and a fresnel rim.\n    let oc = CURRENTS_EYE - center;\n    let b = dot(oc, ray);\n    let disc = b * b - (dot(oc, oc) - params.ballSize * params.ballSize);\n    let fw_disc = max(fwidth(disc), 0.000001);\n    if (disc > 0.0) {\n        let t = -b - sqrt(disc);\n        let hit = CURRENTS_EYE + ray * t;\n        let n = (hit - center) / max(params.ballSize, 0.001);\n        let r = reflect(ray, n);\n        var env = vec3<f32>(0.0);\n        if (r.y < -0.02) {\n            let seen = curr_on_plane(hit, r);\n            // The reflected plane has no screen gradient: a fixed one, up and to the right.\n            let mirrored = curr_plane_color(curr_stream_at(seen, ball, drift_t), 0.42, vec2<f32>(0.7, -0.7), 0.004, 1.2);\n            let lum = dot(mirrored, vec3<f32>(0.3, 0.55, 0.15));\n            let away = smoothstep(2.0, 9.0, length(seen - ball) / max(params.ballSize, 0.001));\n            env = mix(mix(vec3<f32>(lum), mirrored, 0.5) * 0.5, params.chrome.xyz * 0.62, away);\n        } else {\n            let h = smoothstep(-0.02, 0.95, r.y);\n            env = params.chrome.xyz * mix(0.12, 0.95, pow(max(h, 0.0), 0.8));\n            env *= 0.8 + 0.2 * smoothstep(-0.3, 0.6, r.x);\n        }\n        let lamp_at = normalize(vec3<f32>(-0.42, 0.84, -0.34));\n        let halo = smoothstep(0.55, 0.98, dot(r, lamp_at));\n        let lamp_a = smoothstep(0.93, 0.99, dot(r, lamp_at));\n        let lamp_b = smoothstep(0.965, 0.995, dot(r, normalize(vec3<f32>(0.16, 0.93, -0.33))));\n        env += vec3<f32>(1.0) * (0.42 * halo * halo + 0.6 * lamp_a + 0.55 * lamp_b);\n\n        let tl = radians(params.tilt);\n        let cam_up = vec3<f32>(0.0, cos(tl), sin(tl));\n        let nv = vec2<f32>(n.x, dot(n, cam_up));\n        let lam = dot(nv, normalize(vec2<f32>(-0.38, 0.92)));\n        var paint = params.chrome.xyz * mix(0.02, 1.0, smoothstep(-0.7, 0.55, lam));\n        paint += params.chrome.xyz * 0.35 * smoothstep(0.8, 0.99, length(nv))\n            * smoothstep(0.2, 0.9, dot(nv, normalize(vec2<f32>(0.75, -0.66))));\n        env = mix(env, paint + vec3<f32>(1.0) * (0.22 * halo * halo + 0.6 * lamp_a + 0.55 * lamp_b), 0.6);\n        let fres = pow(1.0 - max(dot(n, -ray), 0.0), 3.0);\n        env = mix(env, params.chrome.xyz * 0.75, fres * 0.55);\n        env *= 1.0 + (hash_12(px + params.seed.xy * 500.0) - 0.5) * 0.22;\n        let cover = smoothstep(0.0, 2.0 * fw_disc, disc);\n        col = mix(col, env, cover);\n    }\n\n    // Grain: fine hash, mottling and a coarser stipple.\n    let gr = hash_12(px + vec2<f32>(17.0) + params.seed.zw * 300.0) - 0.5;\n    let mottled = noise_value2(px * 0.35 + params.seed.xy * 50.0) - 0.5;\n    let stipple = hash_12(floor(px * 0.75) + params.seed.xy * 211.0) - 0.5;\n    col *= 1.0 + params.grain * (0.22 * gr + 0.16 * mottled + 0.3 * stipple);\n    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);\n}\n// Generated by dotwork-shader: the host's entry points.\n@vertex\nfn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {\n    var o: VsOut;\n    let x = f32(i32(vid) & 1) * 4.0 - 1.0;\n    let y = f32((i32(vid) >> 1u) & 1) * 4.0 - 1.0;\n    o.pos = vec4<f32>(x, y, 0.0, 1.0);\n    o.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);\n    return o;\n}\n\n@fragment\nfn fs_main(v: VsOut) -> @location(0) vec4<f32> {\n    return shade(v.uv);\n}\n",
+          "spirv": {
+            "asset": "sha256:a2e0cc9a5d74e9105323b2e4cb58369e04bfc5650ecf9283e50f04e6c6f3a7ca",
+            "words": 10321
+          }
+        },
+        "entry_points": [
+          "vs_main",
+          "fs_main"
+        ],
+        "binding_map": [
+          {
+            "binding": 0,
+            "declared": true,
+            "glsl": "FrameUniforms_block_0Fragment",
+            "glsl_unit": 0,
+            "group": 0,
+            "input": null,
+            "msl": "buffer(0)",
+            "name": "frame",
+            "resource": "frame_uniforms",
+            "role": null,
+            "slot": null,
+            "spirv": {
+              "binding": 0,
+              "descriptor_set": 0
+            },
+            "wgsl_type": "FrameUniforms"
+          },
+          {
+            "binding": 1,
+            "declared": true,
+            "glsl": "Params_block_1Fragment",
+            "glsl_unit": 1,
+            "group": 0,
+            "input": null,
+            "msl": "buffer(1)",
+            "name": "params",
+            "resource": "params",
+            "role": null,
+            "slot": null,
+            "spirv": {
+              "binding": 1,
+              "descriptor_set": 0
+            },
+            "wgsl_type": "Params"
+          }
+        ],
+        "frame_layout": {
+          "fields": [
+            {
+              "name": "resolution",
+              "offset": 0,
+              "size": 8,
+              "type": "vec2<f32>"
+            },
+            {
+              "name": "backing_scale",
+              "offset": 8,
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "name": "mm_per_px",
+              "offset": 12,
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "name": "ambient_secs",
+              "offset": 16,
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "name": "cue_secs",
+              "offset": 20,
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "name": "transition_secs",
+              "offset": 24,
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "name": "calm",
+              "offset": 28,
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "name": "aspect",
+              "offset": 32,
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "name": "y_sign",
+              "offset": 36,
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "name": "frame_index",
+              "offset": 40,
+              "size": 4,
+              "type": "u32"
+            },
+            {
+              "name": "_pad0",
+              "offset": 44,
+              "size": 4,
+              "type": "u32"
+            }
+          ],
+          "layout": "canonical",
+          "size": 48,
+          "y_sign": {
+            "glsl_es300": 1.0,
+            "metal_msl": -1.0,
+            "spirv": -1.0,
+            "wgsl": -1.0
+          }
+        },
+        "packed_layout": {
+          "packing": "std140",
+          "params": [
+            {
+              "kind": "number",
+              "offset": 0,
+              "param": "tilt",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 4,
+              "param": "fov",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 8,
+              "param": "flow",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 12,
+              "param": "lines",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 16,
+              "param": "duty",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 20,
+              "param": "wake",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 24,
+              "param": "swirl",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 28,
+              "param": "fold",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 32,
+              "param": "islands",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 36,
+              "param": "reach",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 40,
+              "param": "bend",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 44,
+              "param": "speed",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "seed",
+              "offset": 48,
+              "param": "seed",
+              "size": 16,
+              "type": "vec4<f32>"
+            },
+            {
+              "kind": "number",
+              "offset": 64,
+              "param": "ballX",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 68,
+              "param": "ballY",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 72,
+              "param": "ballSize",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 76,
+              "param": "pool",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "color",
+              "offset": 80,
+              "param": "chrome",
+              "size": 16,
+              "type": "vec4<f32>"
+            },
+            {
+              "kind": "number",
+              "offset": 96,
+              "param": "stream",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "color",
+              "offset": 112,
+              "param": "hot1",
+              "size": 16,
+              "type": "vec4<f32>"
+            },
+            {
+              "kind": "color",
+              "offset": 128,
+              "param": "hot2",
+              "size": 16,
+              "type": "vec4<f32>"
+            },
+            {
+              "kind": "color",
+              "offset": 144,
+              "param": "hot3",
+              "size": 16,
+              "type": "vec4<f32>"
+            },
+            {
+              "kind": "color",
+              "offset": 160,
+              "param": "ink",
+              "size": 16,
+              "type": "vec4<f32>"
+            },
+            {
+              "kind": "color",
+              "offset": 176,
+              "param": "deep",
+              "size": 16,
+              "type": "vec4<f32>"
+            },
+            {
+              "kind": "color",
+              "offset": 192,
+              "param": "far",
+              "size": 16,
+              "type": "vec4<f32>"
+            },
+            {
+              "kind": "color",
+              "offset": 208,
+              "param": "gap",
+              "size": 16,
+              "type": "vec4<f32>"
+            },
+            {
+              "kind": "number",
+              "offset": 224,
+              "param": "relief",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 228,
+              "param": "gloss",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 232,
+              "param": "grain",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 236,
+              "param": "dusk",
+              "size": 4,
+              "type": "f32"
+            },
+            {
+              "kind": "number",
+              "offset": 240,
+              "param": "stir",
+              "size": 4,
+              "type": "f32"
+            }
+          ],
+          "size": 256
+        },
+        "pass": {
+          "feedback": false,
+          "id": "main",
+          "output": {
+            "color_space": "srgb",
+            "format": "rgba8_unorm",
+            "id": "out",
+            "scale": 1.0
+          }
+        }
+      }
+    },
+    "assets": {
+      "sha256:a2e0cc9a5d74e9105323b2e4cb58369e04bfc5650ecf9283e50f04e6c6f3a7ca": {
+        "mimeType": "application/spirv",
+        "hash": "sha256:a2e0cc9a5d74e9105323b2e4cb58369e04bfc5650ecf9283e50f04e6c6f3a7ca",
+        "chunk": "assets/a2e0cc9a5d74e9105323b2e4cb58369e04bfc5650ecf9283e50f04e6c6f3a7ca.spv",
+        "bytes": 41284
+      }
+    },
+    "platforms": [
+      "web",
+      "ios",
+      "android"
+    ]
+  },
+  "receipt": {
+    "diceLedger": {},
+    "skinHash": "sha256:0032ac24f18bed64e0ef8de13dc6dc5f485c54c414bcc3b43aff0485e8c7c545",
+    "inputHashes": {
+      "runner:shaders": "sha256:15d583e7c39c896d2c141f5f9f3dbf66c604402350c6dfb9415140f26f1f7380",
+      "shaders": "sha256:e4d0b862e8be23c9a561881ed45547a13577496bd4d48a1697e1bdd6fac5f778"
+    },
+    "shaderHashes": {
+      "currents": {
+        "glsl_es300": "sha256:06c2a7ae551c3e688648cd37c14492171e4ac46f6bdff570ec28bf9c99c40c60",
+        "metal_msl": "sha256:315d57e1a8dfdbd5b26e3b8ff79a220c46dcd06ecb7b9bf43430b6a0b6732631",
+        "spirv": "sha256:a2e0cc9a5d74e9105323b2e4cb58369e04bfc5650ecf9283e50f04e6c6f3a7ca",
+        "wgsl": "sha256:c2a65eb69755c9ddce763a6b74eafb966aeddfed723dbee4120e03b8031e250d"
+      }
+    },
+    "platforms": [
+      "web",
+      "ios",
+      "android"
+    ]
+  },
+  "capabilities": [
+    "wgsl"
+  ]
+}

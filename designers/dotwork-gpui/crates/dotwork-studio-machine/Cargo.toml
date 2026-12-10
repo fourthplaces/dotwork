@@ -1,0 +1,11 @@
+[package]
+name = "dotwork-studio-machine"
+description = "Pure, UI-agnostic @fourthplaces/machine Rust state core (domain slices, past-tense events, pure reducers, Engine trait, selectors, and 60fps StageTelemetry) for Dotwork GPUI Studio."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
