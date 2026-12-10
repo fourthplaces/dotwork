@@ -141,6 +141,7 @@ public component BroadsheetBoard {
         style {
           display: flex
           justifyContent: space-between
+          gap: 16px
           fontSize: 11px
           fontWeight: 600
           letterSpacing: 0.06em

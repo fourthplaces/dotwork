@@ -5,7 +5,7 @@ import "./kit.pc" as kit
 
 /**
  * SwiftUI Native — Reading: Article (template-article)
- * @frame(x: 40, y: 40, width: 540, height: 480)
+ * @frame(x: 40, y: 40, width: 560, height: 760)
  */
 public component ArticleBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -27,7 +27,7 @@ public component ArticleBoard {
 
 /**
  * SwiftUI Native — Reading: Long read (template-long-read)
- * @frame(x: 640, y: 40, width: 540, height: 480)
+ * @frame(x: 700, y: 40, width: 560, height: 760)
  */
 public component LongReadBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -49,7 +49,7 @@ public component LongReadBoard {
 
 /**
  * SwiftUI Native — Reading: Explainer (template-explainer)
- * @frame(x: 1240, y: 40, width: 540, height: 480)
+ * @frame(x: 1360, y: 40, width: 560, height: 760)
  */
 public component ExplainerBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -71,7 +71,7 @@ public component ExplainerBoard {
 
 /**
  * SwiftUI Native — Reading: A letter (template-letter)
- * @frame(x: 1840, y: 40, width: 540, height: 480)
+ * @frame(x: 2020, y: 40, width: 560, height: 760)
  */
 public component LetterBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -93,7 +93,7 @@ public component LetterBoard {
 
 /**
  * SwiftUI Native — Reading: Chapter book (template-chapter-book)
- * @frame(x: 40, y: 600, width: 540, height: 480)
+ * @frame(x: 40, y: 960, width: 560, height: 760)
  */
 public component ChapterBookBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -115,7 +115,7 @@ public component ChapterBookBoard {
 
 /**
  * SwiftUI Native — Reading: Annotated essay (template-annotated-essay)
- * @frame(x: 640, y: 600, width: 540, height: 480)
+ * @frame(x: 700, y: 960, width: 560, height: 760)
  */
 public component AnnotatedEssayBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -137,7 +137,7 @@ public component AnnotatedEssayBoard {
 
 /**
  * SwiftUI Native — Reading: Focus reading (template-focus-reading)
- * @frame(x: 1240, y: 600, width: 540, height: 480)
+ * @frame(x: 1360, y: 960, width: 560, height: 760)
  */
 public component FocusReadingBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -159,7 +159,7 @@ public component FocusReadingBoard {
 
 /**
  * SwiftUI Native — Reading: Highlight and keep (template-highlights)
- * @frame(x: 1840, y: 600, width: 540, height: 480)
+ * @frame(x: 2020, y: 960, width: 560, height: 760)
  */
 public component HighlightsBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -181,7 +181,7 @@ public component HighlightsBoard {
 
 /**
  * SwiftUI Native — Reading: Clippings (template-clippings)
- * @frame(x: 40, y: 1160, width: 540, height: 480)
+ * @frame(x: 40, y: 1880, width: 560, height: 760)
  */
 public component ClippingsBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -203,7 +203,7 @@ public component ClippingsBoard {
 
 /**
  * SwiftUI Native — Reading: Reading room (template-reading-room)
- * @frame(x: 640, y: 1160, width: 540, height: 480)
+ * @frame(x: 700, y: 1880, width: 560, height: 760)
  */
 public component ReadingRoomBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -225,7 +225,7 @@ public component ReadingRoomBoard {
 
 /**
  * SwiftUI Native — Reading: Keyboard reader (template-keyboard-reader)
- * @frame(x: 1240, y: 1160, width: 540, height: 480)
+ * @frame(x: 1360, y: 1880, width: 560, height: 760)
  */
 public component KeyboardReaderBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -247,7 +247,7 @@ public component KeyboardReaderBoard {
 
 /**
  * SwiftUI Native — Reading: Read aloud (template-read-aloud)
- * @frame(x: 1840, y: 1160, width: 540, height: 480)
+ * @frame(x: 2020, y: 1880, width: 560, height: 760)
  */
 public component ReadAloudBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -269,7 +269,7 @@ public component ReadAloudBoard {
 
 /**
  * SwiftUI Native — Reading: The story so far (template-story-so-far)
- * @frame(x: 40, y: 1720, width: 540, height: 480)
+ * @frame(x: 40, y: 2800, width: 560, height: 760)
  */
 public component StorySoFarBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -291,7 +291,7 @@ public component StorySoFarBoard {
 
 /**
  * SwiftUI Native — Reading: Biography (template-biography)
- * @frame(x: 640, y: 1720, width: 540, height: 480)
+ * @frame(x: 700, y: 2800, width: 560, height: 760)
  */
 public component BiographyBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {

@@ -1,11 +1,17 @@
 target html
 
-import "./kit.pc" as kit
+import "../../tokens.pc" as t
 
 font FabricCondMedium {
   family: "Fabric Sans Display Condensed"
   src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
   weight: "500"
+  display: "swap"
+}
+font FabricCondBold {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BoldCond.woff2")
+  weight: "700"
   display: "swap"
 }
 font FabricCondBlack {
@@ -20,6 +26,13 @@ font FabricSerifRegular {
   weight: "400"
   display: "swap"
 }
+font FabricSerifItalic {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-RegularItalic.woff2")
+  weight: "400"
+  style: "italic"
+  display: "swap"
+}
 font FabricSerifMedium {
   family: "Fabric Serif"
   src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
@@ -28,6 +41,24 @@ font FabricSerifMedium {
 }
 font FabricSerifBold {
   family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSerifTitleRegular {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifTitleMedium {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifTitleBold {
+  family: "Fabric Serif Title"
   src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
   weight: "700"
   display: "swap"
@@ -51,17 +82,1081 @@ font FabricSansBold {
   display: "swap"
 }
 
-// Phone Templates (1 boards)
+// Exact 1:1 Captured Prism UI Templates — Phone (1 boards)
+
+style s0 {
+  boxSizing: border-box
+  width: 100%
+  minHeight: 908px
+  margin: -32px
+  background: t.ground
+  color: t.text
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  lineHeight: 20px
+}
+style s1 {
+  display: flex
+  boxSizing: border-box
+  alignItems: flow-start
+  justifyContent: center
+  padding: 32px 16px
+}
+style s2 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  flexShrink: 0
+  borderTopWidth: 1px
+  borderTopStyle: solid
+  borderTopColor: t.borderSubtle
+  borderRightWidth: 1px
+  borderRightStyle: solid
+  borderRightColor: t.borderSubtle
+  borderBottomWidth: 1px
+  borderBottomStyle: solid
+  borderBottomColor: t.borderSubtle
+  borderLeftWidth: 1px
+  borderLeftStyle: solid
+  borderLeftColor: t.borderSubtle
+  borderRadius: 23.5px
+  background: t.ground
+  overflow: hidden
+}
+style s3 {
+  boxSizing: border-box
+  flexShrink: 0
+}
+style s4 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  flexDirection: column
+  flexGrow: 1
+}
+style s5 {
+  boxSizing: border-box
+  flexGrow: 1
+  padding: 119px 16px 84px
+  overflow: hidden auto
+}
+style s6 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 16px
+  columnGap: 16px
+}
+style s7 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  flexDirection: column
+  justifyContent: flow-end
+  borderRadius: 18px
+  background: #5c5754
+  color: t.onAccentSolid
+  overflow: hidden
+}
+style s8 {
+  boxSizing: border-box
+  flexGrow: 1
+  width: 356px
+  height: 245px
+  overflow: clip
+}
+style s9 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 4px
+  columnGap: 4px
+  padding: 0px 16px 16px
+  margin: -24px 0px 0px
+}
+style s10 {
+  display: flex
+  boxSizing: border-box
+  justifyContent: space-between
+  rowGap: 8px
+  columnGap: 8px
+  color: rgba(255, 255, 255, 0.8)
+  fontVariantNumeric: tabular-nums
+}
+style s11 {
+  boxSizing: border-box
+  fontVariantNumeric: tabular-nums
+}
+style s12 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif Title", -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 17px
+  fontWeight: 600
+  lineHeight: 22px
+}
+style s13 {
+  display: flow-root
+  boxSizing: border-box
+  fontWeight: 600
+  overflow: hidden
+}
+style s14 {
+  display: inline
+  boxSizing: border-box
+  borderRadius: 6.5px
+  fontWeight: 600
+}
+style s15 {
+  boxSizing: border-box
+  color: rgba(255, 255, 255, 0.8)
+}
+style s16 {
+  display: flow-root
+  boxSizing: border-box
+  overflow: hidden
+}
+style s17 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+}
+style s18 {
+  boxSizing: border-box
+  padding: 4px 0px
+}
+style s19 {
+  display: flex
+  boxSizing: border-box
+  alignItems: flow-start
+  rowGap: 4px
+  columnGap: 4px
+  padding: 0px 8px 0px 0px
+  borderRadius: 9px
+}
+style s20 {
+  boxSizing: border-box
+  flexGrow: 1
+}
+style s21 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  alignItems: flow-start
+  rowGap: 4px
+  columnGap: 4px
+  padding: 12px
+  borderRadius: 9px
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 13.3333px
+}
+style s22 {
+  display: flex
+  boxSizing: border-box
+}
+style s23 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: t.blockWell
+  color: #1a3536
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s24 {
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  fontWeight: 500
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s25 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 20px
+  fontWeight: 700
+  lineHeight: 26px
+  letterSpacing: -0.2px
+}
+style s26 {
+  display: inline
+  boxSizing: border-box
+  borderRadius: 4.5px
+  fontWeight: 700
+  letterSpacing: -0.2px
+  boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
+}
+style s27 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  margin: 31px 0px 0px
+  borderRadius: 9999px
+  color: t.textTertiary
+  fontFamily: Arial
+  fontSize: 13.3333px
+  textAlign: center
+}
+style s28 {
+  width: 20px
+  height: 20px
+  color: t.textTertiary
+}
+style s29 {
+  boxSizing: border-box
+  overflow: clip
+}
+style s30 {
+  boxSizing: border-box
+  padding: 4px 12px 24px
+}
+style s31 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 15px
+  lineHeight: 25px
+}
+style s32 {
+  boxSizing: border-box
+}
+style s33 {
+  boxSizing: border-box
+  padding: 4px 0px
+  borderTopWidth: 1px
+  borderTopStyle: solid
+  borderTopColor: t.borderSubtle
+}
+style s34 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: #d9ebe5
+  color: #30584d
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s35 {
+  boxSizing: border-box
+  fontFamily: "Fabric Serif", serif
+  fontSize: 20px
+  lineHeight: 26px
+  letterSpacing: -0.2px
+}
+style s36 {
+  display: inline
+  boxSizing: border-box
+  borderRadius: 4.5px
+  letterSpacing: -0.2px
+  boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
+}
+style s37 {
+  position: absolute
+  top: 632.75px
+  right: 361px
+  bottom: 129.25px
+  left: 28px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s38 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  margin: 31px 0px 0px
+  borderRadius: 9999px
+  color: t.accent
+  fontFamily: Arial
+  fontSize: 13.3333px
+  textAlign: center
+}
+style s39 {
+  width: 20px
+  height: 20px
+  color: t.accent
+}
+style s40 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: t.accentTint
+  color: #7a442d
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s41 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: #e2d3ca
+  color: #442815
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s42 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: #f5e1f2
+  color: #6c4268
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s43 {
+  position: absolute
+  top: 997.75px
+  right: 361px
+  bottom: -235.75px
+  left: 28px
+  boxSizing: border-box
+  width: 1px
+  height: 1px
+  margin: -1px
+  whiteSpace: nowrap
+  overflow: hidden
+}
+style s44 {
+  display: flex
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 2px
+  columnGap: 2px
+  padding: 2px 8px
+  borderRadius: 6.5px
+  background: #edd2db
+  color: #562339
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  whiteSpace: nowrap
+  fontVariantNumeric: tabular-nums
+}
+style s45 {
+  position: absolute
+  top: 0px
+  right: 0px
+  bottom: 666px
+  left: 0px
+  boxSizing: border-box
+  padding: 0px 16px 8px
+}
+style s46 {
+  display: flex
+  boxSizing: border-box
+  flexDirection: column
+  rowGap: 12px
+  columnGap: 12px
+}
+style s47 {
+  display: flex
+  boxSizing: border-box
+  alignItems: center
+  rowGap: 8px
+  columnGap: 8px
+}
+style s48 {
+  boxSizing: border-box
+  flexGrow: 1
+  fontFamily: "Fabric Serif Title", -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 24px
+  fontWeight: 600
+  lineHeight: 30px
+}
+style s49 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  flexShrink: 0
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 1px 0px
+  borderRadius: 9999px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s50 {
+  flexShrink: 0
+  width: 20px
+  height: 20px
+  color: t.text
+}
+style s51 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  padding: 2px
+  borderRadius: 9999px
+  background: t.blockBg
+}
+style s52 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  flexGrow: 1
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 1px 12px
+  borderRadius: 9999px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s53 {
+  position: absolute
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  width: 117px
+  height: 27px
+  borderRadius: 9999px
+  background: t.raised
+  textAlign: center
+  whiteSpace: nowrap
+  boxShadow: rgba(0, 0, 0, 0.08) 0px 0px 0px 0.5px, rgba(0, 0, 0, 0.14) 0px 1px 3px 0px
+}
+style s54 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  zIndex: 1
+  boxSizing: border-box
+  alignItems: center
+  rowGap: 4px
+  columnGap: 4px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s55 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 49.25px
+  gridTemplateRows: 20px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s56 {
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 1
+  fontFamily: -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s57 {
+  display: flex
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  flexGrow: 1
+  alignItems: center
+  justifyContent: center
+  rowGap: 4px
+  columnGap: 4px
+  padding: 1px 12px
+  borderRadius: 9999px
+  color: t.textSecondary
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s58 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 62.7031px
+  gridTemplateRows: 20px
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s59 {
+  position: relative
+  top: 0px
+  right: 0px
+  bottom: 0px
+  left: 0px
+  boxSizing: border-box
+  gridColumn: 1
+  gridRow: 1
+  textAlign: center
+  whiteSpace: nowrap
+}
+style s60 {
+  display: grid
+  boxSizing: border-box
+  gridTemplateColumns: 40.375px
+  gridTemplateRows: 20px
+  textAlign: center
+  whiteSpace: nowrap
+}
 
 /**
- * Phone: Phone (template-phone)
- * @frame(x: 40, y: 40, width: 393, height: 760)
+ * 1:1 Prism UI — Phone: Phone (template-phone)
+ * @frame(x: 80, y: 80, width: 430, height: 1820)
  */
 public component PhoneBoard {
   render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.PhoneBoard(boardTitle: "Phone", sectionName: "Phone", blurb: "One local news app on a phone: feed, story, filters, ask", k1: "TRANSIT", k2: "LIBRARIES", h1: "Council backs bus lanes on Mill Road after a two-hour hearing", h2: "East branch library opens on Sundays from January", h3: "Water bills rise 4 percent in July, the first rise since 2022", d1: "The 5 to 2 vote paints the lanes by March. Shop owners asked for loading zones; staff will bring a plan in January.")
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    div n0 {
+      style extends s0 {}
+      div n1 {
+        style extends s1 {}
+        div n2 {
+          style extends s2 {}
+          div n3 {
+            style extends s3 {}
+          }
+          div n4 {
+            style extends s4 {}
+            div n5 {
+              style extends s4 {}
+              div n6 {
+                style extends s5 {}
+                div n7 {
+                  style extends s6 {}
+                  div n8 {
+                    style extends s7 {}
+                    div n9 {
+                      style extends s8 {}
+                      svg phn9(viewBox: "0 0 300 200", preserveAspectRatio: "none") {
+                        style {
+                          width: 100%
+                          height: 100%
+                          display: block
+                        }
+                        line l1(x1: "0", y1: "0", x2: "300", y2: "200", stroke: "currentColor", strokeOpacity: "0.22", strokeWidth: "1")
+                        line l2(x1: "300", y1: "0", x2: "0", y2: "200", stroke: "currentColor", strokeOpacity: "0.22", strokeWidth: "1")
+                      }
+                    }
+                    span n10 {
+                      style extends s9 {}
+                      span n11 {
+                        style extends s10 {}
+                        span n12 {
+                          style extends s11 {}
+                          text "Fernwick Ledger"
+                        }
+                        span n13 {
+                          style extends s11 {}
+                          text "2h"
+                        }
+                      }
+                      span n14 {
+                        style extends s12 {}
+                        span n15 {
+                          style extends s13 {}
+                          span n16 {
+                            style extends s14 {}
+                            text "Council backs bus lanes on Mill Road after a two-hour hearing"
+                          }
+                        }
+                      }
+                      span n17 {
+                        style extends s15 {}
+                        span n18 {
+                          style extends s16 {}
+                          text "The 5 to 2 vote paints the lanes by March. Shop owners asked for loading zones; staff will bring a plan in January."
+                        }
+                      }
+                    }
+                  }
+                  div n19 {
+                    style extends s17 {}
+                    div n20 {
+                      style extends s18 {}
+                      div n21 {
+                        style extends s19 {}
+                        h3 n22 {
+                          style extends s20 {}
+                          span n23 {
+                            style extends s21 {}
+                            span n24 {
+                              style extends s22 {}
+                              span n25 {
+                                style extends s23 {}
+                                span n26 {
+                                  style extends s24 {}
+                                  text "Libraries"
+                                }
+                              }
+                            }
+                            span n27 {
+                              style extends s25 {}
+                              span n28 {
+                                style extends s26 {}
+                                text "East branch library opens on Sundays from January"
+                              }
+                            }
+                          }
+                        }
+                        div n29 {
+                          style extends s27 {}
+                          svg n30(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                            style extends s28 {}
+                            path n31(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
+                          }
+                        }
+                      }
+                      div n32 {
+                        style extends s29 {}
+                        div n33 {
+                          style extends s30 {}
+                          div n34 {
+                            style extends s31 {}
+                            p n35 {
+                              style extends s32 {}
+                              text "Noon to five, paid for by moving two weekday evening hours."
+                            }
+                          }
+                        }
+                      }
+                    }
+                    div n36 {
+                      style extends s33 {}
+                      div n37 {
+                        style extends s19 {}
+                        h3 n38 {
+                          style extends s20 {}
+                          span n39 {
+                            style extends s21 {}
+                            span n40 {
+                              style extends s22 {}
+                              span n41 {
+                                style extends s34 {}
+                                span n42 {
+                                  style extends s24 {}
+                                  text "Utilities"
+                                }
+                              }
+                            }
+                            span n43 {
+                              style extends s35 {}
+                              span n44 {
+                                style extends s36 {}
+                                text "Water bills rise 4 percent in July, the first rise since 2022"
+                              }
+                            }
+                            span n45 {
+                              style extends s37 {}
+                              text "Read"
+                            }
+                          }
+                        }
+                        div n46 {
+                          style extends s38 {}
+                          svg n47(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                            style extends s39 {}
+                            path n48(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
+                          }
+                        }
+                      }
+                      div n49 {
+                        style extends s29 {}
+                        div n50 {
+                          style extends s30 {}
+                          div n51 {
+                            style extends s31 {}
+                            p n52 {
+                              style extends s32 {}
+                              text "About two dollars a month for an average household."
+                            }
+                          }
+                        }
+                      }
+                    }
+                    div n53 {
+                      style extends s33 {}
+                      div n54 {
+                        style extends s19 {}
+                        h3 n55 {
+                          style extends s20 {}
+                          span n56 {
+                            style extends s21 {}
+                            span n57 {
+                              style extends s22 {}
+                              span n58 {
+                                style extends s40 {}
+                                span n59 {
+                                  style extends s24 {}
+                                  text "Schools"
+                                }
+                              }
+                            }
+                            span n60 {
+                              style extends s25 {}
+                              span n61 {
+                                style extends s26 {}
+                                text "School board puts off its vote on later start times"
+                              }
+                            }
+                          }
+                        }
+                        div n62 {
+                          style extends s27 {}
+                          svg n63(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                            style extends s28 {}
+                            path n64(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
+                          }
+                        }
+                      }
+                      div n65 {
+                        style extends s29 {}
+                        div n66 {
+                          style extends s30 {}
+                          div n67 {
+                            style extends s31 {}
+                            p n68 {
+                              style extends s32 {}
+                              text "The board wants to hear from bus drivers first. The vote moves to December 9."
+                            }
+                          }
+                        }
+                      }
+                    }
+                    div n69 {
+                      style extends s33 {}
+                      div n70 {
+                        style extends s19 {}
+                        h3 n71 {
+                          style extends s20 {}
+                          span n72 {
+                            style extends s21 {}
+                            span n73 {
+                              style extends s22 {}
+                              span n74 {
+                                style extends s41 {}
+                                span n75 {
+                                  style extends s24 {}
+                                  text "Parks"
+                                }
+                              }
+                            }
+                            span n76 {
+                              style extends s25 {}
+                              span n77 {
+                                style extends s26 {}
+                                text "River trail’s missing mile opens after eight years of talks"
+                              }
+                            }
+                          }
+                        }
+                        div n78 {
+                          style extends s27 {}
+                          svg n79(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                            style extends s28 {}
+                            path n80(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
+                          }
+                        }
+                      }
+                      div n81 {
+                        style extends s29 {}
+                        div n82 {
+                          style extends s30 {}
+                          div n83 {
+                            style extends s31 {}
+                            p n84 {
+                              style extends s32 {}
+                              text "The trail now runs unbroken from the mill to the marsh."
+                            }
+                          }
+                        }
+                      }
+                    }
+                    div n85 {
+                      style extends s33 {}
+                      div n86 {
+                        style extends s19 {}
+                        h3 n87 {
+                          style extends s20 {}
+                          span n88 {
+                            style extends s21 {}
+                            span n89 {
+                              style extends s22 {}
+                              span n90 {
+                                style extends s42 {}
+                                span n91 {
+                                  style extends s24 {}
+                                  text "Business"
+                                }
+                              }
+                            }
+                            span n92 {
+                              style extends s35 {}
+                              span n93 {
+                                style extends s36 {}
+                                text "Night market vendors get one permit instead of three"
+                              }
+                            }
+                            span n94 {
+                              style extends s43 {}
+                              text "Read"
+                            }
+                          }
+                        }
+                        div n95 {
+                          style extends s38 {}
+                          svg n96(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                            style extends s39 {}
+                            path n97(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
+                          }
+                        }
+                      }
+                      div n98 {
+                        style extends s29 {}
+                        div n99 {
+                          style extends s30 {}
+                          div n100 {
+                            style extends s31 {}
+                            p n101 {
+                              style extends s32 {}
+                              text "The new permit covers food, music and the stall."
+                            }
+                          }
+                        }
+                      }
+                    }
+                    div n102 {
+                      style extends s33 {}
+                      div n103 {
+                        style extends s19 {}
+                        h3 n104 {
+                          style extends s20 {}
+                          span n105 {
+                            style extends s21 {}
+                            span n106 {
+                              style extends s22 {}
+                              span n107 {
+                                style extends s44 {}
+                                span n108 {
+                                  style extends s24 {}
+                                  text "Health"
+                                }
+                              }
+                            }
+                            span n109 {
+                              style extends s25 {}
+                              span n110 {
+                                style extends s26 {}
+                                text "Ash Avenue clinic stays open until 9 on weekdays"
+                              }
+                            }
+                          }
+                        }
+                        div n111 {
+                          style extends s27 {}
+                          svg n112(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                            style extends s28 {}
+                            path n113(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
+                          }
+                        }
+                      }
+                      div n114 {
+                        style extends s29 {}
+                        div n115 {
+                          style extends s30 {}
+                          div n116 {
+                            style extends s31 {}
+                            p n117 {
+                              style extends s32 {}
+                              text "Two evening nurses join in December."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              div n118 {
+                style extends s45 {}
+                div n119 {
+                  style extends s46 {}
+                  div n120 {
+                    style extends s47 {}
+                    h1 n121 {
+                      style extends s48 {}
+                      text "Today"
+                    }
+                    div n122 {
+                      style extends s49 {}
+                      svg n123(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                        style extends s50 {}
+                        path n124(d: "M480-120q-17 0-28.5-11.5T440-160v-160q0-17 11.5-28.5T480-360q17 0 28.5 11.5T520-320v40h280q17 0 28.5 11.5T840-240q0 17-11.5 28.5T800-200H520v40q0 17-11.5 28.5T480-120Zm-320-80q-17 0-28.5-11.5T120-240q0-17 11.5-28.5T160-280h160q17 0 28.5 11.5T360-240q0 17-11.5 28.5T320-200H160Zm160-160q-17 0-28.5-11.5T280-400v-40H160q-17 0-28.5-11.5T120-480q0-17 11.5-28.5T160-520h120v-40q0-17 11.5-28.5T320-600q17 0 28.5 11.5T360-560v160q0 17-11.5 28.5T320-360Zm160-80q-17 0-28.5-11.5T440-480q0-17 11.5-28.5T480-520h320q17 0 28.5 11.5T840-480q0 17-11.5 28.5T800-440H480Zm160-160q-17 0-28.5-11.5T600-640v-160q0-17 11.5-28.5T640-840q17 0 28.5 11.5T680-800v40h120q17 0 28.5 11.5T840-720q0 17-11.5 28.5T800-680H680v40q0 17-11.5 28.5T640-600Zm-480-80q-17 0-28.5-11.5T120-720q0-17 11.5-28.5T160-760h320q17 0 28.5 11.5T520-720q0 17-11.5 28.5T480-680H160Z")
+                      }
+                    }
+                  }
+                  div n125 {
+                    style extends s51 {}
+                    div n126 {
+                      style extends s52 {}
+                      span n127 {
+                        style extends s53 {}
+                      }
+                      span n128 {
+                        style extends s54 {}
+                        span n129 {
+                          style extends s55 {}
+                          span n130 {
+                            style extends s56 {}
+                            text "For you"
+                          }
+                        }
+                      }
+                    }
+                    div n131 {
+                      style extends s57 {}
+                      span n132 {
+                        style extends s54 {}
+                        span n133 {
+                          style extends s58 {}
+                          span n134 {
+                            style extends s59 {}
+                            text "Following"
+                          }
+                        }
+                      }
+                    }
+                    div n135 {
+                      style extends s57 {}
+                      span n136 {
+                        style extends s54 {}
+                        span n137 {
+                          style extends s60 {}
+                          span n138 {
+                            style extends s59 {}
+                            text "Saved"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          div n139 {
+            style extends s3 {}
+          }
+        }
+      }
+    }
   }
 }
-

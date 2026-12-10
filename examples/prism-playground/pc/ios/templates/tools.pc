@@ -5,7 +5,7 @@ import "./kit.pc" as kit
 
 /**
  * SwiftUI Native — Tools: Research desk (template-research-desk)
- * @frame(x: 40, y: 40, width: 540, height: 480)
+ * @frame(x: 40, y: 40, width: 560, height: 760)
  */
 public component ResearchDeskBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -27,7 +27,7 @@ public component ResearchDeskBoard {
 
 /**
  * SwiftUI Native — Tools: Code docs (template-code-docs)
- * @frame(x: 640, y: 40, width: 540, height: 480)
+ * @frame(x: 700, y: 40, width: 560, height: 760)
  */
 public component CodeDocsBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -49,7 +49,7 @@ public component CodeDocsBoard {
 
 /**
  * SwiftUI Native — Tools: Vault (template-vault)
- * @frame(x: 1240, y: 40, width: 540, height: 480)
+ * @frame(x: 1360, y: 40, width: 560, height: 760)
  */
 public component VaultBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -71,7 +71,7 @@ public component VaultBoard {
 
 /**
  * SwiftUI Native — Tools: How-to (template-how-to)
- * @frame(x: 1840, y: 40, width: 540, height: 480)
+ * @frame(x: 2020, y: 40, width: 560, height: 760)
  */
 public component HowToBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -93,7 +93,7 @@ public component HowToBoard {
 
 /**
  * SwiftUI Native — Tools: Persona (template-persona)
- * @frame(x: 40, y: 600, width: 540, height: 480)
+ * @frame(x: 40, y: 960, width: 560, height: 760)
  */
 public component PersonaBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {

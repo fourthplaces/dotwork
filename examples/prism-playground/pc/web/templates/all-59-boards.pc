@@ -1,11 +1,25 @@
 target html
 
-import "./kit.pc" as kit
+import "../../tokens.pc" as t
+import "./news.pc" as news
+import "./reading.pc" as reading
+import "./numbers.pc" as numbers
+import "./study.pc" as study
+import "./audio.pc" as audio
+import "./tools.pc" as tools
+import "./notes.pc" as notes
+import "./phone.pc" as phone
 
 font FabricCondMedium {
   family: "Fabric Sans Display Condensed"
   src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
   weight: "500"
+  display: "swap"
+}
+font FabricCondBold {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BoldCond.woff2")
+  weight: "700"
   display: "swap"
 }
 font FabricCondBlack {
@@ -20,6 +34,13 @@ font FabricSerifRegular {
   weight: "400"
   display: "swap"
 }
+font FabricSerifItalic {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-RegularItalic.woff2")
+  weight: "400"
+  style: "italic"
+  display: "swap"
+}
 font FabricSerifMedium {
   family: "Fabric Serif"
   src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
@@ -28,6 +49,24 @@ font FabricSerifMedium {
 }
 font FabricSerifBold {
   family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSerifTitleRegular {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifTitleMedium {
+  family: "Fabric Serif Title"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifTitleBold {
+  family: "Fabric Serif Title"
   src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
   weight: "700"
   display: "swap"
@@ -51,721 +90,898 @@ font FabricSansBold {
   display: "swap"
 }
 
-// Master Wall: All 59 Prism UI Template Boards grouped in 8 rows
+// Master Wall: All 59 Exact 1:1 Prism UI Template Boards (full page heights, grouped in 8 rows)
 
-// ── Row: News (15) ──
+// ── Row: News (15 boards) ──
 /**
- * News: News (template-news)
- * @frame(x: 40, y: 40, width: 920, height: 580)
+ * News: News
+ * @frame(x: 80, y: 80, width: 1280, height: 927)
  */
 public component NewsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.BroadsheetBoard(boardTitle: "News", sectionName: "News", blurb: "A news topic page with a grid of story cards", k1: "POPULAR", k2: "FOR YOU", h1: "Sample County Mails Thousands of Delayed Placeholder Registrations", h2: "Mockrosoft Repackages Its Assistant as an Enterprise Stub", h3: "Appeals Court Upholds Ruling in Example v. Fixture Labs", d1: "A fixture error in a third-party update left counties rushing to clear a backlog before the synthetic deadline.", h4: "Stub Bureau Portal Breach Exposes Synthetic Records", d2: "The relaunch is designed to turn free users into paid seats and test whether demand for placeholder com…", k3: "TECHNOLOGY", m1: "14", m2: "+18%")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.NewsBoard
   }
 }
 
 /**
- * News: Broadsheet (template-broadsheet)
- * @frame(x: 1040, y: 40, width: 920, height: 580)
+ * News: Broadsheet
+ * @frame(x: 1600, y: 80, width: 1280, height: 3592)
  */
 public component BroadsheetBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.BroadsheetBoard(boardTitle: "Broadsheet", sectionName: "News", blurb: "A public newspaper front page, sections, and articles", k1: "COMMUNITY", k2: "PUBLIC LIFE", h1: "Minnesota, Together.", h2: "The Neighbors Who Keep Showing Up, One Grocery Box at a Time", h3: "Three Libraries Test Later Weeknight Hours", d1: "The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through Decembe…", h4: "A Block Club’s Tool Library Makes Repairs a Shared Affair", d2: "A shared garage of tools helps renters and homeowners finish small repairs while trading practical know…", k3: "NEIGHBOR TO NEIGHBOR", m1: "50%", m2: "400")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.BroadsheetBoard
   }
 }
 
 /**
- * News: Broadsheet by time (template-broadsheet-by-time)
- * @frame(x: 2040, y: 40, width: 920, height: 580)
+ * News: Broadsheet by time
+ * @frame(x: 3120, y: 80, width: 1280, height: 5896)
  */
 public component BroadsheetByTimeBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.BroadsheetBoard(boardTitle: "Broadsheet by time", sectionName: "News", blurb: "The broadsheet fitted to 1, 3 or 10 minutes; stories open in place", k1: "1 MIN", k2: "3 MIN", h1: "Front page by time", h2: "Reading time", h3: "Show less", d1: "titleLead", h4: "Geist Mono", d2: "Front page by time", k3: "10 MIN", m1: "3", m2: "400")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.BroadsheetByTimeBoard
   }
 }
 
 /**
- * News: Front page (template-front-page)
- * @frame(x: 3040, y: 40, width: 920, height: 580)
+ * News: Front page
+ * @frame(x: 4640, y: 80, width: 1280, height: 1186)
  */
 public component FrontPageBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.FrontPageBoard(boardTitle: "Front page", sectionName: "News", blurb: "A front page of briefs; each slot’s size sets how much it says", k1: "TRANSIT", k2: "SCHOOLS", h1: "Larkfield’s ferry is back, and the fare is staying put", h2: "Later school start wins a first vote, with buses still the catch", h3: "Night market vendors get one permit instead of three", d1: "The Mathilde went back on the water after eleven weeks of hull repairs, and the board kept the $4 fare until it votes…", h4: "Branch libraries add Sunday hours", d2: "The school board backed an 8:40 first bell; drivers say two routes can’t make it without a third bus.", k3: "FOOD", m1: "1200", m2: "900", m3: "390", m4: "8:40")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.FrontPageBoard
   }
 }
 
 /**
- * News: Story front (template-story-front)
- * @frame(x: 4040, y: 40, width: 920, height: 580)
+ * News: Story front
+ * @frame(x: 6160, y: 80, width: 1280, height: 2160)
  */
 public component StoryFrontBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.BroadsheetBoard(boardTitle: "Story front", sectionName: "News", blurb: "A reader’s front page and library: briefs, rows, topics", k1: "TRANSIT", k2: "SCHOOLS", h1: "Larkfield’s ferry is back, and the fare is staying put", h2: "Later school start wins a first vote, with buses still the catch", h3: "Night market vendors get one permit instead of three", d1: "The Mathilde went back on the water after eleven weeks of hull repairs, and the board kept the $4 fare until it votes…", h4: "Branch libraries add Sunday hours", d2: "The school board backed an 8:40 first bell in a first reading; drivers say two routes can’t make it wit…", k3: "FOOD", m1: "8:40", m2: "3 → 1")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.StoryFrontBoard
   }
 }
 
 /**
- * News: News reader (template-news-reader)
- * @frame(x: 5040, y: 40, width: 920, height: 580)
+ * News: News reader
+ * @frame(x: 7680, y: 80, width: 1280, height: 2200)
  */
 public component NewsReaderBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "News reader", sectionName: "News", blurb: "A news reader: a day’s stories, each opening in place into its evidence", k1: "MARA ELLISON", k2: "CHAIR, LARKHAVEN TRANSI…", h1: "What changes", h2: "Who it affects", h3: "Transit board approves a year of free rides on the downtown loop", d1: "Free for a year", d2: "A small loss")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.NewsReaderBoard
   }
 }
 
 /**
- * News: News reader, in columns (template-news-columns)
- * @frame(x: 6040, y: 40, width: 920, height: 580)
+ * News: News reader, in columns
+ * @frame(x: 9200, y: 80, width: 1280, height: 4014)
  */
 public component NewsColumnsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.BroadsheetBoard(boardTitle: "News reader, in columns", sectionName: "News", blurb: "The news reader in three columns: stories, the story, its sources", k1: "MARA ELLISON", k2: "CHAIR, LARKHAVEN TRANSI…", h1: "What changes", h2: "Who it affects", h3: "Transit board approves a year of free rides on the downtown loop", d1: "Free for a year", h4: "Alder Court tenants win a hearing on their three-week heating outage", d2: "A small loss", k3: "PRESIDENT, TRANSIT WORK…", m1: "0 0 28 28", m2: "3")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.NewsColumnsBoard
   }
 }
 
 /**
- * News: Vertical stories (template-stories)
- * @frame(x: 7040, y: 40, width: 920, height: 580)
+ * News: Vertical stories
+ * @frame(x: 10720, y: 80, width: 1280, height: 600)
  */
 public component StoriesBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.FrontPageBoard(boardTitle: "Vertical stories", sectionName: "News", blurb: "A paper’s vertical stories, and the day told one screen at a time", k1: "THIS MORNING", k2: "TRANSIT", h1: "Four things before you head out.", h2: "The Fenwick Street bridge closes to cars at 9 tonight.", h3: "Buses 4 and 12 go by Mill Road until it reopens.", d1: "A bridge closes tonight, frost by dawn, a budget passed, and the market moves indoors.", h4: "Walking and cycling stay open.", d2: "Deck repairs run through Sunday evening.", k3: "TONIGHT", m1: "14", m2: "+18%", m3: "38", m4: "9:00")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.StoriesBoard
   }
 }
 
 /**
- * News: Live blog (template-live-blog)
- * @frame(x: 8040, y: 40, width: 920, height: 580)
+ * News: Live blog
+ * @frame(x: 12240, y: 80, width: 1280, height: 2158)
  */
 public component LiveBlogBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ComparisonBoard(boardTitle: "Live blog", sectionName: "News", blurb: "Breaking news as it comes: posts newest first under what we know", k1: "LIVE · WRENMOUTH", k2: "WHAT WE KNOW", h1: "Water main breaks under Market Street", h2: "A main has broken under Market Street", h3: "Market Street closed from Tanner Lane to the quay", d1: "What we know", h4: "Low pressure east of the river", d2: "Add a post", k3: "ADD A POST")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.LiveBlogBoard
   }
 }
 
 /**
- * News: Examined claim (template-examined-claim)
- * @frame(x: 9040, y: 40, width: 920, height: 580)
+ * News: Examined claim
+ * @frame(x: 13760, y: 80, width: 1280, height: 4748)
  */
 public component ExaminedClaimBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ComparisonBoard(boardTitle: "Examined claim", sectionName: "News", blurb: "One claim examined: the story, its wiki entry, and who says what", k1: "NEWS · HARBOR LEDGER", k2: "REFERENCE · BAYSIDE WIKI", h1: "Notice 1142: Harbor Street terminal closure", h2: "Harbor Street pier: underwater inspection", h3: "Ferry boardings by stop, 2025", d1: "Worn pilings under the pier shut Bayside’s busiest terminal from November 3. Boats call at Canal Row instead.", h4: "Canal Row braces for the ferry crowd", d2: "A timber pier at the foot of Harbor Street, home to Bayside’s busiest ferry terminal.", k3: "HISTORY")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.ExaminedClaimBoard
   }
 }
 
 /**
- * News: Two accounts (template-two-accounts)
- * @frame(x: 10040, y: 40, width: 920, height: 580)
+ * News: Two accounts
+ * @frame(x: 15280, y: 80, width: 1280, height: 1641)
  */
 public component TwoAccountsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ComparisonBoard(boardTitle: "Two accounts", sectionName: "News", blurb: "Two sources on one event, side by side, and what each rests on", k1: "TWO ACCOUNTS · OSTMERE", k2: "ENTRY 14", h1: "The Linnet at the north breakwater", h2: "The two accounts, point by point", h3: "Harbor office", d1: "The evening ferry from Corran struck the harbor wall on November 1. The harbor office and the Ostmere Ledger tell it…", h4: "Incident notice, Nov 2", d2: "The two accounts, point by point", k3: "THE APPROACH")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.TwoAccountsBoard
   }
 }
 
 /**
- * News: Where sources stand (template-where-sources-stand)
- * @frame(x: 11040, y: 40, width: 920, height: 580)
+ * News: Where sources stand
+ * @frame(x: 16800, y: 80, width: 1280, height: 1211)
  */
 public component WhereSourcesStandBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ComparisonBoard(boardTitle: "Where sources stand", sectionName: "News", blurb: "One contested claim, a sentence per row: where each source stands", k1: "NORTHMERE · TRAFFIC", k2: "WHERE THE SOURCES STAND…", h1: "Closing Weir Lane made it quieter without moving the traffic elsewhere", h2: "Weir Lane: six months on", h3: "What we counted", d1: "All four sources agree the lane is quieter. They split on where its traffic went and on what the people who live on i…", h4: "Traffic around a closed street: Weir Lane, May to September 2026", d2: "Where the sources stand on each sentence", k3: "CLOSING WEIR LANE MADE…")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.WhereSourcesStandBoard
   }
 }
 
 /**
- * News: Debate (template-debate)
- * @frame(x: 12040, y: 40, width: 920, height: 580)
+ * News: Debate
+ * @frame(x: 18320, y: 80, width: 1280, height: 1686)
  */
 public component DebateBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ComparisonBoard(boardTitle: "Debate", sectionName: "News", blurb: "Two op-eds, point by point: each writer’s stance and own words", k1: "OPINION · HALDEN COURIER", k2: "THE TWO OP-EDS, POINT B…", h1: "Should Ferry Street stay closed to cars?", h2: "The trial brought more customers to Ferry Street’s shops.", h3: "The street was safer with no cars on it.", d1: "Halden closed its main street to cars for a four-month trial. The council votes on November 18. Two op-eds, point by…", h4: "People who can’t walk far can still reach every shop.", d2: "My till says yes, and so do my neighbors’.", k3: "SHOULD FERRY STREET STA…")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.DebateBoard
   }
 }
 
 /**
- * News: Timelines (template-timelines)
- * @frame(x: 13040, y: 40, width: 920, height: 580)
+ * News: Timelines
+ * @frame(x: 19840, y: 80, width: 1280, height: 2238)
  */
 public component TimelinesBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ComparisonBoard(boardTitle: "Timelines", sectionName: "News", blurb: "One running story in time: the week’s shape, then its dispatches", k1: "RUNNING STORY", k2: "REGIONAL WEATHER OFFICE", h1: "High water on the Sable", h2: "Nov 5, 7:40 AM", h3: "Dispatches", d1: "A week of the river at Larkfield, from the first rain to the crest.", h4: "Running story", d2: "Nov 5, 7:40 AM", k3: "COUNTY RIVER GAUGE")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.TimelinesBoard
   }
 }
 
 /**
- * News: Entity index (template-entity-index)
- * @frame(x: 14040, y: 40, width: 920, height: 580)
+ * News: Entity index
+ * @frame(x: 21360, y: 80, width: 1280, height: 3120)
  */
 public component EntityIndexBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ToolsBoard(boardTitle: "Entity index", sectionName: "News", blurb: "An index of names in columns, each opening the passages that name it", k1: "THE WRENFIELD LEDGER ·…", k2: "ALL", h1: "Index of names", h2: "Rowing Club wins its first regatta", h3: "The ferry slip reopens after six weeks", d1: "Phone book", h4: "Harvest Market moves to the Commons", d2: "Two panes")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    news.EntityIndexBoard
   }
 }
 
-// ── Row: Reading (14) ──
+// ── Row: Reading (14 boards) ──
 /**
- * Reading: Article (template-article)
- * @frame(x: 40, y: 780, width: 920, height: 580)
+ * Reading: Article
+ * @frame(x: 80, y: 6536, width: 1280, height: 3707)
  */
 public component ArticleBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "Article", sectionName: "Reading", blurb: "One story as a newspaper article, its evidence beside it", k1: "HIGHLIGHTS", k2: "PERSPECTIVES", h1: "Highlights", h2: "Perspectives", h3: "The story so far", d1: "Route 1 riders pay nothing from January 5. A state grant covers the lost fares for a year; nobody has said who pays f…", d2: "Summary")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ArticleBoard
   }
 }
 
 /**
- * Reading: Long read (template-long-read)
- * @frame(x: 1040, y: 780, width: 920, height: 580)
+ * Reading: Long read
+ * @frame(x: 1600, y: 6536, width: 1280, height: 6320)
  */
 public component LongReadBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "Long read", sectionName: "Reading", blurb: "A long read: sections at their first paragraph, notes in the margin", k1: "THE HEAT WALKS · PART 3…", k2: "OPENING", h1: "Shade is a route, not a tree", h2: "The exposed mile", h3: "A measurement people can feel", d1: "A made-up walk audit shows why a comfortable block depends less on one landmark tree than on an unbroken run of small…", d2: "A route that looks short on a map can be the longest walk in town on a hot afternoon.")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.LongReadBoard
   }
 }
 
 /**
- * Reading: Explainer (template-explainer)
- * @frame(x: 2040, y: 780, width: 920, height: 580)
+ * Reading: Explainer
+ * @frame(x: 3120, y: 6536, width: 1280, height: 4480)
  */
 public component ExplainerBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "Explainer", sectionName: "Reading", blurb: "One topic at your depth: each section at its point, questions answered", k1: "EXPLAINER · SAMPLETON W…", k2: "NEW TO THIS", h1: "How your water rate is set", h2: "What the rate pays for", h3: "It starts as a budget", d1: "From the utility’s budget to the number on your bill, in six steps.", d2: "Most of your water bill pays for pipes, not water.")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ExplainerBoard
   }
 }
 
 /**
- * Reading: A letter (template-letter)
- * @frame(x: 3040, y: 780, width: 920, height: 580)
+ * Reading: A letter
+ * @frame(x: 4640, y: 6536, width: 1280, height: 1649)
  */
 public component LetterBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "A letter", sectionName: "Reading", blurb: "A quiet page: a short story, then a letter from the desk", k1: "TRANSIT", k2: "AFTER AN ARTICLE", h1: "The Mathilde is back on the water", h2: "After an article", h3: "A letter from the river desk", d1: "Larkfield’s ferry made its first crossing in eleven weeks on Wednesday. The fare stays where it is, for now.", d2: "After an article")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.LetterBoard
   }
 }
 
 /**
- * Reading: Chapter book (template-chapter-book)
- * @frame(x: 4040, y: 780, width: 920, height: 580)
+ * Reading: Chapter book
+ * @frame(x: 6160, y: 6536, width: 1280, height: 4656)
  */
 public component ChapterBookBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "Chapter book", sectionName: "Reading", blurb: "A book in chapters, each on its own page color", k1: "A KEEPER’S NOTEBOOK", k2: "FOREWORD", h1: "A Year at Sample Point", h2: "Spring", h3: "Summer", d1: "Four seasons at a small light on a made-up coast, one chapter each.", d2: "The ice goes out, and the road opens again.")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ChapterBookBoard
   }
 }
 
 /**
- * Reading: Annotated essay (template-annotated-essay)
- * @frame(x: 5040, y: 780, width: 920, height: 580)
+ * Reading: Annotated essay
+ * @frame(x: 7680, y: 6536, width: 1280, height: 2199)
  */
 public component AnnotatedEssayBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "Annotated essay", sectionName: "Reading", blurb: "One essay whose margin holds its notes, glosses and figures", k1: "ESSAY", k2: "PLACEHOLDER FIELD BOOKS…", h1: "The chart that was wrong in the right places", h2: "A chart in a drawer", h3: "How a bay was measured", d1: "An 1871 survey of Sample Bay put the channel a boat’s length off, and no ship that sailed by it ran aground. On choos…", d2: "The bay, its archive and everyone in this essay are made up. The survey methods are real.")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.AnnotatedEssayBoard
   }
 }
 
 /**
- * Reading: Focus reading (template-focus-reading)
- * @frame(x: 6040, y: 780, width: 920, height: 580)
+ * Reading: Focus reading
+ * @frame(x: 9200, y: 6536, width: 1280, height: 4718)
  */
 public component FocusReadingBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "Focus reading", sectionName: "Reading", blurb: "One long essay on a bare page; text off the reading line softens", k1: "FOCUS BLUR", k2: "ABOUT FOCUS BLUR", h1: "The climb", h2: "The notebook", h3: "Why it keeps going", d1: "Focus blur", d2: "About focus blur")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.FocusReadingBoard
   }
 }
 
 /**
- * Reading: Highlight and keep (template-highlights)
- * @frame(x: 7040, y: 780, width: 920, height: 580)
+ * Reading: Highlight and keep
+ * @frame(x: 10720, y: 6536, width: 1280, height: 3364)
  */
 public component HighlightsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ToolsBoard(boardTitle: "Highlight and keep", sectionName: "Reading", blurb: "Read with a marker: mark words, and keep the marks beside the text", k1: "THE SHED THAT LENDS DRI…", k2: "INES PLACEHOLDER", h1: "The shed that lends drills", h2: "Ines Placeholder", h3: "How lending works", d1: "A tool library on Sample Street has lent the same 400 tools for eleven years. Almost nothing has gone missing.", h4: "What breaks", d2: "The shed that lends drills")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.HighlightsBoard
   }
 }
 
 /**
- * Reading: Clippings (template-clippings)
- * @frame(x: 8040, y: 780, width: 920, height: 580)
+ * Reading: Clippings
+ * @frame(x: 12240, y: 6536, width: 1280, height: 1600)
  */
 public component ClippingsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ToolsBoard(boardTitle: "Clippings", sectionName: "Reading", blurb: "A long report beside the clips and notes you kept from it", k1: "N MORE WORDS", k2: "PUBLIC REPORT", h1: "Street trees and summer heat", h2: "In brief", h3: "How the trees were counted", d1: "Larchmere’s 2026 canopy survey: where the shade is, where it isn’t, and what it would take to close the gap.", h4: "Where the shade is", d2: "N more words")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ClippingsBoard
   }
 }
 
 /**
- * Reading: Reading room (template-reading-room)
- * @frame(x: 9040, y: 780, width: 920, height: 580)
+ * Reading: Reading room
+ * @frame(x: 13760, y: 6536, width: 1280, height: 2692)
  */
 public component ReadingRoomBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ToolsBoard(boardTitle: "Reading room", sectionName: "Reading", blurb: "A long document beside a rail that holds your section, whole", k1: "LEVELS ON THE MILL STRE…", k2: "READING KEYS", h1: "Flood warden field manual", h2: "Your stretch", h3: "Before the season", d1: "For volunteer wardens on the Ashby River between the Hollins weir and the Low Lane footbridge. Edition 4, spring 2026.", h4: "Reading the Mill Street gauge", d2: "The Ashby rises about nine hours after heavy rain on the hills above Hollins. Rain in town matters less…")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ReadingRoomBoard
   }
 }
 
 /**
- * Reading: Keyboard reader (template-keyboard-reader)
- * @frame(x: 10040, y: 780, width: 920, height: 580)
+ * Reading: Keyboard reader
+ * @frame(x: 15280, y: 6536, width: 1280, height: 3496)
  */
 public component KeyboardReaderBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "Keyboard reader", sectionName: "Reading", blurb: "A long nested policy read from the keys: move, fold, open, peek", k1: "SHOW SECTIONS ONLY", k2: "SHOW SECTIONS AND SUBSE…", h1: "Lending and use policy", h2: "Reading keys", h3: "Show sections only", d1: "Adopted by the library board on 4 March 2026. It replaces the 2019 policy.", d2: "Reading keys")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.KeyboardReaderBoard
   }
 }
 
 /**
- * Reading: Read aloud (template-read-aloud)
- * @frame(x: 11040, y: 780, width: 920, height: 580)
+ * Reading: Read aloud
+ * @frame(x: 16800, y: 6536, width: 1280, height: 1600)
  */
 public component ReadAloudBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "Read aloud", sectionName: "Reading", blurb: "A short speech in a large teleprompter, for reading aloud", k1: "LINE", k2: "PHRASE", h1: "Reopening the Calloway reading room", h2: "ArrowLeft", h3: "ArrowRight", d1: "ArrowLeft", d2: "ArrowRight")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.ReadAloudBoard
   }
 }
 
 /**
- * Reading: The story so far (template-story-so-far)
- * @frame(x: 12040, y: 780, width: 920, height: 580)
+ * Reading: The story so far
+ * @frame(x: 18320, y: 6536, width: 1280, height: 1849)
  */
 public component StorySoFarBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "The story so far", sectionName: "Reading", blurb: "An article that ends in the story so far, each line backed", k1: "TRANSPORT", k2: "STILL OPEN", h1: "The Calder Street bridge stays shut into the new year", h2: "Changed · Nov 4", h3: "Calder Street bridge", d1: "A late part pushes the reopening of Larkfield’s busiest crossing back by five weeks.", d2: "The sources don’t say what the repair will cost.")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.StorySoFarBoard
   }
 }
 
 /**
- * Reading: Biography (template-biography)
- * @frame(x: 13040, y: 780, width: 920, height: 580)
+ * Reading: Biography
+ * @frame(x: 19840, y: 6536, width: 1280, height: 3860)
  */
 public component BiographyBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ReadingBoard(boardTitle: "Biography", sectionName: "Reading", blurb: "A life in dated passages under a lifeline that follows the reading", k1: "GULL HARBOR LIVES", k2: "TERN ISLAND", h1: "Hester Kallio, 94, the pilot who knew every rock", h2: "Tern Island", h3: "The mainland", d1: "She ran the Gull Harbor ferry for twenty-nine years, then the harbor itself, and has written down the tide every morn…", d2: "Gull Harbor lives")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    reading.BiographyBoard
   }
 }
 
-// ── Row: Numbers (6) ──
+// ── Row: Numbers (6 boards) ──
 /**
- * Numbers: Data report (template-data-report)
- * @frame(x: 40, y: 1520, width: 920, height: 580)
+ * Numbers: Data report
+ * @frame(x: 80, y: 13416, width: 1280, height: 5200)
  */
 public component DataReportBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NumbersBoard(boardTitle: "Data report", sectionName: "Numbers", blurb: "A field report whose sentences light the figures they name", k1: "SUMMARY", k2: "SEGMENT MEASUREMENTS", h1: "Shade Route Field Audit", h2: "Corridor dataset", h3: "Methodology", d1: "Midday exposure along the 2.3-kilometre pedestrian corridor between North Library and the Eighth Street clinic.", h4: "Definitions and limitations", k3: "PRIORITY READING", m1: "1:30", m2: "2.3", m3: "41", m4: "7.8")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.DataReportBoard
   }
 }
 
 /**
- * Numbers: What changed (template-what-changed)
- * @frame(x: 1040, y: 1520, width: 920, height: 580)
+ * Numbers: What changed
+ * @frame(x: 1600, y: 13416, width: 1280, height: 2623)
  */
 public component WhatChangedBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NumbersBoard(boardTitle: "What changed", sectionName: "Numbers", blurb: "A change a year on: what got better, what got worse, what’s unknown", k1: "ONE YEAR ON", k2: "REACH", h1: "What changed when Larkfield redrew its buses", h2: "What got better", h3: "What got worse", d1: "Fourteen straight routes replaced twenty-two winding ones. More people ride and waits are shorter; some people walk f…", h4: "Too soon to say", k3: "WAITING", m1: "31", m2: "2024", m3: "58", m4: "2025")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.WhatChangedBoard
   }
 }
 
 /**
- * Numbers: The numbers (template-the-numbers)
- * @frame(x: 2040, y: 1520, width: 920, height: 580)
+ * Numbers: The numbers
+ * @frame(x: 3120, y: 13416, width: 1280, height: 1992)
  */
 public component TheNumbersBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NumbersBoard(boardTitle: "The numbers", sectionName: "Numbers", blurb: "A town’s year in figures; sentences light the bars they name", k1: "THE YEAR IN FIGURES", k2: "LOANS", h1: "Alder Bend’s 2025, in numbers", h2: "Books lent", h3: "Money spent", d1: "Three things the town counted closely this year: books lent, money spent, buses on time.", h4: "Buses on time", k3: "SPENT", m1: "$0.4M", m2: "$400K", m3: "5.0K", m4: "2024")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.TheNumbersBoard
   }
 }
 
 /**
- * Numbers: Financials (template-financials)
- * @frame(x: 3040, y: 1520, width: 920, height: 580)
+ * Numbers: Financials
+ * @frame(x: 4640, y: 13416, width: 1280, height: 1195)
  */
 public component FinancialsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NumbersBoard(boardTitle: "Financials", sectionName: "Numbers", blurb: "A company’s money: runway, where costs flow, the monthly statement", k1: "ALL COHORTS", k2: "PAID BACK", h1: "Coming in", h2: "Going out", h3: "Catch decisions before the vote", d1: "Updates launched", h4: "Back every claim with a link", k3: "COSTS TO SERVE", m1: "10%", m2: "4 3", m3: "5 4", m4: "50%")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.FinancialsBoard
   }
 }
 
 /**
- * Numbers: Cohorts (template-cohorts)
- * @frame(x: 4040, y: 1520, width: 920, height: 580)
+ * Numbers: Cohorts
+ * @frame(x: 6160, y: 13416, width: 1280, height: 929)
  */
 public component CohortsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NumbersBoard(boardTitle: "Cohorts", sectionName: "Numbers", blurb: "Readers by the month they joined: retention and payback", k1: "ALL COHORTS", k2: "PAID BACK", h1: "Coming in", h2: "Going out", h3: "Catch decisions before the vote", d1: "Updates launched", h4: "Back every claim with a link", k3: "COSTS TO SERVE", m1: "10%", m2: "4 3", m3: "5 4", m4: "50%")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.CohortsBoard
   }
 }
 
 /**
- * Numbers: Guess the numbers (template-guess-the-numbers)
- * @frame(x: 5040, y: 1520, width: 920, height: 580)
+ * Numbers: Guess the numbers
+ * @frame(x: 7680, y: 13416, width: 1280, height: 2260)
  */
 public component GuessTheNumbersBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NumbersBoard(boardTitle: "Guess the numbers", sectionName: "Numbers", blurb: "A run of guesses about one river, then how close you were", k1: "KILOMETRES, SOURCE TO S…", k2: "BRIDGES OVER THE RIVER", h1: "The Ostry, in five numbers", h2: "How long is the Ostry, from its spring under the pass to the sea?", h3: "How many bridges cross it?", d1: "The river that runs through Kellen Ford, from the pass to the sea. Guess each figure before you see it.", h4: "How much of Kellen Ford’s tap water comes from the river?", k3: "SHARE OF THE TOWN’S WAT…", m1: "14", m2: "+18%", m3: "38", m4: "9:00")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    numbers.GuessTheNumbersBoard
   }
 }
 
-// ── Row: Study (4) ──
+// ── Row: Study (4 boards) ──
 /**
- * Study: Study guide (template-study-guide)
- * @frame(x: 40, y: 2260, width: 920, height: 580)
+ * Study: Study guide
+ * @frame(x: 80, y: 19176, width: 1280, height: 1693)
  */
 public component StudyGuideBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.StudyBoard(boardTitle: "Study guide", sectionName: "Study", blurb: "Where a student is in a unit: lessons, what’s due, links to cards and l…", k1: "BEHAVIOR", k2: "SENSES", h1: "The lumen moth migration", h2: "Leaving the valley", h3: "Steering by lichen glow", d1: "Why a small moth crosses a cold mountain pass in the dark, and how anyone counts it.", d2: "Where the moths go each autumn, and the route over the pass.", m1: "2026-11-06")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    study.StudyGuideBoard
   }
 }
 
 /**
- * Study: Study lesson (template-study-lesson)
- * @frame(x: 1040, y: 2260, width: 920, height: 580)
+ * Study: Study lesson
+ * @frame(x: 1600, y: 19176, width: 1280, height: 1687)
  */
 public component StudyLessonBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.StudyBoard(boardTitle: "Study lesson", sectionName: "Study", blurb: "One lesson as a reading page: a guess first, then the next lesson", k1: "BEHAVIOR", k2: "SENSES", h1: "The lumen moth migration", h2: "Leaving the valley", h3: "Steering by lichen glow", d1: "Why a small moth crosses a cold mountain pass in the dark, and how anyone counts it.", d2: "Where the moths go each autumn, and the route over the pass.", m1: "2026-11-06")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    study.StudyLessonBoard
   }
 }
 
 /**
- * Study: Flashcards (template-flashcards)
- * @frame(x: 2040, y: 2260, width: 920, height: 580)
+ * Study: Flashcards
+ * @frame(x: 3120, y: 19176, width: 1280, height: 924)
  */
 public component FlashcardsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.StudyBoard(boardTitle: "Flashcards", sectionName: "Study", blurb: "One deck of study cards, the page made for working it", k1: "STUDY DECK", k2: "CARD 4 OF 18", h1: "Spaced-repetition study deck", h2: "What distinguishes OKLCH from HSL?", h3: "Why does Paperclip isolate style cascades?", d1: "Front and back cards with confidence ratings, daily streak tracking, and keyboard shortcuts.", d2: "Perceptual lightness stays uniform across hues so contrast targets hold mathematically.", m1: "18")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    study.FlashcardsBoard
   }
 }
 
 /**
- * Study: Practice log (template-practice-log)
- * @frame(x: 3040, y: 2260, width: 920, height: 580)
+ * Study: Practice log
+ * @frame(x: 4640, y: 19176, width: 1280, height: 1194)
  */
 public component PracticeLogBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.StudyBoard(boardTitle: "Practice log", sectionName: "Study", blurb: "A student’s study log: the term in weeks, the month large, the notes", k1: "DAYS LOGGED", k2: "LONGEST RUN", h1: "The term so far", h2: "Study days this term", h3: "First week. Read the unit 1 overview twice and still mixed up scree…", d1: "The term so far", d2: "Study days this term", m1: "2026-08")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    study.PracticeLogBoard
   }
 }
 
-// ── Row: Audio (3) ──
+// ── Row: Audio (3 boards) ──
 /**
- * Audio: Podcasts (template-podcasts)
- * @frame(x: 40, y: 3000, width: 920, height: 580)
+ * Audio: Podcasts
+ * @frame(x: 80, y: 21429, width: 1280, height: 927)
  */
 public component PodcastsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.AudioBoard(boardTitle: "Podcasts", sectionName: "Audio", blurb: "A catalog of podcasts to browse", k1: "HOST", k2: "GUEST", h1: "Week of Aug 17, 2026 to Aug 21, 2026", h2: "Week of Aug 10, 2026 to Aug 16, 2026", h3: "Week of Aug 3, 2026 to Aug 9, 2026", d1: "Search podcasts and episodes", m1: "14", m2: "+18%")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    audio.PodcastsBoard
   }
 }
 
 /**
- * Audio: Podcast show (template-podcast-show)
- * @frame(x: 1040, y: 3000, width: 920, height: 580)
+ * Audio: Podcast show
+ * @frame(x: 1600, y: 21429, width: 1280, height: 1680)
  */
 public component PodcastShowBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.AudioBoard(boardTitle: "Podcast show", sectionName: "Audio", blurb: "One show: its art, hosts, topics, and episodes", k1: "HOST", k2: "GUEST", h1: "Week of Aug 17, 2026 to Aug 21, 2026", h2: "Week of Aug 10, 2026 to Aug 16, 2026", h3: "Week of Aug 3, 2026 to Aug 9, 2026", d1: "Placeholder Economics Radio", m1: "14", m2: "+18%")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    audio.PodcastShowBoard
   }
 }
 
 /**
- * Audio: Mentions (template-mentions)
- * @frame(x: 2040, y: 3000, width: 920, height: 580)
+ * Audio: Mentions
+ * @frame(x: 3120, y: 21429, width: 1280, height: 1860)
  */
 public component MentionsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.AudioBoard(boardTitle: "Mentions", sectionName: "Audio", blurb: "Where a film is mentioned across podcasts", k1: "HOST", k2: "GUEST", h1: "Week of Aug 17, 2026 to Aug 21, 2026", h2: "Week of Aug 10, 2026 to Aug 16, 2026", h3: "Week of Aug 3, 2026 to Aug 9, 2026", d1: "The Paper Lantern", m1: "12m", m2: "75k")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    audio.MentionsBoard
   }
 }
 
-// ── Row: Tools (5) ──
+// ── Row: Tools (5 boards) ──
 /**
- * Tools: Research desk (template-research-desk)
- * @frame(x: 40, y: 3740, width: 920, height: 580)
+ * Tools: Research desk
+ * @frame(x: 80, y: 23849, width: 1280, height: 927)
  */
 public component ResearchDeskBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ToolsBoard(boardTitle: "Research desk", sectionName: "Tools", blurb: "A source, your clips and a chat, with keys for everything", k1: "ASK ABOUT THE REVIEW", k2: "CLEAR THE PICKED ROUTES", h1: "Night buses in Port Ellery: a first-year review", h2: "What the review asked", h3: "Riders", d1: "Six routes, one year, and a gap between 1 and 3 a.m. that no route covers.", h4: "Late buses", d2: "The council asked one question: did the night routes reach the people who work late?")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.ResearchDeskBoard
   }
 }
 
 /**
- * Tools: Code docs (template-code-docs)
- * @frame(x: 1040, y: 3740, width: 920, height: 580)
+ * Tools: Code docs
+ * @frame(x: 1600, y: 23849, width: 1280, height: 3994)
  */
 public component CodeDocsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ToolsBoard(boardTitle: "Code docs", sectionName: "Tools", blurb: "A library’s guide as a ruled document: code, contents, keys", k1: "GUIDES", k2: "ON THIS PAGE", h1: "Retries and backoff", h2: "Set a retry policy", h3: "Options", d1: "On this page", h4: "How the wait grows", d2: "Structure")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.CodeDocsBoard
   }
 }
 
 /**
- * Tools: Vault (template-vault)
- * @frame(x: 2040, y: 3740, width: 920, height: 580)
+ * Tools: Vault
+ * @frame(x: 3120, y: 23849, width: 1280, height: 899)
  */
 public component VaultBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ToolsBoard(boardTitle: "Vault", sectionName: "Tools", blurb: "Two years of notes as a graph of typed links, with each note’s links", k1: "MENTIONS", k2: "PART OF", h1: "Mentioned in", h2: "Followed by", h3: "Contradicts", d1: "Mentioned in", h4: "Contradicted by", d2: "Followed by")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.VaultBoard
   }
 }
 
 /**
- * Tools: How-to (template-how-to)
- * @frame(x: 3040, y: 3740, width: 920, height: 580)
+ * Tools: How-to
+ * @frame(x: 4640, y: 23849, width: 1280, height: 4660)
  */
 public component HowToBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ToolsBoard(boardTitle: "How-to", sectionName: "Tools", blurb: "A practical how-to: what it takes, every step at rest, questions", k1: "HOW-TO · SAMPLETON WATER", k2: "A BARREL", h1: "Set up a rain barrel", h2: "Pick the downspout", h3: "Build a level base", d1: "One barrel under one downspout. An afternoon’s work, and the city pays $40 of it back.", h4: "Mark and cut the downspout", d2: "Time")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.HowToBoard
   }
 }
 
 /**
- * Tools: Persona (template-persona)
- * @frame(x: 4040, y: 3740, width: 920, height: 580)
+ * Tools: Persona
+ * @frame(x: 6160, y: 23849, width: 1280, height: 1092)
  */
 public component PersonaBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.ToolsBoard(boardTitle: "Persona", sectionName: "Tools", blurb: "One persona from a segment and interviews: a poster or a week", k1: "ALL COHORTS", k2: "PAID BACK", h1: "Coming in", h2: "Going out", h3: "Catch decisions before the vote", d1: "Updates launched", h4: "Back every claim with a link", d2: "Workspaces")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    tools.PersonaBoard
   }
 }
 
-// ── Row: Notes (11) ──
+// ── Row: Notes (11 boards) ──
 /**
- * Notes: Workspace (template-workspace)
- * @frame(x: 40, y: 4480, width: 920, height: 580)
+ * Notes: Workspace
+ * @frame(x: 80, y: 29069, width: 1280, height: 927)
  */
 public component WorkspaceBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Workspace", sectionName: "Notes", blurb: "A notes frame: nav column, file tabs, a side pane and a peek", k1: "FILES", k2: "CALENDAR", h1: "Pinned", h2: "Types", h3: "Tags", d1: "Side pane", h4: "Links", d2: "Linked from")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.WorkspaceBoard
   }
 }
 
 /**
- * Notes: Editor (template-editor)
- * @frame(x: 1040, y: 4480, width: 920, height: 580)
+ * Notes: Editor
+ * @frame(x: 1600, y: 29069, width: 1280, height: 1445)
  */
 public component EditorBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Editor", sectionName: "Notes", blurb: "A Notion-style editor on Plate: blocks, / and @ menus, files that link", k1: "LINK TO A FILE", k2: "EMBED A FILE", h1: "Blocks", h2: "Media and layout", h3: "Files", d1: "Its title, in the line", h4: "Studio notebook", d2: "The file itself, live, in this one")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.EditorBoard
   }
 }
 
 /**
- * Notes: File page (template-file-page)
- * @frame(x: 2040, y: 4480, width: 920, height: 580)
+ * Notes: File page
+ * @frame(x: 3120, y: 29069, width: 1280, height: 856)
  */
 public component FilePageBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "File page", sectionName: "Notes", blurb: "One file: its properties edited in place, its body and backlinks", k1: "GLAZE LEAD", k2: "KILN TECH", h1: "Celadon 3", h2: "Shino, carbon trap", h3: "Mira Okafor", d1: "A glaze we mix: what goes in, how it fires, how it came out.", h4: "Teo Lindqvist", d2: "Someone we work with.")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.FilePageBoard
   }
 }
 
 /**
- * Notes: Type settings (template-type-settings)
- * @frame(x: 3040, y: 4480, width: 920, height: 580)
+ * Notes: Type settings
+ * @frame(x: 4640, y: 29069, width: 1280, height: 1838)
  */
 public component TypeSettingsBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Type settings", sectionName: "Notes", blurb: "One user-made type: icon, properties, templates, layout, fields", k1: "ADD PROPERTY", k2: "UNTITLED TYPE", h1: "Add property", h2: "Untitled type", h3: "Icon and color", d1: "Add property", h4: "Shown beside every file of this type, and on its chip.", d2: "Untitled type")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.TypeSettingsBoard
   }
 }
 
 /**
- * Notes: Tasks (template-tasks)
- * @frame(x: 4040, y: 4480, width: 920, height: 580)
+ * Notes: Tasks
+ * @frame(x: 6160, y: 29069, width: 1280, height: 682)
  */
 public component TasksBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Tasks", sectionName: "Notes", blurb: "Inbox, Today and Scheduled; tasks for people or agents, runs live", k1: "QUEUED", k2: "WORKING", h1: "Read the question", h2: "Found two likely causes", h3: "Write a test into the question", d1: "Two causes fit: a thick coat, or dust on the bisque. I’d add a test for each to your note.", h4: "Add a test plan", d2: "Inbox is empty")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.TasksBoard
   }
 }
 
 /**
- * Notes: Calendar (template-calendar)
- * @frame(x: 5040, y: 4480, width: 920, height: 580)
+ * Notes: Calendar
+ * @frame(x: 7680, y: 29069, width: 1280, height: 600)
  */
 public component CalendarBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Calendar", sectionName: "Notes", blurb: "Day notes and files by day: day, three days, month, a mini calendar", k1: "NEW", k2: "HAS A NOTE", h1: "Celadon 4", h2: "Shino 3", h3: "tile-shino.png", d1: "Has a note", h4: "tile-ash.png", d2: "Days with notes")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.CalendarBoard
   }
 }
 
 /**
- * Notes: Links (template-links)
- * @frame(x: 6040, y: 4480, width: 920, height: 580)
+ * Notes: Links
+ * @frame(x: 9200, y: 29069, width: 1280, height: 1391)
  */
 public component LinksBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Links", sectionName: "Notes", blurb: "A file with its backlinks and its own graph; every link opens", k1: "LINKS TO", k2: "EMBEDS", h1: "Linked from", h2: "Embedded in", h3: "Nothing links here yet.", d1: "Linked from", h4: "Glaze book", d2: "Embedded in")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.LinksBoard
   }
 }
 
 /**
- * Notes: Type dashboard (template-type-dashboard)
- * @frame(x: 7040, y: 4480, width: 920, height: 580)
+ * Notes: Type dashboard
+ * @frame(x: 10720, y: 29069, width: 1280, height: 1256)
  */
 public component TypeDashboardBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Type dashboard", sectionName: "Notes", blurb: "One type of file: stacks by stage and query, three views, filters", k1: "TITLE", k2: "UPDATED", h1: "Keepers", h2: "Changed this week", h3: "Glaze recipe", d1: "Glaze recipe", h4: "Recently changed", d2: "Changed this week")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.TypeDashboardBoard
   }
 }
 
 /**
- * Notes: Tag page (template-tag-page)
- * @frame(x: 8040, y: 4480, width: 920, height: 580)
+ * Notes: Tag page
+ * @frame(x: 12240, y: 29069, width: 1280, height: 803)
  */
 public component TagPageBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Tag page", sectionName: "Notes", blurb: "One tag’s files in any view, and the tags that share them", k1: "TAG · #HOUSING", k2: "GUIDE", h1: "Housing & Tenant Rights", h2: "Tenant Letter Clinic Offers Help Organizing Repair Requests", h3: "A Reader’s Guide to Northside Housing Data", d1: "Every note, story, guide, and resource linked under #housing across the workspace.", h4: "A Simple Record-Keeping Checklist for Renters", d2: "Filtered by type, updated date, and source confidence.")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.TagPageBoard
   }
 }
 
 /**
- * Notes: Query (template-query)
- * @frame(x: 9040, y: 4480, width: 920, height: 580)
+ * Notes: Query
+ * @frame(x: 13760, y: 29069, width: 1280, height: 855)
  */
 public component QueryBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Query", sectionName: "Notes", blurb: "Build a filter over every file, see the results, keep it as a query", k1: "RECIPES CHANGED THIS WE…", k2: "UNANSWERED QUESTIONS", h1: "Recipes changed this week", h2: "Unanswered questions", h3: "About the kiln", d1: "Recipes changed this week", h4: "New query", d2: "Unanswered questions")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.QueryBoard
   }
 }
 
 /**
- * Notes: Reading (template-reading)
- * @frame(x: 10040, y: 4480, width: 920, height: 580)
+ * Notes: Reading
+ * @frame(x: 15280, y: 29069, width: 1280, height: 887)
  */
 public component ReadingBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.NotesBoard(boardTitle: "Reading", sectionName: "Notes", blurb: "A PDF with highlights and notes beside it; a talk with timed notes", k1: "ADA PARK", k2: "JUN EXAMPLE", h1: "Firing guide, section 4", h2: "Cooling, with the kiln tech", h3: "Source", d1: "So it’s the cooling, not the recipe. Check against load 14.", h4: "Studio talk", d2: "Does this hold for the shino too?")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    notes.ReadingBoard
   }
 }
 
-// ── Row: Phone (1) ──
+// ── Row: Phone (1 boards) ──
 /**
- * Phone: Phone (template-phone)
- * @frame(x: 40, y: 5220, width: 393, height: 760)
+ * Phone: Phone
+ * @frame(x: 80, y: 31467, width: 430, height: 1820)
  */
 public component PhoneBoard {
-  render div frameRoot {
-    style { width: 100%
-          minHeight: 100% }
-    kit.PhoneBoard(boardTitle: "Phone", sectionName: "Phone", blurb: "One local news app on a phone: feed, story, filters, ask", k1: "TRANSIT", k2: "LIBRARIES", h1: "Council backs bus lanes on Mill Road after a two-hour hearing", h2: "East branch library opens on Sundays from January", h3: "Water bills rise 4 percent in July, the first rise since 2022", d1: "The 5 to 2 vote paints the lanes by March. Shop owners asked for loading zones; staff will bring a plan in January.")
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    phone.PhoneBoard
   }
 }
 

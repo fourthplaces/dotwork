@@ -5,7 +5,7 @@ import "./kit.pc" as kit
 
 /**
  * SwiftUI Native — Phone: Phone (template-phone)
- * @frame(x: 40, y: 40, width: 393, height: 720)
+ * @frame(x: 40, y: 40, width: 393, height: 852)
  */
 public component PhoneBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {

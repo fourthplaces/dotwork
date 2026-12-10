@@ -5,7 +5,7 @@ import "./kit.pc" as kit
 
 /**
  * SwiftUI Native — News: News (template-news)
- * @frame(x: 40, y: 40, width: 540, height: 480)
+ * @frame(x: 40, y: 40, width: 560, height: 760)
  */
 public component NewsBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -27,7 +27,7 @@ public component NewsBoard {
 
 /**
  * SwiftUI Native — News: Broadsheet (template-broadsheet)
- * @frame(x: 640, y: 40, width: 540, height: 480)
+ * @frame(x: 700, y: 40, width: 560, height: 760)
  */
 public component BroadsheetBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -49,7 +49,7 @@ public component BroadsheetBoard {
 
 /**
  * SwiftUI Native — News: Broadsheet by time (template-broadsheet-by-time)
- * @frame(x: 1240, y: 40, width: 540, height: 480)
+ * @frame(x: 1360, y: 40, width: 560, height: 760)
  */
 public component BroadsheetByTimeBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -71,7 +71,7 @@ public component BroadsheetByTimeBoard {
 
 /**
  * SwiftUI Native — News: Front page (template-front-page)
- * @frame(x: 1840, y: 40, width: 540, height: 480)
+ * @frame(x: 2020, y: 40, width: 560, height: 760)
  */
 public component FrontPageBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -93,7 +93,7 @@ public component FrontPageBoard {
 
 /**
  * SwiftUI Native — News: Story front (template-story-front)
- * @frame(x: 40, y: 600, width: 540, height: 480)
+ * @frame(x: 40, y: 960, width: 560, height: 760)
  */
 public component StoryFrontBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -115,7 +115,7 @@ public component StoryFrontBoard {
 
 /**
  * SwiftUI Native — News: News reader (template-news-reader)
- * @frame(x: 640, y: 600, width: 540, height: 480)
+ * @frame(x: 700, y: 960, width: 560, height: 760)
  */
 public component NewsReaderBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -137,7 +137,7 @@ public component NewsReaderBoard {
 
 /**
  * SwiftUI Native — News: News reader, in columns (template-news-columns)
- * @frame(x: 1240, y: 600, width: 540, height: 480)
+ * @frame(x: 1360, y: 960, width: 560, height: 760)
  */
 public component NewsColumnsBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -159,7 +159,7 @@ public component NewsColumnsBoard {
 
 /**
  * SwiftUI Native — News: Vertical stories (template-stories)
- * @frame(x: 1840, y: 600, width: 540, height: 480)
+ * @frame(x: 2020, y: 960, width: 560, height: 760)
  */
 public component StoriesBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -181,7 +181,7 @@ public component StoriesBoard {
 
 /**
  * SwiftUI Native — News: Live blog (template-live-blog)
- * @frame(x: 40, y: 1160, width: 540, height: 480)
+ * @frame(x: 40, y: 1880, width: 560, height: 760)
  */
 public component LiveBlogBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -203,7 +203,7 @@ public component LiveBlogBoard {
 
 /**
  * SwiftUI Native — News: Examined claim (template-examined-claim)
- * @frame(x: 640, y: 1160, width: 540, height: 480)
+ * @frame(x: 700, y: 1880, width: 560, height: 760)
  */
 public component ExaminedClaimBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -225,7 +225,7 @@ public component ExaminedClaimBoard {
 
 /**
  * SwiftUI Native — News: Two accounts (template-two-accounts)
- * @frame(x: 1240, y: 1160, width: 540, height: 480)
+ * @frame(x: 1360, y: 1880, width: 560, height: 760)
  */
 public component TwoAccountsBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -247,7 +247,7 @@ public component TwoAccountsBoard {
 
 /**
  * SwiftUI Native — News: Where sources stand (template-where-sources-stand)
- * @frame(x: 1840, y: 1160, width: 540, height: 480)
+ * @frame(x: 2020, y: 1880, width: 560, height: 760)
  */
 public component WhereSourcesStandBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -269,7 +269,7 @@ public component WhereSourcesStandBoard {
 
 /**
  * SwiftUI Native — News: Debate (template-debate)
- * @frame(x: 40, y: 1720, width: 540, height: 480)
+ * @frame(x: 40, y: 2800, width: 560, height: 760)
  */
 public component DebateBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -291,7 +291,7 @@ public component DebateBoard {
 
 /**
  * SwiftUI Native — News: Timelines (template-timelines)
- * @frame(x: 640, y: 1720, width: 540, height: 480)
+ * @frame(x: 700, y: 2800, width: 560, height: 760)
  */
 public component TimelinesBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -313,7 +313,7 @@ public component TimelinesBoard {
 
 /**
  * SwiftUI Native — News: Entity index (template-entity-index)
- * @frame(x: 1240, y: 1720, width: 540, height: 480)
+ * @frame(x: 1360, y: 2800, width: 560, height: 760)
  */
 public component EntityIndexBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {

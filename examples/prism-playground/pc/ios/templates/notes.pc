@@ -5,7 +5,7 @@ import "./kit.pc" as kit
 
 /**
  * SwiftUI Native — Notes: Workspace (template-workspace)
- * @frame(x: 40, y: 40, width: 540, height: 480)
+ * @frame(x: 40, y: 40, width: 560, height: 760)
  */
 public component WorkspaceBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -27,7 +27,7 @@ public component WorkspaceBoard {
 
 /**
  * SwiftUI Native — Notes: Editor (template-editor)
- * @frame(x: 640, y: 40, width: 540, height: 480)
+ * @frame(x: 700, y: 40, width: 560, height: 760)
  */
 public component EditorBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -49,7 +49,7 @@ public component EditorBoard {
 
 /**
  * SwiftUI Native — Notes: File page (template-file-page)
- * @frame(x: 1240, y: 40, width: 540, height: 480)
+ * @frame(x: 1360, y: 40, width: 560, height: 760)
  */
 public component FilePageBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -71,7 +71,7 @@ public component FilePageBoard {
 
 /**
  * SwiftUI Native — Notes: Type settings (template-type-settings)
- * @frame(x: 1840, y: 40, width: 540, height: 480)
+ * @frame(x: 2020, y: 40, width: 560, height: 760)
  */
 public component TypeSettingsBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -93,7 +93,7 @@ public component TypeSettingsBoard {
 
 /**
  * SwiftUI Native — Notes: Tasks (template-tasks)
- * @frame(x: 40, y: 600, width: 540, height: 480)
+ * @frame(x: 40, y: 960, width: 560, height: 760)
  */
 public component TasksBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -115,7 +115,7 @@ public component TasksBoard {
 
 /**
  * SwiftUI Native — Notes: Calendar (template-calendar)
- * @frame(x: 640, y: 600, width: 540, height: 480)
+ * @frame(x: 700, y: 960, width: 560, height: 760)
  */
 public component CalendarBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -137,7 +137,7 @@ public component CalendarBoard {
 
 /**
  * SwiftUI Native — Notes: Links (template-links)
- * @frame(x: 1240, y: 600, width: 540, height: 480)
+ * @frame(x: 1360, y: 960, width: 560, height: 760)
  */
 public component LinksBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -159,7 +159,7 @@ public component LinksBoard {
 
 /**
  * SwiftUI Native — Notes: Type dashboard (template-type-dashboard)
- * @frame(x: 1840, y: 600, width: 540, height: 480)
+ * @frame(x: 2020, y: 960, width: 560, height: 760)
  */
 public component TypeDashboardBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -181,7 +181,7 @@ public component TypeDashboardBoard {
 
 /**
  * SwiftUI Native — Notes: Tag page (template-tag-page)
- * @frame(x: 40, y: 1160, width: 540, height: 480)
+ * @frame(x: 40, y: 1880, width: 560, height: 760)
  */
 public component TagPageBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -203,7 +203,7 @@ public component TagPageBoard {
 
 /**
  * SwiftUI Native — Notes: Query (template-query)
- * @frame(x: 640, y: 1160, width: 540, height: 480)
+ * @frame(x: 700, y: 1880, width: 560, height: 760)
  */
 public component QueryBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
@@ -225,7 +225,7 @@ public component QueryBoard {
 
 /**
  * SwiftUI Native — Notes: Reading (template-reading)
- * @frame(x: 1240, y: 1160, width: 540, height: 480)
+ * @frame(x: 1360, y: 1880, width: 560, height: 760)
  */
 public component ReadingBoard {
   render VStack frameRoot(alignment: leading, spacing: 0) {
