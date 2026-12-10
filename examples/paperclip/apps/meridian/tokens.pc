@@ -1,0 +1,32 @@
+target html
+
+/**
+ * MERIDIAN Global Orbital Network — Precision aerospace obsidian, brushed graphite,
+ * warm alabaster ink, cobalt atmosphere, and Dieter Rams signal amber.
+ */
+public token bg #07090e
+public token panel #0c0f16
+public token surface #121621
+public token surfaceHover #181e2c
+public token hairline rgba(255, 255, 255, 0.08)
+public token hairlineStrong rgba(255, 255, 255, 0.15)
+
+public token ink #f3f1eb
+public token inkMuted #939cad
+public token inkDim #5e6678
+
+public token cobalt #4da8ff
+public token cyan #59dce8
+public token amber #ff7a3d
+public token gold #e8be6b
+public token emerald #3dd68c
+
+public token radiusSm 8px
+public token radiusMd 12px
+public token radiusLg 18px
+public token radiusPill 999px
+
+public token spaceXs 6px
+public token spaceSm 10px
+public token spaceMd 16px
+public token spaceLg 22px

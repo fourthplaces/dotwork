@@ -3,11 +3,18 @@ import type { EditingScope } from './state.ts';
 
 export type SelectionMode = 'replace' | 'toggle';
 
+export type MarqueeResolvedHit = {
+  id: string;
+  ref?: NodeRef | null;
+};
+
 export type MarqueeGesturePayload = {
   start: Point;
   current: Point;
   additive: boolean;
   deep: boolean;
+  /** Engine-owned hits resolved via `StageInteractionHost.hitTestBox` (when supported by the active engine). */
+  resolvedHits?: readonly MarqueeResolvedHit[];
 };
 
 export type SelectionEvent =

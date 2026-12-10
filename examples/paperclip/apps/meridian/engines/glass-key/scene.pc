@@ -1,0 +1,15 @@
+target custom/glass-key
+
+public component GlassSurface {
+  prop tintColor: color = #4da8ff
+  prop baseColor: color = #10141e
+  prop intensity: number = 0.65 { range: 0.0..1.5, step: 0.05 }
+  prop radius: number = 12 { range: 4..28, step: 1 }
+
+  render Glass(
+    tintColor: tintColor,
+    baseColor: baseColor,
+    intensity: intensity,
+    radius: radius
+  )
+}

@@ -1,0 +1,31 @@
+{
+  "id": "custom/meridian-globe",
+  "label": "Meridian 3D Globe",
+  "description": "Interactive ray-intersected 3D WebGL2 Earth globe with drag-to-spin inertia, sculpted continents, day/night city lights, Rayleigh atmosphere, and live 3D orbital data arcs.",
+  "runtime": "web-dom",
+  "surface": "webgl2",
+  "layer": "both",
+  "bleed": 6,
+  "mountable": true,
+  "embedModes": ["wrapper", "layer"],
+  "acceptsChildrenFrom": ["html"],
+  "allowUnknownElements": false,
+  "elements": [
+    {
+      "tag": "Globe",
+      "description": "Interactive 3D Earth viewport wrapping floating HTML telemetry HUD and controls.",
+      "args": [
+        { "name": "targetLon", "type": "number", "default": 139.65, "min": -180, "max": 180, "step": 1 },
+        { "name": "targetLat", "type": "number", "default": 35.68, "min": -70, "max": 70, "step": 1 },
+        { "name": "sunAngle", "type": "number", "default": 0.65, "min": -3.14, "max": 3.14, "step": 0.05 },
+        { "name": "atmosphere", "type": "number", "default": 1.05, "min": 0.2, "max": 2.0, "step": 0.05 },
+        { "name": "arcIntensity", "type": "number", "default": 1.15, "min": 0.0, "max": 2.0, "step": 0.05 },
+        { "name": "spinSpeed", "type": "number", "default": 0.14, "min": 0.0, "max": 0.8, "step": 0.02 },
+        { "name": "radius", "type": "number", "default": 18, "min": 0, "max": 32, "step": 1 },
+        { "name": "oceanColor", "type": "color", "default": "#0c223c" },
+        { "name": "atmosphereColor", "type": "color", "default": "#4da8ff" },
+        { "name": "beaconColor", "type": "color", "default": "#ff7a3d" }
+      ]
+    }
+  ]
+}

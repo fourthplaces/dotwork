@@ -37,7 +37,14 @@ export type CanvasToolState =
       startBox: Box;
       currentBox: Box;
     }
-  | { mode: 'marquee'; start: Point; current: Point }
+  | {
+      mode: 'marquee';
+      start: Point;
+      current: Point;
+      additive?: boolean;
+      deep?: boolean;
+      spaceHeld?: boolean;
+    }
   | { mode: 'panning'; start: Point }
   | { mode: 'textEditing'; id: string; text: string; box: Box }
   | { mode: 'drawing'; toolId: string; points: ReadonlyArray<readonly [number, number]> }
@@ -54,8 +61,15 @@ export type CanvasToolEvent =
   | { type: 'resizeStart'; id: string; handle: string; box: Box }
   | { type: 'resizeMove'; box: Box }
   | { type: 'resizeEnd' }
-  | { type: 'marqueeStart'; point: Point }
-  | { type: 'marqueeMove'; point: Point }
+  | { type: 'marqueeStart'; point: Point; additive?: boolean; deep?: boolean }
+  | {
+      type: 'marqueeMove';
+      point: Point;
+      start?: Point;
+      additive?: boolean;
+      deep?: boolean;
+      spaceHeld?: boolean;
+    }
   | { type: 'marqueeEnd' }
   | { type: 'textEditStart'; id: string; text: string; box: Box }
   | { type: 'textEditEnd' }
@@ -143,13 +157,27 @@ export function transitionCanvasToolState(
 
     case 'marqueeStart':
       if (state.mode === 'idle' || state.mode === 'selecting') {
-        return { mode: 'marquee', start: event.point, current: event.point };
+        return {
+          mode: 'marquee',
+          start: event.point,
+          current: event.point,
+          additive: event.additive,
+          deep: event.deep,
+          spaceHeld: false,
+        };
       }
       return state;
 
     case 'marqueeMove':
       if (state.mode === 'marquee') {
-        return { ...state, current: event.point };
+        return {
+          ...state,
+          start: event.start ?? state.start,
+          current: event.point,
+          additive: event.additive ?? state.additive,
+          deep: event.deep ?? state.deep,
+          spaceHeld: event.spaceHeld ?? state.spaceHeld,
+        };
       }
       return state;
 

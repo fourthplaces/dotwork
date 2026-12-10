@@ -14,6 +14,8 @@ import { clipBoxToViewport, type Box, type RectSpace } from './geom.ts';
 import type {
   HitCandidate,
   HitCandidateRole,
+  HitTestBoxRequest,
+  HitTestBoxResult,
   HitTestRequest,
   HitTestResult,
   NodeRef,
@@ -83,6 +85,8 @@ export interface StageGeometryChannel {
   getNodeRects(): Record<string, NodeRect>;
   /** Deterministic hit-test returning outermost -> tightest candidate path and `target`. */
   hitTest(request: HitTestRequest, opts?: StageGeometryHitTestOptions): HitTestResult;
+  /** Deterministic marquee / rubber-band box hit-test over the live geometry spatial index. */
+  hitTestBox(request: HitTestBoxRequest, opts?: StageGeometryHitTestOptions): HitTestBoxResult;
   /** Subscribe to live out-of-band selection overlays (`ToolsLayer` 60fps tracking). */
   observeSelection(refs: readonly NodeRef[], listener: StageGeometryObserver): () => void;
   /** Returns `true` when at least one `observeSelection` listener is active (lets engines skip idle 60fps measuring). */
@@ -421,6 +425,103 @@ export function createStageGeometryChannel(
         revision: Math.max(0, lastRevision),
         target,
         path,
+      };
+    },
+
+    hitTestBox(
+      request: HitTestBoxRequest,
+      hitOpts?: StageGeometryHitTestOptions,
+    ): HitTestBoxResult {
+      const mx = Math.min(request.start.x, request.current.x);
+      const my = Math.min(request.start.y, request.current.y);
+      const mw = Math.abs(request.current.x - request.start.x);
+      const mh = Math.abs(request.current.y - request.start.y);
+      if (mw < 1 && mh < 1) {
+        return { requestId: request.requestId, revision: Math.max(0, lastRevision), targets: [] };
+      }
+
+      const drillableSet = hitOpts?.drillableRoles ? new Set(hitOpts.drillableRoles) : null;
+      const toHitRole = (r: NodeRectRole): HitCandidateRole => (r === 'text' ? 'object' : r);
+      const deep = Boolean(request.deep);
+      const matches: Array<{ node: NodeRect; cssBox: Box; area: number; zOrder: number }> = [];
+
+      for (const node of Object.values(nodesById)) {
+        if (node.role === 'surface') continue;
+        if (hitOpts?.filter && !hitOpts.filter(node)) continue;
+        if (!deep && node.instancePath && node.instancePath.length > 0) continue;
+        const cssBox = projectBox(node.bounds);
+        if (cssBox.width <= 0 || cssBox.height <= 0) continue;
+        const intersects =
+          mx <= cssBox.x + cssBox.width &&
+          mx + mw >= cssBox.x &&
+          my <= cssBox.y + cssBox.height &&
+          my + mh >= cssBox.y;
+        if (!intersects) continue;
+        matches.push({
+          node,
+          cssBox,
+          area: cssBox.width * cssBox.height,
+          zOrder: node.zOrder ?? 0,
+        });
+      }
+
+      // Exclude container frames that strictly enclose both `start` AND another matched item
+      // so dragging inside an enclosing frame selects its children instead of the container.
+      const filtered = matches.filter((m) => {
+        const startInside =
+          request.start.x >= m.cssBox.x &&
+          request.start.x <= m.cssBox.x + m.cssBox.width &&
+          request.start.y >= m.cssBox.y &&
+          request.start.y <= m.cssBox.y + m.cssBox.height;
+        if (!startInside) return true;
+        const hasSmallerContainedMatch = matches.some(
+          (other) =>
+            other.node.nodeId !== m.node.nodeId &&
+            other.area < m.area &&
+            other.cssBox.x >= m.cssBox.x - 1 &&
+            other.cssBox.y >= m.cssBox.y - 1 &&
+            other.cssBox.x + other.cssBox.width <= m.cssBox.x + m.cssBox.width + 1 &&
+            other.cssBox.y + other.cssBox.height <= m.cssBox.y + m.cssBox.height + 1,
+        );
+        return !hasSmallerContainedMatch;
+      });
+
+      // Deterministic visual order (top-left to bottom-right, then zOrder)
+      filtered.sort((a, b) => a.cssBox.y - b.cssBox.y || a.cssBox.x - b.cssBox.x || a.zOrder - b.zOrder);
+
+      const targets: HitCandidate[] = filtered.map(({ node, cssBox }) => {
+        const role = node.role ?? 'object';
+        return {
+          ref: {
+            targetId: options.targetId,
+            surfaceId: request.surfaceId,
+            mountPath: [],
+            runtimeId: node.nodeId,
+            virtId: node.nodeId,
+            sourceId: node.sourceId,
+            ...(node.instancePath && node.instancePath.length > 0
+              ? { instancePath: [...node.instancePath] }
+              : {}),
+          },
+          label: node.label ?? node.sourceId,
+          role: toHitRole(role),
+          selectable: true,
+          drillable: Boolean(drillableSet?.has(role)),
+          overlays: [
+            {
+              id: `hit:${node.nodeId}`,
+              shape: { kind: 'rect', box: cssBox },
+              tone: 'selection',
+              label: node.label ?? node.sourceId,
+            },
+          ],
+        };
+      });
+
+      return {
+        requestId: request.requestId,
+        revision: Math.max(0, lastRevision),
+        targets,
       };
     },
 

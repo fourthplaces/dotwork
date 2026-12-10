@@ -1,0 +1,950 @@
+target html
+
+import "./tokens.pc" as t
+import "./components.pc" as ui
+import "./engines/meridian-globe/scene.pc" as globe
+import "./engines/glass-key/scene.pc" as gx
+
+/**
+ * MERIDIAN — Full Spatial Orbital Network & Global Telemetry Application.
+ * Interactive ray-intersected 3D WebGL2 Earth globe + smoked optical-glass telemetry tiles +
+ * clickable global hub directory, all sharing 1 WebGL2 context and zero core changes.
+ * @frame(x: 40, y: 40, width: 1280, height: 820)
+ */
+public component MeridianApp {
+  script(src: "./code/meridian.ts", target: "web", name: "MeridianApp")
+
+  render div appShell {
+    style {
+      width: 1280px
+      height: 820px
+      display: flex
+      flexDirection: column
+      background: t.bg
+      color: t.ink
+      fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+      borderRadius: 18px
+      border: 1px solid rgba(255, 255, 255, 0.09)
+      overflow: hidden
+    }
+
+    // ── Top Precision Aerospace Toolbar ─────────────────────────────────────
+    header topBar {
+      style {
+        height: 58px
+        minHeight: 58px
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: 0 20px
+        background: t.panel
+        borderBottom: 1px solid t.hairline
+      }
+      div brandCluster {
+        style {
+          display: flex
+          alignItems: center
+          gap: 14px
+        }
+        div markWrap {
+          style {
+            display: flex
+            alignItems: center
+            gap: 9px
+          }
+          span markDot {
+            style {
+              width: 9px
+              height: 9px
+              borderRadius: 999px
+              background: t.amber
+              boxShadow: 0 0 12px rgba(255, 122, 61, 0.75)
+              display: inline-block
+            }
+          }
+          span wordmark {
+            style {
+              fontSize: 14px
+              fontWeight: 700
+              letterSpacing: 0.18em
+              color: t.ink
+            }
+            text "MERIDIAN"
+          }
+        }
+        span divider {
+          style {
+            width: 1px
+            height: 16px
+            background: t.hairlineStrong
+            display: inline-block
+          }
+        }
+        span statusBadge(id: "deploy-status") {
+          style {
+            fontSize: 11px
+            fontWeight: 600
+            letterSpacing: 0.08em
+            color: t.emerald
+          }
+          text "GLOBAL MESH · 99.98%"
+        }
+      }
+
+      div topRight {
+        style {
+          display: flex
+          alignItems: center
+          gap: 14px
+        }
+        span clock(id: "utc-clock") {
+          style {
+            fontSize: 12px
+            fontWeight: 500
+            letterSpacing: 0.06em
+            color: t.inkMuted
+            fontVariantNumeric: tabular-nums
+          }
+          text "14:28:09 UTC"
+        }
+        gx.GlassSurface deployWrap(
+          tintColor: #ff7a3d,
+          baseColor: #1c1614,
+          intensity: 0.95,
+          radius: 10
+        ) {
+          style {
+            display: inline-flex
+            borderRadius: 10px
+          }
+          button deployBtn(id: "btn-deploy", type: "button") {
+            style {
+              appearance: none
+              background: transparent
+              border: none
+              color: t.ink
+              fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+              fontSize: 12px
+              fontWeight: 600
+              letterSpacing: 0.03em
+              padding: 10px 16px
+              minHeight: 36px
+              cursor: pointer
+              borderRadius: 10px
+            }
+            text "Deploy Route"
+          }
+        }
+      }
+    }
+
+    // ── Main 3-Column Command Workspace ─────────────────────────────────────
+    div workspace {
+      style {
+        flex: 1
+        minHeight: 0
+        display: grid
+        gridTemplateColumns: 256px minmax(0, 1fr) 280px
+        background: t.bg
+      }
+
+      // ── Left Rail: Interactive Global Relay Directory ─────────────────────
+      aside leftRail {
+        style {
+          display: flex
+          flexDirection: column
+          justifyContent: space-between
+          padding: 16px 14px
+          background: t.panel
+          borderRight: 1px solid t.hairline
+          gap: 12px
+        }
+        div hubSection {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 8px
+          }
+          div hubHeader {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+              padding: 0 4px 4px 4px
+            }
+            span hubTitle {
+              style {
+                fontSize: 10px
+                fontWeight: 700
+                letterSpacing: 0.14em
+                color: t.inkDim
+              }
+              text "RELAY NODES"
+            }
+            span hubCount {
+              style {
+                fontSize: 10px
+                fontWeight: 600
+                color: t.cobalt
+              }
+              text "6 ONLINE"
+            }
+          }
+          ui.RelayRow rowTyo(
+            idAttr: "hub-tyo",
+            code: "TYO-04",
+            city: "Tokyo Orbital",
+            region: "Asia-Pacific",
+            latency: "14.2 ms",
+            active: true
+          )
+          ui.RelayRow rowSfo(
+            idAttr: "hub-sfo",
+            code: "SFO-01",
+            city: "San Francisco",
+            region: "Americas",
+            latency: "11.6 ms"
+          )
+          ui.RelayRow rowLdn(
+            idAttr: "hub-ldn",
+            code: "LDN-02",
+            city: "London Docklands",
+            region: "Europe",
+            latency: "18.4 ms"
+          )
+          ui.RelayRow rowZrh(
+            idAttr: "hub-zrh",
+            code: "ZRH-07",
+            city: "Zurich Alpine",
+            region: "Europe",
+            latency: "9.1 ms"
+          )
+          ui.RelayRow rowSin(
+            idAttr: "hub-sin",
+            code: "SIN-03",
+            city: "Singapore Strait",
+            region: "Asia-Pacific",
+            latency: "22.8 ms"
+          )
+          ui.RelayRow rowGru(
+            idAttr: "hub-gru",
+            code: "GRU-05",
+            city: "São Paulo South",
+            region: "Americas",
+            latency: "31.5 ms"
+          )
+        }
+
+        div meshCard {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 6px
+            padding: 12px 13px
+            borderRadius: 12px
+            background: t.surface
+            border: 1px solid t.hairline
+          }
+          div meshTop {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+            }
+            span meshLbl {
+              style {
+                fontSize: 10px
+                fontWeight: 700
+                letterSpacing: 0.12em
+                color: t.inkDim
+              }
+              text "BACKBONE SLA"
+            }
+            span meshVal {
+              style {
+                fontSize: 12px
+                fontWeight: 700
+                color: t.emerald
+              }
+              text "99.984%"
+            }
+          }
+          span meshSub {
+            style {
+              fontSize: 11px
+              lineHeight: 1.45
+              color: t.inkMuted
+            }
+            text "Click any relay node to fly the 3D orbital camera directly to its telemetry lock."
+          }
+        }
+      }
+
+      // ── Center Stage: Interactive 3D WebGL2 Globe + Smoked-Glass KPIs ────
+      main centerStage {
+        style {
+          display: flex
+          flexDirection: column
+          gap: 14px
+          padding: 16px
+          minWidth: 0
+          minHeight: 0
+        }
+
+        // Massive Mixed-Media 3D Earth Viewport wrapping floating HTML HUD!
+        globe.MeridianGlobe earthViewport(
+          targetLon: 139.65,
+          targetLat: 35.68,
+          sunAngle: 0.65,
+          atmosphere: 1.05,
+          arcIntensity: 1.15,
+          spinSpeed: 0.14,
+          radius: 18,
+          oceanColor: #0c223c,
+          atmosphereColor: #4da8ff,
+          beaconColor: #ff7a3d
+        ) {
+          style {
+            flex: 1
+            width: 100%
+            minHeight: 590px
+            borderRadius: 18px
+            display: flex
+            flexDirection: column
+            cursor: grab
+          }
+          div hudOverlay {
+            style {
+              width: 100%
+              height: 100%
+              minHeight: 590px
+              display: flex
+              flexDirection: column
+              justifyContent: space-between
+              padding: 18px
+              pointerEvents: none
+            }
+            div hudTop {
+              style {
+                display: flex
+                alignItems: flex-start
+                justifyContent: space-between
+                gap: 12px
+              }
+              div activeNodeCard {
+                style {
+                  display: flex
+                  flexDirection: column
+                  gap: 4px
+                  padding: 12px 15px
+                  borderRadius: 13px
+                  background: rgba(9, 12, 19, 0.72)
+                  border: 1px solid rgba(255, 255, 255, 0.11)
+                  backdropFilter: blur(12px)
+                  pointerEvents: auto
+                }
+                div activeTopRow {
+                  style {
+                    display: flex
+                    alignItems: center
+                    gap: 8px
+                  }
+                  span pulseDot {
+                    style {
+                      width: 7px
+                      height: 7px
+                      borderRadius: 999px
+                      background: t.amber
+                      boxShadow: 0 0 10px rgba(255, 122, 61, 0.85)
+                      display: inline-block
+                    }
+                  }
+                  span nodeTitle(id: "hud-node-title") {
+                    style {
+                      fontSize: 13px
+                      fontWeight: 700
+                      letterSpacing: 0.02em
+                      color: t.ink
+                    }
+                    text "TYO-04 · Tokyo Orbital"
+                  }
+                }
+                div activeMetaRow {
+                  style {
+                    display: flex
+                    alignItems: center
+                    gap: 10px
+                  }
+                  span coordsTxt(id: "hud-node-coords") {
+                    style {
+                      fontSize: 11px
+                      color: t.inkMuted
+                      fontVariantNumeric: tabular-nums
+                    }
+                    text "35.68° N · 139.65° E"
+                  }
+                  span latPill(id: "hud-node-latency") {
+                    style {
+                      fontSize: 11px
+                      fontWeight: 600
+                      color: t.cyan
+                      fontVariantNumeric: tabular-nums
+                    }
+                    text "14.2 ms"
+                  }
+                }
+              }
+
+              div regionPills {
+                style {
+                  display: flex
+                  alignItems: center
+                  gap: 6px
+                  padding: 4px
+                  borderRadius: 999px
+                  background: rgba(9, 12, 19, 0.72)
+                  border: 1px solid rgba(255, 255, 255, 0.1)
+                  backdropFilter: blur(12px)
+                  pointerEvents: auto
+                }
+                button regionAmericas(id: "cam-americas", type: "button") {
+                  style {
+                    appearance: none
+                    background: transparent
+                    border: none
+                    color: t.inkMuted
+                    fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+                    fontSize: 11px
+                    fontWeight: 600
+                    padding: 6px 11px
+                    borderRadius: 999px
+                    cursor: pointer
+                  }
+                  text "Americas"
+                }
+                button regionEurope(id: "cam-europe", type: "button") {
+                  style {
+                    appearance: none
+                    background: transparent
+                    border: none
+                    color: t.inkMuted
+                    fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+                    fontSize: 11px
+                    fontWeight: 600
+                    padding: 6px 11px
+                    borderRadius: 999px
+                    cursor: pointer
+                  }
+                  text "Europe"
+                }
+                button regionApac(id: "cam-apac", type: "button") {
+                  style {
+                    appearance: none
+                    background: rgba(77, 168, 255, 0.18)
+                    border: none
+                    color: t.ink
+                    fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+                    fontSize: 11px
+                    fontWeight: 600
+                    padding: 6px 11px
+                    borderRadius: 999px
+                    cursor: pointer
+                  }
+                  text "Asia-Pacific"
+                }
+              }
+            }
+
+            div hudBottom {
+              style {
+                display: flex
+                alignItems: center
+                justifyContent: space-between
+                gap: 12px
+              }
+              span dragHint {
+                style {
+                  fontSize: 11px
+                  color: t.inkMuted
+                  background: rgba(9, 12, 19, 0.64)
+                  border: 1px solid rgba(255, 255, 255, 0.08)
+                  padding: 6px 11px
+                  borderRadius: 999px
+                  backdropFilter: blur(10px)
+                }
+                text "Drag globe to orbit · Live WebGL2 ray-sphere"
+              }
+              div globeControls {
+                style {
+                  display: flex
+                  alignItems: center
+                  gap: 6px
+                  pointerEvents: auto
+                }
+                button btnSolar(id: "btn-solar", type: "button") {
+                  style {
+                    appearance: none
+                    background: rgba(9, 12, 19, 0.74)
+                    border: 1px solid rgba(255, 255, 255, 0.12)
+                    color: t.ink
+                    fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+                    fontSize: 11px
+                    fontWeight: 600
+                    padding: 7px 12px
+                    borderRadius: 999px
+                    cursor: pointer
+                    backdropFilter: blur(10px)
+                  }
+                  text "Solar: Dawn"
+                }
+                button btnArcs(id: "btn-arcs", type: "button") {
+                  style {
+                    appearance: none
+                    background: rgba(9, 12, 19, 0.74)
+                    border: 1px solid rgba(255, 255, 255, 0.12)
+                    color: t.cyan
+                    fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+                    fontSize: 11px
+                    fontWeight: 600
+                    padding: 7px 12px
+                    borderRadius: 999px
+                    cursor: pointer
+                    backdropFilter: blur(10px)
+                  }
+                  text "Arcs: Live"
+                }
+                button btnSpin(id: "btn-spin", type: "button") {
+                  style {
+                    appearance: none
+                    background: rgba(9, 12, 19, 0.74)
+                    border: 1px solid rgba(255, 255, 255, 0.12)
+                    color: t.inkMuted
+                    fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+                    fontSize: 11px
+                    fontWeight: 600
+                    padding: 7px 12px
+                    borderRadius: 999px
+                    cursor: pointer
+                    backdropFilter: blur(10px)
+                  }
+                  text "Orbit: Auto"
+                }
+              }
+            }
+          }
+        }
+
+        // Bottom 3-Up Smoked Optical-Glass KPI Strip
+        div kpiStrip {
+          style {
+            display: grid
+            gridTemplateColumns: repeat(3, minmax(0, 1fr))
+            gap: 12px
+          }
+          ui.MetricTile kpiRelays(
+            label: "ACTIVE RELAYS",
+            value: "148 / 150",
+            sub: "+4 orbital uplinks",
+            tint: #4da8ff
+          )
+          ui.MetricTile kpiThroughput(
+            label: "GLOBAL THROUGHPUT",
+            value: "4.82 Tbps",
+            sub: "Peak 5.14 Tbps · 14.2 ms avg",
+            tint: #59dce8
+          )
+          ui.MetricTile kpiIntegrity(
+            label: "PACKET INTEGRITY",
+            value: "99.994%",
+            sub: "Zero dropped orbital frames",
+            tint: #ff7a3d
+          )
+        }
+      }
+
+      // ── Right Rail: Selected Node Telemetry & Live Orbital Feed ──────────
+      aside rightRail {
+        style {
+          display: flex
+          flexDirection: column
+          gap: 16px
+          padding: 16px 16px
+          background: t.panel
+          borderLeft: 1px solid t.hairline
+        }
+
+        div telemetryBox {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 10px
+            padding: 14px
+            borderRadius: 13px
+            background: t.surface
+            border: 1px solid t.hairline
+          }
+          div telHead {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+            }
+            span telTitle {
+              style {
+                fontSize: 10px
+                fontWeight: 700
+                letterSpacing: 0.14em
+                color: t.inkDim
+              }
+              text "FOCUSED TELEMETRY"
+            }
+            span telLock {
+              style {
+                fontSize: 10px
+                fontWeight: 700
+                color: t.emerald
+              }
+              text "NOMINAL"
+            }
+          }
+          span telNode(id: "detail-node-label") {
+            style {
+              fontSize: 13px
+              fontWeight: 600
+              color: t.ink
+            }
+            text "TYO-04 · Asia-Pacific"
+          }
+          div telRows {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 8px
+              paddingTop: 4px
+              borderTop: 1px solid t.hairline
+            }
+            div r1 {
+              style {
+                display: flex
+                justifyContent: space-between
+                fontSize: 12px
+              }
+              span r1k {
+                style {
+                  color: t.inkMuted
+                }
+                text "Round-Trip Latency"
+              }
+              span r1v(id: "detail-latency") {
+                style {
+                  fontWeight: 600
+                  color: t.cyan
+                  fontVariantNumeric: tabular-nums
+                }
+                text "14.2 ms"
+              }
+            }
+            div r2 {
+              style {
+                display: flex
+                justifyContent: space-between
+                fontSize: 12px
+              }
+              span r2k {
+                style {
+                  color: t.inkMuted
+                }
+                text "Active Throughput"
+              }
+              span r2v(id: "detail-throughput") {
+                style {
+                  fontWeight: 600
+                  color: t.ink
+                  fontVariantNumeric: tabular-nums
+                }
+                text "942 Gbps"
+              }
+            }
+            div r3 {
+              style {
+                display: flex
+                justifyContent: space-between
+                fontSize: 12px
+              }
+              span r3k {
+                style {
+                  color: t.inkMuted
+                }
+                text "Orbital Altitude"
+              }
+              span r3v(id: "detail-elevation") {
+                style {
+                  fontWeight: 600
+                  color: t.gold
+                  fontVariantNumeric: tabular-nums
+                }
+                text "542 km"
+              }
+            }
+          }
+        }
+
+        div feedBox {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 10px
+          }
+          span feedTitle {
+            style {
+              fontSize: 10px
+              fontWeight: 700
+              letterSpacing: 0.14em
+              color: t.inkDim
+              paddingLeft: 2px
+            }
+            text "ORBITAL ROUTE STREAM"
+          }
+          div route1 {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 3px
+              padding: 10px 12px
+              borderRadius: 10px
+              background: t.surface
+              border: 1px solid t.hairline
+            }
+            div r1Top {
+              style {
+                display: flex
+                justifyContent: space-between
+                fontSize: 12px
+                fontWeight: 600
+              }
+              span r1Path {
+                style {
+                  color: t.ink
+                }
+                text "SFO → TYO"
+              }
+              span r1Ms {
+                style {
+                  color: t.cyan
+                  fontVariantNumeric: tabular-nums
+                }
+                text "14.2 ms"
+              }
+            }
+            span r1Sub {
+              style {
+                fontSize: 11px
+                color: t.inkDim
+              }
+              text "Trans-Pacific laser relay · OPTIMAL"
+            }
+          }
+          div route2 {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 3px
+              padding: 10px 12px
+              borderRadius: 10px
+              background: t.surface
+              border: 1px solid t.hairline
+            }
+            div r2Top {
+              style {
+                display: flex
+                justifyContent: space-between
+                fontSize: 12px
+                fontWeight: 600
+              }
+              span r2Path {
+                style {
+                  color: t.ink
+                }
+                text "LDN → ZRH"
+              }
+              span r2Ms {
+                style {
+                  color: t.emerald
+                  fontVariantNumeric: tabular-nums
+                }
+                text "6.8 ms"
+              }
+            }
+            span r2Sub {
+              style {
+                fontSize: 11px
+                color: t.inkDim
+              }
+              text "Alpine low-jitter corridor · LOCKED"
+            }
+          }
+          div route3 {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 3px
+              padding: 10px 12px
+              borderRadius: 10px
+              background: t.surface
+              border: 1px solid t.hairline
+            }
+            div r3Top {
+              style {
+                display: flex
+                justifyContent: space-between
+                fontSize: 12px
+                fontWeight: 600
+              }
+              span r3Path {
+                style {
+                  color: t.ink
+                }
+                text "ZRH → SIN"
+              }
+              span r3Ms {
+                style {
+                  color: t.cyan
+                  fontVariantNumeric: tabular-nums
+                }
+                text "41.3 ms"
+              }
+            }
+            span r3Sub {
+              style {
+                fontSize: 11px
+                color: t.inkDim
+              }
+              text "Eurasian great-circle arc · OPTIMAL"
+            }
+          }
+          div route4 {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 3px
+              padding: 10px 12px
+              borderRadius: 10px
+              background: t.surface
+              border: 1px solid t.hairline
+            }
+            div r4Top {
+              style {
+                display: flex
+                justifyContent: space-between
+                fontSize: 12px
+                fontWeight: 600
+              }
+              span r4Path {
+                style {
+                  color: t.ink
+                }
+                text "SFO → GRU"
+              }
+              span r4Ms {
+                style {
+                  color: t.amber
+                  fontVariantNumeric: tabular-nums
+                }
+                text "52.1 ms"
+              }
+            }
+            span r4Sub {
+              style {
+                fontSize: 11px
+                color: t.inkDim
+              }
+              text "Equatorial weather bypass · REROUTED"
+            }
+          }
+        }
+
+        div opticsBox {
+          style {
+            marginTop: auto
+            display: flex
+            flexDirection: column
+            gap: 8px
+            padding: 13px 14px
+            borderRadius: 12px
+            background: rgba(77, 168, 255, 0.06)
+            border: 1px solid rgba(77, 168, 255, 0.16)
+          }
+          span optTitle {
+            style {
+              fontSize: 10px
+              fontWeight: 700
+              letterSpacing: 0.14em
+              color: t.cobalt
+            }
+            text "RENDER PIPELINE"
+          }
+          div optRow1 {
+            style {
+              display: flex
+              justifyContent: space-between
+              fontSize: 11px
+            }
+            span o1k {
+              style {
+                color: t.inkMuted
+              }
+              text "Solar Illumination"
+            }
+            span o1v(id: "optics-solar") {
+              style {
+                fontWeight: 600
+                color: t.ink
+              }
+              text "Dawn"
+            }
+          }
+          div optRow2 {
+            style {
+              display: flex
+              justifyContent: space-between
+              fontSize: 11px
+            }
+            span o2k {
+              style {
+                color: t.inkMuted
+              }
+              text "Orbital Packet Arcs"
+            }
+            span o2v(id: "optics-arcs") {
+              style {
+                fontWeight: 600
+                color: t.cyan
+              }
+              text "6 Active"
+            }
+          }
+          div optRow3 {
+            style {
+              display: flex
+              justifyContent: space-between
+              fontSize: 11px
+            }
+            span o3k {
+              style {
+                color: t.inkMuted
+              }
+              text "Shared GPU Pool"
+            }
+            span o3v {
+              style {
+                fontWeight: 600
+                color: t.emerald
+              }
+              text "5 Surfaces · 1 CTX"
+            }
+          }
+        }
+      }
+    }
+  }
+}
