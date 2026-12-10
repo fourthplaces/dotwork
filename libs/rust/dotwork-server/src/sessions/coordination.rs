@@ -68,10 +68,25 @@ impl SessionStore {
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
 
+            let (ops, effective_base_rev) =
+                match resolve_stale_pc_replace_ops(s, base_rev, ops, policy) {
+                    Ok(pair) => pair,
+                    Err(conflicts) => {
+                        let rev = s.rev;
+                        let snap = s.snapshot_json();
+                        return Ok(ReconcileOutcome {
+                            rev,
+                            status: ReconcileStatus::Blocked { conflicts },
+                            snapshot: snap,
+                            write_outcome: None,
+                        });
+                    }
+                };
+
             match s.reconciler.prepare_batch(
                 &actor,
                 label,
-                base_rev,
+                effective_base_rev,
                 s.rev,
                 &ops,
                 policy,
@@ -345,6 +360,7 @@ impl SessionStore {
                     tx.next_meta = Some(s.capture_meta());
                     let commit = s.workspace.commit(tx)?;
                     s.rev = commit.rev;
+                    s.snapshot_pc_files_at_current_rev(&touched_pc_paths);
 
                     // Update pending Studio hash frontier ONLY AFTER `workspace.commit` succeeded,
                     // then flush committed `.pc` edits back to disk so changes survive restarts.

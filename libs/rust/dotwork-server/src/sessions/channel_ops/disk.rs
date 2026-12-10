@@ -227,6 +227,112 @@ fn lower_ast_diff_to_ops(
     }
 }
 
+fn serialize_single_component(base_doc: &paperclip::Document, comp: &paperclip::ComponentDecl) -> String {
+    let mut single = base_doc.clone();
+    single.imports.clear();
+    single.namespaces.clear();
+    single.types.clear();
+    single.tokens.clear();
+    single.fonts.clear();
+    single.variants.clear();
+    single.token_variants.clear();
+    single.styles.clear();
+    single.triggers.clear();
+    single.transitions.clear();
+    single.frames.clear();
+    single.lint_allows.clear();
+    single.components = vec![comp.clone()];
+    paperclip::serialize_document(&single)
+}
+
+fn non_component_shell_fp(doc: &paperclip::Document) -> String {
+    let mut shell = doc.clone();
+    shell.tokens.clear();
+    shell.components.clear();
+    paperclip::serialize_document(&shell)
+}
+
+/// Non-destructive component-level fallback lowering for external disk edits (e.g. Claude Code
+/// adding a new `public component Card` or editing a component's children/props/variants in a
+/// multi-component `.pc` file): lowers into `SetToken` + `MutationOp::UpsertComponentSource` so
+/// unrelated Designer leases and undo stacks survive without a spurious epoch bump.
+///
+/// Still returns `None` (triggering an epoch bump) whenever existing components are deleted/renamed
+/// or top-level non-component declarations are rewritten (preserving Litmus L7 branch-switch safety).
+fn lower_component_upserts_to_ops(
+    rel_file: &str,
+    old_doc: &paperclip::Document,
+    new_doc: &paperclip::Document,
+) -> Option<Vec<StateOp>> {
+    if non_component_shell_fp(old_doc) != non_component_shell_fp(new_doc) {
+        return None;
+    }
+    let old_by_name: BTreeMap<&str, &paperclip::ComponentDecl> = old_doc
+        .components
+        .iter()
+        .map(|c| (c.name.as_str(), c))
+        .collect();
+    let new_by_name: BTreeMap<&str, &paperclip::ComponentDecl> = new_doc
+        .components
+        .iter()
+        .map(|c| (c.name.as_str(), c))
+        .collect();
+
+    // Any deleted or renamed component is a structural/branch rewrite -> epoch bump.
+    for old_name in old_by_name.keys() {
+        if !new_by_name.contains_key(old_name) {
+            return None;
+        }
+    }
+    // Any deleted token -> epoch bump.
+    let new_tok_names: HashSet<&str> = new_doc.tokens.iter().map(|t| t.name.as_str()).collect();
+    for old_tok in &old_doc.tokens {
+        if !new_tok_names.contains(old_tok.name.as_str()) {
+            return None;
+        }
+    }
+
+    let mut ops = Vec::new();
+    let old_tokens: BTreeMap<&str, &paperclip::Expr> = old_doc
+        .tokens
+        .iter()
+        .map(|t| (t.name.as_str(), &t.value))
+        .collect();
+    for nt in &new_doc.tokens {
+        if old_tokens.get(nt.name.as_str()) != Some(&&nt.value) {
+            ops.push(StateOp::Pc {
+                path: rel_file.to_string(),
+                op: paperclip::MutationOp::SetToken {
+                    name: nt.name.clone(),
+                    value: nt.value.clone(),
+                },
+            });
+        }
+    }
+    for nc in &new_doc.components {
+        let new_src = serialize_single_component(new_doc, nc);
+        let changed = match old_by_name.get(nc.name.as_str()) {
+            Some(oc) => serialize_single_component(old_doc, oc) != new_src,
+            None => true,
+        };
+        if changed {
+            ops.push(StateOp::Pc {
+                path: rel_file.to_string(),
+                op: paperclip::MutationOp::UpsertComponentSource {
+                    name: nc.name.clone(),
+                    source: new_src,
+                },
+            });
+        }
+    }
+
+    if ops.is_empty() {
+        None
+    } else {
+        Some(ops)
+    }
+}
+
 
 impl SessionStore {
     /// `p:filesystem` Disk Participant ingestion (Blueprint §6 & Litmus L7):
@@ -288,7 +394,10 @@ impl SessionStore {
                 old_src
                     .as_deref()
                     .and_then(|src| paperclip::parse_document(src, clean).ok())
-                    .and_then(|old_doc| lower_ast_diff_to_ops(clean, &old_doc, &new_doc))
+                    .and_then(|old_doc| {
+                        lower_ast_diff_to_ops(clean, &old_doc, &new_doc)
+                            .or_else(|| lower_component_upserts_to_ops(clean, &old_doc, &new_doc))
+                    })
             };
 
             let is_gross_rewrite = force_epoch_bump || (old_src.is_some() && lowered_ops.is_none());
@@ -325,7 +434,7 @@ impl SessionStore {
                 WorkspaceTransaction::new(disk_actor.id.clone(), disk_actor.history_by(), disk_label);
             disk_tx.ops = vec![DocOp::PutText {
                 path: full.clone(),
-                content: normalized_text,
+                content: normalized_text.clone(),
                 media_type: None,
                 retention: Some(RetentionPolicy::Versioned),
             }];
@@ -334,6 +443,7 @@ impl SessionStore {
             s.rev = s.rev.saturating_add(1);
             let rev = s.rev;
             let epoch = s.epoch;
+            s.record_pc_rev_snapshot(clean, rev, normalized_text);
 
             // External disk edit caught up: clear pending self-echo frontier for this file.
             s.recent_studio_pc_hashes.remove(clean);
