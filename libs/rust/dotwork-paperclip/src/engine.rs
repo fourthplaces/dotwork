@@ -403,6 +403,19 @@ pub fn dotwork_mount_codegen() -> MountCodegen {
     }
 }
 
+fn compute_relative_engine_module_import(entry_file: &str, target_scene_file: &str) -> String {
+    let scene_parent = std::path::Path::new(target_scene_file)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let engine_target = if scene_parent.is_empty() || scene_parent == "." {
+        "engine".to_string()
+    } else {
+        format!("{scene_parent}/engine")
+    };
+    paperclip::compute_relative_import(entry_file, &engine_target)
+}
+
 /// Build a Dotwork [`MountCodegen`] populated with every child engine's [`MountInterface`]
 /// referenced by `graph` — supporting both built-in engines (`dotwork/skin`, `dotwork/brushwork`)
 /// and ANY custom engine plugin registered in `schemas` (`engines/*/schema.json`).
@@ -421,6 +434,28 @@ pub fn dotwork_mount_codegen_for_graph_with_schemas(
         let target = doc.effective_target();
         if matches!(target, "html" | "any" | "swiftui" | "compose") {
             continue;
+        }
+        // Direct ESM `<DotworkSurface engine={...}>` codegen for `web-dom` custom engines
+        // so Vite/Next/Webpack bundle and HMR `engines/<name>/engine.ts` with zero export drift!
+        if let Some(schema) = schemas.get(target) {
+            if schema.runtime == paperclip::TargetRuntimeKind::WebDom
+                && !mc.per_target.contains_key(target)
+            {
+                let esm_path = compute_relative_engine_module_import(&graph.entry, file);
+                mc.per_target.insert(
+                    target.to_string(),
+                    MountCodegen {
+                        react_import: "@dotwork/player/react".to_string(),
+                        react_component: "DotworkSurface".to_string(),
+                        html_tag: "dotwork-surface".to_string(),
+                        bundle_extension: None,
+                        esm_module_import: Some(esm_path),
+                        role_constraint_key: None,
+                        per_target: BTreeMap::new(),
+                        mount_interfaces: BTreeMap::new(),
+                    },
+                );
+            }
         }
         let sub_graph = PcGraph {
             entry: file.clone(),
@@ -481,4 +516,134 @@ pub fn dotwork_engine_registry() -> EngineRegistry {
     reg.register(Box::new(paperclip_native::SwiftUiTargetEngine));
     reg.register(Box::new(paperclip_native::ComposeTargetEngine));
     reg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paperclip::{MemoryFileLoader, PcGraph, TargetSchema};
+    use paperclip_html::{emit_react_tsx_with, lower_html_css, HtmlNode};
+
+    #[test]
+    fn mixed_media_wrapper_lowers_children_and_emits_dotwork_surface_esm_import() {
+        let schema_json = r##"{
+            "id": "custom/liquid-glass",
+            "label": "Liquid Glass",
+            "description": "WebGL2 refraction wrapper",
+            "runtime": "web-dom",
+            "surface": "webgl2",
+            "bleed": 12,
+            "mountable": true,
+            "embedModes": ["wrapper", "layer"],
+            "acceptsChildrenFrom": ["html"],
+            "elements": [
+                {
+                    "tag": "Surface",
+                    "args": [
+                        { "name": "viscosity", "type": "number", "default": 0.45 },
+                        { "name": "accent", "type": "color", "default": "#52ffd8" }
+                    ]
+                }
+            ]
+        }"##;
+        let schema: TargetSchema = serde_json::from_str(schema_json).expect("parse wrapper schema");
+        assert!(schema.embed_modes.contains(&paperclip::EmbedMode::Wrapper));
+        assert_eq!(schema.surface.as_deref(), Some("webgl2"));
+        assert_eq!(schema.bleed, Some(12));
+        assert_eq!(schema.accepts_children_from, vec!["html".to_string()]);
+
+        let mut schemas = crate::dotwork_schema_registry();
+        schemas.register(schema);
+
+        let loader = MemoryFileLoader::default()
+            .with_file(
+                "pc/tokens.pc",
+                r#"
+public token accent = #52ffd8
+public token ink = #f4f6fb
+"#,
+            )
+            .with_file(
+                "engines/liquid-glass/scene.pc",
+                r#"
+target custom/liquid-glass
+public component LiquidSurface {
+  prop viscosity: number = 0.45
+  prop accent: color = #52ffd8
+  render Surface(viscosity: viscosity, accent: accent)
+}
+"#,
+            )
+            .with_file(
+                "pc/LiquidButton.pc",
+                r#"
+target html
+import "./tokens.pc" as t
+import "../engines/liquid-glass/scene.pc" as fx
+
+public component LiquidButton {
+  prop label: string = "Launch"
+  prop viscosity: number = 0.55
+
+  render fx.LiquidSurface shell(viscosity: viscosity, accent: t.accent) {
+    button trigger(type: "button") {
+      style {
+        color: t.ink
+        padding: 12px 24px
+      }
+      slot children { text label }
+    }
+  }
+}
+"#,
+            );
+
+        let graph = PcGraph::load("pc/LiquidButton.pc", &loader).expect("load wrapper graph");
+        let diags = paperclip::validate_graph(&graph, &schemas);
+        assert!(
+            diags.is_empty(),
+            "wrapper component with forwarded typed props and wrapped HTML children should validate cleanly with 0 diagnostics, got: {diags:?}"
+        );
+        let lowered = lower_html_css(&graph).expect("lower html css");
+        assert_eq!(lowered.components.len(), 1);
+        match &lowered.components[0].root {
+            HtmlNode::MountedTarget {
+                target, children, ..
+            } => {
+                assert_eq!(target, "custom/liquid-glass");
+                assert_eq!(children.len(), 1, "wrapped <button> child must be preserved");
+            }
+            other => panic!("expected MountedTarget root, got {other:?}"),
+        }
+
+        let mount = dotwork_mount_codegen_for_graph_with_schemas(&graph, &schemas);
+        let tsx = emit_react_tsx_with(&lowered, "./LiquidButton.pc.css", &mount);
+        assert!(
+            tsx.contains("import { DotworkSurface } from \"@dotwork/player/react\";"),
+            "missing DotworkSurface import:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("from \"../engines/liquid-glass/engine\";"),
+            "missing direct ESM engine import:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("<DotworkSurface ") && tsx.contains("</DotworkSurface>"),
+            "expected wrapping <DotworkSurface>...</DotworkSurface>:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("className={rootClasses}")
+                && tsx.contains("ref={ref as React.Ref<HTMLDivElement>}")
+                && tsx.contains("style={props.style}")
+                && tsx.contains("onSurfaceEvent={props.onSurfaceEvent}"),
+            "expected root DotworkSurface to forward rootClasses, ref, style, and onSurfaceEvent:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("tokens={{ \"accent\": \"var(--accent)\" }}"),
+            "expected live CSS token binding:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("type=\"button\"") && tsx.contains("props.children"),
+            "expected wrapped semantic button + slot children:\n{tsx}"
+        );
+    }
 }

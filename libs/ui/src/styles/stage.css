@@ -825,11 +825,11 @@
 }
 
 .dw-selectable--interactive {
-  pointer-events: auto;
   transition: box-shadow 110ms ease;
 }
 
 .dw-selectable--movable {
+  pointer-events: auto;
   cursor: grab;
 }
 

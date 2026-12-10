@@ -5,14 +5,16 @@ import "./icons.pc" as i
 import "./atoms.pc" as a
 import "./molecules.pc" as m
 import "./organisms.pc" as o
+import "./desktop-gallery.pc" as dg
+import "./room.pc" as room
 import "./bar-compositions.pc" as bars
 import "./stage-composition.pc" as stageDemo
 
 style artboardShell {
   display: flex
   flexDirection: column
-  gap: t.space6
-  padding: t.space8
+  gap: t.space5
+  padding: t.space7
   radius: t.radiusXl
   border: { width: 1px, style: solid, color: t.border }
   background: t.bgCanvas
@@ -38,6 +40,13 @@ style hRow {
   gap: t.space4
 }
 
+style hRowTop {
+  display: flex
+  alignItems: flex-start
+  flexWrap: wrap
+  gap: t.space4
+}
+
 style surfaceStepRow {
   display: flex
   alignItems: center
@@ -48,39 +57,45 @@ style surfaceStepRow {
   border: { width: 1px, style: solid, color: t.border }
 }
 
+style iconTile {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: t.space2
+  width: 68px
+  height: 58px
+  radius: t.radiusSm
+  border: { width: 1px, style: solid, color: t.borderSubtle }
+  background: t.bgSubtle
+  color: t.inkPrimary
+}
+
+// ============================================================================
+// BAND 1 (y: 40) · CORE SYSTEM — Foundations, Icons, Atoms, Molecules, Organisms
+// ============================================================================
+
 /**
  * 00 · Foundations — Unified 4-Level Surfaces, 6-Step Type & 12-Step Spacing Ladder
- * @frame(x: 40, y: 40, width: 480, height: 920)
+ * @frame(x: 40, y: 40, width: 480, height: 1080)
  */
-public component FoundationsBoard {
+public component Foundations {
   render div board {
     style extends artboardShell {
       width: 480px
-      minHeight: 920px
+      minHeight: 1080px
     }
 
     div header {
-      style {
-        display: flex
-        flexDirection: column
-        gap: t.space1
-      }
-      a.Text(role: "micro", tone: "accent", weight: "semibold") {
-        text "00 · FOUNDATIONS"
-      }
-      a.Text(role: "headline") {
-        text "Elevation, Type & 12-Step Space"
-      }
-      a.Text(role: "caption", tone: "muted") {
-        text "One neutral-zinc hue across L0–L3 · Modals, Menus & Bars share L2 bgOverlay"
-      }
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "00 · FOUNDATIONS" }
+      a.Text(role: "headline") { text "Elevation, Type & Space" }
+      a.Text(role: "caption", tone: "muted") { text "One neutral-zinc hue across L0–L3 · Modals, Menus & Bars share L2" }
     }
 
     div elevationCard {
       style extends groupCard
-      a.Text(role: "micro", tone: "muted", weight: "semibold") {
-        text "SURFACE ELEVATION LADDER (CONSISTENT ACROSS MODALS, POPOVERS & PANELS)"
-      }
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "SURFACE ELEVATION LADDER (L0 → L3)" }
       div l0 {
         style extends surfaceStepRow { background: t.bgCanvas }
         a.Text(role: "caption", weight: "medium") { text "L0 · Canvas Backdrop" }
@@ -121,9 +136,7 @@ public component FoundationsBoard {
 
     div typeCard {
       style extends groupCard
-      a.Text(role: "micro", tone: "muted", weight: "semibold") {
-        text "TYPOGRAPHY RAMP · GEIST + GEIST MONO"
-      }
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "TYPOGRAPHY RAMP · GEIST + GEIST MONO" }
       a.Text(role: "headline") { text "Headline · 19px / 600" }
       a.Text(role: "title") { text "Title · 15px / 600" }
       a.Text(role: "callout", weight: "medium") { text "Callout · 13px / 500" }
@@ -135,101 +148,128 @@ public component FoundationsBoard {
 
     div spacingCard {
       style extends groupCard
-      a.Text(role: "micro", tone: "muted", weight: "semibold") {
-        text "COMPLETE 12-STEP SPACING SCALE (2PX → 64PX)"
-      }
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "12-STEP SPACING SCALE (2PX → 64PX)" }
       div bars {
-        style {
-          display: flex
-          flexDirection: column
-          gap: t.space2
-        }
-        div s1 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space1; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space1 · 2px (micro hairline)" }
-        }
-        div s2 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space2; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space2 · 4px (tight gap)" }
-        }
-        div s3 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space3; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space3 · 6px (control padding)" }
-        }
-        div s4 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space4; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space4 · 8px (base unit)" }
-        }
-        div s5 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space5; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space5 · 12px (panel inset)" }
-        }
-        div s6 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space6; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space6 · 16px (card / modal body)" }
-        }
-        div s7 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space7; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space7 · 20px (section rhythm)" }
-        }
-        div s8 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space8; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space8 · 24px (board padding)" }
-        }
-        div s9 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space9; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space9 · 32px (major cluster)" }
-        }
-        div s10 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space10; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space10 · 40px (artboard gutter)" }
-        }
-        div s11 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space11; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space11 · 48px (page margin)" }
-        }
-        div s12 { style { display: flex; alignItems: center; gap: t.space4 }
-          div bar { style { width: t.space12; height: 7px; radius: 2px; background: t.accent } }
-          a.Text(role: "mono", tone: "muted") { text "space12 · 64px (hero / gallery)" }
-        }
+        style { display: flex; flexDirection: column; gap: t.space2 }
+        div s1 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space1; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space1 · 2px" } }
+        div s2 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space2; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space2 · 4px" } }
+        div s3 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space3; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space3 · 6px" } }
+        div s4 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space4; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space4 · 8px (base)" } }
+        div s5 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space5; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space5 · 12px" } }
+        div s6 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space6; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space6 · 16px" } }
+        div s7 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space7; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space7 · 20px" } }
+        div s8 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space8; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space8 · 24px" } }
+        div s9 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space9; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space9 · 32px" } }
+        div s10 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space10; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space10 · 40px" } }
+        div s11 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space11; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space11 · 48px" } }
+        div s12 { style { display: flex; alignItems: center; gap: t.space4 } div bar { style { width: t.space12; height: 7px; radius: 2px; background: t.accent } } a.Text(role: "mono", tone: "muted") { text "space12 · 64px" } }
       }
     }
   }
 }
 
 /**
- * 01 · Atoms — Buttons, Badges, Chips, Inputs, Toggles & Avatars
- * @frame(x: 560, y: 40, width: 440, height: 920)
+ * 00b · Icons — Complete 30-Glyph Lucide Canonical Set (xs / sm / md)
+ * @frame(x: 620, y: 40, width: 460, height: 1080)
  */
-public component AtomsBoard {
+public component Icons {
   render div board {
     style extends artboardShell {
-      width: 440px
-      minHeight: 920px
+      width: 460px
+      minHeight: 1080px
     }
 
     div header {
-      style {
-        display: flex
-        flexDirection: column
-        gap: t.space1
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "00B · ICONOGRAPHY" }
+      a.Text(role: "headline") { text "30 Canonical Lucide Glyphs" }
+      a.Text(role: "caption", tone: "muted") { text "ISC · 1.65px geometric stroke · xs (12) / sm (14) / md (16)" }
+    }
+
+    div sizeCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "OPTICAL SIZE SCALE & SEMANTIC TONES" }
+      div scaleRow {
+        style extends hRow
+        div sXs { style { display: inline-flex; alignItems: center; gap: t.space2 } i.IconSparkles(size: "xs") a.Text(role: "mono", tone: "muted") { text "xs · 12px" } }
+        div sSm { style { display: inline-flex; alignItems: center; gap: t.space2 } i.IconSparkles(size: "sm") a.Text(role: "mono", tone: "secondary") { text "sm · 14px" } }
+        div sMd { style { display: inline-flex; alignItems: center; gap: t.space2 } i.IconSparkles(size: "md") a.Text(role: "mono", tone: "primary") { text "md · 16px" } }
       }
-      a.Text(role: "micro", tone: "accent", weight: "semibold") {
-        text "01 · ATOMS"
+    }
+
+    div gridCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "STUDIO GLYPH MATRIX (30)" }
+      div grid {
+        style { display: flex; flexWrap: wrap; gap: t.space3 }
+        div g1 { style extends iconTile {} i.IconPointer(size: "md") a.Text(role: "micro", tone: "muted") { text "Pointer" } }
+        div g2 { style extends iconTile {} i.IconFrame(size: "md") a.Text(role: "micro", tone: "muted") { text "Frame" } }
+        div g3 { style extends iconTile {} i.IconLayers(size: "md") a.Text(role: "micro", tone: "muted") { text "Layers" } }
+        div g4 { style extends iconTile {} i.IconComponent(size: "md") a.Text(role: "micro", tone: "muted") { text "Comp" } }
+        div g5 { style extends iconTile {} i.IconDiamond(size: "md") a.Text(role: "micro", tone: "muted") { text "Inst" } }
+        div g6 { style extends iconTile {} i.IconSlot(size: "md") a.Text(role: "micro", tone: "muted") { text "Slot" } }
+        div g7 { style extends iconTile {} i.IconBox(size: "md") a.Text(role: "micro", tone: "muted") { text "Box" } }
+        div g8 { style extends iconTile {} i.IconType(size: "md") a.Text(role: "micro", tone: "muted") { text "Type" } }
+        div g9 { style extends iconTile {} i.IconFolder(size: "md") a.Text(role: "micro", tone: "muted") { text "Folder" } }
+        div g10 { style extends iconTile {} i.IconFolderOpen(size: "md") a.Text(role: "micro", tone: "muted") { text "Open" } }
+        div g11 { style extends iconTile {} i.IconFile(size: "md") a.Text(role: "micro", tone: "muted") { text "File" } }
+        div g12 { style extends iconTile {} i.IconSparkles(size: "md") a.Text(role: "micro", tone: "muted") { text "AI" } }
+        div g13 { style extends iconTile {} i.IconPencil(size: "md") a.Text(role: "micro", tone: "muted") { text "Pencil" } }
+        div g14 { style extends iconTile {} i.IconComment(size: "md") a.Text(role: "micro", tone: "muted") { text "Pin" } }
+        div g15 { style extends iconTile {} i.IconPlay(size: "md") a.Text(role: "micro", tone: "muted") { text "Play" } }
+        div g16 { style extends iconTile {} i.IconHistory(size: "md") a.Text(role: "micro", tone: "muted") { text "History" } }
+        div g17 { style extends iconTile {} i.IconCode(size: "md") a.Text(role: "micro", tone: "muted") { text "Code" } }
+        div g18 { style extends iconTile {} i.IconSearch(size: "md") a.Text(role: "micro", tone: "muted") { text "Search" } }
+        div g19 { style extends iconTile {} i.IconEye(size: "md") a.Text(role: "micro", tone: "muted") { text "Eye" } }
+        div g20 { style extends iconTile {} i.IconLock(size: "md") a.Text(role: "micro", tone: "muted") { text "Lock" } }
+        div g21 { style extends iconTile {} i.IconPanelLeft(size: "md") a.Text(role: "micro", tone: "muted") { text "Left" } }
+        div g22 { style extends iconTile {} i.IconPanelRight(size: "md") a.Text(role: "micro", tone: "muted") { text "Right" } }
+        div g23 { style extends iconTile {} i.IconPlus(size: "md") a.Text(role: "micro", tone: "muted") { text "Plus" } }
+        div g24 { style extends iconTile {} i.IconMinus(size: "md") a.Text(role: "micro", tone: "muted") { text "Minus" } }
+        div g25 { style extends iconTile {} i.IconClose(size: "md") a.Text(role: "micro", tone: "muted") { text "Close" } }
+        div g26 { style extends iconTile {} i.IconCheck(size: "md") a.Text(role: "micro", tone: "muted") { text "Check" } }
+        div g27 { style extends iconTile {} i.IconChevronDown(size: "md") a.Text(role: "micro", tone: "muted") { text "Down" } }
+        div g28 { style extends iconTile {} i.IconChevronRight(size: "md") a.Text(role: "micro", tone: "muted") { text "Right" } }
+        div g29 { style extends iconTile {} i.IconChevronLeft(size: "md") a.Text(role: "micro", tone: "muted") { text "Left" } }
+        div g30 { style extends iconTile {} i.IconArrowLeft(size: "md") a.Text(role: "micro", tone: "muted") { text "Back" } }
       }
-      a.Text(role: "headline") {
-        text "Indivisible Primitives"
+    }
+
+    div usageCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "ENTITY COLOR CODING IN TREES & CHIPS" }
+      div entityRow {
+        style extends hRow
+        a.Badge(tone: "component") { text "Component" }
+        a.Badge(tone: "slot") { text "Slot" }
+        a.Badge(tone: "accent") { text "Token / AI" }
+        a.Badge(tone: "success") { text "Live / Follow" }
       }
-      a.Text(role: "caption", tone: "muted") {
-        text "All interactive fills unified on L3 bgControl"
-      }
+    }
+  }
+}
+
+/**
+ * 01 · Atoms — All 19 Indivisible Primitives
+ * @frame(x: 1180, y: 40, width: 500, height: 1080)
+ */
+public component Atoms {
+  render div board {
+    style extends artboardShell {
+      width: 500px
+      minHeight: 1080px
+    }
+
+    div header {
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "01 · ATOMS (19)" }
+      a.Text(role: "headline") { text "Indivisible Primitives" }
+      a.Text(role: "caption", tone: "muted") { text "Buttons, Badges, Inputs, Textarea, Tooltips, Spinners, Code & EmptyState" }
     }
 
     div buttonsCard {
       style extends groupCard
-      a.Text(role: "micro", tone: "muted", weight: "semibold") {
-        text "BUTTONS & ICON BUTTONS"
-      }
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "BUTTONS & ICON BUTTONS" }
       div tones {
         style extends hRow
         a.Button(tone: "solid") { text "Primary" }
@@ -240,9 +280,9 @@ public component AtomsBoard {
       }
       div sizes {
         style extends hRow
-        a.Button(tone: "subtle", size: "xs") { text "XS · 22px" }
-        a.Button(tone: "subtle", size: "sm") { text "SM · 26px" }
-        a.Button(tone: "subtle", size: "md") { text "MD · 32px" }
+        a.Button(tone: "subtle", size: "xs") { text "XS · 22" }
+        a.Button(tone: "subtle", size: "sm") { text "SM · 26" }
+        a.Button(tone: "subtle", size: "md") { text "MD · 32" }
         a.Button(tone: "solid", size: "xs", shape: "pill") { text "Pill" }
       }
       div icons {
@@ -257,9 +297,7 @@ public component AtomsBoard {
 
     div badgesCard {
       style extends groupCard
-      a.Text(role: "micro", tone: "muted", weight: "semibold") {
-        text "BADGES, CHIPS & SHORTCUTS"
-      }
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "BADGES, CHIPS, TOOLTIPS, SPINNERS & HANDLES" }
       div badges {
         style extends hRow
         a.Badge(tone: "neutral") { text "Neutral" }
@@ -268,7 +306,7 @@ public component AtomsBoard {
         a.Badge(tone: "slot") { text "1 slot" }
         a.Badge(tone: "success") { text "Live" }
         a.Badge(tone: "warning") { text "Draft" }
-        a.Badge(tone: "danger") { text "Error" }
+        a.Badge(tone: "danger") { text "Danger" }
       }
       div chips {
         style extends hRow
@@ -276,21 +314,33 @@ public component AtomsBoard {
         a.Chip { text "Components" }
         a.Chip(tone: "success") {
           insert leading { a.StatusDot(tone: "success") }
-          text "Live synced"
+          text "Synced"
         }
         a.Kbd { text "⌘K" }
-        a.Kbd { text "Esc" }
+        a.Spinner(size: "xs")
+        a.Spinner(size: "sm", tone: "accent")
+        a.Spinner(size: "md", tone: "solid")
+      }
+      div tips {
+        style extends hRow
+        a.Tooltip {
+          text "Toggle Inspector"
+          insert shortcut { a.Kbd { text "⌘\\" } }
+        }
+        a.ResizeHandle(orientation: "horizontal")
+        a.ResizeHandle(orientation: "horizontal", active: true)
       }
     }
 
     div inputsCard {
       style extends groupCard
-      a.Text(role: "micro", tone: "muted", weight: "semibold") {
-        text "INPUTS, TOGGLES, CHECKBOXES & PRESENCE"
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "INPUTS, TEXTAREA, TOGGLES & PRESENCE" }
+      div inputPair {
+        style { display: flex; gap: t.space3 }
+        div i1 { style { flex: 1 } a.Input { text "Default · 12px" } }
+        div i2 { style { flex: 1 } a.Input(focused: true) { text "Focused" } }
       }
-      a.Input { text "Default · 12px" }
-      a.Input(focused: true) { text "Focused · t.radiusMd" }
-      a.Input(invalid: true) { text "Invalid token reference" }
+      a.Textarea { text "Multi-line prompt or pin note input..." }
       div controls {
         style extends hRow
         a.Toggle
@@ -300,52 +350,40 @@ public component AtomsBoard {
         a.Swatch
         a.Swatch(selected: true)
         div avatarDemo {
-          style {
-            display: inline-flex
-            alignItems: center
-          }
+          style { display: inline-flex; alignItems: center }
           a.Avatar(tone: "neutral", online: true) { text "ME" }
           a.Avatar(tone: "warning", stacked: true, online: true) { text "D4" }
           a.Avatar(tone: "success", stacked: true, online: true, following: true) { text "D6" }
         }
       }
     }
+
+    a.CodeBlock
   }
 }
 
 /**
- * 02 · Molecules — Controls, Rows, Dropdowns & Menus
- * @frame(x: 1040, y: 40, width: 440, height: 920)
+ * 02 · Molecules — Interactive Switchers, Search, Trees, Menus & Status
+ * @frame(x: 1780, y: 40, width: 500, height: 1080)
  */
-public component MoleculesBoard {
+public component Molecules {
   render div board {
     style extends artboardShell {
-      width: 440px
-      minHeight: 920px
+      width: 500px
+      minHeight: 1080px
     }
 
     div header {
-      style {
-        display: flex
-        flexDirection: column
-        gap: t.space1
-      }
-      a.Text(role: "micro", tone: "accent", weight: "semibold") {
-        text "02 · MOLECULES"
-      }
-      a.Text(role: "headline") {
-        text "Interactive Assemblies"
-      }
-      a.Text(role: "caption", tone: "muted") {
-        text "Menus & Toasts share L2 bgOverlayGlass with Modals & Floating Bars"
-      }
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "02 · MOLECULES (29)" }
+      a.Text(role: "headline") { text "Interactive Assemblies" }
+      a.Text(role: "caption", tone: "muted") { text "Search, Switchers, TreeRows, Presence, Zoom, Menus & Toasts" }
     }
 
     div switchersCard {
       style extends groupCard
-      a.Text(role: "micro", tone: "muted", weight: "semibold") {
-        text "SEGMENTED, DROPDOWN TRIGGERS & TABS"
-      }
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "SEARCH, SEGMENTED, DROPDOWNS & TABS" }
+      m.SearchField
       div segWrap {
         style extends hRow
         m.SegmentedControl {
@@ -360,25 +398,29 @@ public component MoleculesBoard {
         m.TabItem { text "Properties" }
         m.TabItem {
           text "Components"
-          insert count {
-            a.Badge { text "14" }
-          }
+          insert count { a.Badge { text "14" } }
         }
       }
     }
 
+    div utilityCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "PRESENCE, ZOOM & AUTO-FIX HEALTH" }
+      div utilRow {
+        style extends hRow
+        m.PresenceCluster
+        a.Divider(orientation: "vertical")
+        m.ZoomControl
+      }
+      m.DiagnosticsPill
+    }
+
     div rowsCard {
       style extends groupCard
-      a.Text(role: "micro", tone: "muted", weight: "semibold") {
-        text "FIELD & TREE ROWS"
-      }
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "UNIFIED FIELD & TREE ROWS (FILES + LAYERS)" }
       m.FieldRow {
         insert label { a.Text(role: "caption", tone: "secondary") { text "Corner Radius" } }
         insert control { a.Input { text "8px" } }
-      }
-      m.FieldRow {
-        insert label { a.Text(role: "caption", tone: "secondary") { text "Compact Mode" } }
-        insert control { a.Toggle(checked: true) }
       }
       a.Divider
       m.TreeRow(kind: "folder", depth: "d0") {
@@ -412,9 +454,7 @@ public component MoleculesBoard {
           insert trailing { a.Kbd { text "T" } }
         }
         a.Divider
-        m.MenuRow(danger: true) {
-          text "Detach Instance"
-        }
+        m.MenuRow(danger: true) { text "Detach Instance" }
       }
     }
 
@@ -425,31 +465,21 @@ public component MoleculesBoard {
 }
 
 /**
- * 03 · Organisms — Unified L1 Panel vs L2 Modal & Toolbar Consistency
- * @frame(x: 1520, y: 40, width: 420, height: 920)
+ * 03 · Organisms — Unified L1 Panel vs L2 Modal, Toolbar & Expandable Dock
+ * @frame(x: 2380, y: 40, width: 500, height: 1080)
  */
-public component OrganismsBoard {
+public component Organisms {
   render div board {
     style extends artboardShell {
-      width: 420px
-      minHeight: 920px
+      width: 500px
+      minHeight: 1080px
     }
 
     div header {
-      style {
-        display: flex
-        flexDirection: column
-        gap: t.space1
-      }
-      a.Text(role: "micro", tone: "accent", weight: "semibold") {
-        text "03 · ORGANISMS"
-      }
-      a.Text(role: "headline") {
-        text "Composed Studio Chrome"
-      }
-      a.Text(role: "caption", tone: "muted") {
-        text "Panel (L1 bgChromeGlass) · Toolbar & ModalCard share L2 bgOverlayGlass"
-      }
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "03 · ORGANISMS (7 CORE)" }
+      a.Text(role: "headline") { text "Composed Studio Chrome" }
+      a.Text(role: "caption", tone: "muted") { text "Panel (L1) · FloatingToolbar, DockContainer & ModalCard (L2)" }
     }
 
     div dockWrap {
@@ -463,6 +493,21 @@ public component OrganismsBoard {
         a.IconButton(tone: "active") { i.IconSparkles }
         a.Text(role: "mono", tone: "secondary") { text "100%" }
       }
+    }
+
+    o.DockContainer(tone: "accent") {
+      insert shelf {
+        i.IconSparkles(size: "sm")
+        a.Text(role: "caption", tone: "primary") { text "Direct with AI · 3 variations ready" }
+        a.Badge(tone: "accent") { text "Live" }
+      }
+      div dockTools {
+        style { display: inline-flex; alignItems: center; gap: t.space2 }
+        a.IconButton(tone: "ghost", size: "xs") { i.IconPointer(size: "xs") }
+        a.IconButton(tone: "active", size: "xs") { i.IconSparkles(size: "xs") }
+        a.IconButton(tone: "ghost", size: "xs") { i.IconComment(size: "xs") }
+      }
+      m.ZoomControl
     }
 
     o.Panel {
@@ -497,32 +542,728 @@ public component OrganismsBoard {
   }
 }
 
+// ============================================================================
+// BAND 2 (y: 1220) · INSPECTOR, POPOVERS, MODALS & STAGE HUDS
+// ============================================================================
+
 /**
- * 04A · Top Bar Modalities — Strict 2-Bar Rule & Colorizable Shells
- * @frame(x: 40, y: 1000, width: 780, height: 1080)
+ * 04A · Inspector — Layout, Motion, Multi-Select, Mixins & Token Autocomplete
+ * @frame(x: 40, y: 1220, width: 620, height: 1080)
  */
-public component TopBarShowcase {
+public component Inspector {
+  render div board {
+    style extends artboardShell {
+      width: 620px
+      minHeight: 1080px
+    }
+
+    div header {
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "04A · RIGHT INSPECTOR KIT" }
+      a.Text(role: "headline") { text "Controls, Motion & Mixins" }
+      a.Text(role: "caption", tone: "muted") { text "Sliders, Color, Angle, Multi-Selection, Triggers/Transitions, Mixins & Autocomplete" }
+    }
+
+    div controlsCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "GEOMETRY, SURFACE & MULTI-SELECTION" }
+      m.PairedInputs
+      m.FieldRow {
+        insert label { a.Text(role: "caption", tone: "secondary") { text "Rotation" } }
+        insert control { m.AngleField }
+      }
+      m.FieldRow {
+        insert label { a.Text(role: "caption", tone: "secondary") { text "Fill" } }
+        insert control { m.ColorField }
+      }
+      m.SliderField
+      m.MultiSelectBar
+    }
+
+    div motionCard {
+      style extends groupCard
+      m.MotionControlsSection
+      m.MixinUsageCard
+    }
+
+    div splitRow {
+      style extends hRowTop
+      m.TokenAutocomplete
+      div rightCol {
+        style { flex: 1; minWidth: 220px }
+        a.EmptyState {
+          insert title { a.Text(role: "body", weight: "semibold") { text "No layer selected" } }
+          insert caption { a.Text(role: "caption", tone: "muted") { text "Pick a frame or element to inspect." } }
+          insert action { a.Button(tone: "subtle", size: "xs") { text "Select Root" } }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 04B · Popovers — Unified L2 Overlay Family (Color, Variants, Live Health, Export)
+ * @frame(x: 760, y: 1220, width: 640, height: 1080)
+ */
+public component Popovers {
+  render div board {
+    style extends artboardShell {
+      width: 640px
+      minHeight: 1080px
+    }
+
+    div header {
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "04B · L2 POPOVERS" }
+      a.Text(role: "headline") { text "Floating Menus & Pickers" }
+      a.Text(role: "caption", tone: "muted") { text "ColorPicker, Variant Switcher, AI Auto-Fix Sync Health & Export Popover" }
+    }
+
+    div rowTop {
+      style extends hRowTop
+      m.ColorPickerPopover
+      div colRight {
+        style { display: flex; flexDirection: column; gap: t.space4 }
+        m.VariantPopover
+        dg.ExportPopoverCard
+      }
+    }
+
+    div rowBottom {
+      style extends hRowTop
+      m.SyncHealthPopover
+      div tipCol {
+        style { flex: 1; minWidth: 220px; display: flex; flexDirection: column; gap: t.space4 }
+        div statesCard {
+          style extends groupCard
+          a.Text(role: "micro", tone: "muted", weight: "semibold") { text "PSEUDO-STATE & THEME CHIPS" }
+          div chips {
+            style extends hRow
+            a.Chip(active: true) { text "Base" }
+            a.Chip { text ":hover" }
+            a.Chip { text ":focus-visible" }
+            a.Chip { text "t.light" }
+            a.Chip { text "t.compact" }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 04C · Modals — All Studio Dialogs (New Study, Colours, Refinements, Shortcuts)
+ * @frame(x: 1480, y: 1220, width: 760, height: 1080)
+ */
+public component Modals {
+  render div board {
+    style extends artboardShell {
+      width: 760px
+      minHeight: 1080px
+    }
+
+    div header {
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "04C · STUDIO MODALS (4)" }
+      a.Text(role: "headline") { text "Unified L2 Dialogs" }
+      a.Text(role: "caption", tone: "muted") { text "Every modal shares ModalCard (bgOverlayGlass body + bgSubtle footer)" }
+    }
+
+    div row1 {
+      style extends hRowTop
+      dg.NewStudyModal
+      dg.ColoursPaletteModal
+    }
+
+    div row2 {
+      style extends hRowTop
+      dg.RefinementsModalCard
+      o.ModalCard {
+        insert title { a.Text(role: "title") { text "Keyboard Shortcuts" } }
+        m.ShortcutRow {
+          insert label { a.Text(role: "caption", tone: "secondary") { text "Command Palette" } }
+          insert keys { a.Kbd { text "⌘" } a.Kbd { text "K" } }
+        }
+        m.ShortcutRow {
+          insert label { a.Text(role: "caption", tone: "secondary") { text "Toggle Preview" } }
+          insert keys { a.Kbd { text "⌘" } a.Kbd { text "P" } }
+        }
+        m.ShortcutRow {
+          insert label { a.Text(role: "caption", tone: "secondary") { text "Fit All Artboards" } }
+          insert keys { a.Kbd { text "⇧" } a.Kbd { text "1" } }
+        }
+        insert footer {
+          a.Button(tone: "solid", size: "xs") { text "Done" }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 04D · Stage HUDs — Preview Bar, Change Reel, Doodle Sketch, Pipeline & Canonical Bars
+ * @frame(x: 2340, y: 1220, width: 540, height: 1080)
+ */
+public component StageHUDs {
+  render div board {
+    style extends artboardShell {
+      width: 540px
+      minHeight: 1080px
+    }
+
+    div header {
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "04D · STAGE HUDS & TIMELINE" }
+      a.Text(role: "headline") { text "Preview, Reel & Sketch HUDs" }
+      a.Text(role: "caption", tone: "muted") { text "Viewport/A11y Preview HUD, Change Reel, Doodle Bar, Pipeline & Studio Bars" }
+    }
+
+    div previewCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "PREVIEW MODE HUD (VIEWPORTS & A11Y)" }
+      dg.PreviewHudBar
+    }
+
+    div reelCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "STAGE-NATIVE CHANGE REEL SCRUBBER" }
+      dg.HistoryReelBar
+    }
+
+    div sketchCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "CANVAS DOODLE ANNOTATION BAR" }
+      room.DoodleToolbar
+    }
+
+    div pipelineCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "PIPELINE STAGE STRIP & CANONICAL BARS" }
+      m.PipelineStrip
+      o.StudioTopBar
+      o.StudioBottomBar
+    }
+  }
+}
+
+// ============================================================================
+// BAND 3 (y: 2400) · DESKTOP GALLERY, STAGE DRAWERS & MULTIPLAYER ROOM
+// ============================================================================
+
+/**
+ * 05A · Desktop — Window Chrome, Home Gallery, Media Previews, Library & Progress Overlays
+ * @frame(x: 40, y: 2400, width: 880, height: 1060)
+ */
+public component Desktop {
+  render div board {
+    style extends artboardShell {
+      width: 880px
+      minHeight: 1060px
+    }
+
+    div header {
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "05A · DESKTOP SHELL & GALLERY" }
+      a.Text(role: "headline") { text "Tabs, Projects, Media & Progress" }
+      a.Text(role: "caption", tone: "muted") { text "Tauri TabBar, Home Gallery, ProjectCards, Storyboard Previews, Library & Overlays" }
+    }
+
+    div chromeCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "DESKTOP TITLE BAR & GALLERY FILTER HEADER" }
+      dg.DesktopTabBar
+      dg.HomeLibraryHeader
+    }
+
+    div projectsCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "PROJECT CARDS & MEDIA STYLE PREVIEWS" }
+      div cardsRow {
+        style extends hRow
+        dg.ProjectCard(selected: true, accentTone: "indigo") {
+          insert title { a.Text(role: "body", weight: "semibold") { text "Design Kit" } }
+          insert badge { a.Badge(tone: "accent") { text "HTML" } }
+          insert subtitle { a.Text(role: "caption", tone: "muted") { text "18 boards · live" } }
+        }
+        dg.ProjectCard(accentTone: "violet") {
+          insert title { a.Text(role: "body", weight: "semibold") { text "Prism Phone" } }
+          insert badge { a.Badge(tone: "component") { text "SwiftUI" } }
+          insert subtitle { a.Text(role: "caption", tone: "muted") { text "iOS 26 · 14m ago" } }
+        }
+        dg.MediaPreviewCard
+      }
+    }
+
+    div libCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "COMPONENT PREVIEW TILES & INGESTION / EXPORT OVERLAYS" }
+      div tiles {
+        style extends hRow
+        dg.ComponentPreviewCard(selected: true) {
+          insert preview { a.Button(tone: "solid", size: "xs") { text "Primary" } }
+          insert name { a.Text(role: "caption", weight: "medium") { text "Button" } }
+          insert meta { a.Badge(tone: "component") { text "5v" } }
+        }
+        dg.ComponentPreviewCard {
+          insert preview { a.Toggle(checked: true) }
+          insert name { a.Text(role: "caption", weight: "medium") { text "Toggle" } }
+          insert meta { a.Badge(tone: "component") { text "2v" } }
+        }
+        dg.ComponentPreviewCard {
+          insert preview { a.Badge(tone: "accent") { text "Token" } }
+          insert name { a.Text(role: "caption", weight: "medium") { text "Badge" } }
+          insert meta { a.Badge(tone: "component") { text "7v" } }
+        }
+        dg.ComponentPreviewCard {
+          insert preview { a.Avatar(tone: "success", online: true) { text "AI" } }
+          insert name { a.Text(role: "caption", weight: "medium") { text "Avatar" } }
+          insert meta { a.Badge(tone: "component") { text "4v" } }
+        }
+      }
+      a.Divider
+      dg.DesktopProgressOverlay
+    }
+  }
+}
+
+/**
+ * 05B · Drawers — Impact Gallery (Prepare Commit), Layers Strip & Multiplayer Follow Spotlight
+ * @frame(x: 1020, y: 2400, width: 840, height: 1060)
+ */
+public component Drawers {
+  render div board {
+    style extends artboardShell {
+      width: 840px
+      minHeight: 1060px
+    }
+
+    div header {
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "05B · STAGE DRAWERS & FOLLOW OVERLAY" }
+      a.Text(role: "headline") { text "Impact Commit, Layers & Follow" }
+      a.Text(role: "caption", tone: "muted") { text "Scoped Impact Gallery drawer, Artwork Layers strip & Multiplayer Follow Spotlight" }
+    }
+
+    dg.ImpactGalleryDrawerCard
+    dg.LayersStripDrawer
+
+    div followCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "FOLLOW / AGENT TOUR SPOTLIGHT OVERLAY" }
+      room.AttentionSpotlight
+    }
+  }
+}
+
+/**
+ * 05C · Room — Canvas Pins, Comment Threads, AI Chat, Interactive Prompts & Variations
+ * @frame(x: 1960, y: 2400, width: 920, height: 1060)
+ */
+public component Room {
+  render div board {
+    style extends artboardShell {
+      width: 920px
+      minHeight: 1060px
+    }
+
+    div header {
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") { text "05C · MULTIPLAYER ROOM & AI COLLABORATION" }
+      a.Text(role: "headline") { text "Pins, Threads, Chat & Variations" }
+      a.Text(role: "caption", tone: "muted") { text "Canvas pins, inline composers, agent chat bubbles, decision cards & AI variations" }
+    }
+
+    div pinsSection {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "CANVAS PIN MARKERS, COMPOSER & THREAD CARD" }
+      div pinBadges {
+        style extends hRow
+        room.CanvasPinMarker(state: "active") { text "1" }
+        room.CanvasPinMarker(state: "unread") { text "2" }
+        room.CanvasPinMarker(state: "resolved") { i.IconCheck(size: "xs") }
+        a.Text(role: "caption", tone: "muted") { text "Active · Unread · Resolved stage pin anchors" }
+      }
+      div pinCards {
+        style extends hRowTop
+        room.CanvasPinComposer
+        room.CommentThreadCard
+      }
+    }
+
+    div chatSection {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "ROOM CHAT & AGENT INTERACTIVE PROMPT" }
+      div chatSplit {
+        style extends hRowTop
+        div bubbles {
+          style { display: flex; flexDirection: column; gap: t.space3; flex: 1; minWidth: 320px }
+          room.ChatBubble(sender: "user") {
+            insert header { a.Text(role: "caption", weight: "semibold") { text "You" } }
+            a.Text(role: "body", tone: "primary") { text "Organize every Dotwork UI cleanly in one master canvas." }
+          }
+          room.ChatBubble(sender: "agent") {
+            a.Text(role: "body", tone: "secondary") { text "Grouped all 18 boards into 5 thematic bands with zero clipping or error chrome." }
+            insert footer {
+              div quickReplies {
+                style extends hRow
+                a.Chip { text "Review Band 1" }
+                a.Chip { text "Check Light Mode" }
+              }
+            }
+          }
+        }
+        room.RoomPromptCard
+      }
+    }
+
+    div variationsSection {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") { text "AI VARIATIONS & CANDIDATE CARDS" }
+      div varRow {
+        style extends hRow
+        room.VariationCard(selected: true)
+        room.VariationCard {
+          insert preview {
+            o.FloatingToolbar(tone: "workshop") {
+              a.Text(role: "caption", weight: "semibold") { text "Component Workshop" }
+              a.Badge(tone: "component") { text "B" }
+            }
+          }
+          insert title { a.Text(role: "caption", weight: "semibold") { text "Direction B · Soft" } }
+          insert badge { a.Badge(tone: "component") { text "WIP" } }
+          insert rationale { a.Text(role: "caption", tone: "muted") { text "Higher translucency & violet rail" } }
+        }
+        room.VariationCard {
+          insert preview {
+            o.FloatingToolbar(tone: "follow") {
+              a.Text(role: "caption", weight: "semibold") { text "Follow Mode" }
+              a.Badge(tone: "success") { text "C" }
+            }
+          }
+          insert title { a.Text(role: "caption", weight: "semibold") { text "Direction C · Live" } }
+          insert badge { a.Badge(tone: "success") { text "Live" } }
+          insert rationale { a.Text(role: "caption", tone: "muted") { text "Emerald focus ring for multiplayer" } }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// BAND 4 (y: 3560) · BAR MODALITIES & LIGHT MODE PARITY
+// ============================================================================
+
+/**
+ * 06A · Top Bars — Strict 2-Bar Rule & Colorizable Shells
+ * @frame(x: 40, y: 3560, width: 840, height: 1080)
+ */
+public component TopBars {
   render div frame {
     bars.TopBarCompositionDemo
   }
 }
 
 /**
- * 04B · Bottom Dock Modalities — Lenses, Attached Shelves & Change Reel
- * @frame(x: 860, y: 1000, width: 780, height: 1080)
+ * 06B · Bottom Bars — Lenses, Attached Shelves & Change Reel
+ * @frame(x: 980, y: 3560, width: 840, height: 1080)
  */
-public component BottomBarShowcase {
+public component BottomBars {
   render div frame {
     bars.BottomBarCompositionDemo
   }
 }
 
 /**
- * 05 · Full Design Stage — Entire 1440×900 Studio Composed 100% from the Design Kit
- * @frame(x: 40, y: 2140, width: 1440, height: 900)
+ * 06C · Light Mode Parity — Side-by-Side Editorial Light Appearance Specimen
+ * @frame(x: 1920, y: 3560, width: 960, height: 960)
  */
-public component FullDesignStageShowcase {
+public component LightMode {
+  render div board {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.space5
+      width: 960px
+      height: 960px
+      padding: t.space7
+      radius: t.radiusXl
+      border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.12) }
+      background: #eeeff2
+      color: #111318
+      font: { family: t.fontSans, size: t.textBody }
+      overflow: hidden
+    }
+
+    div header {
+      style { display: flex; flexDirection: column; gap: t.space1 }
+      span k { style { font: { size: t.textMicro, weight: 600, letterSpacing: 0.04em }; color: #4f46e5; textTransform: uppercase } text "06C · LIGHT MODE PARITY (t.light)" }
+      span h { style { font: { size: t.textHeadline, weight: 600, letterSpacing: -0.02em }; color: #111318 } text "Editorial Paper Surface Ladder" }
+      span s { style { font: { size: t.textCaption }; color: #676d7c } text "Flip Variant → light at top-right to switch all 18 boards · Previewed here side-by-side" }
+    }
+
+    div surfaceGrid {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space3
+        padding: t.space5
+        radius: t.radiusLg
+        background: #ffffff
+        border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) }
+      }
+      span lbl { style { font: { size: t.textMicro, weight: 600, letterSpacing: 0.04em }; color: #676d7c; textTransform: uppercase } text "LIGHT SURFACE LADDER (L0 → L3)" }
+      div row {
+        style { display: flex; gap: t.space3; flexWrap: wrap }
+        div l0 { style { flex: 1; minWidth: 160px; padding: t.space4; radius: t.radiusSm; background: #eeeff2; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) } } span t0 { style { font: { size: t.textCaption, weight: 600 }; color: #111318 } text "L0 · #eeeff2" } }
+        div l1 { style { flex: 1; minWidth: 160px; padding: t.space4; radius: t.radiusSm; background: #ffffff; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) } } span t1 { style { font: { size: t.textCaption, weight: 600 }; color: #111318 } text "L1 · #ffffff" } }
+        div l2 { style { flex: 1; minWidth: 160px; padding: t.space4; radius: t.radiusSm; background: #f6f7f9; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) } } span t2 { style { font: { size: t.textCaption, weight: 600 }; color: #4f46e5 } text "L1.5 · #f6f7f9" } }
+        div l3 { style { flex: 1; minWidth: 160px; padding: t.space4; radius: t.radiusSm; background: #f2f3f6; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) } } span t3 { style { font: { size: t.textCaption, weight: 600 }; color: #111318 } text "L3 · #f2f3f6" } }
+      }
+    }
+
+    div controlsCard {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space4
+        padding: t.space5
+        radius: t.radiusLg
+        background: #ffffff
+        border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) }
+        shadow: { x: 0, y: 6px, blur: 20px, color: rgba(15, 23, 42, 0.06) }
+      }
+      span lbl { style { font: { size: t.textMicro, weight: 600, letterSpacing: 0.04em }; color: #676d7c; textTransform: uppercase } text "LIGHT CONTROLS, SEMANTICS & FLOATING BAR" }
+      div btnRow {
+        style { display: flex; alignItems: center; gap: t.space3; flexWrap: wrap }
+        span bSolid { style { padding: { x: t.space5, y: t.space3 }; radius: t.radiusSm; background: #111318; color: #ffffff; font: { size: t.textBody, weight: 600 } } text "Primary" }
+        span bAccent { style { padding: { x: t.space5, y: t.space3 }; radius: t.radiusSm; background: rgba(79, 70, 229, 0.1); border: { width: 1px, style: solid, color: rgba(79, 70, 229, 0.36) }; color: #4f46e5; font: { size: t.textBody, weight: 500 } } text "Accent" }
+        span bSubtle { style { padding: { x: t.space5, y: t.space3 }; radius: t.radiusSm; background: #f2f3f6; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) }; color: #111318; font: { size: t.textBody, weight: 500 } } text "Subtle" }
+        span bSuccess { style { padding: { x: t.space4, y: t.space2 }; radius: t.radiusPill; background: rgba(5, 150, 105, 0.12); color: #059669; font: { size: t.textCaption, weight: 500 } } text "All clear · synced" }
+        span bComp { style { padding: { x: t.space4, y: t.space2 }; radius: t.radiusXs; background: rgba(124, 58, 237, 0.12); color: #7c3aed; font: { size: t.textCaption, weight: 500 } } text "Component" }
+      }
+
+      div lightToolbar {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: t.space4
+          height: 40px
+          padding: { x: t.space4, y: 0 }
+          radius: t.radiusLg
+          background: rgba(255, 255, 255, 0.96)
+          border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.14) }
+          shadow: { x: 0, y: 8px, blur: 24px, color: rgba(15, 23, 42, 0.1) }
+        }
+        span seg1 { style { padding: { x: t.space4, y: t.space2 }; radius: t.radiusSm; background: #111318; color: #ffffff; font: { size: t.textCaption, weight: 600 } } text "Design" }
+        span seg2 { style { padding: { x: t.space4, y: t.space2 }; color: #676d7c; font: { size: t.textCaption, weight: 500 } } text "Preview" }
+        span seg3 { style { padding: { x: t.space4, y: t.space2 }; color: #676d7c; font: { size: t.textCaption, weight: 500 } } text "History" }
+        span zoom { style { font: { family: t.fontMono, size: t.textCaption }; color: #3b404c } text "100%" }
+      }
+    }
+
+    div miniStage {
+      style {
+        display: flex
+        flex: 1
+        gap: t.space4
+        padding: t.space5
+        radius: t.radiusLg
+        background: #eeeff2
+        border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.12) }
+      }
+      div leftRail {
+        style { width: 180px; padding: t.space4; radius: t.radiusLg; background: #ffffff; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) }; display: flex; flexDirection: column; gap: t.space3 }
+        span lt { style { font: { size: t.textMicro, weight: 600 }; color: #676d7c; textTransform: uppercase } text "LAYERS" }
+        span lrow1 { style { padding: { x: t.space3, y: t.space2 }; radius: t.radiusSm; background: rgba(79, 70, 229, 0.1); color: #4f46e5; font: { size: t.textCaption, weight: 600 } } text "◇ StudioTopBar" }
+        span lrow2 { style { padding: { x: t.space3, y: t.space2 }; color: #3b404c; font: { size: t.textCaption } } text "◻ ModalCard" }
+        span lrow3 { style { padding: { x: t.space3, y: t.space2 }; color: #3b404c; font: { size: t.textCaption } } text "◻ Panel" }
+      }
+      div centerWell {
+        style { flex: 1; display: flex; alignItems: center; justifyContent: center; radius: t.radiusLg; background: #f6f7f9; border: { width: 1px, style: dashed, color: rgba(15, 23, 42, 0.16) } }
+        span ct { style { font: { size: t.textTitle, weight: 600 }; color: #111318 } text "Light Canvas Stage · WCAG AA" }
+      }
+      div rightRail {
+        style { width: 200px; padding: t.space4; radius: t.radiusLg; background: #ffffff; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) }; display: flex; flexDirection: column; gap: t.space3 }
+        span rt { style { font: { size: t.textMicro, weight: 600 }; color: #676d7c; textTransform: uppercase } text "INSPECTOR" }
+        div rf1 { style { padding: t.space3; radius: t.radiusSm; background: #f2f3f6; color: #111318; font: { family: t.fontMono, size: t.textCaption } } text "fill: t.bgChrome" }
+        div rf2 { style { padding: t.space3; radius: t.radiusSm; background: #f2f3f6; color: #4f46e5; font: { family: t.fontMono, size: t.textCaption } } text "accent: #4f46e5" }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// BAND 5 (y: 4860) · FULL APPLICATION SPECIMENS (Studio, Desktop Home, Embed Slim)
+// ============================================================================
+
+/**
+ * 07A · Studio Stage — Complete 1440×900 Dotwork Studio Workspace
+ * @frame(x: 40, y: 4860, width: 1440, height: 920)
+ */
+public component StudioStage {
   render div frame {
     stageDemo.FullDesignStage
+  }
+}
+
+/**
+ * 07B · Home Stage — Complete Native Desktop Window + Home Gallery Workspace
+ * @frame(x: 1580, y: 4860, width: 800, height: 920)
+ */
+public component HomeStage {
+  render div window {
+    style {
+      display: flex
+      flexDirection: column
+      width: 800px
+      height: 920px
+      padding: t.space5
+      gap: t.space5
+      radius: t.radiusXl
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgCanvas
+      color: t.inkPrimary
+      font: { family: t.fontSans, size: t.textBody }
+      overflow: hidden
+    }
+
+    dg.DesktopTabBar
+
+    div body {
+      style { display: flex; flex: 1; minHeight: 0; gap: t.space5 }
+
+      div side {
+        style { width: 210px; display: flex; flexDirection: column }
+        o.Panel {
+          o.SectionPanel {
+            insert title { a.Text(role: "micro", tone: "muted", weight: "semibold") { text "WORKSPACES" } }
+            m.TreeRow(kind: "folder", depth: "d0", selected: true) {
+              insert glyph { i.IconFolderOpen }
+              text "fourthplaces/dotwork"
+            }
+            m.TreeRow(kind: "folder", depth: "d0") {
+              insert glyph { i.IconFolder }
+              text "examples/prism-phone"
+            }
+            m.TreeRow(kind: "folder", depth: "d0") {
+              insert glyph { i.IconFolder }
+              text "mothership"
+            }
+          }
+          o.SectionPanel {
+            insert title { a.Text(role: "micro", tone: "muted", weight: "semibold") { text "STARTERS" } }
+            m.TreeRow(kind: "component", depth: "d0") {
+              insert glyph { i.IconComponent }
+              text "Design System"
+            }
+            m.TreeRow(kind: "item", depth: "d0") {
+              insert glyph { i.IconSparkles }
+              text "Portable GPU Shader"
+            }
+          }
+        }
+      }
+
+      div main {
+        style { display: flex; flexDirection: column; flex: 1; minWidth: 0; gap: t.space5 }
+        dg.HomeLibraryHeader
+
+        div heroRow {
+          style { display: flex; flexWrap: wrap; gap: t.space5 }
+          dg.ProjectCard(selected: true, accentTone: "indigo") {
+            insert title { a.Text(role: "body", weight: "semibold") { text "Dotwork Design Kit" } }
+            insert badge { a.Badge(tone: "accent") { text "HTML" } }
+            insert subtitle { a.Text(role: "caption", tone: "muted") { text "18 boards · Active" } }
+          }
+          dg.ProjectCard(accentTone: "violet") {
+            insert title { a.Text(role: "body", weight: "semibold") { text "Prism Phone" } }
+            insert badge { a.Badge(tone: "component") { text "SwiftUI" } }
+            insert subtitle { a.Text(role: "caption", tone: "muted") { text "iOS 26 · 14m ago" } }
+          }
+          dg.ProjectCard(accentTone: "emerald") {
+            insert title { a.Text(role: "body", weight: "semibold") { text "Finding Light" } }
+            insert badge { a.Badge(tone: "success") { text "WGSL" } }
+            insert subtitle { a.Text(role: "caption", tone: "muted") { text "Metal · 1h ago" } }
+          }
+          dg.ProjectCard(accentTone: "indigo") {
+            insert title { a.Text(role: "body", weight: "semibold") { text "Omono Icon" } }
+            insert badge { a.Badge(tone: "slot") { text "Skin" } }
+            insert subtitle { a.Text(role: "caption", tone: "muted") { text "Starter · 3d ago" } }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 07C · Embed Slim — Compact Embedded Studio Viewport (?layout=slim for IDE / Mothership)
+ * @frame(x: 2480, y: 4860, width: 400, height: 920)
+ */
+public component EmbedSlim {
+  render div pane {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      width: 400px
+      height: 920px
+      padding: t.space5
+      radius: t.radiusXl
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgCanvas
+      color: t.inkPrimary
+      font: { family: t.fontSans, size: t.textBody }
+      overflow: hidden
+    }
+
+    div topBar {
+      style { display: flex; justifyContent: center }
+      o.FloatingToolbar {
+        m.SegmentedControl(surface: "inline") {
+          m.SegmentItem(active: true) { text "Design" }
+          m.SegmentItem { text "Preview" }
+        }
+        a.Divider(orientation: "vertical")
+        a.IconButton(tone: "ghost", size: "xs") { i.IconPanelRight(size: "xs") }
+      }
+    }
+
+    div canvasCenter {
+      style {
+        display: flex
+        flexDirection: column
+        alignItems: center
+        justifyContent: center
+        gap: t.space4
+        flex: 1
+        padding: t.space6
+      }
+      div previewFrame {
+        style {
+          display: flex
+          flexDirection: column
+          gap: t.space4
+          width: 312px
+          padding: t.space6
+          radius: t.radiusXl
+          border: { width: 1px, style: solid, color: t.accentBorder }
+          background: t.bgChrome
+        }
+        a.Badge(tone: "accent") { text "EMBED · SLIM MODE" }
+        a.Text(role: "title") { text "Live Embedded Canvas" }
+        a.Text(role: "caption", tone: "muted") { text "Zero chrome clutter when hosted inside an IDE or Mothership sidepane." }
+        div ctaRow {
+          style extends hRow
+          a.Button(tone: "solid", size: "sm") { text "Inspect" }
+          a.Button(tone: "subtle", size: "sm") { text "Open Full" }
+        }
+      }
+    }
+
+    div bottomBar {
+      style { display: flex; justifyContent: center }
+      o.StudioBottomBar
+    }
   }
 }

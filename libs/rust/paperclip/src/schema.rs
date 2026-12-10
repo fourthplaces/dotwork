@@ -138,6 +138,9 @@ pub enum EmbedMode {
     Texture,
     /// Hosts crisp native UI overlays (`html`/`swiftui`/`compose`) over projected anchor rects.
     Overlay,
+    /// Wraps real semantic children from a parent target in a 3-layer sandwich
+    /// (`underlay` / real `content` / `pointer-events: none` `overlay`).
+    Wrapper,
 }
 
 /// How a mounted engine arbitrates pointer/touch/Pencil input against surrounding scroll containers.
@@ -231,9 +234,18 @@ pub struct TargetSchema {
     /// Whether components authored for this target can be mounted inside compatible parent targets.
     #[serde(default)]
     pub mountable: bool,
-    /// Supported cross-target composition modes (`layer`, `texture`, `overlay`).
+    /// Supported cross-target composition modes (`layer`, `texture`, `overlay`, `wrapper`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embed_modes: Vec<EmbedMode>,
+    /// Parent target IDs whose real semantic children may be wrapped inside this engine (`["html"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepts_children_from: Vec<String>,
+    /// Preferred web rendering medium (`"2d" | "webgl2" | "webgpu" | "dom" | "custom"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    /// Optional CSS-px bleed padding allowing underlay/overlay effects to spill past the content box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bleed: Option<u32>,
     /// Pointer arbitration policy when mounted inside a scrollable page or ScrollView.
     #[serde(default)]
     pub pointer_mode: PointerMode,
@@ -1051,24 +1063,33 @@ fn validate_element(
                         hint: Some(hint),
                     });
                 } else if !el.children.is_empty() {
-                    let mut target_slots = BTreeSet::new();
-                    if let Some(ref render) = target_comp.render {
-                        collect_component_slots(render, &mut target_slots);
-                    }
-                    if target_slots.is_empty() {
-                        diags.push(Diagnostic {
-                            severity: DiagnosticSeverity::Warning,
-                            altitude: DiagnosticAltitude::Component,
-                            file: file.to_string(),
-                            line: el.span.line,
-                            col: el.span.col,
-                            code: "pc.mount_children_ignored".to_string(),
-                            message: format!(
-                                "Cross-target mount `{}` (target `{child_target}`) declares no slots, so its child elements will be ignored.",
-                                target_comp.name
-                            ),
-                            hint: Some("Pass values via named props or style the mount box with `style { ... }`.".to_string()),
-                        });
+                    let child_wraps_parent = registry.get(child_target).is_some_and(|cs| {
+                        cs.embed_modes.contains(&EmbedMode::Wrapper)
+                            || cs
+                                .accepts_children_from
+                                .iter()
+                                .any(|p| p == target || p == "any" || p == "*")
+                    });
+                    if !child_wraps_parent {
+                        let mut target_slots = BTreeSet::new();
+                        if let Some(ref render) = target_comp.render {
+                            collect_component_slots(render, &mut target_slots);
+                        }
+                        if target_slots.is_empty() {
+                            diags.push(Diagnostic {
+                                severity: DiagnosticSeverity::Warning,
+                                altitude: DiagnosticAltitude::Component,
+                                file: file.to_string(),
+                                line: el.span.line,
+                                col: el.span.col,
+                                code: "pc.mount_children_ignored".to_string(),
+                                message: format!(
+                                    "Cross-target mount `{}` (target `{child_target}`) declares no slots, so its child elements will be ignored.",
+                                    target_comp.name
+                                ),
+                                hint: Some("Pass values via named props or style the mount box with `style { ... }`.".to_string()),
+                            });
+                        }
                     }
                 }
             }

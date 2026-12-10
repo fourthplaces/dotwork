@@ -179,10 +179,13 @@ fn collect_keyed_non_root_css_rules(output: &HtmlCssOutput) -> Vec<KeyedCssRule>
         })
         .map(|r| {
             let key = format!(
-                "{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}",
+                r.layer.as_deref().unwrap_or(""),
                 r.media.as_deref().unwrap_or(""),
                 r.container.as_deref().unwrap_or(""),
                 r.supports.as_deref().unwrap_or(""),
+                if r.starting_style { "1" } else { "0" },
+                r.position_try.as_deref().unwrap_or(""),
                 r.selector
             );
             KeyedCssRule {
@@ -451,8 +454,11 @@ fn diff_node(
             HtmlNode::Element {
                 source_id: psid,
                 virt_id: pvid,
+                source_file: pfile,
+                instance_path: pinst,
                 component_ref: pcref,
                 tag: pt,
+                name: pname,
                 class_name: pc,
                 attrs: pa,
                 children: pch,
@@ -461,14 +467,24 @@ fn diff_node(
             HtmlNode::Element {
                 source_id: nsid,
                 virt_id: nvid,
+                source_file: nfile,
+                instance_path: ninst,
                 component_ref: ncref,
                 tag: nt,
+                name: nname,
                 class_name: nc,
                 attrs: na,
                 children: nch,
                 ..
             },
-        ) if pt == nt && psid == nsid && pvid == nvid && pcref == ncref => {
+        ) if pt == nt
+            && psid == nsid
+            && pvid == nvid
+            && pname == nname
+            && pfile == nfile
+            && pinst == ninst
+            && pcref == ncref =>
+        {
             if pc != nc {
                 patches.push(HtmlPatch::SetClass {
                     frame,
@@ -528,6 +544,8 @@ fn diff_node(
             HtmlNode::Text {
                 source_id: psid,
                 virt_id: pvid,
+                source_file: pfile,
+                instance_path: pinst,
                 value: pv,
                 class_name: pc,
                 ..
@@ -535,11 +553,19 @@ fn diff_node(
             HtmlNode::Text {
                 source_id: nsid,
                 virt_id: nvid,
+                source_file: nfile,
+                instance_path: ninst,
                 value: nv,
                 class_name: nc,
                 ..
             },
-        ) if psid == nsid && pvid == nvid && pc.is_some() == nc.is_some() => {
+        ) if psid == nsid
+            && pvid == nvid
+            && pc.as_deref().is_some_and(|s| !s.is_empty())
+                == nc.as_deref().is_some_and(|s| !s.is_empty())
+            && (!pc.as_deref().is_some_and(|s| !s.is_empty())
+                || (pfile == nfile && pinst == ninst)) =>
+        {
             if pv != nv {
                 patches.push(HtmlPatch::SetText {
                     frame,
@@ -566,6 +592,7 @@ fn diff_node(
                 bindings: pbind,
                 pins: ppins,
                 variants: pvars,
+                children: pch,
                 ..
             },
             HtmlNode::MountedTarget {
@@ -578,9 +605,15 @@ fn diff_node(
                 bindings: nbind,
                 pins: npins,
                 variants: nvars,
+                children: nch,
                 ..
             },
-        ) if pvirt == nvirt && pt == nt && pcomp == ncomp && pfile == nfile => {
+        ) if pvirt == nvirt
+            && pt == nt
+            && pcomp == ncomp
+            && pfile == nfile
+            && pch.is_empty() == nch.is_empty() =>
+        {
             if pc != nc {
                 patches.push(HtmlPatch::SetClass {
                     frame,
@@ -598,6 +631,30 @@ fn diff_node(
                     pins: npins.clone(),
                     variants: nvars.clone(),
                 });
+            }
+            let shared = pch.len().min(nch.len());
+            for i in 0..shared {
+                path.push(i);
+                diff_node(frame, path, &pch[i], &nch[i], patches);
+                path.pop();
+            }
+            if nch.len() > pch.len() {
+                for (i, child) in nch.iter().enumerate().skip(pch.len()) {
+                    patches.push(HtmlPatch::InsertChild {
+                        frame,
+                        parent_path: path.clone(),
+                        index: i,
+                        node: child.clone(),
+                    });
+                }
+            } else if pch.len() > nch.len() {
+                for i in (nch.len()..pch.len()).rev() {
+                    patches.push(HtmlPatch::RemoveChild {
+                        frame,
+                        parent_path: path.clone(),
+                        index: i,
+                    });
+                }
             }
         }
         (
@@ -744,10 +801,11 @@ fn build_node(frame: usize, path: &[usize], node: &HtmlNode) -> RenderedNode {
             source_id,
             target,
             component_name,
+            children,
             ..
         } => {
             let instance_key = if virt_id.is_empty() {
-                id
+                id.clone()
             } else {
                 virt_id.clone()
             };
@@ -758,7 +816,15 @@ fn build_node(frame: usize, path: &[usize], node: &HtmlNode) -> RenderedNode {
                 label: format!("{component_name} ({target})"),
                 kind: "mount".to_string(),
                 mount_target: Some(target.clone()),
-                children: Vec::new(),
+                children: children
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, ch)| {
+                        let mut p = path.to_vec();
+                        p.push(idx);
+                        build_node(frame, &p, ch)
+                    })
+                    .collect(),
             }
         }
     }
@@ -793,6 +859,7 @@ pub enum DomParityNode {
         bindings: BTreeMap<String, BindingSource>,
         pins: BTreeMap<String, VariantPin>,
         variants: BTreeMap<String, bool>,
+        children: Vec<DomParityNode>,
     },
     SlotStart {
         virt_id: String,
@@ -850,6 +917,7 @@ impl DomParityNode {
                 bindings,
                 pins,
                 variants,
+                children,
                 ..
             } => Self::MountedTarget {
                 virt_id: virt_id.clone(),
@@ -861,6 +929,7 @@ impl DomParityNode {
                 bindings: bindings.clone(),
                 pins: pins.clone(),
                 variants: variants.clone(),
+                children: children.iter().map(Self::from_html_node).collect(),
             },
             HtmlNode::SlotStart {
                 virt_id,
@@ -1031,8 +1100,10 @@ impl PatchedHtmlState {
                 node,
             } => {
                 let parent = self.node_mut(*frame, parent_path)?;
-                let DomParityNode::Element { children, .. } = parent else {
-                    return Err("InsertChild parent is not an Element".to_string());
+                let children = match parent {
+                    DomParityNode::Element { children, .. }
+                    | DomParityNode::MountedTarget { children, .. } => children,
+                    _ => return Err("InsertChild parent cannot hold children".to_string()),
                 };
                 if *index > children.len() {
                     return Err(format!(
@@ -1049,8 +1120,10 @@ impl PatchedHtmlState {
                 index,
             } => {
                 let parent = self.node_mut(*frame, parent_path)?;
-                let DomParityNode::Element { children, .. } = parent else {
-                    return Err("RemoveChild parent is not an Element".to_string());
+                let children = match parent {
+                    DomParityNode::Element { children, .. }
+                    | DomParityNode::MountedTarget { children, .. } => children,
+                    _ => return Err("RemoveChild parent cannot hold children".to_string()),
                 };
                 if *index >= children.len() {
                     return Err(format!(
@@ -1102,10 +1175,14 @@ impl PatchedHtmlState {
             .ok_or_else(|| format!("frame {frame} out of bounds (len {frames_len})"))?
             .1;
         for &child_idx in path {
-            let DomParityNode::Element { children, .. } = cur else {
-                return Err(format!(
-                    "path step {child_idx} attempted to descend into non-Element node"
-                ));
+            let children = match cur {
+                DomParityNode::Element { children, .. }
+                | DomParityNode::MountedTarget { children, .. } => children,
+                _ => {
+                    return Err(format!(
+                        "path step {child_idx} attempted to descend into leaf node"
+                    ));
+                }
             };
             let len = children.len();
             cur = children

@@ -34,6 +34,12 @@ export interface EngineTargetSchema {
   description?: string;
   runtime?: 'portable-gpu' | 'web-dom' | 'native-ui' | 'platform-adapter';
   runtimeKind?: 'portable-gpu' | 'web-dom' | 'native-ui' | 'platform-adapter';
+  /** Preferred web rendering surface mode (`'2d'` default, `'webgl2'`, `'webgpu'`, `'dom'`, `'custom'`). */
+  surface?: '2d' | 'webgl2' | 'webgpu' | 'dom' | 'custom';
+  /** Wrapper canvas layer placement (`'underlay'` behind HTML, `'overlay'` over HTML with pointer-events: none, or `'both'`). */
+  layer?: 'underlay' | 'overlay' | 'both';
+  /** Optional bleed padding in CSS px allowing underlay/overlay effects to spill past the content box. */
+  bleed?: number;
   mountable?: boolean;
   embedModes?: string[];
   acceptsChildrenFrom?: string[];
@@ -114,6 +120,22 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   label?: string;
   /** Optional `schema.json` object — auto-wires Inspector controls and `aiManifest`! */
   schema?: EngineTargetSchema;
+  /**
+   * Rendering medium for this web engine (default `'2d'`, or inherited from `schema.surface`).
+   * Non-`'2d'` modes never call `canvas.getContext('2d')`, leaving the canvas unlocked for WebGL2/WebGPU.
+   */
+  surface?: WebEngineSurfaceKind;
+  /**
+   * When `surface === 'webgl2'`, share a single offscreen WebGL2 context pool across all instances
+   * (default `true` so 25+ buttons/cards consume 1 WebGL context). Set `false` for dedicated WebGL2 contexts.
+   */
+  sharedPool?: boolean;
+  /** Optional shared WebGL2 pool override (useful for isolated tests). */
+  webglPool?: SharedWebGl2Pool;
+  /** Wrapper canvas layer placement (`'underlay'` behind HTML, `'overlay'` over HTML, or `'both'`). */
+  layer?: WebEngineLayerPlacement;
+  /** Optional bleed inset in CSS px for wrapper underlay/overlay effects (defaults to `schema.bleed ?? 0`). */
+  bleed?: number;
   /** Clock model (`"simulation"` if `animate: true`, otherwise `"static"`). */
   clockModel?: ClockModel;
   /** Whether to run a continuous `requestAnimationFrame` simulation loop (default: `true`). */
@@ -294,6 +316,30 @@ export interface WebEngineScene {
 export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   canvas: HTMLCanvasElement;
   ctx2d: CanvasRenderingContext2D | null;
+  /** Active rendering surface medium (`'2d' | 'webgl2' | 'webgpu' | 'dom' | 'custom'`). */
+  surface: WebEngineSurfaceKind;
+  /** WebGL2 context when `surface === 'webgl2'` (pooled or dedicated; `null` for other surfaces). */
+  gl: WebGL2RenderingContext | null;
+  /** WebGPU context when `surface === 'webgpu'` and WebGPU is available (`null` while initializing or unsupported). */
+  gpu: WebEngineWebGpuContext | null;
+  /** Cached GLSL compiler throwing structured `ShaderCompileError` with exact source line diagnostics. */
+  compileProgram: WebGlProgramCompiler;
+  /** Underlay layer element (`pointer-events: none; z-index: 0`) when mounted in wrapper or DOM/custom mode. */
+  underlayEl: HTMLElement | null;
+  /** Real semantic HTML children container (`z-index: 1`) when mounted in wrapper mode. */
+  contentEl: HTMLElement | null;
+  /** Overlay layer element (`pointer-events: none; z-index: 2`) when mounted in wrapper or DOM/custom mode. */
+  overlayEl: HTMLElement | null;
+  /** Optional Layer-2 overlay `<canvas>` (`pointer-events: none`) when `layer === 'both'`. */
+  overlayCanvas: HTMLCanvasElement | null;
+  /** Render a pooled WebGL2 pass onto Layer 2 (`overlayCanvas`, over wrapped HTML) when `layer === 'both'`. */
+  renderOverlay?: (draw: (gl: WebGL2RenderingContext, compileProgram: WebGlProgramCompiler) => void) => boolean;
+  /** Live UI geometry, child rects, passive pointer velocity, interaction state, tokens, and scoped `emit()`. */
+  ui: SurfaceUiSnapshot;
+  /** Scoped `AbortSignal` automatically aborted on HMR reload or unmount (zero listener leaks). */
+  signal: AbortSignal;
+  /** Register deterministic cleanup callbacks executed automatically on HMR reload or unmount. */
+  onDispose: (fn: () => void) => void;
   width: number;
   height: number;
   dpr: number;

@@ -61,6 +61,12 @@ export interface EngineTargetSchema {
   description?: string;
   runtime?: 'portable-gpu' | 'web-dom' | 'native-ui' | 'platform-adapter';
   runtimeKind?: 'portable-gpu' | 'web-dom' | 'native-ui' | 'platform-adapter';
+  /** Preferred web rendering surface mode (`'2d'` default, `'webgl2'`, `'webgpu'`, `'dom'`, `'custom'`). */
+  surface?: '2d' | 'webgl2' | 'webgpu' | 'dom' | 'custom';
+  /** Wrapper canvas layer placement (`'underlay'` behind HTML, `'overlay'` over HTML with pointer-events: none, or `'both'`). */
+  layer?: 'underlay' | 'overlay' | 'both';
+  /** Optional bleed padding in CSS px allowing underlay/overlay effects to spill past the content box. */
+  bleed?: number;
   mountable?: boolean;
   embedModes?: string[];
   acceptsChildrenFrom?: string[];

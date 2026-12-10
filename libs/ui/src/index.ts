@@ -26,6 +26,7 @@ export {
   type StageDraftPin,
   type StageDoodleStroke,
   type StageFrameHeader,
+  type StageMarqueeSelectPayload,
 } from './views/stage/ToolsLayer.tsx';
 export {
   Selectable,

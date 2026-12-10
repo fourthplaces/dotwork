@@ -223,19 +223,37 @@ fn render_html_node_safe(out: &mut String, node: &HtmlNode) {
             source_id,
             virt_id,
             class_name,
+            children,
             ..
         } => {
             let effective_virt = if virt_id.is_empty() { source_id } else { virt_id };
-            out.push_str(&format!(
-                "<div class=\"{}\" data-pc-mount=\"{}\" data-pc-target=\"{}\" data-pc-source-file=\"{}\" data-pc-virt-id=\"{}\" data-pc-source-id=\"{}\" data-pc-id=\"{}\"></div>",
-                escape_html(class_name),
-                escape_html(component_name),
-                escape_html(target),
-                escape_html(source_file),
-                escape_html(effective_virt),
-                escape_html(source_id),
-                escape_html(source_id),
-            ));
+            if children.is_empty() {
+                out.push_str(&format!(
+                    "<div class=\"{}\" data-pc-mount=\"{}\" data-pc-target=\"{}\" data-pc-source-file=\"{}\" data-pc-virt-id=\"{}\" data-pc-source-id=\"{}\" data-pc-id=\"{}\"></div>",
+                    escape_html(class_name),
+                    escape_html(component_name),
+                    escape_html(target),
+                    escape_html(source_file),
+                    escape_html(effective_virt),
+                    escape_html(source_id),
+                    escape_html(source_id),
+                ));
+            } else {
+                out.push_str(&format!(
+                    "<div class=\"{}\" data-dw-wrapper=\"true\" data-pc-mount=\"{}\" data-pc-target=\"{}\" data-pc-source-file=\"{}\" data-pc-virt-id=\"{}\" data-pc-source-id=\"{}\" data-pc-id=\"{}\" style=\"position:relative\"><div data-dw-layer=\"content\" style=\"position:relative;z-index:1\">",
+                    escape_html(class_name),
+                    escape_html(component_name),
+                    escape_html(target),
+                    escape_html(source_file),
+                    escape_html(effective_virt),
+                    escape_html(source_id),
+                    escape_html(source_id),
+                ));
+                for ch in children {
+                    render_html_node_safe(out, ch);
+                }
+                out.push_str("</div></div>");
+            }
         }
     }
 }

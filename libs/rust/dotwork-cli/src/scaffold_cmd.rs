@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use dotwork_paperclip::scaffold::{
     find_app_starter, sanitize_slug, scaffold_app_files, title_from_slug,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::{build_cmd, exit};
 
@@ -166,83 +166,74 @@ pub(crate) fn run_new_cli(arguments: &[String]) -> u8 {
         );
         return exit::USAGE;
     }
-    let mut name: Option<String> = None;
-    let mut dir: Option<PathBuf> = None;
-    let mut label_override: Option<String> = None;
-    let mut json_output = false;
+    run_new_engine_cli(&arguments[1..])
+}
 
-    let mut i = 1;
-    while i < arguments.len() {
-        match arguments[i].as_str() {
-            "--dir" | "-d" => {
-                i += 1;
-                let Some(val) = arguments.get(i) else {
-                    eprintln!("dotwork new engine: --dir requires a path.");
-                    return exit::USAGE;
-                };
-                dir = Some(PathBuf::from(val));
-            }
-            "--label" | "-l" => {
-                i += 1;
-                let Some(val) = arguments.get(i) else {
-                    eprintln!("dotwork new engine: --label requires a string.");
-                    return exit::USAGE;
-                };
-                label_override = Some(val.clone());
-            }
-            "--json" => json_output = true,
-            "-h" | "--help" => {
-                println!("{NEW_USAGE}");
-                return exit::DONE;
-            }
-            flag if flag.starts_with('-') => {
-                eprintln!("dotwork new engine: unknown flag `{flag}`.\n{NEW_USAGE}");
-                return exit::USAGE;
-            }
-            pos => {
-                if name.is_some() {
-                    eprintln!("dotwork new engine: unexpected extra argument `{pos}`.");
-                    return exit::USAGE;
-                }
-                name = Some(pos.to_string());
-            }
-        }
-        i += 1;
-    }
+pub(crate) struct EngineScaffoldOpts {
+    pub name: String,
+    pub dir: Option<PathBuf>,
+    pub label: Option<String>,
+    pub surface: Option<String>,
+    pub wrapper: bool,
+    pub bleed: Option<u32>,
+}
 
-    let Some(raw_name) = name else {
-        eprintln!("dotwork new engine: missing <name>.\n{NEW_USAGE}");
-        return exit::USAGE;
-    };
-    let slug = sanitize_slug(&raw_name);
+pub(crate) fn scaffold_custom_engine(opts: &EngineScaffoldOpts) -> Result<Value, String> {
+    let slug = sanitize_slug(&opts.name);
     if slug.is_empty() {
-        eprintln!("dotwork new engine: invalid name `{raw_name}`.");
-        return exit::USAGE;
+        return Err(format!("invalid engine name `{}`", opts.name));
     }
-
-    let root = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let root = opts
+        .dir
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let engine_dir = root.join("engines").join(&slug);
-    let label = label_override.unwrap_or_else(|| title_from_slug(&slug));
+    let label = opts.label.clone().unwrap_or_else(|| title_from_slug(&slug));
     let target_id = format!("custom/{slug}");
     let comp_name = label.replace(' ', "");
+    let surface = opts
+        .surface
+        .as_deref()
+        .unwrap_or(if opts.wrapper { "webgl2" } else { "2d" });
+    if !matches!(
+        surface,
+        "2d" | "webgl2" | "webgpu" | "dom" | "custom" | "portable-gpu"
+    ) {
+        return Err(format!(
+            "unsupported --surface `{surface}` (expected 2d | webgl2 | webgpu | dom | custom | portable-gpu)"
+        ));
+    }
+    let is_portable = surface == "portable-gpu";
+    let bleed = opts.bleed.unwrap_or(if opts.wrapper { 12 } else { 0 });
+    let embed_modes: Vec<&str> = if opts.wrapper {
+        vec!["wrapper", "layer"]
+    } else {
+        vec!["layer"]
+    };
+    let primary_tag = if opts.wrapper { "Surface" } else { "Stage" };
 
-    let schema_json = serde_json::to_string_pretty(&json!({
+    let mut schema_obj = json!({
         "id": target_id,
         "label": label,
-        "description": format!("Custom Dotwork rendering engine ({target_id})."),
-        "runtime": "web-dom",
+        "description": if opts.wrapper {
+            format!("Mixed-media {surface} wrapper renderer ({target_id}) around real interactive HTML children.")
+        } else {
+            format!("Custom Dotwork rendering engine ({target_id}).")
+        },
+        "runtime": if is_portable { "portable-gpu" } else { "web-dom" },
         "mountable": true,
-        "embedModes": ["layer"],
+        "embedModes": embed_modes,
         "allowUnknownElements": false,
         "elements": [
             {
-                "tag": "Stage",
-                "description": "Root canvas stage",
-                "allowedArgs": ["tint", "accent", "speed"],
+                "tag": primary_tag,
+                "description": if opts.wrapper { "Mixed-media wrapper surface" } else { "Root canvas stage" },
+                "allowedArgs": ["tint", "accent", "intensity", "radius"],
                 "args": [
-                    { "name": "tint", "type": "color", "default": "#101218", "doc": "Background tint" },
-                    { "name": "accent", "type": "color", "default": "#818cf8", "doc": "Accent pigment" },
-                    { "name": "speed", "type": "number", "default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05, "doc": "Animation speed" }
+                    { "name": "tint", "type": "color", "default": "#101422", "doc": "Surface tint" },
+                    { "name": "accent", "type": "color", "default": "#52ffd8", "doc": "Accent pigment" },
+                    { "name": "intensity", "type": "number", "default": 0.75, "min": 0.0, "max": 2.0, "step": 0.05, "doc": "Effect intensity" },
+                    { "name": "radius", "type": "number", "default": 14, "min": 0, "max": 48, "step": 1, "unit": "px", "doc": "Corner radius" }
                 ],
                 "strictArgs": false
             }
@@ -273,10 +264,111 @@ pub(crate) fn run_new_cli(arguments: &[String]) -> u8 {
                 { "id": "publish", "label": "Publishing Live Scene" }
             ]
         }
-    }))
-    .unwrap_or_else(|_| "{}".to_string());
+    });
+    if let Some(map) = schema_obj.as_object_mut() {
+        if !is_portable {
+            map.insert("surface".to_string(), json!(surface));
+        }
+        if bleed > 0 {
+            map.insert("bleed".to_string(), json!(bleed));
+        }
+        if opts.wrapper {
+            map.insert("acceptsChildrenFrom".to_string(), json!(["html"]));
+        }
+    }
+    let schema_json = serde_json::to_string_pretty(&schema_obj).unwrap_or_else(|_| "{}".to_string());
 
-    let engine_ts = r#"import { defineWebEngine } from '@dotwork/engine-kit';
+    let engine_ts = match surface {
+        "webgl2" => format!(
+            r#"import {{ defineShaderEngine }} from '@dotwork/engine-kit';
+import schema from './schema.json';
+
+// Pooled 1-context WebGL2 shader engine: auto-binds uSize, uBleed, uDpr, uTime, uPointer,
+// uState (hover, press, focus, ripple), uChildRects[0..7], and all schema.json args/tokens.
+export const plugin = defineShaderEngine({{
+  schema,
+  bleed: {bleed},
+  fragment: `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+
+uniform vec2 uSize;
+uniform float uBleed;
+uniform float uDpr;
+uniform float uTime;
+uniform float uIntensity;
+uniform float uRadius;
+uniform vec2 uPointer;
+uniform vec4 uState;
+uniform vec3 uTint;
+uniform vec3 uAccent;
+
+float sdRoundRect(vec2 p, vec2 b, float r) {{
+  vec2 q = abs(p) - b + vec2(r);
+  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}}
+
+void main() {{
+  vec2 px = vUv * uSize;
+  vec2 inner = max(vec2(4.0), uSize - vec2(uBleed * 2.0));
+  vec2 p = px - uSize * 0.5;
+  float r = min(uRadius * uDpr, min(inner.x, inner.y) * 0.5);
+  float d = sdRoundRect(p, inner * 0.5, r);
+  float body = 1.0 - smoothstep(-1.0, 1.0, d);
+  float rim = exp(-abs(d) * 0.35) * (0.45 + 0.55 * uState.x) * uIntensity;
+  float ptr = exp(-length(px - (vec2(uBleed) + uPointer * inner)) / max(36.0, length(inner) * 0.35));
+  vec3 col = mix(uTint, uAccent, 0.16 + 0.35 * ptr * (0.3 + 0.7 * uState.x)) * body + uAccent * rim;
+  float alpha = clamp(body * 0.9 + rim * 0.7, 0.0, 1.0);
+  outColor = vec4(col * alpha, alpha);
+}}`,
+}});
+
+export default plugin;
+"#
+        ),
+        "webgpu" => format!(
+            r#"import {{ defineWebEngine }} from '@dotwork/engine-kit';
+import schema from './schema.json';
+
+export const plugin = defineWebEngine({{
+  schema,
+  surface: 'webgpu',
+  bleed: {bleed},
+  render({{ gpu, ui, width, height }}) {{
+    if (!gpu || width <= 0 || height <= 0) return;
+    // WebGPU device, configured canvas context, and preferred format are ready in `gpu`.
+    void ui;
+  }},
+}});
+
+export default plugin;
+"#
+        ),
+        "dom" | "custom" => format!(
+            r#"import {{ defineWebEngine }} from '@dotwork/engine-kit';
+import schema from './schema.json';
+
+export const plugin = defineWebEngine({{
+  schema,
+  surface: '{surface}',
+  bleed: {bleed},
+  animate: false,
+  render({{ underlayEl, ui, scene }}) {{
+    if (!underlayEl) return;
+    const accent = String(ui.tokens.accent ?? scene.params.accent ?? '#52ffd8');
+    const tint = String(ui.tokens.tint ?? scene.params.tint ?? '#101422');
+    const glow = ui.interaction.hovered ? 0.38 : 0.18;
+    underlayEl.style.borderRadius = '14px';
+    underlayEl.style.background = `radial-gradient(circle at ${{Math.round(ui.pointer.nx * 100)}}% ${{Math.round(ui.pointer.ny * 100)}}%, ${{accent}}, ${{tint}} 72%)`;
+    underlayEl.style.opacity = String(0.75 + glow * 0.5);
+  }},
+}});
+
+export default plugin;
+"#
+        ),
+        _ => r#"import { defineWebEngine } from '@dotwork/engine-kit';
 import schema from './schema.json';
 
 interface EngineState {
@@ -290,11 +382,11 @@ export const plugin = defineWebEngine<EngineState>({
   },
   render({ ctx2d, width, height, dt, scene, state }) {
     if (!ctx2d) return;
-    const stage = scene.firstTag('Stage');
-    const tint = typeof stage?.args.tint === 'string' ? stage.args.tint : '#101218';
-    const accent = typeof stage?.args.accent === 'string' ? stage.args.accent : '#818cf8';
-    const speed = typeof stage?.args.speed === 'number' ? stage.args.speed : 1.0;
-    state.phase += dt * speed;
+    const stage = scene.firstTag('Stage') ?? scene.firstTag('Surface');
+    const tint = typeof stage?.args.tint === 'string' ? stage.args.tint : '#101422';
+    const accent = typeof stage?.args.accent === 'string' ? stage.args.accent : '#52ffd8';
+    const intensity = typeof stage?.args.intensity === 'number' ? stage.args.intensity : 0.75;
+    state.phase += dt * Math.max(0.2, intensity);
     ctx2d.fillStyle = tint;
     ctx2d.fillRect(0, 0, width, height);
     const cx = width * (0.5 + Math.cos(state.phase) * 0.18);
@@ -319,51 +411,150 @@ export const plugin = defineWebEngine<EngineState>({
 });
 
 export default plugin;
-"#;
+"#
+        .to_string(),
+    };
 
-    let scene_pc = format!(
-        "target {target_id}\n\npublic component {comp_name}Scene {{\n  render Stage root(tint: \"#101218\", accent: \"#818cf8\", speed: 1.0)\n}}\n"
-    );
+    let scene_pc = if opts.wrapper {
+        format!(
+            "target {target_id}\n\npublic component {comp_name}Surface {{\n  prop tint: color = #101422\n  prop accent: color = #52ffd8\n  prop intensity: number = 0.75 {{ range: 0..2, step: 0.05 }}\n  prop radius: number = 14 {{ range: 0..48, step: 1 }}\n  render {primary_tag}(tint: tint, accent: accent, intensity: intensity, radius: radius)\n}}\n"
+        )
+    } else {
+        format!(
+            "target {target_id}\n\npublic component {comp_name}Scene {{\n  render {primary_tag} root(tint: \"#101422\", accent: \"#52ffd8\", intensity: 0.75)\n}}\n"
+        )
+    };
 
-    if let Err(e) = fs::create_dir_all(&engine_dir) {
-        eprintln!("dotwork new engine: failed to create {}: {e}", engine_dir.display());
-        return exit::COMMAND_ERROR;
-    }
+    fs::create_dir_all(&engine_dir)
+        .map_err(|e| format!("failed to create {}: {e}", engine_dir.display()))?;
 
-    let files = [
+    let mut files = vec![
         (engine_dir.join("schema.json"), schema_json),
-        (engine_dir.join("engine.ts"), engine_ts.to_string()),
+        (engine_dir.join("engine.ts"), engine_ts),
         (engine_dir.join("scene.pc"), scene_pc),
         (engine_dir.join("ENGINE_SPEC.md"), ENGINE_SPEC_MD.to_string()),
     ];
 
-    for (path, content) in &files {
-        if let Err(e) = fs::write(path, content) {
-            eprintln!("dotwork new engine: failed to write {}: {e}", path.display());
-            return exit::COMMAND_ERROR;
-        }
+    if opts.wrapper {
+        let wrapper_pc = format!(
+            "target html\n\nimport \"./scene.pc\" as fx\n\n/**\n * Mixed-media wrapper demo for `{target_id}`.\n * @frame(x: 40, y: 40, width: 260, height: 64)\n */\npublic component {comp_name}Button {{\n  prop label: string = \"{label}\"\n  prop intensity: number = 0.85\n\n  render fx.{comp_name}Surface shell(intensity: intensity, radius: 14) {{\n    style {{\n      display: inline-flex\n      borderRadius: 14px\n    }}\n    button trigger(type: \"button\") {{\n      style {{\n        appearance: none\n        background: transparent\n        border: none\n        color: #f8fafc\n        padding: 12px 24px\n        minHeight: 44px\n        fontSize: 15px\n        fontWeight: 600\n        cursor: pointer\n      }}\n      slot children {{\n        text label\n      }}\n    }}\n  }}\n}}\n"
+        );
+        files.push((engine_dir.join("wrapper.pc"), wrapper_pc));
     }
 
-    if json_output {
-        let paths: Vec<String> = files.iter().map(|(p, _)| p.display().to_string()).collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "ok": true,
-                "targetId": target_id,
-                "slug": slug,
-                "dir": engine_dir.display().to_string(),
-                "files": paths,
-            }))
-            .unwrap()
-        );
-    } else {
-        println!(
-            "Created custom engine `{target_id}` in {} (schema.json, engine.ts, scene.pc, ENGINE_SPEC.md).",
-            engine_dir.display()
-        );
+    for (path, content) in &files {
+        fs::write(path, content)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
     }
-    exit::DONE
+
+    let paths: Vec<String> = files.iter().map(|(p, _)| p.display().to_string()).collect();
+    Ok(json!({
+        "ok": true,
+        "targetId": target_id,
+        "slug": slug,
+        "surface": surface,
+        "wrapper": opts.wrapper,
+        "dir": engine_dir.display().to_string(),
+        "files": paths,
+    }))
+}
+
+pub(crate) fn run_new_engine_cli(arguments: &[String]) -> u8 {
+    let mut name: Option<String> = None;
+    let mut dir: Option<PathBuf> = None;
+    let mut label_override: Option<String> = None;
+    let mut surface: Option<String> = None;
+    let mut wrapper = false;
+    let mut bleed: Option<u32> = None;
+    let mut json_output = false;
+
+    let mut i = 0usize;
+    while i < arguments.len() {
+        match arguments[i].as_str() {
+            "--dir" | "-d" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork new engine: --dir requires a path.");
+                    return exit::USAGE;
+                };
+                dir = Some(PathBuf::from(val));
+            }
+            "--label" | "-l" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork new engine: --label requires a string.");
+                    return exit::USAGE;
+                };
+                label_override = Some(val.clone());
+            }
+            "--surface" | "-s" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork new engine: --surface requires 2d|webgl2|webgpu|dom|custom|portable-gpu.");
+                    return exit::USAGE;
+                };
+                surface = Some(val.clone());
+            }
+            "--wrapper" => wrapper = true,
+            "--bleed" => {
+                i += 1;
+                let Some(val) = arguments.get(i).and_then(|s| s.parse::<u32>().ok()) else {
+                    eprintln!("dotwork new engine: --bleed requires a non-negative integer (px).");
+                    return exit::USAGE;
+                };
+                bleed = Some(val);
+            }
+            "--json" => json_output = true,
+            "-h" | "--help" => {
+                println!("{NEW_USAGE}");
+                return exit::DONE;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("dotwork new engine: unknown flag `{flag}`.\n{NEW_USAGE}");
+                return exit::USAGE;
+            }
+            pos => {
+                if name.is_some() {
+                    eprintln!("dotwork new engine: unexpected extra argument `{pos}`.");
+                    return exit::USAGE;
+                }
+                name = Some(pos.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    let Some(raw_name) = name else {
+        eprintln!("dotwork new engine: missing <name>.\n{NEW_USAGE}");
+        return exit::USAGE;
+    };
+
+    match scaffold_custom_engine(&EngineScaffoldOpts {
+        name: raw_name,
+        dir,
+        label: label_override,
+        surface,
+        wrapper,
+        bleed,
+    }) {
+        Ok(receipt) => {
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
+            } else {
+                println!(
+                    "Created custom engine `{}` ({}) in {}.",
+                    receipt["targetId"].as_str().unwrap_or(""),
+                    receipt["surface"].as_str().unwrap_or("2d"),
+                    receipt["dir"].as_str().unwrap_or("")
+                );
+            }
+            exit::DONE
+        }
+        Err(msg) => {
+            eprintln!("dotwork new engine: {msg}");
+            exit::COMMAND_ERROR
+        }
+    }
 }
 
 pub(crate) fn run_init_cli(arguments: &[String]) -> u8 {

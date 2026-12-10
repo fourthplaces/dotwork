@@ -15,6 +15,10 @@ import {
   renderCodeErrorCard,
 } from './backing.ts';
 import {
+  defineShaderEngine,
+  parseCssColorRgba,
+} from './defineShaderEngine.ts';
+import {
   buildWebEngineScene,
   defineWebEngine,
   type SnapshotCapableHost,
@@ -30,6 +34,15 @@ import {
   generateEngineDts,
   synthesizeAiManifest,
 } from './schemaKit.ts';
+import {
+  createSurfaceUiBridge,
+  ensureWrapperLayers,
+} from './surfaceUiBridge.ts';
+import {
+  compileWebGlProgram,
+  getSharedWebGl2Pool,
+  ShaderCompileError,
+} from './webglPool.ts';
 import type { CodeRuntimeError } from './types.ts';
 
 /**
@@ -41,7 +54,14 @@ export function installGlobalEngineKit(): void {
   const g = globalThis as Record<string, unknown>;
   g.__dotworkEngineKit = {
     defineWebEngine,
+    defineShaderEngine,
     defineGpuEngine,
+    parseCssColorRgba,
+    compileWebGlProgram,
+    ShaderCompileError,
+    getSharedWebGl2Pool,
+    ensureWrapperLayers,
+    createSurfaceUiBridge,
     createDeterministicRng,
     createPortableGpuStepper,
     buildWebEngineScene,
@@ -68,6 +88,17 @@ function buildCodeError(
   err: unknown,
   sourceFile?: string,
 ): CodeRuntimeError {
+  if (err instanceof ShaderCompileError) {
+    return {
+      moduleName,
+      phase,
+      message: err.message,
+      stack: err.stack,
+      file: sourceFile ?? `shader.${err.stage}.glsl`,
+      line: err.line,
+      column: err.column,
+    };
+  }
   if (err instanceof Error) {
     const loc = parseErrorLocation(err.stack);
     return {

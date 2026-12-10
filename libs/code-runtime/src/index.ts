@@ -1,3 +1,4 @@
+export { RenderEngineRegistry, type RenderEnginePlugin } from '@dotwork/stage-protocol';
 export {
   loadCodeModule,
   mountGuardedBackingComponent,
@@ -32,6 +33,14 @@ export {
   type PortableGpuWebGL2RunnerHandle,
 } from './defineGpuEngine.ts';
 export {
+  DEFAULT_FULLSCREEN_VERTEX_SHADER,
+  defineShaderEngine,
+  parseCssColorRgba,
+  type ShaderEngineInteractionState,
+  type ShaderEngineSpec,
+  type ShaderUniformValue,
+} from './defineShaderEngine.ts';
+export {
   buildWebEngineScene,
   defineWebEngine,
   type SnapshotCapableHost,
@@ -39,14 +48,44 @@ export {
   type WebEngineDropSource,
   type WebEngineFrameContext,
   type WebEngineInput,
+  type WebEngineLayerPlacement,
   type WebEngineMode,
   type WebEngineNode,
   type WebEnginePointerEvent,
   type WebEngineScene,
   type WebEngineScriptRef,
   type WebEngineSpec,
+  type WebEngineSurfaceKind,
   type WebEngineViewport,
+  type WebEngineWebGpuContext,
 } from './defineWebEngine.ts';
+export {
+  createStaticSurfaceUiSnapshot,
+  createSurfaceUiBridge,
+  ensureWrapperLayers,
+  type SurfaceUiBox,
+  type SurfaceUiBridge,
+  type SurfaceUiBridgeOptions,
+  type SurfaceUiChildRect,
+  type SurfaceUiInteraction,
+  type SurfaceUiPointer,
+  type SurfaceUiSnapshot,
+  type WrapperLayers,
+} from './surfaceUiBridge.ts';
+export {
+  compileWebGlProgram,
+  getCachedUniformLocation,
+  getSharedWebGl2Pool,
+  parseGlslErrorLocation,
+  resetSharedWebGl2Pools,
+  resetSharedWebGl2State,
+  ShaderCompileError,
+  SharedWebGl2Pool,
+  type ShaderStage,
+  type SharedWebGl2PoolOptions,
+  type SharedWebGl2PoolStats,
+  type WebGlProgramCompiler,
+} from './webglPool.ts';
 export {
   buildIsolatedSurfaceUrl,
   createWebSurfaceHost,
@@ -83,6 +122,23 @@ export {
   type DotworkSurfaceBootConfig,
   type SurfaceScriptMeta,
 } from './surfaceRuntime.ts';
+export {
+  mountCustomEngineSurface,
+  unwrapEnginePlugin,
+  type CustomEngineModule,
+  type CustomEngineModuleExport,
+  type CustomEngineSurfaceUpdate,
+  type MountCustomEngineSurfaceOptions,
+  type MountedCustomEngineSurface,
+} from './surfaceMount.ts';
+export {
+  auditCanvasPixels,
+  bootMatrixMounts,
+  type MatrixCanvasAudit,
+  type MatrixEngineAuditReport,
+  type MatrixEngineError,
+  type MatrixEngineMountConfig,
+} from './matrixMounts.ts';
 export {
   captureEngineSnapshot,
   guardEnginePlugin,

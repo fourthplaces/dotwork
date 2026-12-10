@@ -23,6 +23,7 @@ import {
   installGlobalEngineKit,
   restoreEngineSnapshot,
 } from './engineLoader.ts';
+import { bootMatrixMounts, type MatrixEngineMountConfig } from './matrixMounts.ts';
 
 export interface SurfaceScriptMeta {
   component: string;
@@ -1452,6 +1453,17 @@ if (typeof document !== 'undefined') {
       }
     } catch {
       // Invalid bootstrap JSON
+    }
+  }
+  const matrixEl = document.getElementById('dw-matrix-engines');
+  if (matrixEl && matrixEl.textContent) {
+    try {
+      const cfg = JSON.parse(matrixEl.textContent) as MatrixEngineMountConfig;
+      if (cfg && cfg.engines && typeof cfg.engines === 'object') {
+        void bootMatrixMounts(cfg);
+      }
+    } catch {
+      // Invalid matrix engine bootstrap JSON
     }
   }
 }

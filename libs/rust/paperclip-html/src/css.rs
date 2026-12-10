@@ -7049,6 +7049,10 @@ fn write_base_props_type(
     out.push_str("  pcStyle?: PcStyleInput;\n");
     out.push_str("  $$scopeClassName?: string;\n");
     out.push_str("  children?: React.ReactNode;\n");
+    if matches!(comp.root, HtmlNode::MountedTarget { .. }) {
+        out.push_str("  onSurfaceEvent?: (event: string, detail?: unknown) => void;\n");
+        emitted_keys.insert("onSurfaceEvent".to_string());
+    }
     for k in ["className", "style", "pcStyle", "$$scopeClassName", "children"] {
         emitted_keys.insert(k.to_string());
     }
@@ -8230,12 +8234,27 @@ fn write_jsx_node(
                 }
             }
 
+            let class_attr = if is_root {
+                "className={rootClasses}".to_string()
+            } else {
+                format!("className=\"{class_name}\"")
+            };
+            let style_attr = if is_root {
+                Some(if has_dynamic_vars {
+                    "style={rootStyle}".to_string()
+                } else {
+                    "style={props.style}".to_string()
+                })
+            } else {
+                None
+            };
+
             let open_tag = if mc.bundle_extension.is_some() {
                 let src_ident = mount_src_ident(source_file, component_name);
-                let mut attrs = vec![
-                    format!("className=\"{class_name}\""),
-                    format!("src={{{src_ident}}}"),
-                ];
+                let mut attrs = vec![class_attr, format!("src={{{src_ident}}}")];
+                if let Some(sa) = style_attr {
+                    attrs.push(sa);
+                }
                 if !param_entries.is_empty() {
                     attrs.push(format!("params={{{}}}", format_jsx_obj(&param_entries)));
                 }
@@ -8260,10 +8279,15 @@ fn write_jsx_node(
                 format!("{} {}", mc.react_component, attrs.join(" "))
             } else if mc.esm_module_import.is_some() {
                 let engine_ident = mount_src_ident(source_file, component_name);
-                let mut attrs = vec![
-                    format!("className=\"{class_name}\""),
-                    format!("engine={{{engine_ident}}}"),
-                ];
+                let mut attrs = Vec::new();
+                if is_root {
+                    attrs.push("ref={ref as React.Ref<HTMLDivElement>}".to_string());
+                }
+                attrs.push(class_attr);
+                if let Some(sa) = style_attr {
+                    attrs.push(sa);
+                }
+                attrs.push(format!("engine={{{engine_ident}}}"));
                 if !param_entries.is_empty() {
                     attrs.push(format!("params={{{}}}", format_jsx_obj(&param_entries)));
                 }
@@ -8275,6 +8299,9 @@ fn write_jsx_node(
                         serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string());
                     attrs.push(format!("variants={{{variants_json}}}"));
                 }
+                if is_root {
+                    attrs.push("onSurfaceEvent={props.onSurfaceEvent}".to_string());
+                }
                 format!("{} {}", mc.react_component, attrs.join(" "))
             } else {
                 let params_expr = if param_entries.is_empty() {
@@ -8284,8 +8311,9 @@ fn write_jsx_node(
                 };
                 let variants_json =
                     serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string());
+                let style_part = style_attr.map(|s| format!(" {s}")).unwrap_or_default();
                 format!(
-                    "{} className=\"{class_name}\" target=\"{target}\" design=\"{component_name}\" params={{{params_expr}}} variants={{{variants_json}}}",
+                    "{} {class_attr}{style_part} target=\"{target}\" design=\"{component_name}\" params={{{params_expr}}} variants={{{variants_json}}}",
                     mc.react_component
                 )
             };

@@ -758,10 +758,20 @@ pub fn validate_instance_arg_types(
         let Some(ref ty) = target_prop.type_expr else {
             continue;
         };
-        // Skip bare single-segment references that might be forwarding an outer component's prop
-        // unless they resolve as a token in `caller_file`.
+        // Skip bare single-segment references or identifiers forwarding an enclosing component's
+        // prop (unless they resolve as a token in `caller_file`).
         if let Expr::Reference(ref path) = arg_expr {
             if graph.resolve_token(caller_file, path).is_none() {
+                continue;
+            }
+        }
+        if let Expr::Keyword(ref kw) = arg_expr {
+            let matches_caller_prop = graph.documents.get(caller_file).is_some_and(|caller_doc| {
+                caller_doc.components.iter().any(|c| {
+                    c.all_props().into_iter().any(|(_, p)| p.name == *kw)
+                })
+            });
+            if matches_caller_prop {
                 continue;
             }
         }

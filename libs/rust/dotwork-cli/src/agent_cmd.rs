@@ -18,51 +18,97 @@ use serde_json::{json, Value};
 
 use crate::exit;
 
-/// Recursively collect workspace `.pc` files and custom `engines/*/schema.json` schemas under `root`.
-pub(crate) fn collect_workspace_pc_and_schemas(
+fn walk_workspace_files(
     root: &Path,
-) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
-    let mut pc_files = BTreeMap::new();
-    let mut schemas = BTreeMap::new();
-
-    fn walk_pc(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name_s = name.to_string_lossy();
-            if path.is_dir() {
-                if matches!(
-                    name_s.as_ref(),
-                    "node_modules" | "target" | ".git" | "dist" | ".build" | ".next" | ".turbo"
-                ) || name_s.starts_with('.')
-                {
-                    continue;
-                }
-                walk_pc(root, &path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("pc") {
+    dir: &Path,
+    mut pc_out: Option<&mut BTreeMap<String, String>>,
+    schema_paths: &mut Vec<PathBuf>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut dir_has_engine_or_pc = false;
+    let mut candidate_schema: Option<PathBuf> = None;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_s = name.to_string_lossy();
+        if path.is_dir() {
+            if matches!(
+                name_s.as_ref(),
+                "node_modules" | "target" | ".git" | "dist" | ".build" | ".next" | ".turbo"
+            ) || name_s.starts_with('.')
+            {
+                continue;
+            }
+            subdirs.push(path);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("pc") {
+            dir_has_engine_or_pc = true;
+            if let Some(out) = pc_out.as_deref_mut() {
                 if let (Ok(rel), Ok(content)) = (path.strip_prefix(root), fs::read_to_string(&path))
                 {
-                    let rel_str = rel.to_string_lossy().replace('\\', "/");
-                    out.insert(rel_str, content);
+                    out.insert(rel.to_string_lossy().replace('\\', "/"), content);
                 }
             }
+        } else if matches!(name_s.as_ref(), "engine.ts" | "engine.tsx" | "engine.js" | "engine.mjs") {
+            dir_has_engine_or_pc = true;
+        } else if name_s.as_ref() == "schema.json" {
+            candidate_schema = Some(path);
         }
     }
+    if dir_has_engine_or_pc {
+        if let Some(schema_path) = candidate_schema {
+            schema_paths.push(schema_path);
+        }
+    }
+    subdirs.sort();
+    for sub in subdirs {
+        walk_workspace_files(root, &sub, pc_out.as_deref_mut(), schema_paths);
+    }
+}
 
-    walk_pc(root, root, &mut pc_files);
-
+fn collect_engines_dir_schemas(root: &Path, schema_paths: &mut Vec<PathBuf>) {
     let engines_dir = root.join("engines");
     if let Ok(entries) = fs::read_dir(&engines_dir) {
         for entry in entries.flatten() {
             let schema_path = entry.path().join("schema.json");
-            if let Ok(raw) = fs::read_to_string(&schema_path) {
-                if let Ok(rel) = schema_path.strip_prefix(root) {
-                    schemas.insert(rel.to_string_lossy().replace('\\', "/"), raw);
-                }
+            if schema_path.is_file() {
+                schema_paths.push(schema_path);
             }
+        }
+    }
+}
+
+/// Canonical recursive custom-engine `schema.json` discovery under `root`
+/// (both `engines/*/schema.json` and sibling `schema.json` next to any engine's `engine.ts` or `.pc` files).
+pub(crate) fn collect_engine_schema_paths(root: &Path) -> Vec<PathBuf> {
+    let mut schema_paths = Vec::new();
+    walk_workspace_files(root, root, None, &mut schema_paths);
+    collect_engines_dir_schemas(root, &mut schema_paths);
+    schema_paths.sort();
+    schema_paths.dedup();
+    schema_paths
+}
+
+/// Recursively collect workspace `.pc` files and custom engine `schema.json` manifests under `root`
+/// (both `engines/*/schema.json` and sibling `schema.json` next to any custom engine's `engine.ts` or `.pc` files).
+pub(crate) fn collect_workspace_pc_and_schemas(
+    root: &Path,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let mut pc_files = BTreeMap::new();
+    let mut schema_paths = Vec::new();
+    walk_workspace_files(root, root, Some(&mut pc_files), &mut schema_paths);
+    collect_engines_dir_schemas(root, &mut schema_paths);
+    schema_paths.sort();
+    schema_paths.dedup();
+
+    let mut schemas = BTreeMap::new();
+    for schema_path in schema_paths {
+        if let (Ok(rel), Ok(raw)) =
+            (schema_path.strip_prefix(root), fs::read_to_string(&schema_path))
+        {
+            schemas.insert(rel.to_string_lossy().replace('\\', "/"), raw);
         }
     }
 

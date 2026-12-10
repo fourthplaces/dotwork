@@ -11,7 +11,7 @@ import {
   resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
-import { selectHtmlCanvasCommand } from '../src/session/pcHtmlUpdate.ts';
+import { isHtmlCanvasNoOpUpdate, selectHtmlCanvasCommand } from '../src/session/pcHtmlUpdate.ts';
 import type { PcGraphInterface, PcLayerTree } from '../src/session/types.ts';
 
 describe('Paperclip Figma-style Layers AST projection', () => {
@@ -247,6 +247,23 @@ describe('Paperclip Figma-style Layers AST projection', () => {
         htmlOutputsByCanvas: { 'studio-showcase.pc': out },
       }),
       { kind: 'applyPayload', payload: out },
+    );
+
+    // Explicit empty htmlPatchesByCanvas[preferredPc] is a verified no-op (e.g. final commit matched
+    // last streamed preview) and must NOT trigger a redundant/racy full compilePcFile re-render.
+    assert.equal(
+      isHtmlCanvasNoOpUpdate(
+        { path: 'canvas.pc', htmlPatchesByCanvas: { 'canvas.pc': [] } },
+        'canvas.pc',
+      ),
+      true,
+    );
+    assert.equal(
+      isHtmlCanvasNoOpUpdate(
+        { path: 'canvas.pc', htmlPatchesByCanvas: { 'other.pc': [] } },
+        'canvas.pc',
+      ),
+      false,
     );
   });
 

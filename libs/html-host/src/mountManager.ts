@@ -456,6 +456,10 @@ export class HtmlMountManager {
       mount.container.appendChild(canvas);
       childHost.authoring.attachCanvasElement(mount.virtId, canvas);
     } else if (!childHost) {
+      // Wrapper mounts preserve real semantic HTML children even when the exotic skin is unavailable!
+      if (mount.container.getAttribute?.('data-dw-wrapper') === 'true') {
+        return;
+      }
       mount.container.style.display = 'flex';
       mount.container.style.alignItems = 'center';
       mount.container.style.justifyContent = 'center';
@@ -496,9 +500,7 @@ export class HtmlMountManager {
     const isGpuMount =
       caps?.surfaceKind === 'canvas' || caps?.previewPolicy?.cost === 'gpu';
     if (isGpuMount) {
-      const usesSharedPool = Boolean(
-        caps?.supportsMultiSurface && caps?.clockModel === 'scrubbable',
-      );
+      const usesSharedPool = Boolean(caps?.supportsMultiSurface);
       mount.disposeBudget = this.budget.register({
         id: mount.virtId,
         targetId: mount.target,

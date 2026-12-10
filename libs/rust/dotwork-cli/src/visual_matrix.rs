@@ -79,6 +79,30 @@ pub struct SnapshotDiffReport {
     pub passed: bool,
 }
 
+/// Custom engine shader/runtime/pixel sentinel report extracted from headless Chrome (`#dw-engine-report`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineVisualAudit {
+    #[serde(default)]
+    pub mounted_count: usize,
+    #[serde(default)]
+    pub bundle_errors: Vec<Value>,
+    #[serde(default)]
+    pub shader_errors: Vec<Value>,
+    #[serde(default)]
+    pub runtime_errors: Vec<Value>,
+    #[serde(default)]
+    pub overlay_pointer_blocks: Vec<String>,
+    #[serde(default)]
+    pub canvas_audits: Vec<Value>,
+    #[serde(default = "default_true")]
+    pub passed: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Complete visual matrix capture & layout audit result for one `.pc` file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +121,8 @@ pub struct VisualMatrixOutcome {
     pub sheet_height: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout_report: Option<MatrixLayoutReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine_report: Option<EngineVisualAudit>,
     pub layout_passed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_diff: Option<SnapshotDiffReport>,
@@ -235,6 +261,7 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
             sheet_width: None,
             sheet_height: None,
             layout_report: None,
+            engine_report: None,
             layout_passed: true,
             snapshot_diff: None,
             note: Some("No components found to render in matrix (token/style file).".to_string()),
@@ -254,6 +281,7 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
             sheet_width: None,
             sheet_height: None,
             layout_report: None,
+            engine_report: None,
             layout_passed: true,
             snapshot_diff: None,
             note: Some(format!(
@@ -275,6 +303,7 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
             sheet_width: None,
             sheet_height: None,
             layout_report: None,
+            engine_report: None,
             layout_passed: true,
             snapshot_diff: None,
             note: Some(
@@ -287,10 +316,16 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
 
     let lowered = paperclip_html::lower_html_css(&graph)
         .map_err(|e| format!("Failed to lower `{clean_rel}` to HTML/CSS: {e}"))?;
-    let (html_doc, sheet_w, sheet_h) =
+    let (mut html_doc, sheet_w, sheet_h) =
         paperclip_html::emit_html_matrix_sheet(&lowered, &cases, &clean_rel);
 
     let tmp_dir = tempfile::tempdir().map_err(|e| format!("Failed to create temp dir: {e}"))?;
+
+    // Bundle any referenced custom web engines in-process via `oxc` and hydrate them inside Chrome
+    // with SwiftShader WebGL2 + the single-source `surface-runtime.js` shader/pixel sentinel.
+    let (has_custom_engines, bundle_errors) =
+        prepare_matrix_custom_engines(root, &lowered, tmp_dir.path(), &mut html_doc);
+
     let html_path = tmp_dir.path().join("matrix.html");
     fs::write(&html_path, &html_doc)
         .map_err(|e| format!("Failed to write matrix HTML: {e}"))?;
@@ -307,22 +342,42 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
             .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
     }
 
-    // 1. Capture live browser layout measurements via `--dump-dom`.
-    let dump_out = Command::new(&chrome)
-        .args([
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--virtual-time-budget=1200",
-            &format!("--window-size={sheet_w},{sheet_h}"),
-            "--dump-dom",
-            &file_url,
-        ])
+    let mut base_chrome_args: Vec<String> = vec![
+        "--headless=new".to_string(),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--virtual-time-budget=1600".to_string(),
+    ];
+    if has_custom_engines {
+        base_chrome_args.extend([
+            "--enable-webgl".to_string(),
+            "--use-gl=angle".to_string(),
+            "--use-angle=swiftshader-webgl".to_string(),
+            "--enable-unsafe-swiftshader".to_string(),
+            "--allow-file-access-from-files".to_string(),
+        ]);
+    } else {
+        base_chrome_args.push("--disable-gpu".to_string());
+    }
+
+    // 1. Capture live browser layout & custom-engine sentinel telemetry via `--dump-dom`.
+    let mut dump_cmd = Command::new(&chrome);
+    dump_cmd.args(&base_chrome_args).args([
+        &format!("--window-size={sheet_w},{sheet_h}"),
+        "--dump-dom",
+        &file_url,
+    ]);
+    let dump_out = dump_cmd
         .output()
         .map_err(|e| format!("Failed to launch headless Chrome for layout audit: {e}"))?;
     let dom_str = String::from_utf8_lossy(&dump_out.stdout);
     let layout_report = extract_matrix_report_from_dom(&dom_str);
+    let mut engine_report = extract_engine_report_from_dom(&dom_str);
+    if !bundle_errors.is_empty() {
+        let rep = engine_report.get_or_insert_with(EngineVisualAudit::default);
+        rep.bundle_errors = bundle_errors;
+        rep.passed = false;
+    }
 
     // Adjust final screenshot height cleanly to actual rendered rows when known.
     let final_h = layout_report
@@ -341,17 +396,13 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
         .unwrap_or(sheet_h);
 
     // 2. Capture crisp real-browser PNG contact sheet via `--screenshot`.
-    let shot_out = Command::new(&chrome)
-        .args([
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--virtual-time-budget=1200",
-            &format!("--window-size={sheet_w},{final_h}"),
-            &format!("--screenshot={}", out_png.display()),
-            &file_url,
-        ])
+    let mut shot_cmd = Command::new(&chrome);
+    shot_cmd.args(&base_chrome_args).args([
+        &format!("--window-size={sheet_w},{final_h}"),
+        &format!("--screenshot={}", out_png.display()),
+        &file_url,
+    ]);
+    let shot_out = shot_cmd
         .output()
         .map_err(|e| format!("Failed to launch headless Chrome for screenshot: {e}"))?;
 
@@ -362,14 +413,20 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
 
     let png_bytes =
         fs::read(&out_png).map_err(|e| format!("Failed to read {}: {e}", out_png.display()))?;
-    let layout_passed = layout_report
+    let dom_layout_passed = layout_report
         .as_ref()
         .map(|r| r.failed_count == 0)
         .unwrap_or(true);
+    let engine_passed = engine_report.as_ref().map(|r| r.passed).unwrap_or(true);
+    let layout_passed = dom_layout_passed && engine_passed;
 
     Ok(VisualMatrixOutcome {
         available: true,
-        backend: "chrome-headless".to_string(),
+        backend: if has_custom_engines {
+            "chrome-headless-webgl".to_string()
+        } else {
+            "chrome-headless".to_string()
+        },
         target,
         path: clean_rel,
         case_count: cases.len(),
@@ -378,11 +435,155 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
         sheet_width: Some(sheet_w),
         sheet_height: Some(final_h),
         layout_report,
+        engine_report,
         layout_passed,
         snapshot_diff: None,
         note: None,
         png_bytes: Some(png_bytes),
     })
+}
+
+fn collect_mounted_custom_engines(
+    node: &paperclip_html::HtmlNode,
+    out: &mut BTreeMap<String, String>,
+) {
+    match node {
+        paperclip_html::HtmlNode::MountedTarget {
+            target,
+            source_file,
+            children,
+            ..
+        } => {
+            if !matches!(target.as_str(), "dotwork/skin" | "dotwork/brushwork" | "html") {
+                out.entry(target.clone()).or_insert_with(|| source_file.clone());
+            }
+            for ch in children {
+                collect_mounted_custom_engines(ch, out);
+            }
+        }
+        paperclip_html::HtmlNode::Element { children, .. } => {
+            for ch in children {
+                collect_mounted_custom_engines(ch, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn prepare_matrix_custom_engines(
+    root: &Path,
+    lowered: &paperclip_html::HtmlCssOutput,
+    tmp_dir: &Path,
+    html_doc: &mut String,
+) -> (bool, Vec<Value>) {
+    let mut targets = BTreeMap::new();
+    for comp in &lowered.components {
+        collect_mounted_custom_engines(&comp.root, &mut targets);
+    }
+    if targets.is_empty() {
+        return (false, Vec::new());
+    }
+
+    let engines_out_dir = tmp_dir.join("engines");
+    let _ = fs::create_dir_all(&engines_out_dir);
+    let mut bundle_errors = Vec::new();
+    let mut manifest_engines = serde_json::Map::new();
+
+    for (target_id, source_file) in &targets {
+        let scene_path = root.join(source_file);
+        let Some(engine_dir) = scene_path.parent() else {
+            continue;
+        };
+        let entry_name = ["engine.ts", "engine.tsx", "engine.js", "engine.mjs"]
+            .into_iter()
+            .find(|name| engine_dir.join(name).is_file());
+        let Some(entry_name) = entry_name else {
+            continue;
+        };
+        let mut engine_files = BTreeMap::new();
+        if let Ok(entries) = fs::read_dir(engine_dir) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    if let (Some(fname), Ok(content)) = (
+                        p.file_name().and_then(|s| s.to_str()),
+                        fs::read_to_string(&p),
+                    ) {
+                        if matches!(
+                            p.extension().and_then(|e| e.to_str()),
+                            Some("ts" | "tsx" | "js" | "mjs" | "json" | "glsl" | "wgsl")
+                        ) {
+                            engine_files.insert(fname.to_string(), content);
+                        }
+                    }
+                }
+            }
+        }
+        let bundled = dotwork_compiler::code_bundler::bundle_code_entry(
+            &engine_files,
+            entry_name,
+            dotwork_compiler::code_bundler::BundleTarget::WebEsm,
+        );
+        let rel_engine = engine_dir
+            .join(entry_name)
+            .strip_prefix(root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| entry_name.to_string());
+        if !bundled.ok {
+            for d in bundled.diagnostics {
+                bundle_errors.push(json!({
+                    "target": target_id,
+                    "phase": "bundle",
+                    "file": d.file.unwrap_or_else(|| rel_engine.clone()),
+                    "line": d.line,
+                    "column": d.column,
+                    "message": d.message,
+                }));
+            }
+            continue;
+        }
+        let slug: String = target_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let out_js = engines_out_dir.join(format!("{slug}.mjs"));
+        if fs::write(&out_js, &bundled.js).is_ok() {
+            manifest_engines.insert(
+                target_id.clone(),
+                json!({
+                    "url": format!("./engines/{slug}.mjs"),
+                    "sourceFile": rel_engine,
+                }),
+            );
+        }
+    }
+
+    if manifest_engines.is_empty() && bundle_errors.is_empty() {
+        return (false, Vec::new());
+    }
+
+    let runtime_js = include_str!("../../dotwork-server/assets/surface-runtime.js");
+    let _ = fs::write(tmp_dir.join("surface-runtime.js"), runtime_js);
+    let manifest_json = serde_json::to_string(&json!({ "engines": manifest_engines }))
+        .unwrap_or_else(|_| "{\"engines\":{}}".to_string());
+    let inject = format!(
+        "\n<script type=\"application/json\" id=\"dw-matrix-engines\">{manifest_json}</script>\n<script type=\"module\" src=\"./surface-runtime.js\"></script>\n"
+    );
+    if let Some(pos) = html_doc.rfind("</body>") {
+        html_doc.insert_str(pos, &inject);
+    } else {
+        html_doc.push_str(&inject);
+    }
+    (true, bundle_errors)
+}
+
+fn extract_engine_report_from_dom(dom: &str) -> Option<EngineVisualAudit> {
+    let marker = "id=\"dw-engine-report\"";
+    let idx = dom.find(marker)?;
+    let after_open = dom[idx..].find('>')? + idx + 1;
+    let end = dom[after_open..].find("</script>")? + after_open;
+    let raw_json = dom[after_open..end].trim();
+    serde_json::from_str::<EngineVisualAudit>(raw_json).ok()
 }
 
 fn extract_matrix_report_from_dom(dom: &str) -> Option<MatrixLayoutReport> {

@@ -48,6 +48,7 @@ const LOCAL_TOOL_NAMES: &[&str] = &[
     "dotwork_agent_context",
     "dotwork_kit_list",
     "dotwork_kit_add",
+    "dotwork_engine_scaffold",
     "dotwork_test_matrix",
     "paperclip_import",
     "paperclip_project_html",
@@ -458,6 +459,22 @@ pub fn local_tools_list() -> Vec<Value> {
                     "overwrite": { "type": "boolean", "description": "Overwrite existing customized primitive files (default false)." }
                 },
                 "required": ["primitives"]
+            }
+        }),
+        json!({
+            "name": "dotwork_engine_scaffold",
+            "description": "Scaffold a custom Paperclip rendering engine (`engines/<name>/{schema.json,engine.ts,scene.pc}` plus optional `wrapper.pc`) supporting `2d`, pooled `webgl2` (`defineShaderEngine`), `webgpu`, `dom`, or `portable-gpu`, with `--wrapper` mode for wrapping real interactive HTML children.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Engine slug name (e.g. \"liquid-glass\")." },
+                    "surface": { "type": "string", "description": "Rendering medium: 2d | webgl2 | webgpu | dom | custom | portable-gpu (defaults to webgl2 when wrapper=true)." },
+                    "wrapper": { "type": "boolean", "description": "Enable mixed-media wrapper mode (`embedModes: [\"wrapper\"]`, `acceptsChildrenFrom: [\"html\"]`) and emit `wrapper.pc`." },
+                    "bleed": { "type": "integer", "description": "Optional bleed padding in CSS px for underlay/overlay glow or refraction." },
+                    "label": { "type": "string", "description": "Optional human-readable label." },
+                    "dir": { "type": "string", "description": "Optional target project root directory." }
+                },
+                "required": ["name"]
             }
         }),
         json!({
@@ -1240,6 +1257,36 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
                 &cfg.cwd, primitives, target, dir, dry_run, overwrite,
             )?;
             Ok(text_block(&res))
+        }
+        "dotwork_engine_scaffold" => {
+            let name = args
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "dotwork_engine_scaffold requires `name`".to_string())?
+                .to_string();
+            let dir = args
+                .get("dir")
+                .and_then(Value::as_str)
+                .map(|p| cfg.cwd.join(p))
+                .or_else(|| Some(cfg.cwd.clone()));
+            let label = args.get("label").and_then(Value::as_str).map(str::to_string);
+            let surface = args.get("surface").and_then(Value::as_str).map(str::to_string);
+            let wrapper = args.get("wrapper").and_then(Value::as_bool).unwrap_or(false);
+            let bleed = args
+                .get("bleed")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            let receipt = crate::scaffold_cmd::scaffold_custom_engine(
+                &crate::scaffold_cmd::EngineScaffoldOpts {
+                    name,
+                    dir,
+                    label,
+                    surface,
+                    wrapper,
+                    bleed,
+                },
+            )?;
+            Ok(text_block(&receipt))
         }
         "dotwork_test_matrix" => {
             let path = args.get("path").and_then(Value::as_str);
