@@ -1454,14 +1454,14 @@ emit = ["compose"]
     let (code_bad, res_bad, err_bad) = run_json(&["check", "--targets"], Some(&work));
     assert_ne!(code_bad, 0, "expected drift failure, stderr: {err_bad}\nres: {res_bad}");
     assert_eq!(res_bad["ok"], json!(false));
-    let findings = res_bad["findings"].as_array().expect("findings array");
+    let diagnostics = res_bad["diagnostics"].as_array().expect("diagnostics array");
     assert!(
-        findings.iter().any(|f| f["code"] == "pc.target.missing_implementation" && f["target"] == "compose"),
-        "expected missing compose impl finding: {res_bad}"
+        diagnostics.iter().any(|d| d["code"] == "pc.target.missing_implementation" && d["line"].as_u64().unwrap_or(0) >= 1),
+        "expected missing compose impl diagnostic with real line span: {res_bad}"
     );
     assert!(
-        findings.iter().any(|f| f["code"] == "pc.target.missing_material_icon"),
-        "expected missing material icon finding: {res_bad}"
+        diagnostics.iter().any(|d| d["code"] == "pc.target.missing_material_icon" && d["line"] == json!(1)),
+        "expected missing material icon diagnostic with line 1: {res_bad}"
     );
 
     // 2. Add `material:` icon key + Compose implementation -> MUST pass with exit 0!
