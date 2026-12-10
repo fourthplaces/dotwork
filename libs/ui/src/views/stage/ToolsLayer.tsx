@@ -20,107 +20,14 @@ import type {
   StageInteractionHost,
   Transform,
 } from '@dotwork/stage-protocol';
-
-function toSurfacePoint(pt: Point, transform: Transform): Point {
-  const z = transform.z || 1;
-  return { x: (pt.x - transform.x) / z, y: (pt.y - transform.y) / z };
-}
-
-function computeEdgeAutoPan(cursorClient: Point, stageRect: Box): Point {
-  if (stageRect.width <= 0 || stageRect.height <= 0) return { x: 0, y: 0 };
-  const margin = Math.min(48, Math.max(12, Math.min(stageRect.width, stageRect.height) / 5));
-  const maxSpeed = 22;
-  const axisSpeed = (pos: number, minEdge: number, maxEdge: number): number => {
-    const distFromMin = pos - minEdge;
-    if (distFromMin < margin) {
-      const p = Math.min(2, (margin - distFromMin) / margin);
-      return -Math.min(maxSpeed, Math.max(2, p * p * maxSpeed * 0.65));
-    }
-    const distFromMax = maxEdge - pos;
-    if (distFromMax < margin) {
-      const p = Math.min(2, (margin - distFromMax) / margin);
-      return Math.min(maxSpeed, Math.max(2, p * p * maxSpeed * 0.65));
-    }
-    return 0;
-  };
-  return {
-    x: axisSpeed(cursorClient.x, stageRect.x, stageRect.x + stageRect.width),
-    y: axisSpeed(cursorClient.y, stageRect.y, stageRect.y + stageRect.height),
-  };
-}
-
-function computeGroupSnapDelta(args: {
-  groupBox: Box;
-  dxWorld: number;
-  dyWorld: number;
-  zoom: number;
-  snapBounds?: Box | null;
-  snapTargets?: readonly Box[];
-  disableSnap?: boolean;
-}): { dxWorld: number; dyWorld: number; guideX: number | null; guideY: number | null } {
-  let { dxWorld, dyWorld } = args;
-  let guideX: number | null = null;
-  let guideY: number | null = null;
-  if (args.disableSnap) return { dxWorld, dyWorld, guideX, guideY };
-  const z = Math.max(0.1, args.zoom || 1);
-  const thresh = 6 / z;
-  const xTargets: number[] = [];
-  const yTargets: number[] = [];
-  if (args.snapBounds && args.snapBounds.width > 0 && args.snapBounds.height > 0) {
-    xTargets.push(args.snapBounds.x + args.snapBounds.width / 2);
-    yTargets.push(args.snapBounds.y + args.snapBounds.height / 2);
-  }
-  if (args.snapTargets) {
-    for (const sib of args.snapTargets) {
-      if (sib.width <= 0 || sib.height <= 0) continue;
-      xTargets.push(sib.x, sib.x + sib.width / 2, sib.x + sib.width);
-      yTargets.push(sib.y, sib.y + sib.height / 2, sib.y + sib.height);
-    }
-  }
-  const bestSnap = (anchors: readonly [number, number, number], targets: readonly number[]) => {
-    let bestAbs = thresh + 1e-6;
-    let best: { delta: number; guide: number } | null = null;
-    for (const a of anchors) {
-      for (const t of targets) {
-        const diff = t - a;
-        const abs = Math.abs(diff);
-        if (abs < bestAbs) {
-          bestAbs = abs;
-          best = { delta: diff, guide: t };
-        }
-      }
-    }
-    return best;
-  };
-  if (xTargets.length > 0) {
-    const nextLeft = args.groupBox.x + dxWorld;
-    const snapX = bestSnap(
-      [nextLeft, nextLeft + args.groupBox.width / 2, nextLeft + args.groupBox.width],
-      xTargets,
-    );
-    if (snapX) {
-      dxWorld += snapX.delta;
-      guideX = snapX.guide;
-    }
-  }
-  if (yTargets.length > 0) {
-    const nextTop = args.groupBox.y + dyWorld;
-    const snapY = bestSnap(
-      [nextTop, nextTop + args.groupBox.height / 2, nextTop + args.groupBox.height],
-      yTargets,
-    );
-    if (snapY) {
-      dyWorld += snapY.delta;
-      guideY = snapY.guide;
-    }
-  }
-  return { dxWorld, dyWorld, guideX, guideY };
-}
 import {
   Selectable,
   type SelectableAccentColor,
   type SelectableSnapGuides,
 } from './Selectable.tsx';
+import { computeEdgeAutoPan, toSurfacePoint } from './stageGeometry.ts';
+import { MarqueeOverlay, type LiveMarqueeState } from './MarqueeOverlay.tsx';
+import { MultiSelectionGroupBox, type GroupDragOffset } from './MultiSelectionGroupBox.tsx';
 import { OverlayRenderer } from './OverlayRenderer.tsx';
 import { DoodleLayer, type StageDoodleStroke } from './DoodleLayer.tsx';
 import { PinOverlayLayer, type StageDraftPin, type StagePinItem } from './PinOverlayLayer.tsx';
@@ -377,13 +284,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const [liveToolStroke, setLiveToolStroke] = useState<Array<readonly [number, number]> | null>(
     null,
   );
-  const [liveMarquee, setLiveMarquee] = useState<{
-    startSurface: Point;
-    currentSurface: Point;
-    additive: boolean;
-    deep: boolean;
-    spaceHeld: boolean;
-  } | null>(null);
+  const [liveMarquee, setLiveMarquee] = useState<LiveMarqueeState | null>(null);
   const marqueeCandidateRef = useRef<{
     pointerId: number;
     startClient: Point;
@@ -401,10 +302,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
   onMarqueeSelectRef.current = props.onMarqueeSelect;
   const onPanViewportRef = useRef(props.onPanViewport);
   onPanViewportRef.current = props.onPanViewport;
-  const [groupDragOffset, setGroupDragOffset] = useState<{
-    dxWorld: number;
-    dyWorld: number;
-  } | null>(null);
+  const [groupDragOffset, setGroupDragOffset] = useState<GroupDragOffset | null>(null);
   const groupDragCleanupRef = useRef<(() => void) | null>(null);
   const toolStrokeRef = useRef<Array<readonly [number, number]>>([]);
   const toolDrawingRef = useRef(false);
@@ -1554,83 +1452,11 @@ export function ToolsLayer(props: ToolsLayerProps) {
         </svg>
       ) : null}
       {/* Live marquee / rubber-band selection rectangle (world-anchored so edge auto-pan stays pinned) */}
-      {liveMarquee
-        ? (() => {
-            const z = props.transform.z || 1;
-            const sx = liveMarquee.startSurface.x * z + props.transform.x;
-            const sy = liveMarquee.startSurface.y * z + props.transform.y;
-            const cx = liveMarquee.currentSurface.x * z + props.transform.x;
-            const cy = liveMarquee.currentSurface.y * z + props.transform.y;
-            const left = Math.min(sx, cx);
-            const top = Math.min(sy, cy);
-            const width = Math.max(1, Math.abs(cx - sx));
-            const height = Math.max(1, Math.abs(cy - sy));
-            const liveCount = (props.selected ? 1 : 0) + (props.extraSelected?.length ?? 0);
-            const modeTag = liveMarquee.spaceHeld
-              ? 'Move box'
-              : liveMarquee.deep
-                ? '⌘ Deep'
-                : liveMarquee.additive
-                  ? '⇧ Add'
-                  : null;
-            const hudText =
-              modeTag && liveCount > 0
-                ? `${modeTag} · ${liveCount}`
-                : modeTag
-                  ? modeTag
-                  : liveCount > 0
-                    ? `${liveCount}`
-                    : null;
-            return (
-              <div
-                data-testid="marquee-selection-box"
-                aria-hidden="true"
-                style={{
-                  position: 'absolute',
-                  left: `${left}px`,
-                  top: `${top}px`,
-                  width: `${width}px`,
-                  height: `${height}px`,
-                  border: liveMarquee.deep
-                    ? '1px solid rgba(168, 85, 247, 0.95)'
-                    : '1px solid rgba(96, 149, 255, 0.92)',
-                  background: liveMarquee.deep
-                    ? 'rgba(168, 85, 247, 0.14)'
-                    : 'rgba(96, 149, 255, 0.14)',
-                  borderRadius: 2,
-                  pointerEvents: 'none',
-                  zIndex: 28,
-                  boxSizing: 'border-box',
-                }}
-              >
-                {hudText && width >= 28 && height >= 18 ? (
-                  <span
-                    data-testid="marquee-hud-pill"
-                    style={{
-                      position: 'absolute',
-                      right: 4,
-                      bottom: 4,
-                      padding: '1px 6px',
-                      borderRadius: 999,
-                      background: liveMarquee.deep
-                        ? 'rgba(126, 34, 206, 0.92)'
-                        : 'rgba(30, 58, 138, 0.9)',
-                      color: '#f8fafc',
-                      fontSize: 10,
-                      fontWeight: 600,
-                      letterSpacing: '0.02em',
-                      whiteSpace: 'nowrap',
-                      lineHeight: '14px',
-                      boxShadow: '0 2px 6px rgba(0, 0, 0, 0.35)',
-                    }}
-                  >
-                    {hudText}
-                  </span>
-                ) : null}
-              </div>
-            );
-          })()
-        : null}
+      <MarqueeOverlay
+        marquee={liveMarquee}
+        transform={props.transform}
+        selectedCount={(props.selected ? 1 : 0) + (props.extraSelected?.length ?? 0)}
+      />
 
       {/* Crisp artboard frame title strips (Paperclip / Figma style — click to select, drag to move) */}
       {(props.frameHeaders ?? []).map((fh) => {
@@ -2021,174 +1847,34 @@ export function ToolsLayer(props: ToolsLayerProps) {
           interactive={false}
         />
       ))}
-      {props.selected && (props.extraSelected?.length ?? 0) > 0
-        ? (() => {
-            const allBoxes = [props.selected.box, ...(props.extraSelected ?? []).map((i) => i.box)];
-            let minX = Infinity;
-            let minY = Infinity;
-            let maxX = -Infinity;
-            let maxY = -Infinity;
-            for (const b of allBoxes) {
-              if (b.x < minX) minX = b.x;
-              if (b.y < minY) minY = b.y;
-              if (b.x + b.width > maxX) maxX = b.x + b.width;
-              if (b.y + b.height > maxY) maxY = b.y + b.height;
-            }
-            if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
-            const groupWorldBox: Box = {
-              x: minX,
-              y: minY,
-              width: maxX - minX,
-              height: maxY - minY,
-            };
-            const dxW = groupDragOffset?.dxWorld ?? 0;
-            const dyW = groupDragOffset?.dyWorld ?? 0;
-            const left = (minX + dxW) * props.transform.z + props.transform.x;
-            const top = (minY + dyW) * props.transform.z + props.transform.y;
-            const width = groupWorldBox.width * props.transform.z;
-            const height = groupWorldBox.height * props.transform.z;
-            const canMoveGroup = Boolean(props.onMoveSelectedGroup && !props.placingComment);
-            const handleGroupPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-              if (!canMoveGroup || e.button !== 0 || e.pointerType === 'touch') return;
-              // Allow Shift/Cmd/Ctrl+drag on the group box to start a marquee instead of moving.
-              if (e.shiftKey || e.metaKey || e.ctrlKey) return;
-              e.stopPropagation();
-              const startX = e.clientX;
-              const startY = e.clientY;
-              const z = Math.max(0.1, transformRef.current.z || 1);
-              const snapBounds =
-                props.stageSize.width > 0 && props.stageSize.height > 0
-                  ? { x: 0, y: 0, width: props.stageSize.width, height: props.stageSize.height }
-                  : null;
-              let moved = false;
-              let lastDxWorld = 0;
-              let lastDyWorld = 0;
-
-              const resetUi = () => {
-                setGroupDragOffset(null);
-                setSnapGuides(null);
-                setSelectionGestureActive(false);
-              };
-
-              const onMove = (ev: PointerEvent) => {
-                let dxScreen = ev.clientX - startX;
-                let dyScreen = ev.clientY - startY;
-                if (!moved && Math.hypot(dxScreen, dyScreen) < 3) return;
-                if (!moved) {
-                  moved = true;
-                  suppressNextClickRef.current = true;
-                  clearHoverOverlays();
-                  setSelectionGestureActive(true);
-                  props.onMoveSelectedGroup?.(0, 0, 'start');
-                }
-                if (ev.shiftKey) {
-                  if (Math.abs(dxScreen) >= Math.abs(dyScreen)) dyScreen = 0;
-                  else dxScreen = 0;
-                }
-                const snapped = computeGroupSnapDelta({
-                  groupBox: groupWorldBox,
-                  dxWorld: dxScreen / z,
-                  dyWorld: dyScreen / z,
-                  zoom: z,
-                  snapBounds,
-                  snapTargets: props.snapTargets,
-                  disableSnap: ev.altKey,
-                });
-                lastDxWorld = Math.round(snapped.dxWorld);
-                lastDyWorld = Math.round(snapped.dyWorld);
-                setSnapGuides(
-                  snapped.guideX !== null || snapped.guideY !== null
-                    ? { x: snapped.guideX, y: snapped.guideY }
-                    : null,
-                );
-                setGroupDragOffset({ dxWorld: lastDxWorld, dyWorld: lastDyWorld });
-                props.onMoveSelectedGroup?.(lastDxWorld, lastDyWorld, 'move');
-              };
-
-              const onKeyDown = (ev: KeyboardEvent) => {
-                if (ev.key !== 'Escape') return;
-                ev.preventDefault();
-                ev.stopPropagation();
-                cleanup();
-                resetUi();
-                if (moved) {
-                  suppressNextClickRef.current = true;
-                  props.onMoveSelectedGroup?.(0, 0, 'cancel');
-                }
-              };
-
-              const onUp = () => {
-                cleanup();
-                resetUi();
-                if (moved && (lastDxWorld !== 0 || lastDyWorld !== 0)) {
-                  suppressNextClickRef.current = true;
-                  props.onMoveSelectedGroup?.(lastDxWorld, lastDyWorld, 'end');
-                }
-              };
-
-              const cleanup = () => {
-                window.removeEventListener('pointermove', onMove);
-                window.removeEventListener('pointerup', onUp);
-                window.removeEventListener('pointercancel', onUp);
-                window.removeEventListener('keydown', onKeyDown, true);
-                if (groupDragCleanupRef.current === cleanup) {
-                  groupDragCleanupRef.current = null;
-                }
-              };
-
+      {props.selected && (props.extraSelected?.length ?? 0) > 0 ? (
+        <MultiSelectionGroupBox
+          boxes={[props.selected.box, ...(props.extraSelected ?? []).map((i) => i.box)]}
+          transform={props.transform}
+          stageSize={props.stageSize}
+          snapTargets={props.snapTargets}
+          offset={groupDragOffset}
+          canMove={Boolean(props.onMoveSelectedGroup && !props.placingComment)}
+          onOffsetChange={setGroupDragOffset}
+          onSnapGuidesChange={setSnapGuides}
+          onGestureActiveChange={(active) => {
+            setSelectionGestureActive(active);
+            if (active) clearHoverOverlays();
+          }}
+          onGestureConsumedClick={() => {
+            suppressNextClickRef.current = true;
+          }}
+          onMoveGroup={props.onMoveSelectedGroup}
+          registerCleanup={(cleanup) => {
+            if (cleanup) {
               groupDragCleanupRef.current?.();
               groupDragCleanupRef.current = cleanup;
-              window.addEventListener('pointermove', onMove);
-              window.addEventListener('pointerup', onUp);
-              window.addEventListener('pointercancel', onUp);
-              window.addEventListener('keydown', onKeyDown, true);
-            };
-            const pillText = groupDragOffset
-              ? `${groupDragOffset.dxWorld >= 0 ? '+' : ''}${groupDragOffset.dxWorld}, ${groupDragOffset.dyWorld >= 0 ? '+' : ''}${groupDragOffset.dyWorld}`
-              : `${allBoxes.length} selected`;
-            return (
-              <div
-                data-testid="multi-selection-group-box"
-                onPointerDown={handleGroupPointerDown}
-                style={{
-                  position: 'absolute',
-                  left: `${left}px`,
-                  top: `${top}px`,
-                  width: `${width}px`,
-                  height: `${height}px`,
-                  border: groupDragOffset
-                    ? '1.5px solid rgba(96, 149, 255, 0.95)'
-                    : '1px dashed rgba(96, 149, 255, 0.72)',
-                  background: groupDragOffset ? 'rgba(96, 149, 255, 0.06)' : 'transparent',
-                  borderRadius: 4,
-                  pointerEvents: canMoveGroup ? 'auto' : 'none',
-                  cursor: canMoveGroup ? (groupDragOffset ? 'grabbing' : 'grab') : 'default',
-                  zIndex: 14,
-                }}
-              >
-                <span
-                  style={{
-                    position: 'absolute',
-                    top: -22,
-                    right: 0,
-                    padding: '1px 7px',
-                    borderRadius: 999,
-                    background: '#3b82f6',
-                    color: '#ffffff',
-                    fontSize: 10,
-                    fontWeight: 600,
-                    letterSpacing: '0.02em',
-                    whiteSpace: 'nowrap',
-                    pointerEvents: 'none',
-                    boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
-                  }}
-                >
-                  {pillText}
-                </span>
-              </div>
-            );
-          })()
-        : null}
+            } else {
+              groupDragCleanupRef.current = null;
+            }
+          }}
+        />
+      ) : null}
 
       {/* Zoom-matched inline canvas text editor (double-click any text node) */}
       {props.inlineTextEdit ? (

@@ -9,6 +9,9 @@
     "./styles.css": "./src/styles.css",
     "./desktop.css": "./src/styles/desktop.css"
   },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  },
   "peerDependencies": {
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

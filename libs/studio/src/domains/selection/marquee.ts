@@ -1,16 +1,10 @@
 import type {
   Box,
-  EngineSelectionManipulator,
-  InspectorSection,
   NodeRect,
-  PcGraphInterface,
+  NodeRef,
   PcLayerNode,
   PcLayerTree,
-  PcMutationOp,
   Point,
-  SelectionManipulatorContext,
-  SelectionTransformPlan,
-  Size,
 } from '@dotwork/stage-protocol';
 import type { EditingScope } from './state.ts';
 
@@ -101,10 +95,10 @@ function findNodeById(nodes: readonly PcLayerNode[], targetId: string): PcLayerN
  * Resolve Figma-grade hierarchy-aware marquee selection IDs for a world-space drag box:
  * - Any ancestor container whose box contains `start` is treated as an enclosing container so
  *   dragging *inside* an artboard/container selects its children rather than the container itself.
+ * - Leaf elements (or non-deep component instances) under `start` remain selectable when dragged across.
  * - Dragging from empty canvas across artboards/frames selects the top-level intersected frames
  *   without redundant nested children.
- * - Normal drag stops at component instance boundaries; holding `Cmd`/`Ctrl` (`deep: true`)
- *   descends into containers & instances to select the deepest intersecting elements.
+ * - Holding `Cmd`/`Ctrl` (`deep: true`) descends into containers & instances to select deepest hits.
  */
 export function resolveMarqueeSelection(input: MarqueeSelectionInput): string[] {
   const marquee = normalizeMarqueeBox(input.start, input.current);
@@ -145,7 +139,6 @@ export function resolveMarqueeSelection(input: MarqueeSelectionInput): string[] 
         const isInstance = node.kind === 'instance';
 
         if (!box) {
-          // Virtual wrapper (e.g., document/scene/slot container without own rect): descend.
           if (kids.length > 0 && collect(kids)) {
             matchedAny = true;
           }
@@ -153,8 +146,6 @@ export function resolveMarqueeSelection(input: MarqueeSelectionInput): string[] 
         }
 
         if (!boxesIntersect(marquee, box)) {
-          // Even if a container clips or has overflow children outside its own box, still check
-          // children for frames/groups? Standard layout boxes contain children; skip when disjoint.
           continue;
         }
 
@@ -162,10 +153,6 @@ export function resolveMarqueeSelection(input: MarqueeSelectionInput): string[] 
         const canDescend = kids.length > 0 && (!isInstance || deep);
 
         if (startInside && canDescend) {
-          // Started dragging inside a container: descend into its children so dragging inside a
-          // frame or flex container selects the children inside it instead of the enclosing frame.
-          // Leaf elements (or non-deep component instances) that happen to sit under `start` are
-          // NOT skipped — they remain selectable when the marquee drags across them.
           if (collect(kids)) {
             matchedAny = true;
           }
@@ -181,7 +168,6 @@ export function resolveMarqueeSelection(input: MarqueeSelectionInput): string[] 
           }
         }
 
-        // Select this node and prune its descendants to prevent noisy parent+child duplicates.
         pushHit(node.virtId);
         matchedAny = true;
       }
@@ -192,7 +178,6 @@ export function resolveMarqueeSelection(input: MarqueeSelectionInput): string[] 
     return hits;
   }
 
-  // Fallback for flat entity-based engines (e.g. Brushwork / Skin / custom canvas engines)
   if (input.entities && input.entities.length > 0) {
     const hits: string[] = [];
     const seen = new Set<string>();
@@ -209,123 +194,123 @@ export function resolveMarqueeSelection(input: MarqueeSelectionInput): string[] 
   return [];
 }
 
-export interface MultiSelectMoveItem {
-  id: string;
-  label: string;
-  box: Box;
-}
-
-export interface MultiSelectMoveContext {
-  manipulator: EngineSelectionManipulator | null;
-  items: readonly MultiSelectMoveItem[];
-  stageSize: Size;
-  zoom: number;
-  inspectorSections: readonly InspectorSection[];
-  pcInterface?: PcGraphInterface | null;
+export interface SelectAllInput {
   pcTree?: PcLayerTree | null;
-  rects?: Readonly<Record<string, Box>>;
-}
-
-function buildItemCtx(
-  item: MultiSelectMoveItem,
-  ctx: MultiSelectMoveContext,
-): SelectionManipulatorContext {
-  return {
-    entityId: item.id,
-    entityLabel: item.label,
-    box: item.box,
-    stageSize: ctx.stageSize,
-    zoom: ctx.zoom || 1,
-    inspectorSections: ctx.inspectorSections,
-    pcInterface: ctx.pcInterface,
-    pcTree: ctx.pcTree,
-    rects: ctx.rects as Record<string, Box> | undefined,
-  };
+  selectedEntityIds?: readonly string[];
+  scopeStack?: readonly EditingScope[];
+  entities?: readonly { id: string; hidden?: boolean; isBackdrop?: boolean }[];
 }
 
 /**
- * Returns true when at least one item in a multi-selection supports direct Move
- * (e.g., multiple marquee-selected artboards or positioned canvas entities).
+ * Figma-grade context-aware Select All (`Cmd+A` / `Ctrl+A`):
+ * - Nothing selected (or top-level artboards selected): selects all top-level frames in the active scope.
+ * - Nested element selected: selects all siblings inside its parent container.
+ * - All siblings already selected: steps up one level to select the parent's siblings, expanding
+ *   progressively up to all top-level frames on repeated presses.
+ * - Component Workshop scope: scopes to the active component's children.
+ * - Non-Paperclip flat-entity engines: selects all visible non-backdrop entities.
  */
-export function canMoveSelectedGroup(ctx: MultiSelectMoveContext): boolean {
-  if (!ctx.manipulator || ctx.items.length < 2) return false;
-  return ctx.items.some((item) => ctx.manipulator!.describeSelection(buildItemCtx(item, ctx)).canMove);
-}
+export function resolveSelectAllIds(input: SelectAllInput): string[] {
+  const pcTree = input.pcTree;
+  if (pcTree && pcTree.nodes.length > 0) {
+    const topScope =
+      input.scopeStack && input.scopeStack.length > 0
+        ? input.scopeStack[input.scopeStack.length - 1]
+        : null;
 
-/**
- * Plan an atomic group move or arrow-key nudge across all movable items in a multi-selection.
- * Merges Paperclip `pcMutate` ops into a single transaction so Undo/Redo reverts the entire group
- * move in one step, and collects any engine control updates cleanly.
- */
-export function planMultiSelectionMove(
-  ctx: MultiSelectMoveContext,
-  args: {
-    dxWorld: number;
-    dyWorld: number;
-    mode: 'move' | 'nudge';
-    coalesceKey?: string;
-  },
-): SelectionTransformPlan[] {
-  if (!ctx.manipulator || ctx.items.length === 0) return [];
-  if (Math.abs(args.dxWorld) < 1e-4 && Math.abs(args.dyWorld) < 1e-4) return [];
-
-  const scale = Math.max(0.1, ctx.zoom || 1);
-  const pcOps: PcMutationOp[] = [];
-  const controlUpdates: Array<Extract<SelectionTransformPlan, { kind: 'controls' }>['updates'][number]> = [];
-  let movedCount = 0;
-
-  for (const item of ctx.items) {
-    const itemCtx = buildItemCtx(item, ctx);
-    const caps = ctx.manipulator.describeSelection(itemCtx);
-    if (!caps.canMove) continue;
-
-    const plan =
-      args.mode === 'nudge'
-        ? ctx.manipulator.planTransform(
-            {
-              kind: 'nudge',
-              dxPx: args.dxWorld,
-              dyPx: args.dyWorld,
-              dxNorm: args.dxWorld / Math.max(1, ctx.stageSize.width),
-              dyNorm: args.dyWorld / Math.max(1, ctx.stageSize.height),
-            },
-            itemCtx,
-          )
-        : ctx.manipulator.planTransform(
-            {
-              kind: 'move',
-              dxScreen: args.dxWorld * scale,
-              dyScreen: args.dyWorld * scale,
-              phase: 'end',
-              startBox: item.box,
-              coalesceKey: args.coalesceKey ?? `group-move:${item.id}`,
-            },
-            itemCtx,
-          );
-
-    if (!plan) continue;
-    movedCount += 1;
-    if (plan.kind === 'pcMutate') {
-      pcOps.push(...plan.ops);
-    } else if (plan.kind === 'controls') {
-      controlUpdates.push(...plan.updates);
+    let scopeRoots: readonly PcLayerNode[] = pcTree.nodes;
+    if (topScope?.kind === 'component' && topScope.componentVirtId) {
+      const scoped = findNodeById(pcTree.nodes, topScope.componentVirtId);
+      if (scoped) {
+        scopeRoots = scoped.children && scoped.children.length > 0 ? scoped.children : [scoped];
+      }
+    } else if (
+      pcTree.nodes.length === 1 &&
+      pcTree.nodes[0]!.isDocumentRoot &&
+      pcTree.nodes[0]!.children &&
+      pcTree.nodes[0]!.children.length > 0
+    ) {
+      scopeRoots = pcTree.nodes[0]!.children;
     }
+
+    const rootIds = scopeRoots.map((n) => n.virtId);
+    const currentIds = (input.selectedEntityIds ?? []).filter(Boolean);
+    if (currentIds.length === 0) {
+      return rootIds;
+    }
+
+    const parentByVirtId = new Map<string, PcLayerNode | null>();
+    const nodeByVirtId = new Map<string, PcLayerNode>();
+    const indexNodes = (nodes: readonly PcLayerNode[], parent: PcLayerNode | null) => {
+      for (const n of nodes) {
+        nodeByVirtId.set(n.virtId, n);
+        parentByVirtId.set(n.virtId, parent);
+        if (n.children && n.children.length > 0) {
+          indexNodes(n.children, n);
+        }
+      }
+    };
+    indexNodes(scopeRoots, null);
+
+    const primaryNode = nodeByVirtId.get(currentIds[0]!);
+    if (!primaryNode) {
+      return rootIds;
+    }
+
+    const parent = parentByVirtId.get(primaryNode.virtId) ?? null;
+    const siblingNodes = parent ? (parent.children ?? []) : scopeRoots;
+    const siblingIds = siblingNodes.map((n) => n.virtId);
+    const siblingSet = new Set(siblingIds);
+
+    const allInSameParent = currentIds.every((id) => siblingSet.has(id));
+    if (!allInSameParent) {
+      return rootIds;
+    }
+
+    const currentSet = new Set(currentIds);
+    const allSiblingsSelected = siblingIds.every((id) => currentSet.has(id));
+    if (!allSiblingsSelected) {
+      return siblingIds;
+    }
+
+    if (parent) {
+      const grandParent = parentByVirtId.get(parent.virtId) ?? null;
+      const parentSiblings = grandParent ? (grandParent.children ?? []) : scopeRoots;
+      return parentSiblings.map((n) => n.virtId);
+    }
+
+    return rootIds;
   }
 
-  const plans: SelectionTransformPlan[] = [];
-  if (pcOps.length > 0) {
-    const verb = args.mode === 'nudge' ? 'Nudge' : 'Move';
-    plans.push({
-      kind: 'pcMutate',
-      label: `${verb} ${movedCount} ${movedCount === 1 ? 'item' : 'items'}`,
-      ops: pcOps,
-    });
+  if (input.entities && input.entities.length > 0) {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const ent of input.entities) {
+      if (ent.hidden || ent.isBackdrop) continue;
+      if (!seen.has(ent.id)) {
+        seen.add(ent.id);
+        out.push(ent.id);
+      }
+    }
+    return out;
   }
-  if (controlUpdates.length > 0) {
-    plans.push({
-      kind: 'controls',
-      updates: controlUpdates,
-    });
-  }
-  return plans;
+
+  return [];
+}
+
+/** Build a canonical single-selection `NodeRef` for a resolved entity/node ID. */
+export function buildSelectionNodeRef(args: {
+  id: string;
+  pcNode?: PcLayerNode | null;
+  rectMeta?: NodeRect | null;
+  targetId: string;
+}): NodeRef {
+  return {
+    targetId: args.targetId,
+    surfaceId: 'main',
+    mountPath: [],
+    runtimeId: args.rectMeta?.nodeId ?? args.id,
+    virtId: args.pcNode?.virtId ?? args.id,
+    sourceId: args.pcNode?.sourceId ?? args.rectMeta?.sourceId ?? args.id,
+  };
 }

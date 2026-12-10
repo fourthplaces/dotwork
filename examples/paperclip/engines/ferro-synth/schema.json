@@ -1,0 +1,29 @@
+{
+  "id": "custom/ferro-synth",
+  "label": "Ferro Synth",
+  "description": "Living magnetic ferrofluid & thin-film iridescent mercury WebGL2 wrapper reacting to real HTML children and cursor magnetism.",
+  "runtime": "web-dom",
+  "surface": "webgl2",
+  "layer": "both",
+  "bleed": 22,
+  "mountable": true,
+  "embedModes": ["wrapper", "layer"],
+  "acceptsChildrenFrom": ["html"],
+  "allowUnknownElements": false,
+  "elements": [
+    {
+      "tag": "Surface",
+      "description": "Living magnetic ferrofluid surface wrapping real HTML children with underlay physics and Layer-2 optical glint.",
+      "args": [
+        { "name": "magnetism", "type": "number", "default": 1.15, "min": 0.0, "max": 2.0, "step": 0.05 },
+        { "name": "iridescence", "type": "number", "default": 1.35, "min": 0.0, "max": 2.0, "step": 0.05 },
+        { "name": "fluidity", "type": "number", "default": 0.95, "min": 0.1, "max": 2.0, "step": 0.05 },
+        { "name": "depth", "type": "number", "default": 1.2, "min": 0.2, "max": 2.0, "step": 0.05 },
+        { "name": "radius", "type": "number", "default": 22, "min": 4, "max": 48, "step": 1 },
+        { "name": "coreColor", "type": "color", "default": "#07060e" },
+        { "name": "plasmaColor", "type": "color", "default": "#38f2ff" },
+        { "name": "goldColor", "type": "color", "default": "#ff4fd8" }
+      ]
+    }
+  ]
+}

@@ -642,12 +642,26 @@ test('defineShaderEngine auto-binds schema args, colors, child rects, and dual-l
   });
 
   const host = plugin.createHost(fakeHostCtx()) as SnapshotCapableHost;
+  const order: string[] = [];
+  const origRenderToCanvas = pool.renderToCanvas.bind(pool);
+  pool.renderToCanvas = (target, w, h, draw) => {
+    order.push(`begin:${w}x${h}`);
+    const ok = origRenderToCanvas(target, w, h, draw);
+    order.push(`end:${w}x${h}`);
+    return ok;
+  };
   host.authoring?.attachSurfaceElement?.('main', hostEl as unknown as HTMLElement);
 
-  // Both underlay AND overlay canvases are drawn in 1 single WebGL2 context!
+  // Both underlay AND overlay canvases are drawn in 1 single WebGL2 context, strictly sequentially
+  // (never re-entrantly inside the outer pool draw so overlay clears never corrupt underlay)!
   assert.equal(counts.contextsCreated, 1);
   assert.equal(counts.programsLinked, 2);
   assert.equal(counts.drawCalls, 2);
+  assert.equal(order.length, 4);
+  assert.match(order[0]!, /^begin:/);
+  assert.match(order[1]!, /^end:/);
+  assert.match(order[2]!, /^begin:/);
+  assert.match(order[3]!, /^end:/);
   assert.equal(uniformsSet.get('uViscosity'), 0.65);
   assert.deepEqual(uniformsSet.get('uAccent'), [1, 0, 128 / 255]);
   assert.equal(uniformsSet.get('uChildCount'), 1);

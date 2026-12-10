@@ -1269,17 +1269,37 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               onEvent: onSurfaceEventHandler,
             });
 
+        let insideOuterPoolDraw = false;
+        const pendingOverlayDraws: Array<
+          (gl: WebGL2RenderingContext, compileProgram: WebGlProgramCompiler) => void
+        > = [];
+        const flushOverlayDraw = (
+          draw: (gl: WebGL2RenderingContext, compileProgram: WebGlProgramCompiler) => void,
+        ): boolean => {
+          if (!overlayCanvas) return false;
+          if (canvas && (overlayCanvas.width !== canvas.width || overlayCanvas.height !== canvas.height)) {
+            overlayCanvas.width = canvas.width;
+            overlayCanvas.height = canvas.height;
+          }
+          const pool = spec.webglPool ?? getSharedWebGl2Pool(overlayCanvas.ownerDocument);
+          return pool.renderToCanvas(
+            overlayCanvas,
+            overlayCanvas.width,
+            overlayCanvas.height,
+            draw,
+          );
+        };
         const renderOverlay =
           overlayCanvas && surfaceKind === 'webgl2'
             ? (draw: (gl: WebGL2RenderingContext, compileProgram: WebGlProgramCompiler) => void) => {
                 if (!overlayCanvas) return false;
-                const pool = spec.webglPool ?? getSharedWebGl2Pool(overlayCanvas.ownerDocument);
-                return pool.renderToCanvas(
-                  overlayCanvas,
-                  overlayCanvas.width,
-                  overlayCanvas.height,
-                  draw,
-                );
+                if (insideOuterPoolDraw) {
+                  // Defer until after the outer SharedWebGl2Pool blit so overlay clears never
+                  // punch a hole out of the shared offscreen WebGL2 buffer!
+                  pendingOverlayDraws.push(draw);
+                  return true;
+                }
+                return flushOverlayDraw(draw);
               }
             : undefined;
 
@@ -1313,14 +1333,24 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           if (useSharedPool) {
             const pool = spec.webglPool ?? getSharedWebGl2Pool(canvas.ownerDocument);
             const rendered = pool.renderToCanvas(canvas, frameWidth, frameHeight, (gl, compileProgram) => {
-              spec.render({
-                ...baseFrame,
-                ctx2d: null,
-                gl,
-                gpu: null,
-                compileProgram,
-              });
+              insideOuterPoolDraw = true;
+              try {
+                spec.render({
+                  ...baseFrame,
+                  ctx2d: null,
+                  gl,
+                  gpu: null,
+                  compileProgram,
+                });
+              } finally {
+                insideOuterPoolDraw = false;
+              }
             });
+            if (rendered && pendingOverlayDraws.length > 0) {
+              for (const drawOverlay of pendingOverlayDraws) {
+                flushOverlayDraw(drawOverlay);
+              }
+            }
             if (!rendered) {
               // WebGL2 unavailable (e.g. headless DOM mock) — invoke render with gl: null for graceful fallback
               spec.render({
@@ -1545,9 +1575,15 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               onEvent: onSurfaceEventHandler,
               onDirty: () => {
                 if (canvas && wrapperLayers) {
-                  const rect = container.getBoundingClientRect?.();
-                  const nextW = Math.max(1, Math.round((rect?.width || container.clientWidth || cssWidth) + bleed * 2));
-                  const nextH = Math.max(1, Math.round((rect?.height || container.clientHeight || cssHeight) + bleed * 2));
+                  // Prefer unscaled local layout dimensions (`clientWidth`/`offsetWidth`) over
+                  // `getBoundingClientRect()` so CSS-transform stage zoom never shrinks the buffer!
+                  const localW = container.clientWidth || container.offsetWidth || 0;
+                  const localH = container.clientHeight || container.offsetHeight || 0;
+                  const rect = localW > 0 && localH > 0 ? null : container.getBoundingClientRect?.();
+                  const baseW = localW > 0 ? localW : (rect?.width || 0);
+                  const baseH = localH > 0 ? localH : (rect?.height || 0);
+                  const nextW = baseW > 0 ? Math.max(1, Math.round(baseW + bleed * 2)) : cssWidth;
+                  const nextH = baseH > 0 ? Math.max(1, Math.round(baseH + bleed * 2)) : cssHeight;
                   if (nextW !== cssWidth || nextH !== cssHeight) {
                     cssWidth = nextW;
                     cssHeight = nextH;
@@ -1563,10 +1599,14 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               },
             });
             attachVisibilityObserver(container);
-            const rect = container.getBoundingClientRect?.();
+            const initLocalW = container.clientWidth || container.offsetWidth || 0;
+            const initLocalH = container.clientHeight || container.offsetHeight || 0;
+            const rect = initLocalW > 0 && initLocalH > 0 ? null : container.getBoundingClientRect?.();
+            const initBaseW = initLocalW > 0 ? initLocalW : (rect?.width || 120);
+            const initBaseH = initLocalH > 0 ? initLocalH : (rect?.height || 40);
             if (surfaceKind === 'dom' || surfaceKind === 'custom') {
-              cssWidth = Math.max(1, Math.round(rect?.width || container.clientWidth || 120));
-              cssHeight = Math.max(1, Math.round(rect?.height || container.clientHeight || 40));
+              cssWidth = Math.max(1, Math.round(initBaseW));
+              cssHeight = Math.max(1, Math.round(initBaseH));
               lastTime = 0;
               renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
               emitRects();
@@ -1581,8 +1621,8 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               layerPlacement === 'overlay' ? wrapperLayers.overlayEl : wrapperLayers.underlayEl;
             primaryHost.appendChild(el);
             ownedCanvas = true;
-            const initW = (rect?.width || container.clientWidth || 120) + bleed * 2;
-            const initH = (rect?.height || container.clientHeight || 40) + bleed * 2;
+            const initW = initBaseW + bleed * 2;
+            const initH = initBaseH + bleed * 2;
             if (layerPlacement === 'both') {
               const ov = container.ownerDocument.createElement('canvas');
               ov.style.width = '100%';
@@ -1933,6 +1973,10 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               if (canvas) {
                 canvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
                 canvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
+              }
+              if (overlayCanvas) {
+                overlayCanvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
+                overlayCanvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
               }
               uiBridge?.markDirty(true);
               renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);

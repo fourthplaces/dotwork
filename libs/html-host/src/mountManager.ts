@@ -242,9 +242,13 @@ export class HtmlMountManager {
         if (mount.lookupKey === key) {
           if (mount.host) {
             mount.host.send({ kind: 'applyPayload', payload: artifact.payload });
-            const rect = mount.container.getBoundingClientRect?.();
-            if (rect && rect.width > 0 && rect.height > 0) {
-              this.pushSurfaceSizing(mount, rect.width, rect.height);
+            const localW = mount.container.clientWidth || mount.container.offsetWidth || 0;
+            const localH = mount.container.clientHeight || mount.container.offsetHeight || 0;
+            const rect = localW > 0 && localH > 0 ? null : mount.container.getBoundingClientRect?.();
+            const w = localW > 0 ? localW : (rect?.width ?? 0);
+            const h = localH > 0 ? localH : (rect?.height ?? 0);
+            if (w > 0 && h > 0) {
+              this.pushSurfaceSizing(mount, w, h);
             }
             this.pushResolvedBindings(mount);
           } else {
@@ -299,37 +303,43 @@ export class HtmlMountManager {
     this.mountsByVirtId.set(spec.virtId, mount);
     this.mountsByElement.set(mountEl, mount);
 
-    // Apply low-specificity intrinsic aspect-ratio fallback ONLY when CSS / parent layout
-    // hasn't already given the mount an explicit height (avoiding clobbering `height: 100%`).
-    if (!mountEl.style.display) {
-      mountEl.style.display = 'block';
-    }
-    if (!mountEl.style.width) {
-      mountEl.style.width = '100%';
-    }
+    const isWrapperMount = mountEl.getAttribute?.('data-dw-wrapper') === 'true';
+
+    // Apply low-specificity intrinsic aspect-ratio fallback ONLY for standalone (non-wrapper)
+    // mounts where CSS / parent layout hasn't given an explicit box; wrapper mounts let their
+    // `.pc` CSS class (`display: inline-flex`, intrinsic wrapped-HTML height, `overflow: visible`
+    // for shader bleed) govern layout cleanly.
     if (!mountEl.style.boxSizing) {
       mountEl.style.boxSizing = 'border-box';
     }
-    if (!mountEl.style.overflow) {
-      mountEl.style.overflow = 'hidden';
-    }
-    const pluginCaps = artifact?.capabilities ?? this.registry.get(spec.target)?.capabilities;
-    const intrinsicAspect = pluginCaps?.composition?.intrinsicAspect;
-    const rect = mountEl.getBoundingClientRect();
-    const cs = mountEl.ownerDocument?.defaultView?.getComputedStyle?.(mountEl);
-    const hasExplicitHeight = Boolean(
-      mountEl.style.height ||
-        (rect.height >= 4 && cs && cs.height && cs.height !== 'auto' && cs.height !== '0px'),
-    );
-    if (intrinsicAspect && Number.isFinite(intrinsicAspect) && intrinsicAspect > 0) {
-      if (!mountEl.style.aspectRatio && !hasExplicitHeight) {
-        mountEl.style.aspectRatio = String(intrinsicAspect);
-      }
-    } else if (!mountEl.style.minHeight && !hasExplicitHeight) {
-      mountEl.style.minHeight = '80px';
-    }
     if (!mountEl.style.position) {
       mountEl.style.position = 'relative';
+    }
+    if (!isWrapperMount) {
+      if (!mountEl.style.display) {
+        mountEl.style.display = 'block';
+      }
+      if (!mountEl.style.width) {
+        mountEl.style.width = '100%';
+      }
+      if (!mountEl.style.overflow) {
+        mountEl.style.overflow = 'hidden';
+      }
+      const pluginCaps = artifact?.capabilities ?? this.registry.get(spec.target)?.capabilities;
+      const intrinsicAspect = pluginCaps?.composition?.intrinsicAspect;
+      const rect = mountEl.getBoundingClientRect();
+      const cs = mountEl.ownerDocument?.defaultView?.getComputedStyle?.(mountEl);
+      const hasExplicitHeight = Boolean(
+        mountEl.style.height ||
+          (rect.height >= 4 && cs && cs.height && cs.height !== 'auto' && cs.height !== '0px'),
+      );
+      if (intrinsicAspect && Number.isFinite(intrinsicAspect) && intrinsicAspect > 0) {
+        if (!mountEl.style.aspectRatio && !hasExplicitHeight) {
+          mountEl.style.aspectRatio = String(intrinsicAspect);
+        }
+      } else if (!mountEl.style.minHeight && !hasExplicitHeight) {
+        mountEl.style.minHeight = '80px';
+      }
     }
 
     this.attachHostToMount(mount, artifact);

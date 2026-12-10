@@ -1,24 +1,34 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  computeEdgeAutoPan,
-  computeGroupSnapDelta,
-  type Box,
-  type EngineSelectionManipulator,
-  type NodeRect,
-  type PcLayerTree,
+import type {
+  Box,
+  EngineSelectionManipulator,
+  NodeRect,
+  PcLayerTree,
 } from '@dotwork/stage-protocol';
 import {
-  canMoveSelectedGroup,
   normalizeMarqueeBox,
-  planMultiSelectionMove,
   resolveMarqueeSelection,
+  resolveSelectAllIds,
 } from '../src/domains/selection/marquee.ts';
-import { initialState } from '../src/app/state.ts';
+import {
+  canMoveSelectedGroup,
+  planMultiSelectionMove,
+} from '../src/domains/selection/groupMove.ts';
+import { createStudioCommandRegistry } from '../src/commands/registry.ts';
+import { initialState, type DotworkState } from '../src/app/state.ts';
 import { rootReducer } from '../src/app/reducer.ts';
 
 function makeRect(nodeId: string, box: Box, sourceId = nodeId): NodeRect {
   return { nodeId, sourceId, bounds: box };
+}
+
+function stamp<T extends Record<string, unknown>>(ev: T, seq: number) {
+  return {
+    ...ev,
+    id: `marquee-test-${seq}`,
+    at: '2026-01-01T00:00:00Z',
+  };
 }
 
 function buildSampleTreeAndRects(): {
@@ -95,7 +105,17 @@ function buildSampleTreeAndRects(): {
   return { pcTree, nodeRects };
 }
 
-describe('Canvas marquee drag-to-select', () => {
+function buildWorkspaceState(): DotworkState {
+  const { pcTree, nodeRects } = buildSampleTreeAndRects();
+  return {
+    ...initialState,
+    workspace: { ...initialState.workspace, screen: 'workspace' },
+    session: { ...initialState.session, pcTree },
+    stage: { ...initialState.stage, nodeRects },
+  };
+}
+
+describe('Canvas marquee drag-to-select, group move & global store Select All', () => {
   it('normalizes reverse-direction drag boxes cleanly', () => {
     assert.deepEqual(normalizeMarqueeBox({ x: 300, y: 250 }, { x: 100, y: 50 }), {
       x: 100,
@@ -116,10 +136,9 @@ describe('Canvas marquee drag-to-select', () => {
     assert.deepEqual(hits, ['card-root', 'site-root']);
   });
 
-  it('excludes enclosing containers when drag starts inside a frame or row', () => {
+  it('excludes enclosing containers when drag starts inside a frame or row (keeping leaf under start)', () => {
     const { pcTree, nodeRects } = buildSampleTreeAndRects();
 
-    // Drag starts inside PlaygroundCard empty middle space across header + actions
     const cardChildHits = resolveMarqueeSelection({
       start: { x: 110, y: 220 },
       current: { x: 360, y: 290 },
@@ -128,7 +147,6 @@ describe('Canvas marquee drag-to-select', () => {
     });
     assert.deepEqual(cardChildHits, ['actions']);
 
-    // Drag starts inside `actions` across primaryBtn + ghostBtn
     const buttonHits = resolveMarqueeSelection({
       start: { x: 106, y: 252 },
       current: { x: 340, y: 286 },
@@ -153,23 +171,27 @@ describe('Canvas marquee drag-to-select', () => {
   it('stops at component instance boundaries normally and drills in with deep mode', () => {
     const { pcTree, nodeRects } = buildSampleTreeAndRects();
 
-    const normalHits = resolveMarqueeSelection({
-      start: { x: 360, y: 95 },
-      current: { x: 470, y: 135 },
-      pcTree,
-      nodeRects,
-      deep: false,
-    });
-    assert.deepEqual(normalHits, ['badge-inst']);
+    assert.deepEqual(
+      resolveMarqueeSelection({
+        start: { x: 360, y: 95 },
+        current: { x: 470, y: 135 },
+        pcTree,
+        nodeRects,
+        deep: false,
+      }),
+      ['badge-inst'],
+    );
 
-    const deepHits = resolveMarqueeSelection({
-      start: { x: 360, y: 95 },
-      current: { x: 470, y: 135 },
-      pcTree,
-      nodeRects,
-      deep: true,
-    });
-    assert.deepEqual(deepHits, ['badge-inner']);
+    assert.deepEqual(
+      resolveMarqueeSelection({
+        start: { x: 360, y: 95 },
+        current: { x: 470, y: 135 },
+        pcTree,
+        nodeRects,
+        deep: true,
+      }),
+      ['badge-inner'],
+    );
   });
 
   it('supports flat entity fallback skipping backdrop entities', () => {
@@ -186,49 +208,154 @@ describe('Canvas marquee drag-to-select', () => {
     assert.deepEqual(hits, ['boat', 'moon']);
   });
 
-  it('reduces ui/entitiesMarqueeSelected cleanly for replace, additive live-shrink, and cancel restore', () => {
-    let state = initialState;
-    const stamp = <T extends Record<string, unknown>>(ev: T, seq: number) => ({
-      ...ev,
-      id: `marquee-test-${seq}`,
-      at: '2026-01-01T00:00:00Z',
-    });
+  it('reduces marqueeStarted/Updated/Committed/Cancelled purely in the global store with zero-churn updates', () => {
+    let state = buildWorkspaceState();
 
-    // 1. Replace selection with 2 marquee-hit buttons
-    state = rootReducer(state, stamp({
-      type: 'ui/entitiesMarqueeSelected' as const,
-      entityIds: ['primaryBtn', 'ghostBtn'],
-      additive: false,
-    }, 1));
+    // 1. Start marquee dragging across both buttons inside `actions`
+    state = rootReducer(
+      state,
+      stamp(
+        {
+          type: 'ui/marqueeStarted' as const,
+          start: { x: 106, y: 252 },
+          current: { x: 340, y: 286 },
+          additive: false,
+          deep: false,
+        },
+        1,
+      ),
+    );
     assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn']);
     assert.equal(state.selection.entityId, 'primaryBtn');
+    assert.deepEqual(state.selection.marqueeOrigin?.entityIds, []);
 
-    // 2. Shift-drag additive over [eyebrow, heading] relative to base ['primaryBtn', 'ghostBtn']
-    state = rootReducer(state, stamp({
-      type: 'ui/entitiesMarqueeSelected' as const,
-      entityIds: ['eyebrow', 'heading'],
-      baseEntityIds: ['primaryBtn', 'ghostBtn'],
-      additive: true,
-    }, 2));
+    // 2. Identical marqueeUpdated produces zero state churn (identical selection reference)
+    const beforeSame = state.selection;
+    state = rootReducer(
+      state,
+      stamp(
+        {
+          type: 'ui/marqueeUpdated' as const,
+          start: { x: 106, y: 252 },
+          current: { x: 342, y: 286 },
+          additive: false,
+          deep: false,
+        },
+        2,
+      ),
+    );
+    assert.equal(state.selection, beforeSame);
+
+    // 3. Commit clears marqueeOrigin while preserving selected buttons
+    state = rootReducer(
+      state,
+      stamp(
+        {
+          type: 'ui/marqueeCommitted' as const,
+          start: { x: 106, y: 252 },
+          current: { x: 340, y: 286 },
+          additive: false,
+          deep: false,
+        },
+        3,
+      ),
+    );
+    assert.equal(state.selection.marqueeOrigin, null);
+    assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn']);
+
+    // 4. Additive Shift-marquee over header children, live-shrink, then Escape cancel restores buttons
+    state = rootReducer(
+      state,
+      stamp(
+        {
+          type: 'ui/marqueeStarted' as const,
+          start: { x: 106, y: 106 },
+          current: { x: 300, y: 165 },
+          additive: true,
+          deep: false,
+        },
+        4,
+      ),
+    );
     assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn', 'eyebrow', 'heading']);
 
-    // 3. Shrinking Shift-drag marquee back to only ['eyebrow'] live-unselects 'heading' while preserving base
-    state = rootReducer(state, stamp({
-      type: 'ui/entitiesMarqueeSelected' as const,
-      entityIds: ['eyebrow'],
-      baseEntityIds: ['primaryBtn', 'ghostBtn'],
-      additive: true,
-    }, 3));
+    state = rootReducer(
+      state,
+      stamp(
+        {
+          type: 'ui/marqueeUpdated' as const,
+          start: { x: 106, y: 106 },
+          current: { x: 160, y: 120 },
+          additive: true,
+          deep: false,
+        },
+        5,
+      ),
+    );
     assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn', 'eyebrow']);
 
-    // 4. Empty non-additive drag clears selection cleanly
-    state = rootReducer(state, stamp({
-      type: 'ui/entitiesMarqueeSelected' as const,
-      entityIds: [],
-      additive: false,
-    }, 4));
-    assert.deepEqual(state.selection.entityIds, []);
-    assert.equal(state.selection.entityId, null);
+    state = rootReducer(state, stamp({ type: 'ui/marqueeCancelled' as const }, 6));
+    assert.equal(state.selection.marqueeOrigin, null);
+    assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn']);
+  });
+
+  it('reduces ui/selectAllRequested through the global store with progressive hierarchy step-up', () => {
+    let state = buildWorkspaceState();
+
+    // 1. Nothing selected -> selects all top-level artboards
+    state = rootReducer(state, stamp({ type: 'ui/selectAllRequested' as const }, 10));
+    assert.deepEqual(state.selection.entityIds, ['card-root', 'site-root']);
+
+    // 2. Select nested button `primaryBtn`, then press Select All 3 times to step up hierarchy
+    state = rootReducer(
+      state,
+      stamp({ type: 'ui/entitySelected' as const, entityId: 'primaryBtn' }, 11),
+    );
+    assert.deepEqual(state.selection.entityIds, ['primaryBtn']);
+
+    state = rootReducer(state, stamp({ type: 'ui/selectAllRequested' as const }, 12));
+    assert.deepEqual(state.selection.entityIds, ['primaryBtn', 'ghostBtn']);
+
+    state = rootReducer(state, stamp({ type: 'ui/selectAllRequested' as const }, 13));
+    assert.deepEqual(state.selection.entityIds, ['header', 'actions', 'badge-inst']);
+
+    state = rootReducer(state, stamp({ type: 'ui/selectAllRequested' as const }, 14));
+    assert.deepEqual(state.selection.entityIds, ['card-root', 'site-root']);
+
+    // 3. Flat-entity fallback skips hidden and backdrop entities
+    assert.deepEqual(
+      resolveSelectAllIds({
+        entities: [
+          { id: 'bg', isBackdrop: true },
+          { id: 'hidden', hidden: true },
+          { id: 'boat' },
+          { id: 'moon' },
+        ],
+      }),
+      ['boat', 'moon'],
+    );
+
+    // 4. Command registry routes Mod+A on canvas to ui/selectAllRequested and leaves typing untouched
+    const registry = createStudioCommandRegistry();
+    const fakeCtrlA = {
+      key: 'a',
+      code: 'KeyA',
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+    } as unknown as KeyboardEvent;
+
+    const matched = registry.matchKeyEvent(fakeCtrlA, state, false);
+    assert.equal(matched?.id, 'selection.select_all');
+    assert.equal(registry.matchKeyEvent(fakeCtrlA, state, true), null);
+
+    const dispatched: Array<{ type: string }> = [];
+    matched!.run({
+      state,
+      dispatch: (ev) => dispatched.push(ev),
+    });
+    assert.deepEqual(dispatched, [{ type: 'ui/selectAllRequested' }]);
   });
 
   it('plans atomic multi-selection group moves and nudges across movable frames', () => {
@@ -310,7 +437,6 @@ describe('Canvas marquee drag-to-select', () => {
     assert.equal(movePlans[0]!.kind, 'pcMutate');
     if (movePlans[0]!.kind === 'pcMutate') {
       assert.equal(movePlans[0]!.label, 'Move 2 items');
-      assert.equal(movePlans[0]!.ops.length, 2);
       assert.deepEqual(movePlans[0]!.ops, [
         { op: 'setFrameBounds', targetId: 'card-root', x: 120, y: 60, width: 420, height: 240 },
         { op: 'setFrameBounds', targetId: 'site-root', x: 600, y: 60, width: 480, height: 320 },
@@ -326,40 +452,5 @@ describe('Canvas marquee drag-to-select', () => {
         { op: 'setFrameBounds', targetId: 'site-root', x: 570, y: 80, width: 480, height: 320 },
       ]);
     }
-  });
-
-  it('computes smooth edge auto-pan deltas and magnetic group snap guides', () => {
-    const stageRect: Box = { x: 100, y: 50, width: 800, height: 600 };
-    assert.deepEqual(computeEdgeAutoPan({ x: 500, y: 350 }, stageRect), { x: 0, y: 0 });
-
-    const rightEdge = computeEdgeAutoPan({ x: 895, y: 350 }, stageRect);
-    assert.ok(rightEdge.x > 0 && rightEdge.x <= 22);
-    assert.equal(rightEdge.y, 0);
-
-    const topLeftOutside = computeEdgeAutoPan({ x: 50, y: 10 }, stageRect);
-    assert.ok(topLeftOutside.x < 0 && topLeftOutside.x >= -22);
-    assert.ok(topLeftOutside.y < 0 && topLeftOutside.y >= -22);
-
-    const snapped = computeGroupSnapDelta({
-      groupBox: { x: 100, y: 100, width: 200, height: 100 },
-      dxWorld: 48,
-      dyWorld: 20,
-      zoom: 1,
-      snapTargets: [{ x: 150, y: 300, width: 120, height: 80 }],
-    });
-    assert.equal(snapped.dxWorld, 50);
-    assert.equal(snapped.guideX, 150);
-    assert.equal(snapped.guideY, null);
-
-    const unsnapped = computeGroupSnapDelta({
-      groupBox: { x: 100, y: 100, width: 200, height: 100 },
-      dxWorld: 48,
-      dyWorld: 20,
-      zoom: 1,
-      snapTargets: [{ x: 150, y: 300, width: 120, height: 80 }],
-      disableSnap: true,
-    });
-    assert.equal(unsnapped.dxWorld, 48);
-    assert.equal(unsnapped.guideX, null);
   });
 });

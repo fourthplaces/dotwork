@@ -34,8 +34,7 @@ import {
 import {
   canMoveSelectedGroup,
   planMultiSelectionMove,
-  resolveMarqueeSelection,
-} from '../domains/selection/marquee.ts';
+} from '../domains/selection/groupMove.ts';
 import {
   resolveActiveBarCapabilities,
   translateTimelineEditToPcOp,
@@ -304,11 +303,6 @@ export function Stage(props: {
   const designerTurn = useDotwork((s) => s.designer.turn);
 
   const transformStartBoxRef = useRef<Box | null>(null);
-  const marqueeBaseSelectionRef = useRef<{
-    entityIds: string[];
-    selectedRef: NodeRef | null;
-  }>({ entityIds: [], selectedRef: null });
-  const lastMarqueeSigRef = useRef<string>('');
   const [inlineTextEdit, setInlineTextEdit] = useState<{ id: string; text: string; box: Box } | null>(
     null,
   );
@@ -1064,62 +1058,21 @@ export function Stage(props: {
             onMarqueeSelect={
               canvases.length === 0 && (isSurfaceEngine || Boolean(props.stageHost?.interaction))
                 ? (payload: StageMarqueeSelectPayload) => {
-                    if (payload.phase === 'start') {
-                      marqueeBaseSelectionRef.current = {
-                        entityIds: [...selectedEntityIds],
-                        selectedRef,
-                      };
-                      lastMarqueeSigRef.current = '';
-                    }
-                    if (payload.phase === 'cancel') {
-                      const prev = marqueeBaseSelectionRef.current;
-                      lastMarqueeSigRef.current = '';
-                      send({
-                        type: 'ui/entitiesMarqueeSelected',
-                        entityIds: prev.entityIds,
-                        primaryRef: prev.selectedRef,
-                        additive: false,
-                      });
-                      return;
-                    }
-                    const hits = resolveMarqueeSelection({
+                    const gesture = {
                       start: payload.start,
                       current: payload.current,
-                      pcTree,
-                      nodeRects: stageNodeRects,
-                      rects: stageRects,
-                      scopeStack,
-                      deep: payload.deep,
-                    });
-                    const sig = `${payload.additive ? '1' : '0'}:${hits.join(',')}`;
-                    if (payload.phase !== 'commit' && sig === lastMarqueeSigRef.current) {
-                      return;
-                    }
-                    lastMarqueeSigRef.current = sig;
-                    const baseIds = marqueeBaseSelectionRef.current.entityIds;
-                    const willBeSingle =
-                      hits.length === 1 && (!payload.additive || baseIds.length === 0);
-                    let primaryRef: NodeRef | null = null;
-                    if (willBeSingle) {
-                      const singleId = hits[0]!;
-                      const pcNode = resolvePcNodeByRuntimeId(pcTree, singleId, activeSceneIndex);
-                      const rectMeta = stageNodeRects[singleId];
-                      primaryRef = {
-                        targetId: project?.targetId ?? activeScopeTargetId ?? 'html',
-                        surfaceId: 'main',
-                        mountPath: [],
-                        runtimeId: rectMeta?.nodeId ?? singleId,
-                        virtId: pcNode?.virtId ?? singleId,
-                        sourceId: pcNode?.sourceId ?? rectMeta?.sourceId ?? singleId,
-                      };
-                    }
-                    send({
-                      type: 'ui/entitiesMarqueeSelected',
-                      entityIds: hits,
-                      baseEntityIds: baseIds,
                       additive: payload.additive,
-                      primaryRef,
-                    });
+                      deep: payload.deep,
+                    };
+                    if (payload.phase === 'start') {
+                      send({ type: 'ui/marqueeStarted', ...gesture });
+                    } else if (payload.phase === 'move') {
+                      send({ type: 'ui/marqueeUpdated', ...gesture });
+                    } else if (payload.phase === 'commit') {
+                      send({ type: 'ui/marqueeCommitted', ...gesture });
+                    } else {
+                      send({ type: 'ui/marqueeCancelled' });
+                    }
                   }
                 : undefined
             }

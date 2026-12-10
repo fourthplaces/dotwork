@@ -50,12 +50,19 @@ export type EditingScope = {
   callSiteArgs?: Record<string, PcEvaluatedValue>;
 };
 
+export type MarqueeOriginSnapshot = {
+  entityIds: string[];
+  selectedRef: NodeRef | null;
+};
+
 export type SelectionState = {
   /** Primary selected entity / node ID — always equals `entityIds[0] ?? null`. */
   entityId: string | null;
   /** Ordered canonical selection set (`length > 1` activates Batch & AI Selection Mode). */
   entityIds: string[];
   selectedRef: NodeRef | null;
+  /** Pre-marquee selection snapshot owned by the store for live additive shrink & Escape cancel. */
+  marqueeOrigin: MarqueeOriginSnapshot | null;
   /** Unified editing scope stack; `scopeStack[scopeStack.length - 1]` is the active scope. */
   scopeStack: EditingScope[];
   focusedEntityId: string | null;
@@ -68,6 +75,7 @@ export const initialSelectionState: SelectionState = {
   entityId: null,
   entityIds: [],
   selectedRef: null,
+  marqueeOrigin: null,
   scopeStack: [],
   focusedEntityId: null,
   hoveredEntityId: null,
