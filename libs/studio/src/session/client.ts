@@ -559,17 +559,27 @@ export class DotworkSessionClient {
     return body.tape;
   }
 
-  async getHistoryElementBeats(file: string, elementId: string): Promise<string[]> {
+  async getHistoryElementBeats(
+    file: string,
+    elementId: string,
+    refName?: string,
+  ): Promise<string[]> {
     const res = await this.http(`${this.endpoint}/history/element/beats`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ file, elementId }),
+      body: JSON.stringify({ file, elementId, ...(refName ? { refName } : {}) }),
     });
-    const body = (await res.json()) as { ok?: boolean; error?: string; beatIds?: string[] };
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      beatIds?: Array<string | { beatId?: string }>;
+    };
     if (!body.ok || !Array.isArray(body.beatIds)) {
       throw new Error(body.error ?? 'Failed to load element timeline');
     }
-    return body.beatIds;
+    return body.beatIds
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.beatId ?? ''))
+      .filter((id) => id.length > 0);
   }
 
   async getHistoryElementPreview(

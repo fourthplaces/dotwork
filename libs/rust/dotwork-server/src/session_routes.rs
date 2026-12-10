@@ -120,6 +120,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/sessions/{id}/history/blobs/{sha256}",
             get(get_history_blob),
         )
+        .route(
+            "/api/dotwork/sessions/{id}/history/blob/{sha256}",
+            get(get_history_blob),
+        )
         .route("/api/dotwork/sessions/{id}/history/tape", post(post_history_tape))
         .route(
             "/api/dotwork/sessions/{id}/history/element/beats",
@@ -149,6 +153,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route(
             "/api/dotwork/sessions/{id}/history/beat/compile",
             post(post_history_compile_beat),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/history/import-git",
+            post(post_history_import_git),
         )
         .route("/api/dotwork/sessions/{id}/history/undo", post(undo_history))
         .route("/api/dotwork/sessions/{id}/history/redo", post(redo_history))
@@ -1362,7 +1370,8 @@ async fn post_history_element_beats(
     ) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing `file` or `elementId`.");
     };
-    match store.history_element_beats(&id, file, element_id) {
+    let ref_name = val.get("refName").and_then(Value::as_str);
+    match store.history_element_beats_on_ref(&id, file, element_id, ref_name) {
         Ok(beat_ids) => ok_json(json!({ "ok": true, "beatIds": beat_ids })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
@@ -1647,6 +1656,56 @@ async fn post_history_compile_beat(
         .and_then(Value::as_str);
     match store.history_compile_beat(&id, beat_id, path) {
         Ok(compiled) => ok_json(json!({ "ok": true, "compiled": compiled })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn post_history_import_git(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+        }
+    };
+    let mut opts = crate::history_engine::GitHistoryOptions::default();
+    if let Some(n) = val.get("maxCommits").and_then(Value::as_u64) {
+        opts.max_commits = (n as usize).clamp(1, 500);
+    }
+    if let Some(b) = val.get("includeBranches").and_then(Value::as_bool) {
+        opts.include_branches = b;
+    }
+    let dir_override = val
+        .get("root")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    if let Some(ref dir) = dir_override {
+        let roots = store.allowed_roots();
+        if !roots.is_empty() {
+            let Ok(canon) = dir.canonicalize() else {
+                return err_json(StatusCode::FORBIDDEN, "Git root path does not exist.");
+            };
+            let allowed = roots
+                .iter()
+                .filter_map(|r| r.canonicalize().ok())
+                .any(|r| canon.starts_with(&r));
+            if !allowed {
+                return err_json(
+                    StatusCode::FORBIDDEN,
+                    "Git root path is outside server allowed roots.",
+                );
+            }
+        }
+    }
+    match store.history_import_git(&id, dir_override.as_deref(), &opts) {
+        Ok(res) => ok_json(json!({ "ok": true, "result": res })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -3018,6 +3077,10 @@ struct NativePreviewQuery {
     color_scheme: Option<String>,
     #[serde(default, rename = "beatId")]
     beat_id: Option<String>,
+    #[serde(default, rename = "spliceElement")]
+    splice_element: Option<String>,
+    #[serde(default, rename = "spliceFile")]
+    splice_file: Option<String>,
 }
 
 async fn serve_surface_stream(
@@ -3030,14 +3093,30 @@ async fn serve_surface_stream(
     Query(query): Query<NativePreviewQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let compiled = match query
-        .beat_id
+    let splice_el = query
+        .splice_element
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let splice_file = query
+        .splice_file
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        Some(beat_id) => store.history_compile_beat(&id, beat_id, Some(&path)),
-        None => store.compile_pc_engine(&id, &path),
+        .unwrap_or(&path);
+    let compiled = match (
+        query
+            .beat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        splice_el,
+    ) {
+        (Some(beat_id), Some(element_id)) => {
+            store.history_compile_spliced_element(&id, beat_id, splice_file, element_id, Some(&path))
+        }
+        (Some(beat_id), None) => store.history_compile_beat(&id, beat_id, Some(&path)),
+        (None, _) => store.compile_pc_engine(&id, &path),
     };
     let compiled = match compiled {
         Ok(c) => c,
@@ -3076,14 +3155,30 @@ async fn serve_native_preview(
     Path((id, path)): Path<(String, String)>,
     Query(query): Query<NativePreviewQuery>,
 ) -> Response {
-    let compiled = match query
-        .beat_id
+    let splice_el = query
+        .splice_element
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let splice_file = query
+        .splice_file
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        Some(beat_id) => store.history_compile_beat(&id, beat_id, Some(&path)),
-        None => store.compile_pc_engine(&id, &path),
+        .unwrap_or(&path);
+    let compiled = match (
+        query
+            .beat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        splice_el,
+    ) {
+        (Some(beat_id), Some(element_id)) => {
+            store.history_compile_spliced_element(&id, beat_id, splice_file, element_id, Some(&path))
+        }
+        (Some(beat_id), None) => store.history_compile_beat(&id, beat_id, Some(&path)),
+        (None, _) => store.compile_pc_engine(&id, &path),
     };
     let compiled = match compiled {
         Ok(c) => c,

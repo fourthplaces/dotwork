@@ -103,12 +103,16 @@ export interface PatchTapeWindow {
 }
 
 export interface ElementTimeMachinePreview {
+  mode?: 'htmlSplice' | 'nativeCrop' | 'payloadSplice';
+  targetId?: string;
   beatId: string;
+  baseBeatId?: string;
   file: string;
   elementId: string;
   canvasPath: string;
   patches: HtmlPatch[];
-  output: HtmlCssOutput;
+  output: HtmlCssOutput | Record<string, unknown>;
+  mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
 }
 
 export type GraftStrategy =
@@ -241,6 +245,7 @@ export type HistoryPlaybackSpeed = 0.5 | 1 | 2 | 5 | 10;
 export interface ElementTimeMachineScope {
   file: string;
   elementId: string;
+  rectKey?: string;
   label: string;
   beatIds: string[];
 }

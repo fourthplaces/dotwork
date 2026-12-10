@@ -680,6 +680,159 @@ impl GraphHistoryStore {
         &self.blobs
     }
 
+    pub fn blob_store_mut(&mut self) -> &mut BlobStore {
+        &mut self.blobs
+    }
+
+    /// Pure zero-I/O ingestion primitive for external VCS adapters (Git, jj, Mercurial, etc.):
+    /// inserts an immutable `TreeSnapshot` + `HistoryBeat` linked to `parent_beat_id` (and optional
+    /// `merge_parents`), deriving lossless `Add`/`Edit`/`Move`/`Delete` ops against the parent tree
+    /// and advancing `ref_name` (when `ref_name == MAIN_REF`, also updates live working state).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_external_commit(
+        &mut self,
+        ref_name: &str,
+        parent_beat_id: Option<&str>,
+        merge_parents: Vec<String>,
+        external_ref: String,
+        author: String,
+        at_ms: u64,
+        label: String,
+        docs: BTreeMap<String, DocRef>,
+        replace_initial_if_empty: bool,
+    ) -> String {
+        let snap = Arc::new(TreeSnapshot {
+            docs: docs.clone(),
+            meta: self.live_meta.clone(),
+        });
+        let tree_sha = snap.compute_hash();
+        self.trees.insert(tree_sha.clone(), snap);
+
+        // Derive lossless ops (including exact content-hash rename -> `HistoryOp::Move`) vs parent tree
+        let parent_docs: BTreeMap<String, DocRef> = parent_beat_id
+            .and_then(|pid| self.get_beat(pid))
+            .and_then(|b| self.trees.get(&b.tree_sha256))
+            .map(|t| t.docs.clone())
+            .unwrap_or_default();
+
+        let mut added: BTreeMap<String, DocRef> = BTreeMap::new();
+        let mut deleted: BTreeMap<String, DocRef> = BTreeMap::new();
+        let mut ops: Vec<HistoryOp> = Vec::new();
+        for (p, after) in &docs {
+            match parent_docs.get(p) {
+                None => {
+                    added.insert(p.clone(), after.clone());
+                }
+                Some(before) if before != after => {
+                    ops.push(HistoryOp::Edit {
+                        path: p.clone(),
+                        before: before.clone(),
+                        after: after.clone(),
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        for (p, before) in &parent_docs {
+            if !docs.contains_key(p) {
+                deleted.insert(p.clone(), before.clone());
+            }
+        }
+        // Pair identical-hash delete + add into `HistoryOp::Move`!
+        let mut matched_adds = BTreeSet::new();
+        let mut matched_dels = BTreeSet::new();
+        for (del_p, before) in &deleted {
+            if let Some((add_p, after)) = added
+                .iter()
+                .find(|(ap, ad)| !matched_adds.contains(*ap) && ad.sha256 == before.sha256)
+            {
+                matched_dels.insert(del_p.clone());
+                matched_adds.insert(add_p.clone());
+                ops.push(HistoryOp::Move {
+                    from: del_p.clone(),
+                    to: add_p.clone(),
+                    before: before.clone(),
+                    after: after.clone(),
+                });
+            }
+        }
+        for (p, after) in added {
+            if !matched_adds.contains(&p) {
+                ops.push(HistoryOp::Add { path: p, after });
+            }
+        }
+        for (p, before) in deleted {
+            if !matched_dels.contains(&p) {
+                ops.push(HistoryOp::Delete { path: p, before });
+            }
+        }
+
+        // If store only holds the pristine empty root beat, overwrite it cleanly as the first commit!
+        if replace_initial_if_empty
+            && ref_name == MAIN_REF
+            && self.beats.len() == 1
+            && self.live_docs.is_empty()
+            && self.beats[0].external_ref.is_none()
+        {
+            let root_id = self.beats[0].id.clone();
+            let b0 = &mut self.beats[0];
+            b0.external_ref = Some(external_ref);
+            b0.at_ms = at_ms;
+            b0.author = author;
+            b0.by = "git".to_string();
+            b0.kind = BeatKind::ExternalJump;
+            b0.label = label;
+            b0.ops = ops;
+            b0.tree_sha256 = tree_sha.clone();
+            self.live_docs = docs;
+            self.live_tree_sha256 = tree_sha;
+            self.refs.insert(MAIN_REF.to_string(), root_id.clone());
+            return root_id;
+        }
+
+        self.next_seq += 1;
+        let beat_id = format!("b-{}", self.next_seq);
+        if ref_name == MAIN_REF {
+            self.rev += 1;
+        }
+        let beat = HistoryBeat {
+            id: beat_id.clone(),
+            parent_id: parent_beat_id.map(str::to_string),
+            merge_parents,
+            external_ref: Some(external_ref),
+            rev: self.rev,
+            at_ms,
+            author,
+            by: "git".to_string(),
+            kind: BeatKind::ExternalJump,
+            label,
+            style_id: None,
+            bookmarked: false,
+            bookmark_note: None,
+            notes: Vec::new(),
+            render_ok: true,
+            ops,
+            meta_before: self.live_meta.clone(),
+            meta_after: self.live_meta.clone(),
+            tree_sha256: tree_sha.clone(),
+            surface_snaps: Vec::new(),
+        };
+        let idx = self.beats.len();
+        self.beats.push(beat);
+        self.beat_index.insert(beat_id.clone(), idx);
+        self.refs.insert(ref_name.to_string(), beat_id.clone());
+
+        if ref_name == MAIN_REF {
+            self.live_docs = docs;
+            self.live_beat_id = beat_id.clone();
+            self.live_tree_sha256 = tree_sha;
+            self.undo_stack.push(beat_id.clone());
+            self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+        }
+
+        beat_id
+    }
+
     pub fn tree_count(&self) -> usize {
         self.trees.len()
     }

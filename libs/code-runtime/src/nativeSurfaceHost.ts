@@ -123,6 +123,8 @@ export interface SurfaceUrlParams {
   scale: number;
   colorScheme: 'dark' | 'light';
   beatId?: string;
+  spliceElement?: string;
+  spliceFile?: string;
 }
 
 export interface NativeSurfaceHostOptions {
@@ -295,6 +297,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let barEl: HTMLElement | null = null;
   let barMountedExternally = false;
   let canvasEl: HTMLCanvasElement | null = null;
+  let cropCanvasEl: HTMLCanvasElement | null = null;
   let streamDecoder: SurfaceCanvasDecoder | null = null;
   let imgEl: HTMLImageElement | null = null;
   let frameEl: HTMLElement | null = null;
@@ -401,6 +404,17 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let activeBeatId: string | undefined = undefined;
   let historyColdDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   const beatPreviewCache = new Map<string, { preview: NativePreviewPayload; components?: string[] }>();
+  const decodedCropImgCache = new Map<string, HTMLImageElement>();
+  let elementCropGen = 0;
+  let elementTruthTimer: ReturnType<typeof setTimeout> | null = null;
+  let elementTruthAbort: AbortController | null = null;
+  let activeElementCrop: {
+    baseBeatId: string;
+    pastBeatId: string;
+    elementId: string;
+    file?: string;
+    rectKey?: string;
+  } | null = null;
   let selectedComponent: string | undefined = undefined;
   let snapshotFallbackComponent: string | undefined = undefined;
   let componentLabels: Record<string, string> = {};
@@ -459,8 +473,15 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       );
     }
     const nodes: NodeRect[] = [];
+    // Order template-internal `@N` rects before outer call-site instances so equal-bounds hits
+    // deterministically select the component instance rather than depending on hex hash order.
+    const sortedEntries = Object.entries(projected).sort(([a], [b]) => {
+      const aInst = a.includes('@') ? 0 : 1;
+      const bInst = b.includes('@') ? 0 : 1;
+      return aInst - bInst;
+    });
     let z = 0;
-    for (const [runtimeId, box] of Object.entries(projected)) {
+    for (const [runtimeId, box] of sortedEntries) {
       const srcId = latestRectSourceIds[runtimeId] ?? runtimeId;
       const baseSrcId = srcId.replace(/@\d+$/, '');
       nodes.push({
@@ -1325,21 +1346,24 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     preview: NativePreviewPayload,
     components: string[] | undefined,
     fromClientCache: boolean,
+    preserveRects = false,
   ) => {
     setErrorView(null);
     setVisualMode(false);
     latestNativePreview = preview;
     latestLogicalWidth = preview.width;
     latestLogicalHeight = preview.height;
-    const nextRects: Record<string, Box> = {};
-    const nextSources: Record<string, string> = {};
-    for (const [k, r] of Object.entries(preview.rects ?? {})) {
-      if (!r) continue;
-      nextRects[k] = { x: r.x, y: r.y, width: r.width, height: r.height };
-      nextSources[k] = typeof r.sourceId === 'string' && r.sourceId.length > 0 ? r.sourceId : k;
+    if (!preserveRects) {
+      const nextRects: Record<string, Box> = {};
+      const nextSources: Record<string, string> = {};
+      for (const [k, r] of Object.entries(preview.rects ?? {})) {
+        if (!r) continue;
+        nextRects[k] = { x: r.x, y: r.y, width: r.width, height: r.height };
+        nextSources[k] = typeof r.sourceId === 'string' && r.sourceId.length > 0 ? r.sourceId : k;
+      }
+      latestNativeRects = nextRects;
+      latestRectSourceIds = nextSources;
     }
-    latestNativeRects = nextRects;
-    latestRectSourceIds = nextSources;
     if (Array.isArray(components) && components.length > 0) {
       availableComponents = components;
     } else if (preview.component) {
@@ -1436,6 +1460,239 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     }
   };
 
+  const cancelElementTruth = () => {
+    if (elementTruthTimer) {
+      clearTimeout(elementTruthTimer);
+      elementTruthTimer = null;
+    }
+    elementTruthAbort?.abort();
+    elementTruthAbort = null;
+  };
+
+  const hideElementCropOverlay = () => {
+    elementCropGen += 1;
+    cancelElementTruth();
+    activeElementCrop = null;
+    if (cropCanvasEl) {
+      cropCanvasEl.style.display = 'none';
+    }
+  };
+
+  const findNativeRect = (
+    rects: Record<string, NativePreviewRect> | undefined,
+    rectKey: string | undefined,
+    elementId: string,
+  ): NativePreviewRect | null => {
+    if (!rects) return null;
+    const cleanKey = rectKey?.includes('::') ? rectKey.slice(rectKey.indexOf('::') + 2) : rectKey;
+    const cleanElementId = elementId.includes('::')
+      ? elementId.slice(elementId.indexOf('::') + 2)
+      : elementId;
+    if (rectKey && rects[rectKey]) return rects[rectKey]!;
+    if (cleanKey && rects[cleanKey]) return rects[cleanKey]!;
+    if (rects[elementId]) return rects[elementId]!;
+    if (rects[cleanElementId]) return rects[cleanElementId]!;
+    for (const r of Object.values(rects)) {
+      if (r && (r.sourceId === elementId || r.sourceId === cleanElementId)) return r;
+    }
+    return null;
+  };
+
+  const fetchBeatPreviewCached = async (
+    beatId: string,
+  ): Promise<{ preview: NativePreviewPayload; components?: string[] } | null> => {
+    const key = `${beatId}|${activePcPath ?? ''}|${selectedComponent ?? ''}|${device.width}x${device.height}@${device.scale}|${colorScheme}`;
+    const hit = beatPreviewCache.get(key);
+    if (hit) return hit;
+    if (!fetchFn) return null;
+    const url = options.buildPreviewUrl({
+      pcPath: activePcPath,
+      component: selectedComponent,
+      width: device.width,
+      height: device.height,
+      scale: device.scale,
+      colorScheme,
+      beatId,
+    });
+    const resp = await fetchFn(url, { headers: { accept: 'application/json' } });
+    if (!resp.ok) return null;
+    const body = (await resp.json()) as NativePreviewResponse;
+    if (!body.ok || !body.preview) return null;
+    const entry = { preview: body.preview, components: body.components };
+    if (beatPreviewCache.size >= 512) {
+      const oldest = beatPreviewCache.keys().next().value;
+      if (oldest !== undefined) beatPreviewCache.delete(oldest);
+    }
+    beatPreviewCache.set(key, entry);
+    return entry;
+  };
+
+  const loadDecodedCropImage = (beatKey: string, pngBase64: string): Promise<HTMLImageElement | null> => {
+    const cached = decodedCropImgCache.get(beatKey);
+    if (cached && cached.complete) return Promise.resolve(cached);
+    if (typeof Image === 'undefined') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const el = new Image();
+      el.onload = () => {
+        if (decodedCropImgCache.size >= 256) {
+          const oldest = decodedCropImgCache.keys().next().value;
+          if (oldest !== undefined) decodedCropImgCache.delete(oldest);
+        }
+        decodedCropImgCache.set(beatKey, el);
+        resolve(el);
+      };
+      el.onerror = () => resolve(null);
+      el.src = `data:image/png;base64,${pngBase64}`;
+    });
+  };
+
+  const renderElementCropOverlay = async (spec: {
+    baseBeatId: string;
+    pastBeatId: string;
+    elementId: string;
+    file?: string;
+    rectKey?: string;
+  }) => {
+    if (disposed || !cropCanvasEl) return;
+    const gen = ++elementCropGen;
+    cancelElementTruth();
+
+    const truthKey = `splice:${spec.baseBeatId}:${spec.pastBeatId}:${spec.elementId}|${spec.file ?? activePcPath ?? ''}|${selectedComponent ?? ''}|${device.width}x${device.height}@${device.scale}|${colorScheme}`;
+    const cachedTruth = beatPreviewCache.get(truthKey);
+    if (cachedTruth) {
+      // Already settled & compiled once — paint 100% layout-truthful native frame in 0ms
+      // while preserving HEAD's `latestNativeRects` so selection stays locked on the exact card!
+      const preserve = Object.keys(latestNativeRects).length > 0;
+      paintNativePreviewResult(cachedTruth.preview, cachedTruth.components, true, preserve);
+      cropCanvasEl.style.display = 'none';
+      setStatusBadge(
+        'Isolated · exact',
+        `${displayLabel} · exact native splice · ${spec.pastBeatId} (0ms cached)`,
+        'live',
+      );
+      return;
+    }
+
+    const [baseEntry, pastEntry] = await Promise.all([
+      fetchBeatPreviewCached(spec.baseBeatId),
+      fetchBeatPreviewCached(spec.pastBeatId),
+    ]);
+    if (disposed || gen !== elementCropGen || !baseEntry || !pastEntry || !cropCanvasEl) return;
+
+    // Fast Path (0ms): keep base frame frozen on `baseBeatId` while compositing only the cropped
+    // historical element from `pastBeatId` so scrubbing stays 60fps with zero compile stalls!
+    paintNativePreviewResult(baseEntry.preview, baseEntry.components, true);
+
+    const baseRect = findNativeRect(baseEntry.preview.rects, spec.rectKey, spec.elementId);
+    const pastRect =
+      findNativeRect(pastEntry.preview.rects, spec.rectKey, spec.elementId) ?? baseRect;
+    if (!baseRect || !pastRect) {
+      // Fallback: if element did not exist in base frame, show full past frame cleanly
+      paintNativePreviewResult(pastEntry.preview, pastEntry.components, true);
+      cropCanvasEl.style.display = 'none';
+      return;
+    }
+
+    const pastImg = await loadDecodedCropImage(
+      `${spec.pastBeatId}:${pastEntry.preview.width}x${pastEntry.preview.height}@${pastEntry.preview.scale}`,
+      pastEntry.preview.pngBase64,
+    );
+    if (disposed || gen !== elementCropGen || !pastImg || !cropCanvasEl) return;
+
+    const pw = baseEntry.preview.pixelWidth ?? Math.round(baseEntry.preview.width * baseEntry.preview.scale);
+    const ph = baseEntry.preview.pixelHeight ?? Math.round(baseEntry.preview.height * baseEntry.preview.scale);
+    cropCanvasEl.width = pw;
+    cropCanvasEl.height = ph;
+    const ctx2d = cropCanvasEl.getContext?.('2d');
+    if (!ctx2d) return;
+
+    const sxScale = (pastEntry.preview.pixelWidth ?? pastImg.naturalWidth) / Math.max(1, pastEntry.preview.width);
+    const syScale = (pastEntry.preview.pixelHeight ?? pastImg.naturalHeight) / Math.max(1, pastEntry.preview.height);
+    const dxScale = pw / Math.max(1, baseEntry.preview.width);
+    const dyScale = ph / Math.max(1, baseEntry.preview.height);
+
+    const sx = Math.max(0, pastRect.x * sxScale);
+    const sy = Math.max(0, pastRect.y * syScale);
+    const sw = Math.max(1, pastRect.width * sxScale);
+    const sh = Math.max(1, pastRect.height * syScale);
+
+    const dx = baseRect.x * dxScale;
+    const dy = baseRect.y * dyScale;
+    const dw = Math.max(1, pastRect.width * dxScale);
+    const dh = Math.max(1, pastRect.height * dyScale);
+
+    ctx2d.clearRect(0, 0, pw, ph);
+    // Soft scrim over untouched parts of the frozen screen
+    ctx2d.fillStyle = 'rgba(0, 0, 0, 0.44)';
+    ctx2d.fillRect(0, 0, pw, ph);
+    // Crisp lift shadow + cropped historical element directly from past PNG
+    ctx2d.save();
+    ctx2d.shadowColor = 'rgba(0, 0, 0, 0.48)';
+    ctx2d.shadowBlur = 18 * dxScale;
+    ctx2d.shadowOffsetY = 4 * dyScale;
+    ctx2d.drawImage(pastImg, sx, sy, sw, sh, dx, dy, dw, dh);
+    ctx2d.restore();
+    // Amber Element Time Machine focus ring
+    ctx2d.strokeStyle = '#f59e0b';
+    ctx2d.lineWidth = Math.max(2, 2.2 * dxScale);
+    ctx2d.strokeRect(dx - 1, dy - 1, dw + 2, dh + 2);
+
+    cropCanvasEl.style.display = 'block';
+    setStatusBadge(
+      'Isolated · preview',
+      `${displayLabel} · fast crop preview · ${spec.pastBeatId}`,
+      'live',
+    );
+
+    // Background Truth Path (350ms settle): once the playhead stops moving, compile the real
+    // AST-spliced `TreeView` in the background and swap to 100% pixel-perfect reflowed native pixels!
+    if (spec.pastBeatId === spec.baseBeatId || !fetchFn) return;
+    elementTruthTimer = setTimeout(() => {
+      elementTruthTimer = null;
+      if (disposed || gen !== elementCropGen || !fetchFn) return;
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      elementTruthAbort = ctl;
+      const truthUrl = options.buildPreviewUrl({
+        pcPath: activePcPath,
+        component: selectedComponent,
+        width: device.width,
+        height: device.height,
+        scale: device.scale,
+        colorScheme,
+        beatId: spec.pastBeatId,
+        spliceElement: spec.elementId,
+        spliceFile: spec.file ?? activePcPath,
+      });
+      void fetchFn(truthUrl, {
+        headers: { accept: 'application/json' },
+        signal: ctl?.signal,
+      })
+        .then(async (resp) => {
+          if (!resp.ok || disposed || gen !== elementCropGen) return;
+          const body = (await resp.json()) as NativePreviewResponse;
+          if (!body.ok || !body.preview || disposed || gen !== elementCropGen || !cropCanvasEl) {
+            return;
+          }
+          const entry = { preview: body.preview, components: body.components };
+          if (beatPreviewCache.size >= 512) {
+            const oldest = beatPreviewCache.keys().next().value;
+            if (oldest !== undefined) beatPreviewCache.delete(oldest);
+          }
+          beatPreviewCache.set(truthKey, entry);
+          paintNativePreviewResult(entry.preview, entry.components, false, true);
+          cropCanvasEl.style.display = 'none';
+          setStatusBadge(
+            'Isolated · exact',
+            `${displayLabel} · exact native splice · ${spec.pastBeatId}`,
+            'live',
+          );
+        })
+        .catch(() => {
+          /* keep fast crop preview cleanly if aborted or unavailable */
+        });
+    }, 350);
+  };
+
   const mapPointerToLogical = (ev: MouseEvent | PointerEvent | WheelEvent): { x: number; y: number } | null => {
     if (!canvasEl) return null;
     const rect = canvasEl.getBoundingClientRect();
@@ -1455,6 +1712,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 
   const cleanupMount = () => {
     closeStream();
+    cancelElementTruth();
     activeAbort?.abort();
     activeAbort = null;
     resizeObserver?.disconnect();
@@ -1478,6 +1736,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     streamDecoder = null;
     canvasEl = null;
     imgEl = null;
+    cropCanvasEl = null;
+    activeElementCrop = null;
     frameEl = null;
     framesStageEl = null;
     framesButtonEl = null;
@@ -1609,7 +1869,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         syncComponentOptions();
         refreshDeviceButtonStyles();
         syncDeviceFrameChrome();
-        if (wsConnected) {
+        if (activeElementCrop) {
+          void renderElementCropOverlay(activeElementCrop);
+        } else if (wsConnected) {
           if (compChanged && selectedComponent) {
             sendStreamJson({ type: 'component', name: selectedComponent });
           }
@@ -1730,6 +1992,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           void requestFramesRender();
         } else if (viewMode === 'allDevices') {
           void requestMultiDeviceRender();
+        } else if (activeElementCrop) {
+          void renderElementCropOverlay(activeElementCrop);
         } else if (wsConnected) {
           sendStreamJson({ type: 'colorScheme', value: colorScheme });
         } else {
@@ -1756,6 +2020,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           syncDeviceFrameChrome();
         } else if (viewMode === 'allDevices') {
           void requestMultiDeviceRender();
+        } else if (activeElementCrop) {
+          void renderElementCropOverlay(activeElementCrop);
         } else if (wsConnected && selectedComponent) {
           sendStreamJson({ type: 'component', name: selectedComponent });
         } else {
@@ -1973,6 +2239,19 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       img.addEventListener('load', () => syncProjectedRects());
       imgEl = img;
       bezel.appendChild(img);
+
+      // Isolated Element Time Machine crop overlay (0ms rect-guided composite over frozen base frame)
+      const cropCanvas = doc.createElement('canvas');
+      cropCanvas.setAttribute('data-dotwork-native-element-crop', options.targetId);
+      cropCanvas.style.position = 'absolute';
+      cropCanvas.style.inset = '0';
+      cropCanvas.style.width = '100%';
+      cropCanvas.style.height = '100%';
+      cropCanvas.style.pointerEvents = 'none';
+      cropCanvas.style.display = 'none';
+      cropCanvas.style.zIndex = '12';
+      cropCanvasEl = cropCanvas;
+      bezel.appendChild(cropCanvas);
 
       const errBox = doc.createElement('pre');
       errBox.setAttribute('data-dotwork-native-error', 'true');
@@ -2192,10 +2471,32 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           const p = command.payload as {
             pcPath?: string;
             historyBeatId?: string;
+            historyElementCrop?: {
+              baseBeatId: string;
+              pastBeatId: string;
+              elementId: string;
+              file?: string;
+              rectKey?: string;
+            };
             previewableComponents?: string[];
             defaultComponent?: string;
             frames?: unknown;
           } | null;
+          if (p?.historyElementCrop) {
+            if (historyColdDebounceTimer) {
+              clearTimeout(historyColdDebounceTimer);
+              historyColdDebounceTimer = null;
+            }
+            activeAbort?.abort();
+            renderGen += 1;
+            closeStream();
+            activeBeatId = p.historyElementCrop.pastBeatId;
+            activeElementCrop = p.historyElementCrop;
+            void renderElementCropOverlay(p.historyElementCrop);
+            payloadInitialized = true;
+            break;
+          }
+          hideElementCropOverlay();
           const prevBeatId = activeBeatId;
           const nextBeatId =
             typeof p?.historyBeatId === 'string' && p.historyBeatId.trim()
@@ -2259,15 +2560,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             // History Mode: scrub via cached native PNG+rects snapshots (zero WS runner churn!).
             // Warm cache hits paint in 0ms synchronously; cold un-cached beats settle-debounce (120ms)
             // so dragging across 100 un-cached Swift/Kotlin beats never spawns a compile storm!
-            if (ws) {
-              try {
-                ws.close();
-              } catch {
-                /* ignore close errors */
-              }
-              ws = null;
-              wsConnected = false;
-            }
+            closeStream();
             const beatKey = `${activeBeatId}|${activePcPath ?? ''}|${selectedComponent ?? ''}|${device.width}x${device.height}@${device.scale}|${colorScheme}`;
             if (historyColdDebounceTimer) {
               clearTimeout(historyColdDebounceTimer);
@@ -2314,6 +2607,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             void requestFramesRender();
           } else if (viewMode === 'allDevices') {
             void requestMultiDeviceRender();
+          } else if (activeElementCrop) {
+            void renderElementCropOverlay(activeElementCrop);
           } else if (wsConnected) {
             sendStreamJson({ type: 'colorScheme', value: colorScheme });
           } else {
@@ -3311,7 +3606,16 @@ export function createStreamSurfacePluginFromDescriptor(
       .map((seg) => encodeURIComponent(seg))
       .join('/');
   const base = sessionEndpoint.replace(/\/$/, '');
-  const buildQs = ({ component, width, height, scale, colorScheme, beatId }: SurfaceUrlParams) => {
+  const buildQs = ({
+    component,
+    width,
+    height,
+    scale,
+    colorScheme,
+    beatId,
+    spliceElement,
+    spliceFile,
+  }: SurfaceUrlParams) => {
     const qs = new URLSearchParams({
       width: String(width),
       height: String(height),
@@ -3320,6 +3624,8 @@ export function createStreamSurfacePluginFromDescriptor(
     });
     if (component) qs.set('component', component);
     if (beatId) qs.set('beatId', beatId);
+    if (spliceElement) qs.set('spliceElement', spliceElement);
+    if (spliceFile) qs.set('spliceFile', spliceFile);
     return qs.toString();
   };
   return defineStreamSurfacePlugin({

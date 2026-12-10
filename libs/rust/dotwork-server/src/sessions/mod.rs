@@ -1217,28 +1217,138 @@ impl SessionStore {
         }
 
         let mut workspace = WorkspaceDocumentStore::new(ProjectMetaState::default());
-        for (k, v) in &sources_files {
-            let _ = workspace.seed_blob(
-                &format!("sources/{k}"),
-                v,
-                None,
-                Some(RetentionPolicy::ImmutableSource),
-            );
-        }
-        for (k, v) in &pc_files {
-            let _ = workspace.seed_text(&format!("pc/{k}"), v, Some(RetentionPolicy::Versioned));
-        }
-        for (k, v) in &code_files {
-            let _ = workspace.seed_text(&format!("code/{k}"), v, Some(RetentionPolicy::Versioned));
-        }
-        for (k, v) in &engine_files {
-            let _ = workspace.seed_text(&format!("engines/{k}"), v, Some(RetentionPolicy::Versioned));
-        }
-        for (k, v) in &assets {
-            let _ = workspace.seed_blob(&format!("assets/{k}"), v, None, Some(RetentionPolicy::Versioned));
-        }
-        if let Some(ref prev) = preview_png {
-            let _ = workspace.seed_blob("preview.png", prev, Some("image/png"), Some(RetentionPolicy::Versioned));
+
+        // Ambiently hydrate real Git commit history (+ local Git branches as DAG Takes!) when
+        // opening a disk-backed project inside a Git repository (read-only, zero `.git` mutation).
+        let git_probe_dir: Option<PathBuf> = project_root.clone().or_else(|| {
+            session_source_path.as_ref().map(|p| {
+                if p.is_dir() {
+                    p.clone()
+                } else {
+                    p.parent().map(Path::to_path_buf).unwrap_or_else(|| p.clone())
+                }
+            })
+        });
+        let git_hydrated = git_probe_dir
+            .as_deref()
+            .and_then(|dir| {
+                crate::history_engine::load_git_history_into_store(
+                    dir,
+                    workspace.history_mut(),
+                    &crate::history_engine::GitHistoryOptions::default(),
+                )
+                .ok()
+                .flatten()
+            })
+            .is_some();
+
+        if git_hydrated {
+            // Preserve live disk working-tree truth cleanly on top of Git HEAD if uncommitted edits exist!
+            let mut wt_ops = Vec::new();
+            let live_view = workspace.history().live_view();
+            for (k, v) in &sources_files {
+                let p = format!("sources/{k}");
+                if live_view.read_bytes(&p).as_deref() != Some(v.as_slice()) {
+                    wt_ops.push(crate::workspace_store::DocOp::PutBlob {
+                        path: p,
+                        bytes: v.clone(),
+                        media_type: None,
+                        retention: Some(RetentionPolicy::ImmutableSource),
+                    });
+                }
+            }
+            for (k, v) in &pc_files {
+                let p = format!("pc/{k}");
+                if live_view.read_text(&p).as_deref() != Some(v.as_str()) {
+                    wt_ops.push(crate::workspace_store::DocOp::PutText {
+                        path: p,
+                        content: v.clone(),
+                        media_type: None,
+                        retention: Some(RetentionPolicy::Versioned),
+                    });
+                }
+            }
+            for (k, v) in &code_files {
+                let p = format!("code/{k}");
+                if live_view.read_text(&p).as_deref() != Some(v.as_str()) {
+                    wt_ops.push(crate::workspace_store::DocOp::PutText {
+                        path: p,
+                        content: v.clone(),
+                        media_type: None,
+                        retention: Some(RetentionPolicy::Versioned),
+                    });
+                }
+            }
+            for (k, v) in &engine_files {
+                let p = format!("engines/{k}");
+                if live_view.read_text(&p).as_deref() != Some(v.as_str()) {
+                    wt_ops.push(crate::workspace_store::DocOp::PutText {
+                        path: p,
+                        content: v.clone(),
+                        media_type: None,
+                        retention: Some(RetentionPolicy::Versioned),
+                    });
+                }
+            }
+            for (k, v) in &assets {
+                let p = format!("assets/{k}");
+                if live_view.read_bytes(&p).as_deref() != Some(v.as_slice()) {
+                    wt_ops.push(crate::workspace_store::DocOp::PutBlob {
+                        path: p,
+                        bytes: v.clone(),
+                        media_type: None,
+                        retention: Some(RetentionPolicy::Versioned),
+                    });
+                }
+            }
+            if let Some(ref prev) = preview_png {
+                if live_view.read_bytes("preview.png").as_deref() != Some(prev.as_slice()) {
+                    wt_ops.push(crate::workspace_store::DocOp::PutBlob {
+                        path: "preview.png".to_string(),
+                        bytes: prev.clone(),
+                        media_type: Some("image/png".to_string()),
+                        retention: Some(RetentionPolicy::Versioned),
+                    });
+                }
+            }
+            if !wt_ops.is_empty() {
+                let mut tx = crate::workspace_store::WorkspaceTransaction::new(
+                    "working-tree",
+                    "designer",
+                    "Working tree (uncommitted)",
+                );
+                tx.ops = wt_ops;
+                let _ = workspace.history_mut().commit_tx(
+                    tx,
+                    crate::history_engine::BeatKind::Edit,
+                    true,
+                    None,
+                );
+            }
+        } else {
+            for (k, v) in &sources_files {
+                let _ = workspace.seed_blob(
+                    &format!("sources/{k}"),
+                    v,
+                    None,
+                    Some(RetentionPolicy::ImmutableSource),
+                );
+            }
+            for (k, v) in &pc_files {
+                let _ = workspace.seed_text(&format!("pc/{k}"), v, Some(RetentionPolicy::Versioned));
+            }
+            for (k, v) in &code_files {
+                let _ = workspace.seed_text(&format!("code/{k}"), v, Some(RetentionPolicy::Versioned));
+            }
+            for (k, v) in &engine_files {
+                let _ = workspace.seed_text(&format!("engines/{k}"), v, Some(RetentionPolicy::Versioned));
+            }
+            for (k, v) in &assets {
+                let _ = workspace.seed_blob(&format!("assets/{k}"), v, None, Some(RetentionPolicy::Versioned));
+            }
+            if let Some(ref prev) = preview_png {
+                let _ = workspace.seed_blob("preview.png", prev, Some("image/png"), Some(RetentionPolicy::Versioned));
+            }
         }
 
         let mut room = RoomState::new();

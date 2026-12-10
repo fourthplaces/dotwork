@@ -1139,3 +1139,86 @@ export function mergeRuntimeVirtualLayers(
   emitVirtualBranch(orphanVirtuals, null, 0);
   return out;
 }
+
+export interface HistoryElementTarget {
+  file: string;
+  elementId: string;
+  rectKey: string;
+  label: string;
+}
+
+/**
+ * Resolve any selected `PcLayerNode` (including top-level `component` nodes like
+ * `PulseIosHomeScreen` or literal `text` leaves) into a concrete render-element target for
+ * Element-Scoped Time Machine so no selectable node in Layers or Stage ever reports empty history.
+ */
+export function resolveHistoryElementTarget(
+  tree: PcLayerTree | null | undefined,
+  selectedEntityId: string | null | undefined,
+  fallbackFile?: string | null,
+  activeSceneIndex?: number | null,
+): HistoryElementTarget | null {
+  if (!tree || !selectedEntityId) return null;
+  const resolved = resolvePcNodeByRuntimeId(tree, selectedEntityId, activeSceneIndex);
+  if (!resolved) return null;
+  const file = tree.entry ?? fallbackFile ?? null;
+  if (!file) return null;
+
+  const findPath = (
+    nodes: PcLayerNode[],
+    target: PcLayerNode,
+    acc: PcLayerNode[],
+  ): PcLayerNode[] | null => {
+    for (const n of nodes) {
+      const next = [...acc, n];
+      if (n === target) return next;
+      if (n.children?.length) {
+        const hit = findPath(n.children, target, next);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  let targetNode: PcLayerNode | null = resolved;
+  const friendlyLabel =
+    resolved.label || resolved.componentRef || resolved.tagType || 'Element';
+
+  if (targetNode.kind === 'component' || targetNode.sourceId?.startsWith('comp:')) {
+    // In `pc-tree`, a `component` node's `virtId` IS already the component's root render element ID
+    // (e.g. `PulseIosHomeScreen` -> `VStack#c30b8413-0`), while `sourceId` is the `ComponentDecl` ID
+    // and `children[0]` is its first inner child (e.g. the title bar). Always target `virtId` first!
+    const rootElementId =
+      targetNode.virtId && !targetNode.virtId.startsWith('comp:')
+        ? targetNode.virtId
+        : targetNode.sourceId;
+    if (!rootElementId || rootElementId.startsWith('comp:')) return null;
+    return {
+      file,
+      elementId: rootElementId,
+      rectKey: rootElementId,
+      label: friendlyLabel,
+    };
+  } else if (targetNode.kind !== 'element' && targetNode.kind !== 'instance') {
+    const chain = findPath(tree.nodes, targetNode, []);
+    const parentEl = chain
+      ?.slice(0, -1)
+      .reverse()
+      .find((c) => (c.kind === 'element' || c.kind === 'instance') && Boolean(c.sourceId));
+    if (parentEl) {
+      targetNode = parentEl;
+    }
+  }
+
+  if (!targetNode?.sourceId || targetNode.sourceId.startsWith('comp:')) return null;
+  const rectKey =
+    targetNode === resolved
+      ? selectedEntityId ?? targetNode.virtId ?? targetNode.sourceId
+      : targetNode.virtId ?? targetNode.sourceId;
+  return {
+    file,
+    elementId: targetNode.sourceId,
+    rectKey,
+    label: friendlyLabel,
+  };
+}

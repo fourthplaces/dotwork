@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::history_engine::{
     apply_prepared_commit, build_patch_tape, check_take_overlap, evaluate_blast_radius_gate,
-    filter_beats_for_element, prepare_composition, splice_element_time_machine_view, BeatKind,
+    filter_beats_for_element_on_ref, prepare_composition, splice_element_time_machine_view, BeatKind,
     BeatNote, CommitCompatibility, DraftPick, HtmlCompileCache, RequestedScope, MAIN_REF,
 };
 use crate::history_targets::build_universal_impact_gallery_json;
@@ -154,31 +154,55 @@ impl SessionStore {
         let h = s.workspace.history();
         let ids = beat_ids.unwrap_or_else(|| h.beats().iter().map(|b| b.id.clone()).collect());
         let blob_base = match self.http_base() {
-            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blob"),
-            None => format!("/api/dotwork/sessions/{session_id}/history/blob"),
+            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blobs"),
+            None => format!("/api/dotwork/sessions/{session_id}/history/blobs"),
         };
         let mut cache = HtmlCompileCache::new().with_blob_base_url(blob_base);
         let tape = build_patch_tape(h, &mut cache, canvas_path, &ids)?;
         serde_json::to_value(&tape).map_err(|e| format!("Serialize patch tape: {e}"))
     }
 
-    /// Filter beats to strictly those where `element_id`'s transitive dependency cone changed.
+    /// Filter beats to strictly those where `element_id`'s transitive dependency cone changed
+    /// along `ref_name`'s DAG lineage (defaults to `"main"`).
     pub fn history_element_beats(
         &self,
         session_id: &str,
         file: &str,
         element_id: &str,
     ) -> Result<Value, String> {
+        self.history_element_beats_on_ref(session_id, file, element_id, None)
+    }
+
+    /// Filter beats strictly along `ref_name`'s lineage (defaults to `"main"`).
+    pub fn history_element_beats_on_ref(
+        &self,
+        session_id: &str,
+        file: &str,
+        element_id: &str,
+        ref_name: Option<&str>,
+    ) -> Result<Value, String> {
         let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let beats = filter_beats_for_element(s.workspace.history(), file, element_id)?;
+        let beats = filter_beats_for_element_on_ref(
+            s.workspace.history(),
+            file,
+            element_id,
+            ref_name,
+        )?;
         serde_json::to_value(&beats).map_err(|e| format!("Serialize element beats: {e}"))
     }
 
-    /// Ephemeral `Fork` Element-Scoped Time Machine preview: splices ONLY `element_id` from `beat_id`
-    /// onto live `"main"` (zero mutation!) and returns the exact `HtmlPatch`es + `HtmlCssOutput`.
+    /// Ephemeral `Fork` Element-Scoped Time Machine preview — strictly universal across all 3 engine
+    /// execution classes with ZERO custom-engine boilerplate:
+    /// 1. `html` / `any`: in-process `< 2ms` AST splice → `{ mode: "htmlSplice", patches, output }`.
+    /// 2. Streamed / external-compiler native targets (`swiftui`, `compose`, or any custom engine
+    ///    declaring `engines/*/runner.json`): `{ mode: "nativeCrop", output: { historyElementCrop } }`
+    ///    so `NativeSurfaceHost` runs 0ms Fast Crop while dragging + 350ms Background Truth splice!
+    /// 3. All in-process visual engines (`dotwork/brushwork`, `dotwork/skin`, `custom/lottie`,
+    ///    `custom/svg-studio`, and any vibe-coded `defineWebEngine` / `defineGpuEngine`): compiles
+    ///    the spliced `TreeView` directly in `< 5ms` → `{ mode: "payloadSplice", output, mountedArtifacts }`.
     pub fn history_element_preview(
         &self,
         session_id: &str,
@@ -193,12 +217,84 @@ impl SessionStore {
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         let h = s.workspace.history();
         let canvas = canvas_path.unwrap_or(file);
+        let canvas_ws = if canvas.starts_with("pc/") {
+            canvas.to_string()
+        } else {
+            format!("pc/{}", canvas.trim_start_matches('/'))
+        };
+        let live_view = h.live_view();
+        let target = live_view
+            .read_text(&canvas_ws)
+            .and_then(|src| paperclip::parse_document(&src, canvas).ok())
+            .map(|doc| doc.effective_target().to_string())
+            .unwrap_or_else(|| "html".to_string());
+
+        let is_streamed_native = matches!(target.as_str(), "swiftui" | "compose")
+            || live_view
+                .text_map_under("engines/")
+                .iter()
+                .any(|(path, content)| {
+                    path.ends_with("/runner.json")
+                        && serde_json::from_str::<Value>(content)
+                            .ok()
+                            .and_then(|v| v.get("targetId").and_then(Value::as_str).map(|t| t == target))
+                            .unwrap_or(false)
+                });
+
+        if is_streamed_native {
+            let base_beat_id = h.live_beat_id().to_string();
+            return Ok(json!({
+                "mode": "nativeCrop",
+                "targetId": target,
+                "beatId": beat_id,
+                "baseBeatId": base_beat_id,
+                "file": file,
+                "elementId": element_id,
+                "canvasPath": canvas,
+                "patches": [],
+                "output": {
+                    "historyElementCrop": {
+                        "baseBeatId": base_beat_id,
+                        "pastBeatId": beat_id,
+                        "elementId": element_id,
+                        "file": file,
+                    }
+                },
+            }));
+        }
+
         let spliced = splice_element_time_machine_view(h, beat_id, file, element_id, true)?;
-        let mut cache = HtmlCompileCache::new();
-        let head_out = cache.compile_tree(&h.live_view(), h.live_tree_sha256(), canvas)?;
+
+        if target != "html" && target != "any" {
+            let resolved_rel = canvas
+                .trim_start_matches('/')
+                .trim_start_matches("pc/")
+                .to_string();
+            let compiled =
+                self.compile_history_tree_view(session_id, s, &spliced, beat_id, &resolved_rel)?;
+            return Ok(json!({
+                "mode": "payloadSplice",
+                "targetId": target,
+                "beatId": beat_id,
+                "file": file,
+                "elementId": element_id,
+                "canvasPath": canvas,
+                "patches": [],
+                "output": compiled.get("payload").cloned().unwrap_or(Value::Null),
+                "mountedArtifacts": compiled.get("mountedArtifacts").cloned().unwrap_or_else(|| json!({})),
+            }));
+        }
+
+        let blob_base = match self.http_base() {
+            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blobs"),
+            None => format!("/api/dotwork/sessions/{session_id}/history/blobs"),
+        };
+        let mut cache = HtmlCompileCache::new().with_blob_base_url(blob_base);
+        let head_out = cache.compile_tree(&live_view, h.live_tree_sha256(), canvas)?;
         let next_out = cache.compile_ephemeral(&spliced, canvas)?;
         let patches = paperclip_html::diff_html(&head_out, &next_out);
         Ok(json!({
+            "mode": "htmlSplice",
             "beatId": beat_id,
             "file": file,
             "elementId": element_id,
@@ -557,7 +653,44 @@ impl SessionStore {
                 .next()
                 .ok_or_else(|| format!("Beat `{beat_id}` has no .pc files."))?
         };
-        let graph = paperclip::PcGraph::load(&resolved_rel, &view)?;
+        self.compile_history_tree_view(session_id, s, &view, beat_id, &resolved_rel)
+    }
+
+    /// Background Truth Path for native Element-Scoped Time Machine:
+    /// splices ONLY `element_id` from `beat_id` onto live `"main"` via
+    /// [`splice_element_time_machine_view`] and compiles that exact immutable `TreeView` through
+    /// the universal engine pipeline so settled SwiftUI/Compose frames have 100% real layout reflow.
+    pub fn history_compile_spliced_element(
+        &self,
+        session_id: &str,
+        beat_id: &str,
+        file: &str,
+        element_id: &str,
+        pc_path: Option<&str>,
+    ) -> Result<Value, String> {
+        let guard = self.sessions.read();
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let h = s.workspace.history();
+        let view = splice_element_time_machine_view(h, beat_id, file, element_id, true)?;
+        let resolved_rel = pc_path
+            .map(|p| p.trim_start_matches('/').trim_start_matches("pc/"))
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| file.trim_start_matches('/').trim_start_matches("pc/"))
+            .to_string();
+        self.compile_history_tree_view(session_id, s, &view, beat_id, &resolved_rel)
+    }
+
+    fn compile_history_tree_view(
+        &self,
+        session_id: &str,
+        s: &super::Session,
+        view: &crate::history_engine::TreeView<'_>,
+        beat_id: &str,
+        resolved_rel: &str,
+    ) -> Result<Value, String> {
+        let graph = paperclip::PcGraph::load(resolved_rel, view)?;
         let engine_files = view.text_map_under("engines/");
         let reg = session_engine_registry(&engine_files);
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
@@ -566,8 +699,8 @@ impl SessionStore {
             None => format!("/api/dotwork/sessions/{session_id}/assets"),
         };
         let blob_base = match self.http_base() {
-            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blob"),
-            None => format!("/api/dotwork/sessions/{session_id}/history/blob"),
+            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blobs"),
+            None => format!("/api/dotwork/sessions/{session_id}/history/blobs"),
         };
         let mut asset_blob_entries: Vec<(String, String)> = Vec::new();
         for (ws_path, doc) in view.list_prefix("assets/") {
@@ -583,8 +716,8 @@ impl SessionStore {
             global_styles: &[],
         };
         let mut compiled = reg.compile_with_mounts(&graph, &compile_ctx)?;
-        attach_view_companions_and_assets(&mut compiled.payload, &compiled.target_id, &view);
-        let script_hashes = crate::history_engine::collect_view_script_hashes(&view);
+        attach_view_companions_and_assets(&mut compiled.payload, &compiled.target_id, view);
+        let script_hashes = crate::history_engine::collect_view_script_hashes(view);
 
         // Hydrate historical Brushwork dot-paintings (`assets/book.json` + `assets/paintings/*.json`)
         // strictly from THIS beat's `TreeView` so Brushwork scrubbing reflects historical paintings!
@@ -647,6 +780,58 @@ impl SessionStore {
             "mountedArtifacts": compiled.mounted_artifacts,
             "scriptHashes": script_hashes,
             "diagnostics": diagnostics,
+        }))
+    }
+
+    /// Ambiently or explicitly import real Git commit history (+ local Git branches as DAG Takes!)
+    /// from `dir` (defaults to the session's `project_root`) strictly read-only into the session DAG.
+    pub fn history_import_git(
+        &self,
+        session_id: &str,
+        dir_override: Option<&std::path::Path>,
+        opts: &crate::history_engine::GitHistoryOptions,
+    ) -> Result<Value, String> {
+        let (rev, report, dag_val) = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let target_dir = dir_override
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| s.project_root.clone())
+                .ok_or_else(|| "Session has no project_root and no Git directory was provided.".to_string())?;
+            let report = crate::history_engine::load_git_history_into_store(
+                &target_dir,
+                s.workspace.history_mut(),
+                opts,
+            )?;
+            let h = s.workspace.history();
+            let dag_val = json!({
+                "rev": s.rev,
+                "liveBeatId": h.live_beat_id(),
+                "beatCount": h.beats().len(),
+                "refs": h.refs(),
+            });
+            (s.rev, report, dag_val)
+        };
+        if let Some(ref rep) = report {
+            if !rep.branches_imported.is_empty() {
+                let guard = self.sessions.read();
+                if let Some(s) = guard.get(session_id) {
+                    let h = s.workspace.history();
+                    let ev = json!({
+                        "refs": h.refs(),
+                        "activeTakes": summarize_active_takes(h),
+                    });
+                    drop(guard);
+                    self.emit(session_id, "takes_updated", rev, ev);
+                }
+            }
+        }
+        Ok(json!({
+            "imported": report.is_some(),
+            "report": report,
+            "dag": dag_val,
         }))
     }
 

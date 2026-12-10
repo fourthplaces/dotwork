@@ -10,6 +10,7 @@
 
 pub mod compose;
 pub mod element;
+pub mod git_adapter;
 pub mod persist;
 pub mod repair;
 pub mod store;
@@ -17,6 +18,9 @@ pub mod tape;
 
 pub use compose::*;
 pub use element::*;
+pub use git_adapter::{
+    detect_git_repo, load_git_history_into_store, GitHistoryImportReport, GitHistoryOptions,
+};
 pub use repair::{
     CommitRepairProposal, CommitRepairProvider, CommitRepairRequest, MAX_AUTO_REPAIR_PASSES,
 };

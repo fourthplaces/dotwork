@@ -113,6 +113,7 @@ import { DotworkSessionClient } from './session/client.ts';
 import { hostBridgeEngine, type HostBridgeEngineDeps } from './session/hostBridgeEngine.ts';
 import {
   resolveComponentInsertPlan,
+  resolveHistoryElementTarget,
   resolvePcNodeByRuntimeId,
 } from './session/pcLayerTree.ts';
 import {
@@ -1350,6 +1351,45 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     });
     const historyReelRef = useRef(historyReel);
     historyReelRef.current = historyReel;
+
+    // While in History Mode, clicking any element on canvas immediately isolates that element's
+    // timeline (and clicking empty backdrop exits element isolation back to full-screen History Mode).
+    // Tracking `prevSelectedId` ensures clicking `×` on the scope chip never gets overridden.
+    useEffect(() => {
+      let prevSelectedId = machine.getState().selection.entityId;
+      return machine.subscribe(() => {
+        const st = machine.getState();
+        const selectedId = st.selection.entityId;
+        if (selectedId === prevSelectedId) return;
+        prevSelectedId = selectedId;
+
+        const reel = historyReelRef.current;
+        if (!reel.state.active || st.canvas.placingComment) return;
+        const scope = reel.state.elementScope;
+        if (!selectedId) {
+          if (scope) {
+            void reel.actions.clearElementTimeMachine();
+          }
+          return;
+        }
+        const target = resolveHistoryElementTarget(
+          st.session.pcTree,
+          selectedId,
+          st.session.activePcPath ?? reel.state.canvasPath,
+          st.stage.sceneIndex,
+        );
+        if (!target) return;
+        if (
+          scope &&
+          scope.elementId === target.elementId &&
+          scope.rectKey === target.rectKey &&
+          scope.file === target.file
+        ) {
+          return;
+        }
+        void reel.actions.enterElementTimeMachine(target);
+      });
+    }, [machine]);
 
     // Attach studio live-socket capture, HMR, and staging sync onto the channel owned by `channelEngine`.
     useEffect(() => {

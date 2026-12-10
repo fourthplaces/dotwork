@@ -1251,8 +1251,8 @@ public component {comp_name} {{\n\
             None => format!("/api/dotwork/sessions/{session_id}/assets"),
         };
         let blob_base = match self.http_base() {
-            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blob"),
-            None => format!("/api/dotwork/sessions/{session_id}/history/blob"),
+            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blobs"),
+            None => format!("/api/dotwork/sessions/{session_id}/history/blobs"),
         };
         let live_view = s.workspace.history().live_view();
         let mut asset_blob_entries: Vec<(String, String)> = Vec::new();

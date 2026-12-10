@@ -21,7 +21,10 @@ import type {
   StageHost,
 } from '@dotwork/stage-protocol';
 import type { UseHistoryReelResult } from '../session/useHistoryReel.ts';
-import { resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
+import {
+  resolveHistoryElementTarget,
+  resolvePcNodeByRuntimeId,
+} from '../session/pcLayerTree.ts';
 import type {
   PcMutationOp,
   PcProjectIndex,
@@ -131,16 +134,16 @@ export function App(props: {
     return keys.sort((a, b) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b)));
   }, [historyReel]);
 
-  const selectedElementTarget = useMemo(() => {
-    if (!selectedPcNode?.sourceId) return null;
-    const file = pcTree?.entry ?? props.activePcPagePath ?? historyReel?.state.canvasPath ?? null;
-    if (!file) return null;
-    return {
-      file,
-      elementId: selectedPcNode.sourceId,
-      label: selectedPcNode.label || selectedPcNode.componentRef || selectedPcNode.tagType || 'Element',
-    };
-  }, [historyReel?.state.canvasPath, pcTree?.entry, props.activePcPagePath, selectedPcNode]);
+  const selectedElementTarget = useMemo(
+    () =>
+      resolveHistoryElementTarget(
+        pcTree,
+        selectedEntityId,
+        props.activePcPagePath ?? historyReel?.state.canvasPath ?? null,
+        activeSceneIndex,
+      ),
+    [activeSceneIndex, historyReel?.state.canvasPath, pcTree, props.activePcPagePath, selectedEntityId],
+  );
 
   return (
     <>
@@ -199,7 +202,10 @@ export function App(props: {
                 attention={props.attention}
                 onEnterHistoryMode={
                   props.sessionClient && historyReel
-                    ? () => void historyReel.actions.enterHistoryMode()
+                    ? () =>
+                        void historyReel.actions.enterHistoryMode({
+                          elementTarget: selectedElementTarget,
+                        })
                     : undefined
                 }
                 activeTakes={historyReel?.activeTakes}

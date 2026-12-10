@@ -33,7 +33,11 @@ export interface ActiveHistoryTakeSummary {
 }
 
 export interface HistoryReelActions {
-  enterHistoryMode: (opts?: { canvasPath?: string | null; refName?: string }) => Promise<void>;
+  enterHistoryMode: (opts?: {
+    canvasPath?: string | null;
+    refName?: string;
+    elementTarget?: { file: string; elementId: string; rectKey?: string; label: string } | null;
+  }) => Promise<void>;
   exitHistoryMode: () => Promise<void>;
   seekToIndex: (index: number) => void;
   togglePlay: () => void;
@@ -43,6 +47,7 @@ export interface HistoryReelActions {
   enterElementTimeMachine: (target: {
     file: string;
     elementId: string;
+    rectKey?: string;
     label: string;
   }) => Promise<void>;
   clearElementTimeMachine: () => Promise<void>;
@@ -308,8 +313,61 @@ export function useHistoryReel(deps: {
     [deps, sendToHost],
   );
 
+  const applyElementPreviewAt = useCallback(
+    async (
+      beatId: string,
+      scope: { file: string; elementId: string; rectKey?: string },
+      canvasPath: string | null,
+    ) => {
+      const client = deps.sessionClient;
+      if (!client) return;
+      const gen = ++opGenRef.current;
+      try {
+        const preview = await client.getHistoryElementPreview(
+          beatId,
+          scope.file,
+          scope.elementId,
+          canvasPath ?? undefined,
+        );
+        if (opGenRef.current !== gen) return;
+        const host = deps.getHost();
+        if (preview.mode === 'nativeCrop') {
+          host?.send({
+            kind: 'applyPayload',
+            payload: {
+              historyElementCrop: {
+                baseBeatId: preview.baseBeatId ?? stateRef.current.liveBeatId ?? beatId,
+                pastBeatId: beatId,
+                elementId: scope.elementId,
+                file: scope.file,
+                rectKey: scope.rectKey,
+              },
+            },
+          });
+        } else {
+          if (preview.mountedArtifacts && Object.keys(preview.mountedArtifacts).length > 0) {
+            host?.send({ kind: 'updateMountedArtifacts', artifacts: preview.mountedArtifacts });
+          }
+          host?.send({ kind: 'applyPayload', payload: preview.output });
+        }
+        renderedTapeIndexRef.current = null;
+      } catch (err) {
+        if (opGenRef.current !== gen) return;
+        setState((prev) => ({
+          ...prev,
+          error: err instanceof Error ? err.message : String(err),
+        }));
+      }
+    },
+    [deps],
+  );
+
   const enterHistoryMode = useCallback(
-    async (opts?: { canvasPath?: string | null; refName?: string }) => {
+    async (opts?: {
+      canvasPath?: string | null;
+      refName?: string;
+      elementTarget?: { file: string; elementId: string; rectKey?: string; label: string } | null;
+    }) => {
       const client = deps.sessionClient;
       if (!client) {
         deps.onNotice?.('error', 'History Mode requires an active Studio session.');
@@ -341,13 +399,40 @@ export function useHistoryReel(deps: {
           liveBeatId: dag.liveBeatId,
           gen,
         });
+        if (opGenRef.current !== gen) return;
+        if (opts?.elementTarget) {
+          const target = opts.elementTarget;
+          try {
+            const beatIds = await client.getHistoryElementBeats(
+              target.file,
+              target.elementId,
+              resolvedRef,
+            );
+            if (opGenRef.current !== gen) return;
+            if (beatIds.length > 0) {
+              const startIdx = beatIds.length - 1;
+              setState((prev) => ({
+                ...prev,
+                loading: false,
+                elementScope: { ...target, beatIds },
+                timelineBeatIds: beatIds,
+                playheadIndex: startIdx,
+                blinkCommitted: false,
+                changedVirtIds: [],
+              }));
+              await applyElementPreviewAt(beatIds[startIdx]!, target, canvasPath);
+            }
+          } catch {
+            // Non-fatal: fall back cleanly to full-screen History Mode if element has no beats
+          }
+        }
       } catch (err) {
         if (opGenRef.current !== gen) return;
         const msg = err instanceof Error ? err.message : String(err);
         setState((prev) => ({ ...prev, loading: false, error: msg }));
       }
     },
-    [deps, loadTapeForRef],
+    [applyElementPreviewAt, deps, loadTapeForRef],
   );
 
   const exitHistoryMode = useCallback(async () => {
@@ -390,33 +475,6 @@ export function useHistoryReel(deps: {
     renderedTapeIndexRef.current = null;
     await hydrateLiveCommitted(cur.canvasPath ?? deps.getActiveCanvasPath());
   }, [deps, hydrateLiveCommitted, sendToHost]);
-
-  const applyElementPreviewAt = useCallback(
-    async (beatId: string, scope: { file: string; elementId: string }, canvasPath: string | null) => {
-      const client = deps.sessionClient;
-      if (!client) return;
-      const gen = ++opGenRef.current;
-      try {
-        const preview = await client.getHistoryElementPreview(
-          beatId,
-          scope.file,
-          scope.elementId,
-          canvasPath ?? undefined,
-        );
-        if (opGenRef.current !== gen) return;
-        const host = deps.getHost();
-        host?.send({ kind: 'applyPayload', payload: preview.output });
-        renderedTapeIndexRef.current = null;
-      } catch (err) {
-        if (opGenRef.current !== gen) return;
-        setState((prev) => ({
-          ...prev,
-          error: err instanceof Error ? err.message : String(err),
-        }));
-      }
-    },
-    [deps],
-  );
 
   const seekToIndex = useCallback(
     (rawIndex: number) => {
@@ -610,14 +668,18 @@ export function useHistoryReel(deps: {
   );
 
   const enterElementTimeMachine = useCallback(
-    async (target: { file: string; elementId: string; label: string }) => {
+    async (target: { file: string; elementId: string; rectKey?: string; label: string }) => {
       const client = deps.sessionClient;
       if (!client) return;
       const cur = stateRef.current;
       const gen = ++opGenRef.current;
       setState((prev) => ({ ...prev, loading: true, playing: false, prepared: null, error: null }));
       try {
-        const beatIds = await client.getHistoryElementBeats(target.file, target.elementId);
+        const beatIds = await client.getHistoryElementBeats(
+          target.file,
+          target.elementId,
+          cur.activeRef,
+        );
         if (opGenRef.current !== gen) return;
         if (beatIds.length === 0) {
           setState((prev) => ({
