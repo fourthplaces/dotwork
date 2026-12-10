@@ -95,7 +95,7 @@ font FabricSansBold {
 // ── Row: News (15 boards) ──
 /**
  * News: News
- * @frame(x: 80, y: 80, width: 1280, height: 927)
+ * @frame(x: 40, y: 40, width: 1280, height: 926)
  */
 public component NewsBoard {
   render div root {
@@ -110,7 +110,7 @@ public component NewsBoard {
 
 /**
  * News: Broadsheet
- * @frame(x: 1600, y: 80, width: 1280, height: 3592)
+ * @frame(x: 1560, y: 40, width: 1280, height: 3544)
  */
 public component BroadsheetBoard {
   render div root {
@@ -125,7 +125,7 @@ public component BroadsheetBoard {
 
 /**
  * News: Broadsheet by time
- * @frame(x: 3120, y: 80, width: 1280, height: 5896)
+ * @frame(x: 3080, y: 40, width: 1280, height: 5848)
  */
 public component BroadsheetByTimeBoard {
   render div root {
@@ -140,7 +140,7 @@ public component BroadsheetByTimeBoard {
 
 /**
  * News: Front page
- * @frame(x: 4640, y: 80, width: 1280, height: 1186)
+ * @frame(x: 4600, y: 40, width: 1280, height: 1138)
  */
 public component FrontPageBoard {
   render div root {
@@ -155,7 +155,7 @@ public component FrontPageBoard {
 
 /**
  * News: Story front
- * @frame(x: 6160, y: 80, width: 1280, height: 2160)
+ * @frame(x: 6120, y: 40, width: 1280, height: 1908)
  */
 public component StoryFrontBoard {
   render div root {
@@ -170,7 +170,7 @@ public component StoryFrontBoard {
 
 /**
  * News: News reader
- * @frame(x: 7680, y: 80, width: 1280, height: 2200)
+ * @frame(x: 7640, y: 40, width: 1280, height: 4983)
  */
 public component NewsReaderBoard {
   render div root {
@@ -185,7 +185,7 @@ public component NewsReaderBoard {
 
 /**
  * News: News reader, in columns
- * @frame(x: 9200, y: 80, width: 1280, height: 4014)
+ * @frame(x: 9160, y: 40, width: 1280, height: 3966)
  */
 public component NewsColumnsBoard {
   render div root {
@@ -200,7 +200,7 @@ public component NewsColumnsBoard {
 
 /**
  * News: Vertical stories
- * @frame(x: 10720, y: 80, width: 1280, height: 600)
+ * @frame(x: 10680, y: 40, width: 1280, height: 520)
  */
 public component StoriesBoard {
   render div root {
@@ -215,7 +215,7 @@ public component StoriesBoard {
 
 /**
  * News: Live blog
- * @frame(x: 12240, y: 80, width: 1280, height: 2158)
+ * @frame(x: 12200, y: 40, width: 1280, height: 2110)
  */
 public component LiveBlogBoard {
   render div root {
@@ -230,7 +230,7 @@ public component LiveBlogBoard {
 
 /**
  * News: Examined claim
- * @frame(x: 13760, y: 80, width: 1280, height: 4748)
+ * @frame(x: 13720, y: 40, width: 1280, height: 4700)
  */
 public component ExaminedClaimBoard {
   render div root {
@@ -245,7 +245,7 @@ public component ExaminedClaimBoard {
 
 /**
  * News: Two accounts
- * @frame(x: 15280, y: 80, width: 1280, height: 1641)
+ * @frame(x: 15240, y: 40, width: 1280, height: 1593)
  */
 public component TwoAccountsBoard {
   render div root {
@@ -260,7 +260,7 @@ public component TwoAccountsBoard {
 
 /**
  * News: Where sources stand
- * @frame(x: 16800, y: 80, width: 1280, height: 1211)
+ * @frame(x: 16760, y: 40, width: 1280, height: 1163)
  */
 public component WhereSourcesStandBoard {
   render div root {
@@ -275,7 +275,7 @@ public component WhereSourcesStandBoard {
 
 /**
  * News: Debate
- * @frame(x: 18320, y: 80, width: 1280, height: 1686)
+ * @frame(x: 18280, y: 40, width: 1280, height: 1638)
  */
 public component DebateBoard {
   render div root {
@@ -290,7 +290,7 @@ public component DebateBoard {
 
 /**
  * News: Timelines
- * @frame(x: 19840, y: 80, width: 1280, height: 2238)
+ * @frame(x: 19800, y: 40, width: 1280, height: 2190)
  */
 public component TimelinesBoard {
   render div root {
@@ -305,7 +305,7 @@ public component TimelinesBoard {
 
 /**
  * News: Entity index
- * @frame(x: 21360, y: 80, width: 1280, height: 3120)
+ * @frame(x: 21320, y: 40, width: 1280, height: 1218)
  */
 public component EntityIndexBoard {
   render div root {
@@ -321,7 +321,7 @@ public component EntityIndexBoard {
 // ── Row: Reading (14 boards) ──
 /**
  * Reading: Article
- * @frame(x: 80, y: 6536, width: 1280, height: 3707)
+ * @frame(x: 40, y: 6448, width: 1280, height: 3659)
  */
 public component ArticleBoard {
   render div root {
@@ -336,7 +336,7 @@ public component ArticleBoard {
 
 /**
  * Reading: Long read
- * @frame(x: 1600, y: 6536, width: 1280, height: 6320)
+ * @frame(x: 1560, y: 6448, width: 1280, height: 6272)
  */
 public component LongReadBoard {
   render div root {
@@ -351,7 +351,7 @@ public component LongReadBoard {
 
 /**
  * Reading: Explainer
- * @frame(x: 3120, y: 6536, width: 1280, height: 4480)
+ * @frame(x: 3080, y: 6448, width: 1280, height: 3314)
  */
 public component ExplainerBoard {
   render div root {
@@ -366,7 +366,7 @@ public component ExplainerBoard {
 
 /**
  * Reading: A letter
- * @frame(x: 4640, y: 6536, width: 1280, height: 1649)
+ * @frame(x: 4600, y: 6448, width: 1280, height: 1601)
  */
 public component LetterBoard {
   render div root {
@@ -381,7 +381,7 @@ public component LetterBoard {
 
 /**
  * Reading: Chapter book
- * @frame(x: 6160, y: 6536, width: 1280, height: 4656)
+ * @frame(x: 6120, y: 6448, width: 1280, height: 4608)
  */
 public component ChapterBookBoard {
   render div root {
@@ -396,7 +396,7 @@ public component ChapterBookBoard {
 
 /**
  * Reading: Annotated essay
- * @frame(x: 7680, y: 6536, width: 1280, height: 2199)
+ * @frame(x: 7640, y: 6448, width: 1280, height: 2151)
  */
 public component AnnotatedEssayBoard {
   render div root {
@@ -411,7 +411,7 @@ public component AnnotatedEssayBoard {
 
 /**
  * Reading: Focus reading
- * @frame(x: 9200, y: 6536, width: 1280, height: 4718)
+ * @frame(x: 9160, y: 6448, width: 1280, height: 4670)
  */
 public component FocusReadingBoard {
   render div root {
@@ -426,7 +426,7 @@ public component FocusReadingBoard {
 
 /**
  * Reading: Highlight and keep
- * @frame(x: 10720, y: 6536, width: 1280, height: 3364)
+ * @frame(x: 10680, y: 6448, width: 1280, height: 3316)
  */
 public component HighlightsBoard {
   render div root {
@@ -441,7 +441,7 @@ public component HighlightsBoard {
 
 /**
  * Reading: Clippings
- * @frame(x: 12240, y: 6536, width: 1280, height: 1600)
+ * @frame(x: 12200, y: 6448, width: 1280, height: 2458)
  */
 public component ClippingsBoard {
   render div root {
@@ -456,7 +456,7 @@ public component ClippingsBoard {
 
 /**
  * Reading: Reading room
- * @frame(x: 13760, y: 6536, width: 1280, height: 2692)
+ * @frame(x: 13720, y: 6448, width: 1280, height: 2644)
  */
 public component ReadingRoomBoard {
   render div root {
@@ -471,7 +471,7 @@ public component ReadingRoomBoard {
 
 /**
  * Reading: Keyboard reader
- * @frame(x: 15280, y: 6536, width: 1280, height: 3496)
+ * @frame(x: 15240, y: 6448, width: 1280, height: 3448)
  */
 public component KeyboardReaderBoard {
   render div root {
@@ -486,7 +486,7 @@ public component KeyboardReaderBoard {
 
 /**
  * Reading: Read aloud
- * @frame(x: 16800, y: 6536, width: 1280, height: 1600)
+ * @frame(x: 16760, y: 6448, width: 1280, height: 2325)
  */
 public component ReadAloudBoard {
   render div root {
@@ -501,7 +501,7 @@ public component ReadAloudBoard {
 
 /**
  * Reading: The story so far
- * @frame(x: 18320, y: 6536, width: 1280, height: 1849)
+ * @frame(x: 18280, y: 6448, width: 1280, height: 1801)
  */
 public component StorySoFarBoard {
   render div root {
@@ -516,7 +516,7 @@ public component StorySoFarBoard {
 
 /**
  * Reading: Biography
- * @frame(x: 19840, y: 6536, width: 1280, height: 3860)
+ * @frame(x: 19800, y: 6448, width: 1280, height: 3812)
  */
 public component BiographyBoard {
   render div root {
@@ -532,7 +532,7 @@ public component BiographyBoard {
 // ── Row: Numbers (6 boards) ──
 /**
  * Numbers: Data report
- * @frame(x: 80, y: 13416, width: 1280, height: 5200)
+ * @frame(x: 40, y: 13280, width: 1280, height: 4893)
  */
 public component DataReportBoard {
   render div root {
@@ -547,7 +547,7 @@ public component DataReportBoard {
 
 /**
  * Numbers: What changed
- * @frame(x: 1600, y: 13416, width: 1280, height: 2623)
+ * @frame(x: 1560, y: 13280, width: 1280, height: 2575)
  */
 public component WhatChangedBoard {
   render div root {
@@ -562,7 +562,7 @@ public component WhatChangedBoard {
 
 /**
  * Numbers: The numbers
- * @frame(x: 3120, y: 13416, width: 1280, height: 1992)
+ * @frame(x: 3080, y: 13280, width: 1280, height: 1985)
  */
 public component TheNumbersBoard {
   render div root {
@@ -577,7 +577,7 @@ public component TheNumbersBoard {
 
 /**
  * Numbers: Financials
- * @frame(x: 4640, y: 13416, width: 1280, height: 1195)
+ * @frame(x: 4600, y: 13280, width: 1280, height: 1147)
  */
 public component FinancialsBoard {
   render div root {
@@ -592,7 +592,7 @@ public component FinancialsBoard {
 
 /**
  * Numbers: Cohorts
- * @frame(x: 6160, y: 13416, width: 1280, height: 929)
+ * @frame(x: 6120, y: 13280, width: 1280, height: 881)
  */
 public component CohortsBoard {
   render div root {
@@ -607,7 +607,7 @@ public component CohortsBoard {
 
 /**
  * Numbers: Guess the numbers
- * @frame(x: 7680, y: 13416, width: 1280, height: 2260)
+ * @frame(x: 7640, y: 13280, width: 1280, height: 1724)
  */
 public component GuessTheNumbersBoard {
   render div root {
@@ -623,7 +623,7 @@ public component GuessTheNumbersBoard {
 // ── Row: Study (4 boards) ──
 /**
  * Study: Study guide
- * @frame(x: 80, y: 19176, width: 1280, height: 1693)
+ * @frame(x: 40, y: 18733, width: 1280, height: 1645)
  */
 public component StudyGuideBoard {
   render div root {
@@ -638,7 +638,7 @@ public component StudyGuideBoard {
 
 /**
  * Study: Study lesson
- * @frame(x: 1600, y: 19176, width: 1280, height: 1687)
+ * @frame(x: 1560, y: 18733, width: 1280, height: 1639)
  */
 public component StudyLessonBoard {
   render div root {
@@ -653,7 +653,7 @@ public component StudyLessonBoard {
 
 /**
  * Study: Flashcards
- * @frame(x: 3120, y: 19176, width: 1280, height: 924)
+ * @frame(x: 3080, y: 18733, width: 1280, height: 876)
  */
 public component FlashcardsBoard {
   render div root {
@@ -668,7 +668,7 @@ public component FlashcardsBoard {
 
 /**
  * Study: Practice log
- * @frame(x: 4640, y: 19176, width: 1280, height: 1194)
+ * @frame(x: 4600, y: 18733, width: 1280, height: 1146)
  */
 public component PracticeLogBoard {
   render div root {
@@ -684,7 +684,7 @@ public component PracticeLogBoard {
 // ── Row: Audio (3 boards) ──
 /**
  * Audio: Podcasts
- * @frame(x: 80, y: 21429, width: 1280, height: 927)
+ * @frame(x: 40, y: 20938, width: 1280, height: 879)
  */
 public component PodcastsBoard {
   render div root {
@@ -699,7 +699,7 @@ public component PodcastsBoard {
 
 /**
  * Audio: Podcast show
- * @frame(x: 1600, y: 21429, width: 1280, height: 1680)
+ * @frame(x: 1560, y: 20938, width: 1280, height: 1697)
  */
 public component PodcastShowBoard {
   render div root {
@@ -714,7 +714,7 @@ public component PodcastShowBoard {
 
 /**
  * Audio: Mentions
- * @frame(x: 3120, y: 21429, width: 1280, height: 1860)
+ * @frame(x: 3080, y: 20938, width: 1280, height: 1884)
  */
 public component MentionsBoard {
   render div root {
@@ -730,7 +730,7 @@ public component MentionsBoard {
 // ── Row: Tools (5 boards) ──
 /**
  * Tools: Research desk
- * @frame(x: 80, y: 23849, width: 1280, height: 927)
+ * @frame(x: 40, y: 23382, width: 1280, height: 1852)
  */
 public component ResearchDeskBoard {
   render div root {
@@ -745,7 +745,7 @@ public component ResearchDeskBoard {
 
 /**
  * Tools: Code docs
- * @frame(x: 1600, y: 23849, width: 1280, height: 3994)
+ * @frame(x: 1560, y: 23382, width: 1280, height: 3946)
  */
 public component CodeDocsBoard {
   render div root {
@@ -760,7 +760,7 @@ public component CodeDocsBoard {
 
 /**
  * Tools: Vault
- * @frame(x: 3120, y: 23849, width: 1280, height: 899)
+ * @frame(x: 3080, y: 23382, width: 1280, height: 851)
  */
 public component VaultBoard {
   render div root {
@@ -775,7 +775,7 @@ public component VaultBoard {
 
 /**
  * Tools: How-to
- * @frame(x: 4640, y: 23849, width: 1280, height: 4660)
+ * @frame(x: 4600, y: 23382, width: 1280, height: 4477)
  */
 public component HowToBoard {
   render div root {
@@ -790,7 +790,7 @@ public component HowToBoard {
 
 /**
  * Tools: Persona
- * @frame(x: 6160, y: 23849, width: 1280, height: 1092)
+ * @frame(x: 6120, y: 23382, width: 1280, height: 1044)
  */
 public component PersonaBoard {
   render div root {
@@ -806,7 +806,7 @@ public component PersonaBoard {
 // ── Row: Notes (11 boards) ──
 /**
  * Notes: Workspace
- * @frame(x: 80, y: 29069, width: 1280, height: 927)
+ * @frame(x: 40, y: 28419, width: 1280, height: 879)
  */
 public component WorkspaceBoard {
   render div root {
@@ -821,7 +821,7 @@ public component WorkspaceBoard {
 
 /**
  * Notes: Editor
- * @frame(x: 1600, y: 29069, width: 1280, height: 1445)
+ * @frame(x: 1560, y: 28419, width: 1280, height: 1397)
  */
 public component EditorBoard {
   render div root {
@@ -836,7 +836,7 @@ public component EditorBoard {
 
 /**
  * Notes: File page
- * @frame(x: 3120, y: 29069, width: 1280, height: 856)
+ * @frame(x: 3080, y: 28419, width: 1280, height: 808)
  */
 public component FilePageBoard {
   render div root {
@@ -851,7 +851,7 @@ public component FilePageBoard {
 
 /**
  * Notes: Type settings
- * @frame(x: 4640, y: 29069, width: 1280, height: 1838)
+ * @frame(x: 4600, y: 28419, width: 1280, height: 1790)
  */
 public component TypeSettingsBoard {
   render div root {
@@ -866,7 +866,7 @@ public component TypeSettingsBoard {
 
 /**
  * Notes: Tasks
- * @frame(x: 6160, y: 29069, width: 1280, height: 682)
+ * @frame(x: 6120, y: 28419, width: 1280, height: 634)
  */
 public component TasksBoard {
   render div root {
@@ -881,7 +881,7 @@ public component TasksBoard {
 
 /**
  * Notes: Calendar
- * @frame(x: 7680, y: 29069, width: 1280, height: 600)
+ * @frame(x: 7640, y: 28419, width: 1280, height: 520)
  */
 public component CalendarBoard {
   render div root {
@@ -896,7 +896,7 @@ public component CalendarBoard {
 
 /**
  * Notes: Links
- * @frame(x: 9200, y: 29069, width: 1280, height: 1391)
+ * @frame(x: 9160, y: 28419, width: 1280, height: 1343)
  */
 public component LinksBoard {
   render div root {
@@ -911,7 +911,7 @@ public component LinksBoard {
 
 /**
  * Notes: Type dashboard
- * @frame(x: 10720, y: 29069, width: 1280, height: 1256)
+ * @frame(x: 10680, y: 28419, width: 1280, height: 1208)
  */
 public component TypeDashboardBoard {
   render div root {
@@ -926,7 +926,7 @@ public component TypeDashboardBoard {
 
 /**
  * Notes: Tag page
- * @frame(x: 12240, y: 29069, width: 1280, height: 803)
+ * @frame(x: 12200, y: 28419, width: 1280, height: 755)
  */
 public component TagPageBoard {
   render div root {
@@ -941,7 +941,7 @@ public component TagPageBoard {
 
 /**
  * Notes: Query
- * @frame(x: 13760, y: 29069, width: 1280, height: 855)
+ * @frame(x: 13720, y: 28419, width: 1280, height: 807)
  */
 public component QueryBoard {
   render div root {
@@ -956,7 +956,7 @@ public component QueryBoard {
 
 /**
  * Notes: Reading
- * @frame(x: 15280, y: 29069, width: 1280, height: 887)
+ * @frame(x: 15240, y: 28419, width: 1280, height: 3438)
  */
 public component ReadingBoard {
   render div root {
@@ -972,7 +972,7 @@ public component ReadingBoard {
 // ── Row: Phone (1 boards) ──
 /**
  * Phone: Phone
- * @frame(x: 80, y: 31467, width: 430, height: 1820)
+ * @frame(x: 40, y: 32417, width: 430, height: 1368)
  */
 public component PhoneBoard {
   render div root {

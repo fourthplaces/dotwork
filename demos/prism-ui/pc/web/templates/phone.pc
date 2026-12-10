@@ -87,7 +87,7 @@ font FabricSansBold {
 style s0 {
   boxSizing: border-box
   width: 100%
-  minHeight: 908px
+  minHeight: 1368px
   margin: -32px
   background: t.ground
   color: t.text
@@ -98,8 +98,9 @@ style s0 {
 style s1 {
   display: flex
   boxSizing: border-box
-  alignItems: flow-start
+  alignItems: flex-start
   justifyContent: center
+  minHeight: 908px
   padding: 32px 16px
 }
 style s2 {
@@ -107,6 +108,7 @@ style s2 {
   boxSizing: border-box
   flexDirection: column
   flexShrink: 0
+  maxWidth: 100%
   borderTopWidth: 1px
   borderTopStyle: solid
   borderTopColor: t.borderSubtle
@@ -130,10 +132,6 @@ style s3 {
 style s4 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   flexDirection: column
   flexGrow: 1
@@ -142,6 +140,7 @@ style s5 {
   boxSizing: border-box
   flexGrow: 1
   padding: 119px 16px 84px
+  maskImage: linear-gradient(rgba(0, 0, 0, 0) 95px, rgb(0, 0, 0) 119px, rgb(0, 0, 0) calc(100% - 40px), rgba(0, 0, 0, 0))
   overflow: hidden auto
 }
 style s6 {
@@ -154,13 +153,9 @@ style s6 {
 style s7 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   flexDirection: column
-  justifyContent: flow-end
+  justifyContent: flex-end
   borderRadius: 18px
   background: #5c5754
   color: t.onAccentSolid
@@ -171,15 +166,13 @@ style s8 {
   flexGrow: 1
   width: 356px
   height: 245px
+  aspectRatio: 1.45455 / 1
+  maskImage: linear-gradient(rgb(0, 0, 0) 55%, rgba(0, 0, 0, 0))
   overflow: clip
 }
 style s9 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   flexDirection: column
   rowGap: 4px
@@ -240,7 +233,7 @@ style s18 {
 style s19 {
   display: flex
   boxSizing: border-box
-  alignItems: flow-start
+  alignItems: flex-start
   rowGap: 4px
   columnGap: 4px
   padding: 0px 8px 0px 0px
@@ -254,7 +247,7 @@ style s21 {
   display: flex
   boxSizing: border-box
   flexDirection: column
-  alignItems: flow-start
+  alignItems: flex-start
   rowGap: 4px
   columnGap: 4px
   padding: 12px
@@ -265,6 +258,7 @@ style s21 {
 style s22 {
   display: flex
   boxSizing: border-box
+  maxWidth: 100%
 }
 style s23 {
   display: flex
@@ -287,10 +281,6 @@ style s23 {
 }
 style s24 {
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   fontWeight: 500
   whiteSpace: nowrap
@@ -315,10 +305,6 @@ style s26 {
 style s27 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   flexShrink: 0
   alignItems: center
@@ -337,29 +323,12 @@ style s28 {
 }
 style s29 {
   boxSizing: border-box
-  overflow: clip
-}
-style s30 {
-  boxSizing: border-box
-  padding: 4px 12px 24px
-}
-style s31 {
-  boxSizing: border-box
-  fontFamily: "Fabric Serif", serif
-  fontSize: 15px
-  lineHeight: 25px
-}
-style s32 {
-  boxSizing: border-box
-}
-style s33 {
-  boxSizing: border-box
   padding: 4px 0px
   borderTopWidth: 1px
   borderTopStyle: solid
   borderTopColor: t.borderSubtle
 }
-style s34 {
+style s30 {
   display: flex
   boxSizing: border-box
   flexShrink: 0
@@ -378,25 +347,23 @@ style s34 {
   whiteSpace: nowrap
   fontVariantNumeric: tabular-nums
 }
-style s35 {
+style s31 {
   boxSizing: border-box
   fontFamily: "Fabric Serif", serif
   fontSize: 20px
   lineHeight: 26px
   letterSpacing: -0.2px
 }
-style s36 {
+style s32 {
   display: inline
   boxSizing: border-box
   borderRadius: 4.5px
   letterSpacing: -0.2px
   boxShadow: rgba(0, 0, 0, 0) -3px 0px 0px 2px, rgba(0, 0, 0, 0) 3px 0px 0px 2px
 }
-style s37 {
+style s33 {
   position: absolute
   top: 632.75px
-  right: 361px
-  bottom: 129.25px
   left: 28px
   boxSizing: border-box
   width: 1px
@@ -405,13 +372,9 @@ style s37 {
   whiteSpace: nowrap
   overflow: hidden
 }
-style s38 {
+style s34 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   flexShrink: 0
   alignItems: center
@@ -423,12 +386,12 @@ style s38 {
   fontSize: 13.3333px
   textAlign: center
 }
-style s39 {
+style s35 {
   width: 20px
   height: 20px
   color: t.accent
 }
-style s40 {
+style s36 {
   display: flex
   boxSizing: border-box
   flexShrink: 0
@@ -447,7 +410,7 @@ style s40 {
   whiteSpace: nowrap
   fontVariantNumeric: tabular-nums
 }
-style s41 {
+style s37 {
   display: flex
   boxSizing: border-box
   flexShrink: 0
@@ -466,7 +429,7 @@ style s41 {
   whiteSpace: nowrap
   fontVariantNumeric: tabular-nums
 }
-style s42 {
+style s38 {
   display: flex
   boxSizing: border-box
   flexShrink: 0
@@ -485,11 +448,9 @@ style s42 {
   whiteSpace: nowrap
   fontVariantNumeric: tabular-nums
 }
-style s43 {
+style s39 {
   position: absolute
   top: 997.75px
-  right: 361px
-  bottom: -235.75px
   left: 28px
   boxSizing: border-box
   width: 1px
@@ -498,7 +459,7 @@ style s43 {
   whiteSpace: nowrap
   overflow: hidden
 }
-style s44 {
+style s40 {
   display: flex
   boxSizing: border-box
   flexShrink: 0
@@ -517,30 +478,30 @@ style s44 {
   whiteSpace: nowrap
   fontVariantNumeric: tabular-nums
 }
-style s45 {
+style s41 {
   position: absolute
   top: 0px
-  right: 0px
-  bottom: 666px
   left: 0px
   boxSizing: border-box
+  width: 388px
   padding: 0px 16px 8px
 }
-style s46 {
+style s42 {
   display: flex
   boxSizing: border-box
   flexDirection: column
   rowGap: 12px
   columnGap: 12px
 }
-style s47 {
+style s43 {
   display: flex
   boxSizing: border-box
   alignItems: center
   rowGap: 8px
   columnGap: 8px
+  minHeight: 44px
 }
-style s48 {
+style s44 {
   boxSizing: border-box
   flexGrow: 1
   fontFamily: "Fabric Serif Title", -apple-system, system-ui, "SF Pro Text", system-ui, sans-serif
@@ -548,13 +509,9 @@ style s48 {
   fontWeight: 600
   lineHeight: 30px
 }
-style s49 {
+style s45 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   flexShrink: 0
   alignItems: center
@@ -566,47 +523,38 @@ style s49 {
   textAlign: center
   whiteSpace: nowrap
 }
-style s50 {
+style s46 {
   flexShrink: 0
   width: 20px
   height: 20px
   color: t.text
 }
-style s51 {
+style s47 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   padding: 2px
   borderRadius: 9999px
   background: t.blockBg
 }
-style s52 {
+style s48 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   flexGrow: 1
   alignItems: center
   justifyContent: center
   rowGap: 4px
   columnGap: 4px
+  minWidth: 44px
   padding: 1px 12px
   borderRadius: 9999px
   textAlign: center
   whiteSpace: nowrap
 }
-style s53 {
+style s49 {
   position: absolute
   top: 0px
-  right: 0px
-  bottom: 0px
   left: 0px
   boxSizing: border-box
   width: 117px
@@ -617,13 +565,9 @@ style s53 {
   whiteSpace: nowrap
   boxShadow: rgba(0, 0, 0, 0.08) 0px 0px 0px 0.5px, rgba(0, 0, 0, 0.14) 0px 1px 3px 0px
 }
-style s54 {
+style s50 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   zIndex: 1
   boxSizing: border-box
   alignItems: center
@@ -632,20 +576,15 @@ style s54 {
   textAlign: center
   whiteSpace: nowrap
 }
-style s55 {
+style s51 {
   display: grid
   boxSizing: border-box
   gridTemplateColumns: 49.25px
-  gridTemplateRows: 20px
   textAlign: center
   whiteSpace: nowrap
 }
-style s56 {
+style s52 {
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   gridColumn: 1
   gridRow: 1
@@ -656,57 +595,48 @@ style s56 {
   textAlign: center
   whiteSpace: nowrap
 }
-style s57 {
+style s53 {
   display: flex
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   flexGrow: 1
   alignItems: center
   justifyContent: center
   rowGap: 4px
   columnGap: 4px
+  minWidth: 44px
   padding: 1px 12px
   borderRadius: 9999px
   color: t.textSecondary
   textAlign: center
   whiteSpace: nowrap
 }
-style s58 {
+style s54 {
   display: grid
   boxSizing: border-box
   gridTemplateColumns: 62.7031px
-  gridTemplateRows: 20px
   textAlign: center
   whiteSpace: nowrap
 }
-style s59 {
+style s55 {
   position: relative
-  top: 0px
-  right: 0px
-  bottom: 0px
-  left: 0px
   boxSizing: border-box
   gridColumn: 1
   gridRow: 1
   textAlign: center
   whiteSpace: nowrap
 }
-style s60 {
+style s56 {
   display: grid
   boxSizing: border-box
   gridTemplateColumns: 40.375px
-  gridTemplateRows: 20px
   textAlign: center
   whiteSpace: nowrap
 }
 
 /**
  * 1:1 Prism UI — Phone: Phone (template-phone)
- * @frame(x: 80, y: 80, width: 430, height: 1820)
+ * @frame(x: 40, y: 40, width: 430, height: 1368)
  */
 public component PhoneBoard {
   render div frameRoot {
@@ -815,124 +745,121 @@ public component PhoneBoard {
                           }
                         }
                       }
-                      div n32 {
-                        style extends s29 {}
-                        div n33 {
-                          style extends s30 {}
-                          div n34 {
-                            style extends s31 {}
-                            p n35 {
-                              style extends s32 {}
-                              text "Noon to five, paid for by moving two weekday evening hours."
-                            }
-                          }
-                        }
-                      }
                     }
-                    div n36 {
-                      style extends s33 {}
-                      div n37 {
+                    div n32 {
+                      style extends s29 {}
+                      div n33 {
                         style extends s19 {}
-                        h3 n38 {
+                        h3 n34 {
                           style extends s20 {}
-                          span n39 {
+                          span n35 {
                             style extends s21 {}
-                            span n40 {
+                            span n36 {
                               style extends s22 {}
-                              span n41 {
-                                style extends s34 {}
-                                span n42 {
+                              span n37 {
+                                style extends s30 {}
+                                span n38 {
                                   style extends s24 {}
                                   text "Utilities"
                                 }
                               }
                             }
-                            span n43 {
-                              style extends s35 {}
-                              span n44 {
-                                style extends s36 {}
+                            span n39 {
+                              style extends s31 {}
+                              span n40 {
+                                style extends s32 {}
                                 text "Water bills rise 4 percent in July, the first rise since 2022"
                               }
                             }
-                            span n45 {
-                              style extends s37 {}
+                            span n41 {
+                              style extends s33 {}
                               text "Read"
                             }
                           }
                         }
-                        div n46 {
-                          style extends s38 {}
-                          svg n47(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
-                            style extends s39 {}
-                            path n48(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
-                          }
-                        }
-                      }
-                      div n49 {
-                        style extends s29 {}
-                        div n50 {
-                          style extends s30 {}
-                          div n51 {
-                            style extends s31 {}
-                            p n52 {
-                              style extends s32 {}
-                              text "About two dollars a month for an average household."
-                            }
+                        div n42 {
+                          style extends s34 {}
+                          svg n43(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                            style extends s35 {}
+                            path n44(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
                           }
                         }
                       }
                     }
-                    div n53 {
-                      style extends s33 {}
-                      div n54 {
+                    div n45 {
+                      style extends s29 {}
+                      div n46 {
                         style extends s19 {}
-                        h3 n55 {
+                        h3 n47 {
                           style extends s20 {}
-                          span n56 {
+                          span n48 {
                             style extends s21 {}
-                            span n57 {
+                            span n49 {
                               style extends s22 {}
-                              span n58 {
-                                style extends s40 {}
-                                span n59 {
+                              span n50 {
+                                style extends s36 {}
+                                span n51 {
                                   style extends s24 {}
                                   text "Schools"
                                 }
                               }
                             }
-                            span n60 {
+                            span n52 {
                               style extends s25 {}
-                              span n61 {
+                              span n53 {
                                 style extends s26 {}
                                 text "School board puts off its vote on later start times"
                               }
                             }
                           }
                         }
-                        div n62 {
+                        div n54 {
                           style extends s27 {}
-                          svg n63(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          svg n55(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
                             style extends s28 {}
-                            path n64(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
+                            path n56(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
                           }
                         }
                       }
-                      div n65 {
-                        style extends s29 {}
-                        div n66 {
-                          style extends s30 {}
-                          div n67 {
-                            style extends s31 {}
-                            p n68 {
-                              style extends s32 {}
-                              text "The board wants to hear from bus drivers first. The vote moves to December 9."
+                    }
+                    div n57 {
+                      style extends s29 {}
+                      div n58 {
+                        style extends s19 {}
+                        h3 n59 {
+                          style extends s20 {}
+                          span n60 {
+                            style extends s21 {}
+                            span n61 {
+                              style extends s22 {}
+                              span n62 {
+                                style extends s37 {}
+                                span n63 {
+                                  style extends s24 {}
+                                  text "Parks"
+                                }
+                              }
                             }
+                            span n64 {
+                              style extends s25 {}
+                              span n65 {
+                                style extends s26 {}
+                                text "River trail’s missing mile opens after eight years of talks"
+                              }
+                            }
+                          }
+                        }
+                        div n66 {
+                          style extends s27 {}
+                          svg n67(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                            style extends s28 {}
+                            path n68(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
                           }
                         }
                       }
                     }
                     div n69 {
-                      style extends s33 {}
+                      style extends s29 {}
                       div n70 {
                         style extends s19 {}
                         h3 n71 {
@@ -942,142 +869,67 @@ public component PhoneBoard {
                             span n73 {
                               style extends s22 {}
                               span n74 {
-                                style extends s41 {}
+                                style extends s38 {}
                                 span n75 {
-                                  style extends s24 {}
-                                  text "Parks"
-                                }
-                              }
-                            }
-                            span n76 {
-                              style extends s25 {}
-                              span n77 {
-                                style extends s26 {}
-                                text "River trail’s missing mile opens after eight years of talks"
-                              }
-                            }
-                          }
-                        }
-                        div n78 {
-                          style extends s27 {}
-                          svg n79(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
-                            style extends s28 {}
-                            path n80(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
-                          }
-                        }
-                      }
-                      div n81 {
-                        style extends s29 {}
-                        div n82 {
-                          style extends s30 {}
-                          div n83 {
-                            style extends s31 {}
-                            p n84 {
-                              style extends s32 {}
-                              text "The trail now runs unbroken from the mill to the marsh."
-                            }
-                          }
-                        }
-                      }
-                    }
-                    div n85 {
-                      style extends s33 {}
-                      div n86 {
-                        style extends s19 {}
-                        h3 n87 {
-                          style extends s20 {}
-                          span n88 {
-                            style extends s21 {}
-                            span n89 {
-                              style extends s22 {}
-                              span n90 {
-                                style extends s42 {}
-                                span n91 {
                                   style extends s24 {}
                                   text "Business"
                                 }
                               }
                             }
-                            span n92 {
-                              style extends s35 {}
-                              span n93 {
-                                style extends s36 {}
+                            span n76 {
+                              style extends s31 {}
+                              span n77 {
+                                style extends s32 {}
                                 text "Night market vendors get one permit instead of three"
                               }
                             }
-                            span n94 {
-                              style extends s43 {}
+                            span n78 {
+                              style extends s39 {}
                               text "Read"
                             }
                           }
                         }
-                        div n95 {
-                          style extends s38 {}
-                          svg n96(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
-                            style extends s39 {}
-                            path n97(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
-                          }
-                        }
-                      }
-                      div n98 {
-                        style extends s29 {}
-                        div n99 {
-                          style extends s30 {}
-                          div n100 {
-                            style extends s31 {}
-                            p n101 {
-                              style extends s32 {}
-                              text "The new permit covers food, music and the stall."
-                            }
+                        div n79 {
+                          style extends s34 {}
+                          svg n80(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                            style extends s35 {}
+                            path n81(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
                           }
                         }
                       }
                     }
-                    div n102 {
-                      style extends s33 {}
-                      div n103 {
+                    div n82 {
+                      style extends s29 {}
+                      div n83 {
                         style extends s19 {}
-                        h3 n104 {
+                        h3 n84 {
                           style extends s20 {}
-                          span n105 {
+                          span n85 {
                             style extends s21 {}
-                            span n106 {
+                            span n86 {
                               style extends s22 {}
-                              span n107 {
-                                style extends s44 {}
-                                span n108 {
+                              span n87 {
+                                style extends s40 {}
+                                span n88 {
                                   style extends s24 {}
                                   text "Health"
                                 }
                               }
                             }
-                            span n109 {
+                            span n89 {
                               style extends s25 {}
-                              span n110 {
+                              span n90 {
                                 style extends s26 {}
                                 text "Ash Avenue clinic stays open until 9 on weekdays"
                               }
                             }
                           }
                         }
-                        div n111 {
+                        div n91 {
                           style extends s27 {}
-                          svg n112(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                          svg n92(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
                             style extends s28 {}
-                            path n113(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
-                          }
-                        }
-                      }
-                      div n114 {
-                        style extends s29 {}
-                        div n115 {
-                          style extends s30 {}
-                          div n116 {
-                            style extends s31 {}
-                            p n117 {
-                              style extends s32 {}
-                              text "Two evening nurses join in December."
-                            }
+                            path n93(d: "m424-408-86-86q-11-11-28-11t-28 11q-11 11-11 28t11 28l114 114q12 12 28 12t28-12l226-226q11-11 11-28t-11-28q-11-11-28-11t-28 11L424-408Zm56 328q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z")
                           }
                         }
                       }
@@ -1085,63 +937,63 @@ public component PhoneBoard {
                   }
                 }
               }
-              div n118 {
-                style extends s45 {}
-                div n119 {
-                  style extends s46 {}
-                  div n120 {
-                    style extends s47 {}
-                    h1 n121 {
-                      style extends s48 {}
+              div n94 {
+                style extends s41 {}
+                div n95 {
+                  style extends s42 {}
+                  div n96 {
+                    style extends s43 {}
+                    h1 n97 {
+                      style extends s44 {}
                       text "Today"
                     }
-                    div n122 {
-                      style extends s49 {}
-                      svg n123(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
-                        style extends s50 {}
-                        path n124(d: "M480-120q-17 0-28.5-11.5T440-160v-160q0-17 11.5-28.5T480-360q17 0 28.5 11.5T520-320v40h280q17 0 28.5 11.5T840-240q0 17-11.5 28.5T800-200H520v40q0 17-11.5 28.5T480-120Zm-320-80q-17 0-28.5-11.5T120-240q0-17 11.5-28.5T160-280h160q17 0 28.5 11.5T360-240q0 17-11.5 28.5T320-200H160Zm160-160q-17 0-28.5-11.5T280-400v-40H160q-17 0-28.5-11.5T120-480q0-17 11.5-28.5T160-520h120v-40q0-17 11.5-28.5T320-600q17 0 28.5 11.5T360-560v160q0 17-11.5 28.5T320-360Zm160-80q-17 0-28.5-11.5T440-480q0-17 11.5-28.5T480-520h320q17 0 28.5 11.5T840-480q0 17-11.5 28.5T800-440H480Zm160-160q-17 0-28.5-11.5T600-640v-160q0-17 11.5-28.5T640-840q17 0 28.5 11.5T680-800v40h120q17 0 28.5 11.5T840-720q0 17-11.5 28.5T800-680H680v40q0 17-11.5 28.5T640-600Zm-480-80q-17 0-28.5-11.5T120-720q0-17 11.5-28.5T160-760h320q17 0 28.5 11.5T520-720q0 17-11.5 28.5T480-680H160Z")
+                    div n98 {
+                      style extends s45 {}
+                      svg n99(width: "20", height: "20", viewBox: "0 -960 960 960", fill: "currentColor", focusable: "false") {
+                        style extends s46 {}
+                        path n100(d: "M480-120q-17 0-28.5-11.5T440-160v-160q0-17 11.5-28.5T480-360q17 0 28.5 11.5T520-320v40h280q17 0 28.5 11.5T840-240q0 17-11.5 28.5T800-200H520v40q0 17-11.5 28.5T480-120Zm-320-80q-17 0-28.5-11.5T120-240q0-17 11.5-28.5T160-280h160q17 0 28.5 11.5T360-240q0 17-11.5 28.5T320-200H160Zm160-160q-17 0-28.5-11.5T280-400v-40H160q-17 0-28.5-11.5T120-480q0-17 11.5-28.5T160-520h120v-40q0-17 11.5-28.5T320-600q17 0 28.5 11.5T360-560v160q0 17-11.5 28.5T320-360Zm160-80q-17 0-28.5-11.5T440-480q0-17 11.5-28.5T480-520h320q17 0 28.5 11.5T840-480q0 17-11.5 28.5T800-440H480Zm160-160q-17 0-28.5-11.5T600-640v-160q0-17 11.5-28.5T640-840q17 0 28.5 11.5T680-800v40h120q17 0 28.5 11.5T840-720q0 17-11.5 28.5T800-680H680v40q0 17-11.5 28.5T640-600Zm-480-80q-17 0-28.5-11.5T120-720q0-17 11.5-28.5T160-760h320q17 0 28.5 11.5T520-720q0 17-11.5 28.5T480-680H160Z")
                       }
                     }
                   }
-                  div n125 {
-                    style extends s51 {}
-                    div n126 {
-                      style extends s52 {}
-                      span n127 {
-                        style extends s53 {}
+                  div n101 {
+                    style extends s47 {}
+                    div n102 {
+                      style extends s48 {}
+                      span n103 {
+                        style extends s49 {}
                       }
-                      span n128 {
-                        style extends s54 {}
-                        span n129 {
-                          style extends s55 {}
-                          span n130 {
-                            style extends s56 {}
+                      span n104 {
+                        style extends s50 {}
+                        span n105 {
+                          style extends s51 {}
+                          span n106 {
+                            style extends s52 {}
                             text "For you"
                           }
                         }
                       }
                     }
-                    div n131 {
-                      style extends s57 {}
-                      span n132 {
-                        style extends s54 {}
-                        span n133 {
-                          style extends s58 {}
-                          span n134 {
-                            style extends s59 {}
+                    div n107 {
+                      style extends s53 {}
+                      span n108 {
+                        style extends s50 {}
+                        span n109 {
+                          style extends s54 {}
+                          span n110 {
+                            style extends s55 {}
                             text "Following"
                           }
                         }
                       }
                     }
-                    div n135 {
-                      style extends s57 {}
-                      span n136 {
-                        style extends s54 {}
-                        span n137 {
-                          style extends s60 {}
-                          span n138 {
-                            style extends s59 {}
+                    div n111 {
+                      style extends s53 {}
+                      span n112 {
+                        style extends s50 {}
+                        span n113 {
+                          style extends s56 {}
+                          span n114 {
+                            style extends s55 {}
                             text "Saved"
                           }
                         }
@@ -1152,7 +1004,7 @@ public component PhoneBoard {
               }
             }
           }
-          div n139 {
+          div n115 {
             style extends s3 {}
           }
         }
