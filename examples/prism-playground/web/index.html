@@ -3,344 +3,531 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Prism UI Playground — Web 1:1 (Paperclip + Dotwork WebGPU)</title>
+  <title>Template: Broadsheet · Prism UI (1:1 Paperclip + Dotwork)</title>
   <link rel="stylesheet" href="./src/generated/pc/tokens.pc.css" />
   <link rel="stylesheet" href="./src/generated/pc/web/app.pc.css" />
   <script type="module" src="./assets/dotwork-player.js"></script>
   <style>
+    /* Monokrom Fabric Editorial Fonts (1:1 with Prism UI src/fonts/fabricFonts.ts) */
+    @font-face { font-family: "Fabric Sans"; src: url("./fonts/FabricSansTrial-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Fabric Sans"; src: url("./fonts/FabricSansTrial-Medium.woff2") format("woff2"); font-weight: 500 600; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Fabric Sans"; src: url("./fonts/FabricSansTrial-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Fabric Serif"; src: url("./fonts/FabricSerifTrial-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Fabric Serif"; src: url("./fonts/FabricSerifTrial-RegularItalic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+    @font-face { font-family: "Fabric Serif"; src: url("./fonts/FabricSerifTrial-Medium.woff2") format("woff2"); font-weight: 500 600; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Fabric Serif"; src: url("./fonts/FabricSerifTrial-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Fabric Sans Display Condensed"; src: url("./fonts/FabricSansDisplayTrial-RegularCond.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Fabric Sans Display Condensed"; src: url("./fonts/FabricSansDisplayTrial-MediumCond.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Fabric Sans Display Condensed"; src: url("./fonts/FabricSansDisplayTrial-BoldCond.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Fabric Sans Display Condensed"; src: url("./fonts/FabricSansDisplayTrial-BlackCond.woff2") format("woff2"); font-weight: 800 900; font-style: normal; font-display: swap; }
+
+    :root {
+      --ed-condensed: "Fabric Sans Display Condensed", "Arial Narrow", sans-serif;
+      --ed-display: "Fabric Serif", "New York", Georgia, serif;
+      --ed-serif: "Fabric Serif", "New York", Georgia, serif;
+      --ed-sans: "Fabric Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      --bs-panel: color-mix(in oklab, var(--text) 5%, var(--ground));
+      --bs-rule: var(--borderSubtle);
+      --bs-kicker-panel: color-mix(in oklab, var(--accentInk) 82%, var(--text));
+      --bs-gap: 38px;
+    }
+
     *, *::before, *::after { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
       background: var(--ground, #fbfaf8);
       color: var(--text, #1b1917);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      font-family: var(--ed-sans);
       -webkit-font-smoothing: antialiased;
-      transition: background-color 180ms ease, color 180ms ease;
+      transition: background-color 140ms ease, color 140ms ease;
     }
-    .shell {
-      display: grid;
-      grid-template-columns: 260px minmax(0, 1fr);
-      min-height: 100vh;
-    }
-    @media (max-width: 820px) {
-      .shell { grid-template-columns: 1fr; }
-      .sidebar { display: none; }
-    }
-    .sidebar {
-      border-right: 1px solid var(--borderSubtle, #d8d6d4);
-      padding: 20px 14px;
-      background: var(--ground, #fbfaf8);
-      position: sticky;
-      top: 0;
-      height: 100vh;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .sidebar-title {
-      font-size: 20px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      padding: 4px 10px 14px;
-      margin: 0;
-    }
-    .nav-btn {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 2px;
-      width: 100%;
-      padding: 10px 12px;
-      border: none;
-      border-radius: var(--radiusSm, 10px);
-      background: transparent;
-      color: var(--text, #1b1917);
-      cursor: pointer;
-      text-align: left;
-    }
-    .nav-btn:hover { background: var(--fill, #e9e8e6); }
-    .nav-btn.active { background: var(--blockBg, #e9e8e6); }
-    .nav-btn .label { font-size: 14px; font-weight: 600; color: var(--text); }
-    .nav-btn.active .label { color: var(--accentInk); }
-    .nav-btn .sub { font-size: 12px; color: var(--textSecondary); }
+    a { color: inherit; }
 
-    .topbar {
+    /* ---- Prism UI Docs Bar (Row 1) ---- */
+    .docs-bar {
       position: sticky;
       top: 0;
-      z-index: 20;
+      z-index: 40;
+      height: 48px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 12px 28px;
-      background: color-mix(in oklab, var(--ground, #fbfaf8) 84%, transparent);
-      backdrop-filter: blur(20px) saturate(1.4);
-      border-bottom: 1px solid var(--borderSubtle, #d8d6d4);
-    }
-    .topbar-title { font-size: 15px; font-weight: 600; }
-    .topbar-controls { display: flex; align-items: center; gap: 10px; }
-    .pill-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 12px;
-      border-radius: 9999px;
-      border: 1px solid var(--borderSubtle);
-      background: var(--raised);
-      color: var(--text);
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .pill-btn:hover { border-color: var(--borderStrong); }
-    .swatch-pair { display: inline-flex; align-items: center; }
-    .swatch-dot {
-      width: 13px; height: 13px; border-radius: 50%;
-      border: 1px solid var(--borderStrong);
-      display: inline-block;
-    }
-    .swatch-dot.accent { border: none; margin-left: -4px; }
-
-    .content {
-      max-width: 1120px;
-      margin: 0 auto;
-      padding: 20px 28px 64px;
-    }
-    .serif { font-family: "New York", "Iowan Old Style", Georgia, serif; }
-    .kicker {
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--accentInk);
-    }
-    .section-label {
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-      color: var(--textSecondary);
-      margin: 0;
-    }
-    .edition-header-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin: 0 0 14px;
       gap: 12px;
-      flex-wrap: wrap;
-    }
-
-    /* NYT Double-Rule Masthead */
-    .masthead {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      padding-bottom: 14px;
-    }
-    .masthead-meta {
-      display: grid;
-      grid-template-columns: 1fr auto 1fr;
-      align-items: center;
-      font-size: 12px;
-      gap: 12px;
-    }
-    .masthead-meta .date { font-weight: 600; color: var(--textSecondary); }
-    .masthead-meta .weather { color: var(--textTertiary); text-align: center; }
-    .masthead-meta .edition { color: var(--textTertiary); text-align: right; }
-    .rule-heavy { border: none; border-top: 2px solid var(--text); margin: 0; }
-    .rule-double {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      margin-top: 4px;
-    }
-    .rule-double span:first-child { height: 1px; background: var(--borderStrong); display: block; }
-    .rule-double span:last-child { height: 1px; background: var(--borderSubtle); display: block; }
-    .rule { border: none; border-top: 1px solid var(--borderSubtle); margin: 0; }
-    .rule-strong { border: none; border-top: 1px solid var(--borderStrong); margin: 24px 0 18px; }
-
-    .chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 22px; }
-    .chip {
-      padding: 6px 12px;
-      border-radius: 9999px;
-      border: none;
-      background: var(--fill);
-      color: var(--textSecondary);
-      font-size: 13px;
-      cursor: pointer;
-    }
-    .chip.active {
-      background: var(--accentTint);
-      color: var(--accentInk);
-      font-weight: 600;
-    }
-
-    /* Segmented control matching iOS/iPadOS Picker(.segmented) */
-    .segmented {
-      display: inline-flex;
-      background: var(--fill);
-      padding: 3px;
-      border-radius: 10px;
-      gap: 2px;
-    }
-    .segmented button {
-      border: none;
-      background: transparent;
-      color: var(--textSecondary);
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 14px;
-      border-radius: 7px;
-      cursor: pointer;
-      transition: background 140ms ease, color 140ms ease;
-    }
-    .segmented button.active {
-      background: var(--raised);
-      color: var(--text);
-      box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
-    }
-
-    /* 6:3:3 NYT / MN Together Broadsheet Lead Grid */
-    .lead-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 6fr) minmax(0, 3fr) minmax(0, 3fr);
-      gap: 0;
-      align-items: start;
-    }
-    .lead-col-main { padding-right: 22px; }
-    .lead-col-mid {
       padding: 0 20px;
-      border-left: 1px solid var(--borderSubtle);
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
+      background: color-mix(in oklab, var(--ground) 90%, transparent);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--borderSubtle);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font-size: 13px;
     }
-    .lead-col-rail {
-      padding-left: 20px;
-      border-left: 1px solid var(--borderSubtle);
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
+    .docs-left { display: flex; align-items: center; gap: 14px; min-width: 0; overflow-x: auto; }
+    .docs-crumb { display: flex; align-items: center; gap: 6px; font-weight: 500; white-space: nowrap; }
+    .docs-crumb .sep { color: var(--textTertiary); }
+    .docs-tabs { display: flex; align-items: center; gap: 2px; background: var(--bs-panel); padding: 2px; border-radius: 8px; }
+    .docs-tab {
+      border: none;
+      background: transparent;
+      color: var(--textSecondary);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
     }
-    @media (max-width: 960px) {
-      .lead-grid { grid-template-columns: 1fr; gap: 20px; }
-      .lead-col-main, .lead-col-mid, .lead-col-rail { padding: 0; border-left: none; }
-      .lead-col-mid, .lead-col-rail { border-top: 1px solid var(--borderSubtle); padding-top: 20px; }
+    .docs-tab.active { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+    .docs-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; position: relative; }
+    .appearance-seg { display: inline-flex; background: var(--bs-panel); padding: 2px; border-radius: 9999px; border: 1px solid var(--borderSubtle); }
+    .appearance-seg button {
+      border: none; background: transparent; color: var(--textSecondary); font-size: 12px; font-weight: 500;
+      padding: 4px 10px; border-radius: 9999px; cursor: pointer;
     }
+    .appearance-seg button.active { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+    .theme-btn {
+      display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 9999px;
+      border: 1px solid var(--borderSubtle); background: var(--bs-panel); color: var(--text);
+      font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .theme-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); display: inline-block; }
 
-    /* Live Dotwork WebGPU/WebGL2 surface (same .dotwork bundle as Metal on iOS!) */
-    .dotwork-surface-frame {
-      width: 100%;
-      height: 228px;
-      border-radius: var(--radiusXs, 6px);
-      overflow: hidden;
+    /* ---- Tim's Circular Swatch Popover (Page color & Accent) ---- */
+    .theme-popover {
+      position: absolute;
+      top: 44px;
+      right: 0;
+      width: 340px;
+      background: var(--overlay, var(--raised));
+      color: var(--text);
       border: 1px solid var(--borderSubtle);
-      background: var(--blockBg);
+      border-radius: 14px;
+      padding: 14px 16px;
+      box-shadow: 0 12px 36px rgb(0 0 0 / 0.18);
+      display: none;
+      z-index: 60;
+    }
+    .theme-popover.open { display: block; }
+    .pop-label { font-size: 12px; font-weight: 500; color: var(--textSecondary); margin: 0 0 8px; }
+    .dot-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
+    .page-dot-btn {
+      width: 24px; height: 24px; border-radius: 50%; border: 1px solid rgb(0 0 0 / 0.12);
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
+    }
+    .page-dot-btn.active { border-radius: 7px; outline: 2px solid var(--accent); outline-offset: 1px; }
+    .page-dot-btn span { width: 7px; height: 7px; border-radius: 50%; }
+    .accent-dot-btn {
+      width: 20px; height: 20px; border-radius: 50%; border: none; cursor: pointer; padding: 0;
+    }
+    .accent-dot-btn.active { border-radius: 6px; width: 24px; height: 24px; outline: 2px solid var(--text); outline-offset: 1px; }
+    .own-btn {
+      border: none; background: transparent; color: var(--textSecondary); font-size: 12px; font-weight: 600;
+      padding: 3px 6px; border-radius: 6px; cursor: pointer;
+    }
+    .own-btn.active { background: var(--fill); color: var(--text); }
+
+    /* ---- Study Controls Bar (Row 2, 1:1 with template-broadsheet.tsx) ---- */
+    .study-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+      padding: 8px 20px;
+      border-bottom: 1px solid var(--borderSubtle);
+      background: var(--ground);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font-size: 12px;
+      color: var(--textSecondary);
+    }
+    .study-ctrl { display: inline-flex; align-items: center; gap: 7px; }
+    .study-ctrl select {
+      appearance: auto;
+      background: var(--bs-panel);
+      color: var(--text);
+      border: 1px solid var(--borderSubtle);
+      border-radius: 8px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .switch-wrap { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+    .switch-track {
+      width: 32px; height: 18px; border-radius: 9999px; background: var(--fill);
+      border: 1px solid var(--borderSubtle); position: relative; transition: background 140ms ease;
+    }
+    .switch-track.on { background: var(--accentSolid); border-color: var(--accentSolid); }
+    .switch-thumb {
+      width: 14px; height: 14px; border-radius: 50%; background: var(--raised);
+      position: absolute; top: 1px; left: 1px; transition: transform 140ms ease;
+    }
+    .switch-track.on .switch-thumb { transform: translateX(14px); }
+
+    /* ---- Broadsheet Frame & Page (Exact Broadsheet.tsx CSS) ---- */
+    .bs-frame {
+      background: var(--ground);
+      color: var(--text);
+      container-type: inline-size;
+      font-family: var(--ed-sans);
+      min-height: calc(100vh - 90px);
+    }
+    .bs-page {
+      --bs-gutter: clamp(20px, 5.4cqi, 78px);
+      container-type: inline-size;
+      font-size: 16px;
+      line-height: 1.4;
+      margin-inline: auto;
+      max-width: calc(1300px + 2 * var(--bs-gutter));
+      padding-bottom: 52px;
+      padding-inline: var(--bs-gutter);
       position: relative;
     }
-    .dotwork-surface-frame.banner { height: 118px; border-radius: var(--radiusSm, 10px); }
-    .dotwork-surface-frame dotwork-canvas {
-      width: 100%;
-      height: 100%;
+    .bs-caps { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+    .bs-caps-md { font-size: 13px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+    .bs-muted { color: var(--textSecondary); }
+
+    /* Masthead */
+    .bs-utility { display: flex; align-items: center; justify-content: space-between; gap: 18px; color: var(--textSecondary); padding-top: 16px; }
+    .bs-nameplate {
       display: block;
+      font-family: var(--ed-condensed);
+      font-size: calc(100cqi * 0.1127);
+      font-weight: 500;
+      letter-spacing: -0.035em;
+      line-height: 0.86;
+      margin-top: 14px;
+      text-decoration: none;
+      text-transform: uppercase;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .bs-dateline {
+      display: flex;
+      align-items: center;
+      color: var(--textSecondary);
+      padding: 18px 0 20px;
+      flex-wrap: wrap;
+    }
+    .bs-dateline-first { color: var(--text); }
+    .bs-dateline-part::before { content: "·"; padding-inline: 14px; }
+    .bs-sections {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      column-gap: 24px;
+      min-height: 52px;
+      font-size: 15px;
+      font-weight: 700;
+      border-top: 1px solid var(--bs-rule);
+      border-bottom: 1px solid var(--bs-rule);
+    }
+    .bs-section-link {
+      background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; flex-shrink: 0;
+    }
+    .bs-section-link:hover { text-decoration: underline; text-underline-offset: 4px; }
+    .bs-compact-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      min-height: 56px; border-bottom: 1px solid var(--bs-rule);
+    }
+    .bs-compact-name {
+      font-family: var(--ed-condensed); font-size: 26px; font-weight: 500; letter-spacing: -0.02em;
+      text-transform: uppercase; text-decoration: none; cursor: pointer; background: none; border: none; padding: 0; color: inherit;
     }
 
-    .story-click { cursor: pointer; }
-    .story-click:hover h2, .story-click:hover h3, .story-click:hover h4 {
-      text-decoration: underline;
-      text-decoration-thickness: 1px;
-      text-underline-offset: 3px;
+    /* Bands */
+    .bs-band { border-bottom: 1px solid var(--bs-rule); padding: 36px 0 40px; }
+    .bs-lead-label { color: var(--textSecondary); margin: 0 0 24px; }
+    .bs-band-label {
+      font-family: var(--ed-display);
+      font-size: 40px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      line-height: 1.05;
+      margin: 0 0 24px;
     }
-
-    .trio-grid {
+    .bs-lead-grid {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 24px;
+      align-items: stretch;
+      gap: var(--bs-gap);
+      grid-template-columns: minmax(0, 6fr) minmax(0, 3fr) minmax(0, 3fr);
     }
-    @media (max-width: 820px) { .trio-grid { grid-template-columns: 1fr; } }
-    .event-leaf { display: flex; gap: 14px; align-items: flex-start; }
-    .leaf-date { color: var(--accentInk); line-height: 0.9; }
-    .leaf-month { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }
-    .leaf-day { display: block; font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
-
-    .bits-grid {
+    .bs-col { min-width: 0; position: relative; }
+    .bs-stack-col { display: grid; align-content: start; gap: 26px; }
+    .bs-rule-v { background: var(--bs-rule); position: absolute; top: 0; bottom: 0; left: -19px; width: 1px; }
+    .bs-stack-next { border-top: 1px solid var(--bs-rule); padding-top: 26px; }
+    .bs-around { display: grid; row-gap: 32px; }
+    .bs-trio {
       display: grid;
+      align-items: stretch;
+      gap: var(--bs-gap);
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 24px;
+      position: relative;
     }
-    @media (max-width: 720px) { .bits-grid { grid-template-columns: 1fr; } }
+    .bs-trio-next { border-top: 1px solid var(--bs-rule); padding-top: 32px; }
+    .bs-ledger {
+      display: grid;
+      align-items: stretch;
+      column-gap: var(--bs-gap);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      position: relative;
+    }
+    .bs-ledger-story { border-top: 1px solid var(--bs-rule); padding-block: 20px; }
+    .bs-ledger-panel { margin-block: 10px; }
+    .bs-equal { display: grid; align-items: stretch; gap: var(--bs-gap); grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
-    /* Front Page Responsive Grids (Wide 12 / Mid 6 / Narrow 2) */
+    /* Fitted rows & columns engines */
+    .bs-fit-rows { display: grid; row-gap: 32px; }
+    .bs-fit-rows.ledger { row-gap: 0; }
+    .bs-fit-row { display: grid; align-items: stretch; column-gap: var(--bs-gap); position: relative; }
+    .bs-fit-row.ledger { border-top: 1px solid var(--bs-rule); padding-block: 20px; }
+    .bs-fit-col { display: flex; flex-direction: column; min-width: 0; position: relative; }
+    .bs-fit-col > .bs-story.bs-panel.fill { flex-grow: 1; }
+    .bs-stack-next-panel { margin-top: 26px; }
+
+    /* ProPublica Spine Rows & Packages (Mocks A, B, C) */
+    .bs-spine-row { display: grid; column-gap: var(--bs-gap); padding-block: 32px; }
+    .bs-spine-row.ruled { border-top: 1px solid var(--bs-rule); }
+    .bs-spine-row.feature { grid-template-columns: minmax(0, 555fr) minmax(0, 753fr); }
+    .bs-spine-row.split { grid-template-columns: minmax(0, 555fr) minmax(0, 357fr) minmax(0, 357fr); }
+    .bs-spine-related { border-top: 1px solid var(--bs-rule); margin-top: 24px; }
+    .bs-item { border-bottom: 1px solid var(--bs-rule); padding-block: 12px; position: relative; cursor: pointer; }
+    .bs-item:last-child { border-bottom: none; }
+    .bs-item:hover .bs-item-link { text-decoration: underline; }
+    .bs-item-text { font-size: 16px; font-weight: 500; line-height: 1.4; margin: 0; }
+    .bs-item-label { font-weight: 700; }
+    .bs-package { padding-top: 40px; }
+    .bs-package.tinted {
+      background: var(--bs-panel);
+      margin-inline: calc(-1 * var(--bs-gutter));
+      margin-top: 40px;
+      padding-bottom: 8px;
+      padding-inline: var(--bs-gutter);
+    }
+    .bs-package-title {
+      font-family: var(--ed-display); font-size: 40px; font-weight: 500; letter-spacing: -0.02em; line-height: 1.1; margin: 0 0 20px;
+    }
+    .bs-package-sub { color: var(--textSecondary); }
+
+    /* Story anatomy */
+    .bs-story { min-width: 0; position: relative; cursor: pointer; }
+    .bs-story:hover .bs-headline { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+    .bs-panel { background: var(--bs-panel); border-radius: var(--radiusXs, 6px); padding: 18px; align-self: start; }
+    .bs-kicker-row { display: flex; gap: 12px; justify-content: space-between; margin-bottom: 10px; }
+    .bs-kicker { color: var(--accentInk); }
+    .bs-kicker.on-panel { color: var(--bs-kicker-panel); }
+    .bs-headline {
+      font-family: var(--ed-display);
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      line-height: 1.18;
+      margin: 0 0 10px;
+      overflow-wrap: break-word;
+      text-wrap: balance;
+    }
+    .bs-title-lead { font-size: clamp(32px, 2.9cqi, 38px); margin-bottom: 12px; }
+    .bs-title-supporting { font-size: clamp(24px, 2cqi, 26px); }
+    .bs-title-brief { font-size: clamp(21px, 1.7cqi, 22px); }
+    .bs-title-around { font-size: clamp(24px, 2.15cqi, 28px); }
+    .bs-title-ledger { font-size: 21px; }
+    .bs-title-spine { font-size: clamp(32px, 3cqi, 40px); line-height: 1.12; margin-bottom: 12px; }
+    .bs-title-second { font-size: 24px; }
+    .bs-deck { color: var(--textSecondary); font-size: 16px; line-height: 1.4; margin: 0; }
+    .bs-deck.lead { font-size: 17px; }
+    .bs-deck.small { font-size: 15px; }
+    .bs-lead-body { font-size: 16px; line-height: 1.5; margin: 16px 0 0; }
+    .bs-facts { color: var(--textSecondary); margin: 10px 0 0; }
+    .bs-cta {
+      display: inline-flex; align-items: center; gap: 5px; margin-top: 12px;
+      font-size: 14px; font-weight: 500; color: var(--text); text-decoration: none;
+    }
+    .bs-cta:hover { color: var(--accentInk); }
+
+    /* Photo & Dotwork GPU surface */
+    .bs-figure { margin: 0 0 16px; }
+    .bs-figure.flush { margin: 0; }
+    .bs-photo-box {
+      aspect-ratio: 3 / 2;
+      width: 100%;
+      background: color-mix(in oklab, var(--text) 12%, var(--ground));
+      border: 1px solid color-mix(in oklab, var(--text) 18%, transparent);
+      position: relative;
+      overflow: hidden;
+    }
+    .bs-photo-box dotwork-canvas { width: 100%; height: 100%; display: block; }
+    .bs-photo-x {
+      width: 100%; height: 100%; display: block;
+    }
+    .bs-caption { color: var(--textSecondary); font-size: 13px; line-height: 1.4; margin-top: 10px; }
+    .bs-credit { font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; }
+
+    /* DateLeaf (floated left in condensed display) */
+    .bs-leaf {
+      color: var(--accentInk);
+      float: left;
+      margin-bottom: 6px;
+      margin-inline-end: 14px;
+      min-width: 56px;
+      text-transform: uppercase;
+    }
+    .bs-leaf-month { display: block; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; }
+    .bs-leaf-day {
+      display: block;
+      font-family: var(--ed-condensed);
+      font-size: 44px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 0.85;
+    }
+
+    /* Inspect overlay badges */
+    .inspect-on .bs-story, .inspect-on .bs-item {
+      outline: 1px dashed color-mix(in oklab, var(--accent) 55%, transparent);
+      outline-offset: 4px;
+    }
+    .inspect-badge {
+      display: none;
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      z-index: 5;
+      background: var(--accentSolid);
+      color: var(--onAccentSolid);
+      font-family: ui-monospace, "SF Mono", monospace;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+      pointer-events: none;
+    }
+    .inspect-on .inspect-badge { display: inline-block; }
+    .inspect-banner {
+      margin-top: 16px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: var(--bs-panel);
+      border: 1px solid var(--borderSubtle);
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    /* Destinations: Section, Resources, Article */
+    .bs-back {
+      display: inline-flex; align-items: center; gap: 6px; margin-top: 24px;
+      background: none; border: none; padding: 0; color: inherit; cursor: pointer;
+    }
+    .bs-back:hover { text-decoration: underline; }
+    .bs-intro { border-bottom: 1px solid var(--bs-rule); margin-top: 30px; padding-bottom: 28px; }
+    .bs-intro-row { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; }
+    .bs-intro-title { font-family: var(--ed-display); font-size: clamp(40px, 5cqi, 56px); font-weight: 700; letter-spacing: -0.015em; line-height: 1.06; margin: 0; }
+    .bs-intro-deck { font-size: 19px; font-weight: 500; margin: 14px 0 0; max-width: 42em; }
+    .bs-list-story { border-bottom: 1px solid var(--bs-rule); padding-block: 26px; cursor: pointer; }
+    .bs-list-story.feature { display: grid; gap: var(--bs-gap); grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); padding-block: 36px; }
+    .bs-stream { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .bs-stream-start { padding-inline-end: 19px; }
+    .bs-stream-end { border-left: 1px solid var(--bs-rule); padding-inline-start: 19px; }
+    .bs-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 24px; }
+    .bs-chip {
+      border: 1px solid var(--borderSubtle); background: transparent; color: var(--textSecondary);
+      padding: 6px 12px; border-radius: 9999px; font-size: 13px; font-weight: 500; cursor: pointer;
+    }
+    .bs-chip.active { background: var(--accentTint); border-color: var(--accent); color: var(--accentInk); font-weight: 600; }
+
+    /* Article 2-column reading page */
+    .bs-sample-note { border-bottom: 1px solid var(--bs-rule); color: var(--textSecondary); margin-top: 20px; padding-bottom: 10px; }
+    .bs-article-grid {
+      display: grid;
+      gap: clamp(40px, 6cqi, 84px);
+      grid-template-columns: minmax(0, 1fr) 280px;
+      padding: 40px 0 56px;
+    }
+    .bs-article-title {
+      font-family: var(--ed-display); font-size: clamp(38px, 4.4cqi, 54px); font-weight: 700;
+      letter-spacing: -0.015em; line-height: 1.08; margin: 0; max-width: 22ch; text-wrap: balance;
+    }
+    .bs-article-deck { color: var(--textSecondary); font-size: 19px; line-height: 1.45; margin: 18px 0 0; max-width: 40em; }
+    .bs-byline { border-top: 1px solid var(--bs-rule); color: var(--textSecondary); margin-top: 18px; padding-top: 12px; }
+    .bs-article-body { font-family: var(--ed-serif); font-size: 20px; line-height: 1.6; max-width: 680px; margin-top: 28px; }
+    .bs-article-body p { margin: 0 0 1.3em; }
+    .bs-context { border-top: 1px solid var(--bs-rule); padding-top: 16px; align-self: start; position: sticky; top: 72px; }
+    .bs-meta-dl { margin: 14px 0 0; display: grid; gap: 10px; font-size: 14px; }
+    .bs-meta-dl dt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--textSecondary); font-weight: 600; }
+    .bs-meta-dl dd { margin: 2px 0 0; }
+    .bs-related { list-style: disc; padding-left: 18px; margin: 10px 0 0; display: flex; flex-direction: column; gap: 10px; }
+    .bs-related button { background: none; border: none; padding: 0; text-align: left; font: inherit; font-weight: 600; color: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+
+    /* Footer */
+    .bs-footer {
+      display: grid; align-items: baseline; gap: 28px;
+      grid-template-columns: 1fr 2fr 1fr;
+      padding-top: 32px; color: var(--textSecondary); font-size: 14px;
+    }
+    .bs-footer-name {
+      color: var(--text); font-family: var(--ed-condensed); font-size: 22px; font-weight: 500;
+      text-transform: uppercase; text-decoration: none; background: none; border: none; padding: 0; cursor: pointer; text-align: left;
+    }
+    .bs-footer-note { margin: 0; text-align: center; }
+    .bs-footer-link {
+      color: var(--text); font-weight: 700; justify-self: end; background: none; border: none; padding: 0; cursor: pointer;
+      text-decoration: underline; text-underline-offset: 3px; font-size: 14px;
+    }
+
+    @container (max-width: 999px) {
+      .bs-lead-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+      .bs-briefs-col { grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--bs-rule); padding-top: 28px; }
+      .bs-rule-v.hide-mid { display: none; }
+      .bs-around { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--bs-gap); row-gap: 0; }
+      .bs-trio { display: contents; }
+      .bs-spine-row.feature, .bs-spine-row.split { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 24px; }
+    }
+    @container (max-width: 699px) {
+      .bs-lead-grid, .bs-around, .bs-ledger, .bs-equal, .bs-article-grid, .bs-stream, .bs-footer, .bs-spine-row.feature, .bs-spine-row.split { grid-template-columns: 1fr; }
+      .bs-rule-v { display: none; }
+      .bs-dateline { flex-direction: column; align-items: flex-start; gap: 4px; }
+      .bs-dateline-part::before { content: none; padding: 0; }
+      .bs-footer-note { text-align: left; }
+      .bs-footer-link { justify-self: start; }
+      .bs-stream-start, .bs-stream-end { padding: 0; border-left: none; }
+    }
+
+    /* ---- Secondary Playground Tabs (Front Page, Ask, Components, Colors) ---- */
+    .pg-container { max-width: 1120px; margin: 0 auto; padding: 28px 28px 64px; }
+    .segmented { display: inline-flex; background: var(--fill); padding: 3px; border-radius: 10px; gap: 2px; }
+    .segmented button { border: none; background: transparent; color: var(--textSecondary); font-size: 12px; font-weight: 600; padding: 6px 14px; border-radius: 7px; cursor: pointer; }
+    .segmented button.active { background: var(--raised); color: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / 0.08); }
     .fp-top { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
     .fp-right { display: flex; flex-direction: column; gap: 14px; }
     .fp-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
     .fp-glances-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
     .fp-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
     .fp-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
-
-    /* PrismMarker inline procedural pen engine (Mulberry32 parity with PrismMarkerView.swift) */
-    .prism-marker {
-      position: relative;
-      display: inline-block;
-      isolation: isolate;
-      padding: 2px 5px;
-    }
+    .block-card { padding: 18px; border-radius: 14px; background: var(--blockBg); }
+    .flat-card { padding: 18px; border-radius: 14px; border: 1px solid var(--borderSubtle); }
+    .spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .dotwork-banner { height: 148px; border-radius: 10px; overflow: hidden; border: 1px solid var(--borderSubtle); }
+    .dotwork-banner dotwork-canvas { width: 100%; height: 100%; display: block; }
+    .citation-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .citation-pill { font-size: 11px; font-weight: 600; color: var(--accentInk); background: var(--accentTint); padding: 4px 9px; border-radius: 9999px; }
+    .ask-composer { display: flex; gap: 10px; align-items: center; background: var(--raised); border: 1px solid var(--borderSubtle); border-radius: 14px; padding: 8px 10px; }
+    .ask-composer input { flex: 1; border: none; outline: none; background: transparent; color: var(--text); font-size: 14px; }
+    .ask-composer button { border: none; background: var(--accentSolid); color: var(--onAccentSolid); padding: 7px 14px; border-radius: 9999px; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .prism-marker { position: relative; display: inline-block; isolation: isolate; padding: 2px 5px; }
     .prism-marker.circle { padding: 8px 16px; }
     .prism-marker > .pm-label { position: relative; z-index: 2; }
-    .prism-marker > svg.pm-svg {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      overflow: visible;
-      pointer-events: none;
-      z-index: 1;
-    }
-    @keyframes pm-draw {
-      from { stroke-dashoffset: var(--pm-len, 400); }
-      to { stroke-dashoffset: 0; }
-    }
-    @keyframes pm-wipe {
-      from { clip-path: inset(0 100% 0 0); }
-      to { clip-path: inset(0 0 0 0); }
-    }
-    .pm-stroke-anim {
-      stroke-dasharray: var(--pm-len, 400);
-      stroke-dashoffset: 0;
-      animation: pm-draw 520ms cubic-bezier(0.4, 0, 0.2, 1) both;
-    }
+    .prism-marker > svg.pm-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 1; }
+    @keyframes pm-draw { from { stroke-dashoffset: var(--pm-len, 400); } to { stroke-dashoffset: 0; } }
+    @keyframes pm-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+    .pm-stroke-anim { stroke-dasharray: var(--pm-len, 400); stroke-dashoffset: 0; animation: pm-draw 520ms cubic-bezier(0.4, 0, 0.2, 1) both; }
     .pm-stroke-anim.circle-anim { animation-duration: 850ms; }
     .pm-fill-anim { animation: pm-wipe 450ms cubic-bezier(0.4, 0, 0.2, 1) both; }
-
-    /* Prism CardStack (Fan & Lift spring-opening collection cards) */
-    .cardstack-row {
-      display: flex;
-      gap: 32px;
-      flex-wrap: wrap;
-      align-items: center;
-      padding: 12px 4px;
-    }
-    .cardstack {
-      position: relative;
-      border: none;
-      background: transparent;
-      padding: 0;
-      cursor: pointer;
-      text-align: left;
-    }
+    .cardstack-row { display: flex; gap: 32px; flex-wrap: wrap; align-items: center; padding: 12px 4px; }
+    .cardstack { position: relative; border: none; background: transparent; padding: 0; cursor: pointer; text-align: left; }
     .cardstack.fan { width: 156px; height: 168px; }
     .cardstack.lift { width: 194px; height: 104px; }
-    .cardstack .cs-layer {
-      position: absolute;
-      inset: 0;
-      border-radius: 12px;
-      transition: transform 360ms cubic-bezier(0.22, 1.25, 0.36, 1), box-shadow 260ms ease;
-    }
-    .cardstack .cs-back2, .cardstack .cs-back1 {
-      background: var(--raised);
-      border: 1px solid var(--borderSubtle);
-    }
+    .cardstack .cs-layer { position: absolute; inset: 0; border-radius: 12px; transition: transform 360ms cubic-bezier(0.22, 1.25, 0.36, 1), box-shadow 260ms ease; }
+    .cardstack .cs-back2, .cardstack .cs-back1 { background: var(--raised); border: 1px solid var(--borderSubtle); }
     .cardstack.fan .cs-back2 { transform: translate(3px, 0) rotate(4deg); }
     .cardstack.fan .cs-back1 { transform: translate(-3px, 0) rotate(-3deg); }
     .cardstack.fan.open .cs-back2 { transform: translate(9px, -3px) rotate(8deg); box-shadow: 0 4px 12px rgb(0 0 0 / 0.12); }
@@ -351,193 +538,54 @@
     .cardstack.lift.open .cs-back1 { transform: translateY(7px); box-shadow: 0 3px 10px rgb(0 0 0 / 0.1); }
     .cardstack.lift.open .cs-front { transform: translateY(-6px); box-shadow: 0 8px 20px rgb(0 0 0 / 0.16); }
     .cardstack.fan.open .cs-front { box-shadow: 0 8px 20px rgb(0 0 0 / 0.16); }
-    .cardstack .cs-front {
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-    }
-    .cardstack .cs-count {
-      font-size: 10px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      opacity: 0.84;
-    }
-    .cardstack .cs-title {
-      font-family: "New York", "Iowan Old Style", Georgia, serif;
-      font-weight: 700;
-      line-height: 1.15;
-    }
-
-    /* Citation pills */
-    .citation-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-    .citation-pill {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--accentInk);
-      background: var(--accentTint);
-      padding: 4px 9px;
-      border-radius: 9999px;
-    }
-
-    /* Theme popover drawer */
-    .theme-modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgb(0 0 0 / 0.35);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      z-index: 50;
-      padding: 20px;
-    }
-    .theme-modal-backdrop.open { display: flex; }
-    .theme-modal {
-      width: 100%;
-      max-width: 620px;
-      background: var(--overlay);
-      color: var(--text);
-      border-radius: var(--radiusLg, 20px);
-      padding: 22px;
-      box-shadow: 0 12px 40px rgb(0 0 0 / 0.22);
-      border: 1px solid var(--borderSubtle);
-    }
-    .swatch-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
-      gap: 8px;
-      margin-top: 10px;
-    }
-    .swatch-tile {
-      border: 1px solid var(--borderSubtle);
-      border-radius: 10px;
-      padding: 8px;
-      background: var(--ground);
-      color: var(--text);
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      font-size: 11px;
-    }
+    .cardstack .cs-front { padding: 14px; display: flex; flex-direction: column; justify-content: space-between; }
+    .swatch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin-top: 10px; }
+    .swatch-tile { border: 1px solid var(--borderSubtle); border-radius: 10px; padding: 10px; background: var(--ground); color: var(--text); cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px; }
     .swatch-tile.active { border: 2px solid var(--accent); font-weight: 700; }
-    .swatch-preview {
-      width: 100%; height: 28px; border-radius: 6px;
-      display: flex; align-items: center; justify-content: center; gap: 4px;
-      border: 1px solid rgb(0 0 0 / 0.08);
-    }
+    .swatch-preview { width: 100%; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center; border: 1px solid rgb(0 0 0 / 0.08); }
     .swatch-preview span { width: 10px; height: 10px; border-radius: 50%; }
-
-    .article-view { max-width: 680px; margin: 12px auto 0; }
-    .spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    @media (max-width: 720px) { .spec-grid { grid-template-columns: 1fr; } }
-    .flat-card {
-      padding: 18px;
-      border-radius: var(--radiusMd, 14px);
-      border: 1px solid var(--borderSubtle);
-    }
-    .block-card {
-      padding: 18px;
-      border-radius: var(--radiusMd, 14px);
-      background: var(--blockBg);
-    }
-    .field-input {
-      width: 100%;
-      padding: 9px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--borderSubtle);
-      background: var(--field);
-      color: var(--text);
-      font-size: 14px;
-    }
-    .ask-composer {
-      display: flex;
-      gap: 10px;
-      align-items: center;
-      background: var(--raised);
-      border: 1px solid var(--borderSubtle);
-      border-radius: 14px;
-      padding: 8px 10px;
-      margin-top: 8px;
-    }
-    .ask-composer input {
-      flex: 1;
-      border: none;
-      outline: none;
-      background: transparent;
-      color: var(--text);
-      font-size: 14px;
-    }
-    .ask-composer button {
-      border: none;
-      background: var(--accentSolid);
-      color: var(--onAccentSolid);
-      padding: 7px 14px;
-      border-radius: 9999px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
   </style>
 </head>
 <body>
-  <div class="shell">
-    <aside class="sidebar">
-      <h1 class="sidebar-title">Prism UI</h1>
-      <button class="nav-btn active" data-tab="broadsheet">
-        <span class="label">Broadsheet</span>
-        <span class="sub">Minnesota, Together.</span>
-      </button>
-      <button class="nav-btn" data-tab="frontPage">
-        <span class="label">Front Page</span>
-        <span class="sub">The Larkfield Reader</span>
-      </button>
-      <button class="nav-btn" data-tab="ask">
-        <span class="label">Ask &amp; Surface</span>
-        <span class="sub">Live Dotwork WebGPU</span>
-      </button>
-      <button class="nav-btn" data-tab="components">
-        <span class="label">Components</span>
-        <span class="sub">Marker, CardStack &amp; Controls</span>
-      </button>
-      <button class="nav-btn" data-tab="colors">
-        <span class="label">Colors</span>
-        <span class="sub">11 × 11 Proved OKLCH</span>
-      </button>
-    </aside>
-
-    <div>
-      <header class="topbar">
-        <div class="topbar-title" id="topbar-title">Broadsheet · Web 1:1 (Minnesota, Together.)</div>
-        <div class="topbar-controls">
-          <button class="pill-btn" id="open-theme-btn">
-            <span class="swatch-pair">
-              <span class="swatch-dot" style="background: var(--ground)"></span>
-              <span class="swatch-dot accent" style="background: var(--accent)"></span>
-            </span>
-            <span id="theme-pill-label">Coconut · Coconut</span>
-          </button>
-          <button class="pill-btn" id="toggle-dark-btn">Dark</button>
-        </div>
-      </header>
-
-      <main class="content" id="main-content"></main>
-    </div>
-  </div>
-
-  <div class="theme-modal-backdrop" id="theme-modal">
-    <div class="theme-modal">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-        <strong>Page Color &amp; Accent (Proved Prism UI v0.178.0)</strong>
-        <button class="pill-btn" id="close-theme-btn">Done</button>
+  <header class="docs-bar">
+    <div class="docs-left">
+      <div class="docs-crumb">
+        <span>Prism UI</span>
+        <span class="sep">&rsaquo;</span>
+        <span>Paperclip 1:1</span>
+        <span class="sep">&rsaquo;</span>
+        <strong id="crumb-page">Broadsheet</strong>
       </div>
-      <div id="theme-modal-body"></div>
+      <nav class="docs-tabs" aria-label="Playground views">
+        <button class="docs-tab active" data-tab="broadsheet">Broadsheet</button>
+        <button class="docs-tab" data-tab="frontPage">Front Page</button>
+        <button class="docs-tab" data-tab="ask">Ask &amp; GPU</button>
+        <button class="docs-tab" data-tab="components">Components</button>
+        <button class="docs-tab" data-tab="colors">Colors</button>
+      </nav>
     </div>
-  </div>
+    <div class="docs-right">
+      <div class="appearance-seg" role="radiogroup" aria-label="Appearance">
+        <button id="mode-light" class="active">Light</button>
+        <button id="mode-dark">Dark</button>
+      </div>
+      <button class="theme-btn" id="theme-btn">
+        <span class="theme-dot"></span>
+        <span id="theme-btn-label">Coconut</span>
+      </button>
+      <div class="theme-popover" id="theme-popover"></div>
+    </div>
+  </header>
 
-  <script>
+  <div id="study-bar-slot"></div>
+  <main id="app-root"></main>
+
+  <script type="module">
+    import {
+      EDITION, CATEGORIES, RESOURCE_TYPES, LAYOUTS, FIXTURES,
+      getFixture, isResource, kickerOf, eventDate, factsOf, itemLabel, layoutEdition,
+    } from './broadsheet-data.js';
+
     const PALETTES = [
       { id: 'coconut', label: 'Coconut', light: '#fbfaf8', dark: '#141312', accent: '#b65a18' },
       { id: 'pear', label: 'Pear', light: '#dde1dc', dark: '#1c1f1c', accent: '#014d5f' },
@@ -559,77 +607,32 @@
       page: 'coconut',
       accent: 'coconut',
       dark: false,
-      category: 'All',
-      articleOpen: false,
-      frontPageTier: 'wide', // auto | wide | mid | narrow
-      markerVariant: 'underline', // highlight | underline | circle
+      popoverOpen: false,
+      // Broadsheet 1:1 controls (exact match to template-broadsheet.tsx)
+      route: { kind: 'edition' }, // edition | section | resources | article
+      engine: 'study',
+      fixture: 'standard',
+      mediaMode: 'gpu', // gpu | sample
+      inspect: false,
+      // Front Page & Components
+      frontPageTier: 'wide',
+      markerVariant: 'underline',
       markerSeedIndex: 0,
       markerNonce: 0,
       cardFanOpen: false,
       cardLiftOpen: false,
       counter: 1284,
-      demoSegment: 0,
-      demoToggle: true,
-      demoSlider: 72,
-      askDraft: '',
       askResponses: [
         {
           q: "What connects this week's community reporting?",
-          a: "Three separate Minneapolis and Saint Paul stories converge on neighbor-run resilience: weekly grocery routes covering 14 blocks, a block-club garage tool library, and 38 verified free youth meal sites.",
+          a: 'Three separate Minneapolis and Saint Paul stories converge on neighbor-run resilience: weekly grocery routes, three neighborhood library branches testing 9 p.m. weeknight hours, and a south Minneapolis block-club tool library.',
         },
       ],
     };
 
     const pascal = (s) => s[0].toUpperCase() + s.slice(1);
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-    // Deterministic Mulberry32 PRNG matching PrismMarkerView.swift & engines/marker/
-    function hashSeed(str) {
-      let h = 2166136261 >>> 0;
-      for (let i = 0; i < str.length; i++) {
-        h ^= str.charCodeAt(i);
-        h = Math.imul(h, 16777619);
-      }
-      return h >>> 0;
-    }
-    function mulberry32(a) {
-      return function () {
-        let t = (a += 0x6d2b79f5);
-        t = Math.imul(t ^ (t >>> 15), t | 1);
-        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-      };
-    }
-
-    function prismMarkerHTML(text, { variant = 'underline', seed = 'every-time', colorVar = null, fontClass = '', fontStyle = '' } = {}) {
-      const rng = mulberry32(hashSeed(`${variant}:${seed}`));
-      const j = (amp) => (rng() * 2 - 1) * amp;
-      const strokeColor = colorVar || (variant === 'highlight' ? 'var(--marker)' : 'var(--accent)');
-      let svgInner = '';
-      if (variant === 'highlight') {
-        const yTop1 = 18 + j(4), yTop2 = 14 + j(4), yBot1 = 86 + j(4), yBot2 = 82 + j(4);
-        svgInner = `<path class="pm-fill-anim" d="M 1 ${yTop1} Q 50 ${yTop2 - 3} 99 ${yTop2} L 98 ${yBot2} Q 50 ${yBot1 + 3} 2 ${yBot1} Z" fill="${strokeColor}" fill-opacity="0.58" />`;
-      } else if (variant === 'underline') {
-        const y1 = 91 + j(2.5), cy1 = 97 + j(2.5), y2 = 88 + j(2.5);
-        const y3 = 96 + j(2), cy2 = 101 + j(2.5), y4 = 98 + j(2);
-        svgInner = `
-          <path class="pm-stroke-anim" style="--pm-len:240" d="M 1 ${y1} Q 50 ${cy1} 99 ${y2}" fill="none" stroke="${strokeColor}" stroke-width="2.6" stroke-linecap="round" vector-effect="non-scaling-stroke" />
-          <path class="pm-stroke-anim" style="--pm-len:200;animation-delay:120ms" d="M 97 ${y3} Q 56 ${cy2} 22 ${y4}" fill="none" stroke="${strokeColor}" stroke-opacity="0.82" stroke-width="1.75" stroke-linecap="round" vector-effect="non-scaling-stroke" />
-        `;
-      } else {
-        const rx = 49 + j(2), ry = 46 + j(3);
-        svgInner = `
-          <path class="pm-stroke-anim circle-anim" style="--pm-len:360"
-            d="M ${52 + j(4)} ${6 + j(2)} C ${96 + j(3)} ${4 + j(3)}, ${101 + j(2)} ${94 + j(3)}, ${48 + j(4)} ${95 + j(3)} C ${2 + j(3)} ${94 + j(3)}, ${-1 + j(2)} ${12 + j(3)}, ${64 + j(4)} ${9 + j(3)}"
-            fill="none" stroke="${strokeColor}" stroke-width="2.4" stroke-linecap="round" vector-effect="non-scaling-stroke" />
-        `;
-      }
-      return `<span class="prism-marker ${variant} ${fontClass}" style="${fontStyle}">
-        <span class="pm-label">${text}</span>
-        <svg class="pm-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${svgInner}</svg>
-      </span>`;
-    }
-
-    // Resolve Paperclip CSS variables into clean #rrggbb strings for <dotwork-canvas> 4-role shader parity
     const colorCtx = document.createElement('canvas').getContext('2d');
     function cssColorToHex(value, fallback) {
       if (!value || !colorCtx) return fallback;
@@ -643,12 +646,11 @@
         colorCtx.clearRect(0, 0, 1, 1);
         colorCtx.fillRect(0, 0, 1, 1);
         const [r, g, b] = colorCtx.getImageData(0, 0, 1, 1).data;
-        return '#' + [r, g, b].map(x => x.toString(16).padStart(2, '0')).join('');
+        return '#' + [r, g, b].map((x) => x.toString(16).padStart(2, '0')).join('');
       } catch {
         return fallback;
       }
     }
-
     function currentDotworkRolesAttr() {
       const cs = getComputedStyle(document.documentElement);
       const paper = cssColorToHex(cs.getPropertyValue('--ground'), '#fbfaf8');
@@ -657,229 +659,574 @@
       const chrome = cssColorToHex(cs.getPropertyValue('--blockBg'), '#e9e8e6');
       return `paper:${paper};ink:${ink};accent:${accent};chrome:${chrome}`;
     }
-
     function syncDotworkCanvases() {
       const roles = currentDotworkRolesAttr();
-      document.querySelectorAll('dotwork-canvas').forEach((el) => {
-        el.setAttribute('roles', roles);
-      });
+      document.querySelectorAll('dotwork-canvas').forEach((el) => el.setAttribute('roles', roles));
     }
 
     function syncThemeAttrs() {
       const variants = [`page${pascal(state.page)}`, `accent${pascal(state.accent)}`];
       if (state.dark) variants.push('dark');
       document.documentElement.setAttribute('data-pc-variant', variants.join(' '));
-      document.getElementById('theme-pill-label').textContent = `${pascal(state.page)} · ${pascal(state.accent)}`;
-      document.getElementById('toggle-dark-btn').textContent = state.dark ? 'Light' : 'Dark';
+      const label = state.page === state.accent ? pascal(state.page) : `${pascal(state.page)} · ${pascal(state.accent)}`;
+      document.getElementById('theme-btn-label').textContent = label;
+      document.querySelectorAll('.bs-gpu-theme-name').forEach((n) => { n.textContent = `${pascal(state.page)} · ${pascal(state.accent)}`; });
+      document.getElementById('mode-light').classList.toggle('active', !state.dark);
+      document.getElementById('mode-dark').classList.toggle('active', state.dark);
       requestAnimationFrame(syncDotworkCanvases);
     }
 
-    function mastheadHTML(paperName, dateLine, weatherLine, editionLine) {
+    function renderPopover() {
+      const el = document.getElementById('theme-popover');
+      el.classList.toggle('open', state.popoverOpen);
+      el.innerHTML = `
+        <div class="pop-label">Page color</div>
+        <div class="dot-row">
+          ${PALETTES.map((p) => `
+            <button class="page-dot-btn ${state.page === p.id ? 'active' : ''}" data-pick-page="${p.id}" title="${p.label}" style="background:${state.dark ? p.dark : p.light};">
+              <span style="background:${p.accent};"></span>
+            </button>
+          `).join('')}
+        </div>
+        <div class="pop-label">Accent</div>
+        <div class="dot-row" style="margin-bottom:0;">
+          <button class="own-btn ${state.accent === state.page ? 'active' : ''}" data-pick-accent="${state.page}">Own</button>
+          ${PALETTES.map((a) => `
+            <button class="accent-dot-btn ${state.accent === a.id && state.accent !== state.page ? 'active' : ''}" data-pick-accent="${a.id}" title="${a.label}" style="background:${a.accent};"></button>
+          `).join('')}
+        </div>
+      `;
+      el.querySelectorAll('[data-pick-page]').forEach((b) => {
+        b.onclick = () => {
+          const prevOwn = state.accent === state.page;
+          state.page = b.dataset.pickPage;
+          if (prevOwn) state.accent = state.page;
+          syncThemeAttrs();
+          renderPopover();
+          if (state.tab === 'colors') render();
+        };
+      });
+      el.querySelectorAll('[data-pick-accent]').forEach((b) => {
+        b.onclick = () => {
+          state.accent = b.dataset.pickAccent;
+          syncThemeAttrs();
+          renderPopover();
+          if (state.tab === 'colors') render();
+        };
+      });
+    }
+
+    /* --------------------- Broadsheet 1:1 Pieces --------------------- */
+    const THIRDS = ['calc(100% / 3 - 19px + 38px / 3)', 'calc(200% / 3 - 19px + 76px / 3)'];
+    const TITLE_CLASS = {
+      lead: 'bs-title-lead', supporting: 'bs-title-supporting', brief: 'bs-title-brief',
+      neighborhood: 'bs-title-around', equal: 'bs-title-around', ledger: 'bs-title-ledger',
+      spine: 'bs-title-spine', second: 'bs-title-second', item: 'bs-title-ledger',
+    };
+
+    function mastheadHTML(isCompact = false) {
+      if (isCompact) {
+        return `
+          <header class="bs-compact-header">
+            <button class="bs-compact-name" data-go-edition>${EDITION.title}</button>
+            <span class="bs-caps">${EDITION.date}</span>
+          </header>
+        `;
+      }
       return `
-        <header class="masthead">
-          <div class="masthead-meta">
-            <span class="date">${dateLine}</span>
-            <span class="weather">${weatherLine}</span>
-            <span class="edition">${editionLine}</span>
+        <header>
+          <div class="bs-caps bs-utility">
+            <span>Independent community notes for Minnesota</span>
+            <span>Example weekly edition</span>
           </div>
-          <hr class="rule-heavy" />
-          <h1 class="serif" style="margin:2px 0 0;font-size:44px;line-height:1.06;letter-spacing:-0.02em;">${paperName}</h1>
-          <div class="rule-double"><span></span><span></span></div>
+          <a class="bs-nameplate" data-go-edition>${EDITION.title}</a>
+          <div class="bs-caps-md bs-dateline">
+            <span class="bs-dateline-first">${EDITION.date}</span>
+            <span class="bs-dateline-part">${EDITION.place}</span>
+            <span class="bs-dateline-part">Example content throughout</span>
+          </div>
+          <nav class="bs-sections" aria-label="Edition sections">
+            ${CATEGORIES.map((c) => `<button class="bs-section-link" data-go-section="${c.slug}">${c.label}</button>`).join('')}
+            <button class="bs-section-link" data-go-resources="all">Resources</button>
+          </nav>
         </header>
       `;
     }
 
-    function renderThemePickers(container) {
-      container.innerHTML = `
-        <div class="section-label" style="margin-bottom:10px;">Page Color (11 Live Prism Palettes)</div>
-        <div class="swatch-grid" style="margin-bottom:20px;">
-          ${PALETTES.map(p => `
-            <button class="swatch-tile ${state.page === p.id ? 'active' : ''}" data-pick-page="${p.id}">
-              <div class="swatch-preview" style="background:${state.dark ? p.dark : p.light}">
-                <span style="background:${p.accent}"></span>
-              </div>
-              <span>${p.label}</span>
-            </button>
-          `).join('')}
-        </div>
-        <div class="section-label" style="margin-bottom:10px;">Accent (Orthogonal to Page Color)</div>
-        <div class="swatch-grid">
-          ${PALETTES.map(a => `
-            <button class="swatch-tile ${state.accent === a.id ? 'active' : ''}" data-pick-accent="${a.id}">
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span style="width:12px;height:12px;border-radius:50%;background:${a.accent};display:inline-block;"></span>
-                <span>${a.label}</span>
-              </div>
-            </button>
-          `).join('')}
-        </div>
+    function footerHTML() {
+      return `
+        <footer class="bs-footer">
+          <button class="bs-footer-name" data-go-edition>MN Together</button>
+          <p class="bs-footer-note">This layout study uses fictional example content. It does not publish or verify services.</p>
+          <button class="bs-footer-link" data-go-resources="all">Browse sample resources</button>
+        </footer>
       `;
-      container.querySelectorAll('[data-pick-page]').forEach(btn => {
-        btn.onclick = () => {
-          state.page = btn.dataset.pickPage;
-          state.accent = btn.dataset.pickPage;
-          syncThemeAttrs();
-          render();
-          renderThemePickers(document.getElementById('theme-modal-body'));
-        };
-      });
-      container.querySelectorAll('[data-pick-accent]').forEach(btn => {
-        btn.onclick = () => {
-          state.accent = btn.dataset.pickAccent;
-          syncThemeAttrs();
-          render();
-          renderThemePickers(document.getElementById('theme-modal-body'));
-        };
-      });
     }
 
-    function renderBroadsheet() {
+    function photoHTML(post, { isLead = false, flush = false } = {}) {
+      if (!post.media) return '';
+      const useGpu = state.mediaMode === 'gpu' && isLead;
       const roles = currentDotworkRolesAttr();
-      if (state.articleOpen) {
+      const mediaInner = useGpu
+        ? `<dotwork-canvas src="./assets/agent-thinking.dotwork" fit="cover" playing="true" interactive roles="${roles}"></dotwork-canvas>`
+        : `<svg class="bs-photo-x" viewBox="0 0 300 200" preserveAspectRatio="none" aria-hidden="true">
+             <line x1="0" y1="0" x2="300" y2="200" stroke="currentColor" stroke-opacity="0.22" stroke-width="1" vector-effect="non-scaling-stroke" />
+             <line x1="300" y1="0" x2="0" y2="200" stroke="currentColor" stroke-opacity="0.22" stroke-width="1" vector-effect="non-scaling-stroke" />
+           </svg>`;
+      const cap = useGpu
+        ? `Live Dotwork GPU surface harmonized with <span class="bs-gpu-theme-name">${pascal(state.page)} · ${pascal(state.accent)}</span>. <span class="bs-credit">Dotwork Metal / WebGPU</span>`
+        : `A placeholder for a photograph. <span class="bs-credit">Prism sample</span>`;
+      return `
+        <figure class="bs-figure ${flush ? 'flush' : ''}">
+          <div class="bs-photo-box">${mediaInner}</div>
+          <figcaption class="bs-caption">${cap}</figcaption>
+        </figure>
+      `;
+    }
+
+    function dateLeafHTML(post) {
+      const d = post.type === 'event' ? eventDate(post.datetime?.start) : null;
+      if (!d) return '';
+      return `<div class="bs-leaf"><span class="bs-leaf-month">${d.month}</span><strong class="bs-leaf-day">${d.day}</strong></div>`;
+    }
+
+    function kickerHTML(post, { showDate = false, onPanel = false } = {}) {
+      return `
+        <div class="bs-caps-md bs-kicker-row">
+          <span class="bs-kicker ${onPanel ? 'on-panel' : ''}">${esc(kickerOf(post))}</span>
+          ${showDate && post.meta.timestamp ? `<time class="bs-muted">${esc(post.meta.timestamp)}</time>` : ''}
+        </div>
+      `;
+    }
+
+    function storyHTML(post, cell, extraClass = '') {
+      const role = cell.role;
+      const hasPhoto = cell.hasImage && role !== 'brief' && role !== 'ledger';
+      const panel = isResource(post) && (role === 'neighborhood' || role === 'ledger' || role === 'equal');
+      const compact = role === 'brief' || role === 'ledger';
+      const leadPara = role === 'lead' ? post.body.split(/\n\n+/)[0] : null;
+      const facts = factsOf(post);
+      return `
+        <article class="bs-story ${panel ? 'bs-panel' : ''} ${extraClass}" data-open-article="${post.id}">
+          <span class="inspect-badge">#${cell.rank + 1} · ${role}</span>
+          ${hasPhoto ? photoHTML(post, { isLead: role === 'lead' }) : ''}
+          ${dateLeafHTML(post)}
+          ${kickerHTML(post, { showDate: compact, onPanel: panel })}
+          <h2 class="bs-headline ${TITLE_CLASS[role]}">${esc(post.title)}</h2>
+          ${post.meta.deck ? `<p class="bs-deck ${role === 'lead' ? 'lead' : compact ? 'small' : ''}">${esc(post.meta.deck)}</p>` : ''}
+          ${leadPara ? `<p class="bs-lead-body">${esc(leadPara)}</p>` : ''}
+          ${facts ? `<p class="bs-caps-md bs-facts">${esc(facts)}</p>` : ''}
+          ${compact ? `<div class="bs-cta">${esc(post.link?.label ?? 'Details')} &rarr;</div>` : ''}
+        </article>
+      `;
+    }
+
+    function listItemHTML(post, cell) {
+      return `
+        <article class="bs-item" data-open-article="${post.id}">
+          <span class="inspect-badge">#${cell.rank + 1} · item</span>
+          <p class="bs-item-text"><strong class="bs-item-label">${esc(itemLabel(post))}:</strong> <span class="bs-item-link">${esc(post.title)}</span></p>
+        </article>
+      `;
+    }
+
+    function rowViewHTML(row, byId, isFirst, onPanel) {
+      const anchor = byId.get(row.anchor.id);
+      const itemsHTML = row.list.map((c) => listItemHTML(byId.get(c.id), c)).join('');
+      const spineHTML = `
+        <article class="bs-story" data-open-article="${anchor.id}">
+          <span class="inspect-badge">#${row.anchor.rank + 1} · spine</span>
+          ${kickerHTML(anchor, { showDate: true, onPanel })}
+          <h2 class="bs-headline bs-title-spine">${esc(anchor.title)}</h2>
+          ${anchor.meta.deck ? `<p class="bs-deck lead">${esc(anchor.meta.deck)}</p>` : ''}
+          ${factsOf(anchor) ? `<p class="bs-caps-md bs-facts">${esc(factsOf(anchor))}</p>` : ''}
+        </article>
+      `;
+      const photoCol = `
+        <div class="bs-col">
+          <span class="bs-rule-v"></span>
+          ${photoHTML(anchor, { isLead: row.anchor.rank === 0, flush: true })}
+        </div>
+      `;
+      if (row.template === 'feature') {
         return `
-          <div class="article-view">
-            <button class="pill-btn" id="back-edition" style="margin-bottom:18px;">← Back to Minnesota, Together.</button>
-            <div class="kicker">COMMUNITY</div>
-            <h1 class="serif" style="font-size:42px;line-height:1.08;letter-spacing:-0.015em;margin:10px 0 14px;">The Neighbors Who Keep Showing Up, One Grocery Box at a Time</h1>
-            <p style="font-size:19px;line-height:1.45;color:var(--textSecondary);margin:0 0 18px;">A neighborhood delivery network pairs familiar faces with a dependable weekly route, bringing groceries and a little company to people who cannot easily get out.</p>
-            <hr class="rule" />
-            <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--textSecondary);padding:10px 0 20px;">
-              <strong>By Mara Ellison · Minneapolis</strong><span>Updated 8:30 a.m.</span>
+          <div class="bs-spine-row feature ${isFirst ? '' : 'ruled'}">
+            <div class="bs-col">
+              ${spineHTML}
+              ${itemsHTML ? `<div class="bs-spine-related">${itemsHTML}</div>` : ''}
             </div>
-            <div style="margin:6px 0 24px;">
-              <div class="section-label" style="margin-bottom:8px;">KEY LINE · PRISM MARKER</div>
-              <div style="margin-bottom:12px;">
-                ${prismMarkerHTML('The same driver returns each week whenever possible', { variant: 'highlight', seed: 'article-key', fontClass: 'serif', fontStyle: 'font-size:21px;font-weight:700;' })}
+            ${photoCol}
+          </div>
+        `;
+      }
+      const second = row.second ? byId.get(row.second.id) : null;
+      const midCol = second
+        ? `<div class="bs-col">
+             <span class="bs-rule-v"></span>
+             <article class="bs-story" data-open-article="${second.id}">
+               <span class="inspect-badge">#${row.second.rank + 1} · second</span>
+               ${kickerHTML(second, { onPanel })}
+               <h3 class="bs-headline bs-title-second">${esc(second.title)}</h3>
+               ${second.meta.deck ? `<p class="bs-deck">${esc(second.meta.deck)}</p>` : ''}
+               ${factsOf(second) ? `<p class="bs-caps-md bs-facts">${esc(factsOf(second))}</p>` : ''}
+             </article>
+           </div>`
+        : anchor.media ? photoCol : '';
+      return `
+        <div class="bs-spine-row split ${isFirst ? '' : 'ruled'}">
+          <div class="bs-col" style="${!second && !anchor.media ? 'grid-column: span 2;' : ''}">${spineHTML}</div>
+          ${midCol}
+          <div class="bs-col"><span class="bs-rule-v hide-mid"></span>${itemsHTML}</div>
+        </div>
+      `;
+    }
+
+    function bandHTML(band, byId, isFirst) {
+      if (band.kind === 'row') return rowViewHTML(band, byId, isFirst, false);
+      if (band.kind === 'package') {
+        return `
+          <section class="bs-package ${band.isTinted ? 'tinted' : ''}">
+            <h2 class="bs-package-title">${esc(band.label)} <span class="bs-package-sub">${esc(band.sublabel)}</span></h2>
+            ${band.rows.map((r) => rowViewHTML(r, byId, false, band.isTinted)).join('')}
+            ${band.tail.length ? `
+              <div class="bs-spine-row ruled" style="grid-template-columns:repeat(${band.tail.length}, minmax(0, 1fr));">
+                ${band.tail.map((col, i) => `<div class="bs-col">${i > 0 ? '<span class="bs-rule-v"></span>' : ''}${col.map((c) => listItemHTML(byId.get(c.id), c)).join('')}</div>`).join('')}
               </div>
-              <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
-                ${prismMarkerHTML('14 blocks', { variant: 'circle', seed: 'article-blocks', fontClass: 'serif', fontStyle: 'font-size:17px;font-weight:700;' })}
-                <span style="font-size:14px;color:var(--textSecondary);">covered every Saturday morning by</span>
-                ${prismMarkerHTML('neighbor-run volunteer teams', { variant: 'underline', seed: 'article-teams', fontClass: 'serif', fontStyle: 'font-size:17px;font-weight:700;' })}
-              </div>
+            ` : ''}
+          </section>
+        `;
+      }
+      if (band.kind === 'lead') {
+        return `
+          <section class="bs-band">
+            <h1 class="bs-caps-md bs-lead-label">${esc(band.label)}</h1>
+            <div class="bs-lead-grid">
+              <div class="bs-col">${band.lead.map((c) => storyHTML(byId.get(c.id), c)).join('')}</div>
+              ${band.supporting.length ? `
+                <div class="bs-col bs-stack-col">
+                  <span class="bs-rule-v"></span>
+                  ${band.supporting.map((c, i) => storyHTML(byId.get(c.id), c, i > 0 ? 'bs-stack-next' : '')).join('')}
+                </div>
+              ` : ''}
+              ${band.briefs.length ? `
+                <div class="bs-col bs-stack-col bs-briefs-col">
+                  <span class="bs-rule-v hide-mid"></span>
+                  ${band.briefs.map((c, i) => storyHTML(byId.get(c.id), c, i > 0 ? 'bs-stack-next' : '')).join('')}
+                </div>
+              ` : ''}
             </div>
-            <p class="serif" style="font-size:20px;line-height:1.6;">The work begins with a folding table, a stack of boxes, and a list of neighbors. Before the first car leaves, volunteers check the route together: who needs a call, who has stairs, and who might welcome a few minutes of conversation.</p>
-            <p class="serif" style="font-size:20px;line-height:1.6;">In this neighborhood network, residents take turns packing groceries and making a short delivery round. The same driver returns each week whenever possible, making the handoff a familiar part of the day.</p>
-            <aside class="block-card" data-pc-variant="block" style="margin-top:24px;">
-              <div class="kicker">CONTEXT · BLOCK SURFACE</div>
-              <h4 class="serif" style="font-size:19px;margin:6px 0;">About this Prism Broadsheet specimen</h4>
-              <p style="font-size:13px;color:var(--textSecondary);margin:0;">Every color, hairline, and surface step comes from Prism UI's proved OKLCH rules compiled through Paperclip — 1:1 with the native iPadOS / iOS SwiftUI 6 + Metal build.</p>
+          </section>
+        `;
+      }
+      if (band.kind === 'trios') {
+        return `
+          <section class="bs-band">
+            <h2 class="bs-band-label">${esc(band.label)}</h2>
+            <div class="bs-around">
+              ${band.rows.map((row, r) => `
+                <div class="bs-trio ${r > 0 ? 'bs-trio-next' : ''}">
+                  ${row.length > 1 ? `<span class="bs-rule-v hide-mid" style="left:${THIRDS[0]};"></span>` : ''}
+                  ${row.length > 2 ? `<span class="bs-rule-v hide-mid" style="left:${THIRDS[1]};"></span>` : ''}
+                  ${row.map((c) => storyHTML(byId.get(c.id), c)).join('')}
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      }
+      if (band.kind === 'ledger') {
+        return `
+          <section class="bs-band">
+            <h2 class="bs-band-label">${esc(band.label)}</h2>
+            <div class="bs-ledger">
+              <span class="bs-rule-v" style="left:50%;"></span>
+              ${band.cells.map((c) => storyHTML(byId.get(c.id), c, isResource(byId.get(c.id)) ? 'bs-ledger-panel' : 'bs-ledger-story')).join('')}
+            </div>
+          </section>
+        `;
+      }
+      if (band.kind === 'equal') {
+        return `
+          <section class="bs-band">
+            <div class="bs-equal">${band.cells.map((c) => storyHTML(byId.get(c.id), c)).join('')}</div>
+          </section>
+        `;
+      }
+      const renderStackCol = (stack, idx) => `
+        <div class="bs-fit-col">
+          ${idx > 0 ? '<span class="bs-rule-v"></span>' : ''}
+          ${stack.map((c, i) => {
+            const p = byId.get(c.id);
+            const cls = [i > 0 ? (isResource(p) ? 'bs-stack-next-panel' : 'bs-stack-next') : '', stack.length === 1 && isResource(p) ? 'fill' : ''].join(' ');
+            return storyHTML(p, c, cls);
+          }).join('')}
+        </div>
+      `;
+      if (band.kind === 'rows') {
+        const isLedger = band.variant === 'ledger';
+        return `
+          <section class="bs-band">
+            <h2 class="bs-band-label">${esc(band.label)}</h2>
+            <div class="bs-fit-rows ${isLedger ? 'ledger' : ''}">
+              ${band.rows.map((row, r) => `
+                <div class="bs-fit-row ${isLedger ? 'ledger' : r > 0 ? 'bs-trio-next' : ''}" style="grid-template-columns:repeat(${band.cols}, minmax(0, 1fr));">
+                  ${row.map(renderStackCol).join('')}
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      }
+      if (band.kind === 'columns') {
+        return `
+          <section class="bs-band">
+            <h2 class="bs-band-label">${esc(band.label)}</h2>
+            <div class="bs-fit-row" style="grid-template-columns:repeat(${band.columns.length}, minmax(0, 1fr));">
+              ${band.columns.map(renderStackCol).join('')}
+            </div>
+          </section>
+        `;
+      }
+      return '';
+    }
+
+    function renderBroadsheetPage() {
+      const posts = getFixture(state.fixture);
+      const byId = new Map(posts.map((p) => [p.id, p]));
+      const r = state.route;
+
+      let inner = '';
+      if (r.kind === 'edition') {
+        const pageW = Math.min(1300, Math.max(360, window.innerWidth - 110));
+        const bands = layoutEdition(posts, state.engine, pageW);
+        inner = `
+          ${mastheadHTML(false)}
+          ${state.inspect ? `
+            <div class="inspect-banner">
+              <span><strong>Inspect active</strong> · Engine: <code>${state.engine}</code> · ${posts.length} posts placed in ${bands.length} bands · Measure: ${pageW}px</span>
+              <span class="bs-muted">Badges show editorial rank (#1–#${posts.length}) &amp; assigned slot role</span>
+            </div>
+          ` : ''}
+          ${state.engine === 'equal' ? `
+            <div class="inspect-banner"><span><strong>Equal-card comparison:</strong> The same 22 posts in editorial order, three to a row.</span></div>
+          ` : ''}
+          ${bands.map((b, i) => bandHTML(b, byId, i === 0)).join('')}
+        `;
+      } else if (r.kind === 'section') {
+        const cat = CATEGORIES.find((c) => c.slug === r.slug) ?? CATEGORIES[0];
+        const inSec = posts.filter((p) => p.tags.includes(cat.slug)).sort((a, b) => b.priority - a.priority);
+        const [lead, ...rest] = inSec;
+        const deck = cat.slug === 'community' ? 'People, places, and projects bringing the Twin Cities together.' : `${cat.label}: local stories, updates, and ways to take part.`;
+        inner = `
+          ${mastheadHTML(true)}
+          <button class="bs-caps bs-back" data-go-edition>&larr; Back to the edition</button>
+          <div class="bs-intro">
+            <div class="bs-caps-md bs-kicker" style="margin-bottom:10px;">Section</div>
+            <div class="bs-intro-row">
+              <h1 class="bs-intro-title">${esc(cat.label)}</h1>
+              <span class="bs-caps bs-muted">${inSec.length} ${inSec.length === 1 ? 'item' : 'items'}</span>
+            </div>
+            <p class="bs-intro-deck">${esc(deck)}</p>
+          </div>
+          ${lead ? `
+            <article class="bs-list-story ${lead.media ? 'feature' : ''}" data-open-article="${lead.id}">
+              <div>
+                ${kickerHTML(lead, { showDate: true })}
+                <h2 class="bs-headline" style="font-size:32px;">${esc(lead.title)}</h2>
+                ${lead.meta.deck ? `<p class="bs-deck">${esc(lead.meta.deck)}</p>` : ''}
+                ${factsOf(lead) ? `<p class="bs-caps-md bs-facts">${esc(factsOf(lead))}</p>` : ''}
+              </div>
+              ${lead.media ? photoHTML(lead, { isLead: true, flush: true }) : ''}
+            </article>
+          ` : ''}
+          <section class="bs-stream">
+            ${rest.map((p, i) => `
+              <article class="bs-list-story ${i % 2 === 0 ? 'bs-stream-start' : 'bs-stream-end'}" data-open-article="${p.id}">
+                ${kickerHTML(p, { showDate: true })}
+                <h3 class="bs-headline" style="font-size:26px;">${esc(p.title)}</h3>
+                ${p.meta.deck ? `<p class="bs-deck">${esc(p.meta.deck)}</p>` : ''}
+                ${factsOf(p) ? `<p class="bs-caps-md bs-facts">${esc(factsOf(p))}</p>` : ''}
+              </article>
+            `).join('')}
+          </section>
+        `;
+      } else if (r.kind === 'resources') {
+        const res = posts.filter((p) => p.tags.includes('resources'));
+        const f = r.filter ?? 'all';
+        const shown = f === 'all' ? res : res.filter((p) => p.type === f);
+        inner = `
+          ${mastheadHTML(true)}
+          <button class="bs-caps bs-back" data-go-edition>&larr; Back to the edition</button>
+          <div class="bs-intro">
+            <div class="bs-caps-md bs-kicker" style="margin-bottom:10px;">Example directory</div>
+            <div class="bs-intro-row">
+              <h1 class="bs-intro-title">Resources</h1>
+              <span class="bs-caps bs-muted">${shown.length} shown</span>
+            </div>
+            <p class="bs-intro-deck">Find local help, practical guides, and ways to lend a hand.</p>
+          </div>
+          <div class="bs-chips">
+            ${RESOURCE_TYPES.map((t) => {
+              const count = t.id === 'all' ? res.length : res.filter((p) => p.type === t.id).length;
+              return `<button class="bs-chip ${f === t.id ? 'active' : ''}" data-go-resources="${t.id}">${t.label} (${count})</button>`;
+            }).join('')}
+          </div>
+          <section style="border-top:1px solid var(--bs-rule);">
+            ${shown.map((p) => `
+              <article class="bs-list-story" data-open-article="${p.id}">
+                ${kickerHTML(p, { showDate: true })}
+                <h3 class="bs-headline" style="font-size:26px;">${esc(p.title)}</h3>
+                ${p.meta.deck ? `<p class="bs-deck">${esc(p.meta.deck)}</p>` : ''}
+                ${factsOf(p) ? `<p class="bs-caps-md bs-facts">${esc(factsOf(p))}</p>` : ''}
+              </article>
+            `).join('')}
+          </section>
+        `;
+      } else if (r.kind === 'article') {
+        const post = byId.get(r.id) ?? posts[0];
+        const related = posts.filter((p) => p.id !== post.id && p.tags.some((t) => post.tags.includes(t))).slice(0, 3);
+        const details = [
+          ['Type', post.type],
+          ['Place', [post.location?.address, post.location?.city].filter(Boolean).join(', ')],
+          ['Deadline', post.link?.deadline],
+          ['Source', post.source?.name],
+        ].filter(([, v]) => v);
+        inner = `
+          ${mastheadHTML(true)}
+          <button class="bs-caps bs-back" data-go-edition>&larr; Back to the edition</button>
+          <div class="bs-caps-md bs-sample-note">Sample article · fictional content for a design study</div>
+          <div class="bs-article-grid">
+            <article>
+              <header>
+                ${kickerHTML(post, { showDate: true })}
+                <h1 class="bs-article-title">${esc(post.title)}</h1>
+                ${post.meta.deck ? `<p class="bs-article-deck">${esc(post.meta.deck)}</p>` : ''}
+                <div class="bs-caps-md bs-byline">${esc(post.meta.byline ?? 'MN Together desk')}${post.meta.timestamp ? ` · ${esc(post.meta.timestamp)}` : ''}</div>
+              </header>
+              ${post.media ? `<div style="margin-block:32px;">${photoHTML(post, { isLead: true })}</div>` : ''}
+              <div class="bs-article-body">
+                ${post.body.split(/\n\n+/).filter(Boolean).map((para) => `<p>${esc(para)}</p>`).join('')}
+              </div>
+            </article>
+            <aside class="bs-context">
+              <h2 class="bs-caps-md bs-muted" style="margin:0 0 10px;">About this item</h2>
+              ${factsOf(post) ? `<p class="bs-caps-md bs-facts" style="margin-top:0;">${esc(factsOf(post))}</p>` : ''}
+              <dl class="bs-meta-dl">
+                ${details.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}
+              </dl>
+              ${related.length ? `
+                <h2 class="bs-caps-md bs-muted" style="margin:28px 0 0;">Related examples</h2>
+                <ul class="bs-related">
+                  ${related.map((rel) => `<li><button data-open-article="${rel.id}">${esc(rel.title)}</button></li>`).join('')}
+                </ul>
+              ` : ''}
             </aside>
           </div>
         `;
       }
 
-      const cats = ['All', 'Community', 'Housing', 'Food', 'Events', 'Getting Around'];
-      return `
-        ${mastheadHTML('Minnesota, Together.', 'Monday, September 14, 2026', '62°F Clear · Morning Edition', 'Twin Cities · Vol. 1, No. 3')}
+      return `<div class="bs-frame ${state.inspect ? 'inspect-on' : ''}"><div class="bs-page">${inner}${footerHTML()}</div></div>`;
+    }
 
-        <div class="chips">
-          ${cats.map(c => `<button class="chip ${state.category === c ? 'active' : ''}" data-cat="${c}">${c}</button>`).join('')}
+    function renderStudyBar() {
+      const slot = document.getElementById('study-bar-slot');
+      if (state.tab !== 'broadsheet') { slot.innerHTML = ''; return; }
+      const curView = state.route.kind === 'edition' ? 'edition'
+        : state.route.kind === 'resources' ? 'resources'
+        : state.route.kind === 'section' && state.route.slug === 'community' ? 'community'
+        : 'current';
+      const curLabel = state.route.kind === 'article' ? 'Article'
+        : state.route.kind === 'section' ? (CATEGORIES.find((c) => c.slug === state.route.slug)?.label ?? 'Section')
+        : '';
+
+      slot.innerHTML = `
+        <div class="study-bar">
+          <label class="study-ctrl">
+            <span>View</span>
+            <select id="ctrl-view">
+              <option value="edition" ${curView === 'edition' ? 'selected' : ''}>Edition</option>
+              <option value="community" ${curView === 'community' ? 'selected' : ''}>Community</option>
+              <option value="resources" ${curView === 'resources' ? 'selected' : ''}>Resources</option>
+              ${curView === 'current' ? `<option value="current" selected>${esc(curLabel)}</option>` : ''}
+            </select>
+          </label>
+          <label class="study-ctrl">
+            <span>Layout</span>
+            <select id="ctrl-layout">
+              ${LAYOUTS.map((l) => `<option value="${l.id}" ${state.engine === l.id ? 'selected' : ''}>${l.label}</option>`).join('')}
+            </select>
+          </label>
+          <label class="study-ctrl">
+            <span>Sample</span>
+            <select id="ctrl-sample">
+              ${FIXTURES.map((f) => `<option value="${f.id}" ${state.fixture === f.id ? 'selected' : ''}>${f.label}</option>`).join('')}
+            </select>
+          </label>
+          <label class="study-ctrl">
+            <span>Media</span>
+            <select id="ctrl-media">
+              <option value="gpu" ${state.mediaMode === 'gpu' ? 'selected' : ''}>Dotwork GPU (Lead)</option>
+              <option value="sample" ${state.mediaMode === 'sample' ? 'selected' : ''}>Prism Sample (X)</option>
+            </select>
+          </label>
+          <span class="switch-wrap" id="ctrl-inspect" role="switch" aria-checked="${state.inspect}">
+            <span class="switch-track ${state.inspect ? 'on' : ''}"><span class="switch-thumb"></span></span>
+            <span>Inspect</span>
+          </span>
         </div>
-
-        <div class="edition-header-row">
-          <div class="section-label">TODAY’S EDITION</div>
-          ${prismMarkerHTML('14 blocks · 38 verified sites', { variant: 'underline', seed: 'edition-lead', fontStyle: 'font-size:12px;font-weight:600;' })}
-        </div>
-
-        <section class="lead-grid">
-          <div class="lead-col-main story-click" id="open-lead-article">
-            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
-              <span class="kicker">COMMUNITY</span><span style="font-size:11px;color:var(--textTertiary)">Minneapolis</span>
-            </div>
-            <h2 class="serif" style="margin:0 0 10px;font-size:36px;line-height:1.12;letter-spacing:-0.015em;">The Neighbors Who Keep Showing Up, One Grocery Box at a Time</h2>
-            <p style="margin:0 0 14px;font-size:16px;line-height:1.45;color:var(--textSecondary);">A neighborhood delivery network pairs familiar faces with a dependable weekly route, bringing groceries and a little company to people who cannot easily get out.</p>
-            <div class="dotwork-surface-frame">
-              <dotwork-canvas src="./assets/agent-thinking.dotwork" fit="cover" playing="true" interactive roles="${roles}"></dotwork-canvas>
-            </div>
-            <div style="font-size:12px;color:var(--textSecondary);margin-top:8px;">Live Dotwork surface harmonized with ${pascal(state.page)} · ${pascal(state.accent)} — pure Metal on iPadOS/iOS, WebGPU/WebGL2 on Web.</div>
-            <div style="font-size:10px;letter-spacing:0.06em;font-weight:600;color:var(--textTertiary);margin:4px 0 12px;">DOTWORK GPU · PRISM EDITION</div>
-            <p class="serif" style="margin:0 0 10px;font-size:16px;line-height:1.5;">The work begins with a folding table, a stack of boxes, and a list of neighbors. Before the first car leaves, volunteers check the route together: who needs a call, who has stairs, and who might welcome a few minutes of conversation.</p>
-            <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--textSecondary);">
-              <strong>By Mara Ellison</strong><span style="color:var(--textTertiary)">Updated 8:30 a.m.</span>
-            </div>
-          </div>
-
-          <div class="lead-col-mid">
-            <article class="story-click" onclick="window.__openLead()">
-              <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="kicker">PUBLIC LIFE</span><span style="font-size:11px;color:var(--textTertiary)">Saint Paul</span></div>
-              <h3 class="serif" style="margin:0 0 8px;font-size:24px;line-height:1.18;">Three Libraries Test Later Weeknight Hours</h3>
-              <p style="margin:0 0 8px;font-size:14px;line-height:1.45;color:var(--textSecondary);">The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through December.</p>
-              <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--textTertiary);"><span>Staff report</span><span>Sep. 13</span></div>
-            </article>
-            <hr class="rule" />
-            <article class="story-click" onclick="window.__openLead()">
-              <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="kicker">NEIGHBOR TO NEIGHBOR</span><span style="font-size:11px;color:var(--textTertiary)">Minneapolis</span></div>
-              <h3 class="serif" style="margin:0 0 8px;font-size:24px;line-height:1.18;">A Block Club’s Tool Library Makes Repairs a Shared Affair</h3>
-              <p style="margin:0 0 8px;font-size:14px;line-height:1.45;color:var(--textSecondary);">A shared garage of tools helps renters and homeowners finish small repairs while trading practical knowledge across generations.</p>
-              <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--textTertiary);"><span>By Eliza North</span><span>Sep. 12</span></div>
-            </article>
-          </div>
-
-          <div class="lead-col-rail">
-            <article class="story-click" onclick="window.__openLead()">
-              <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span class="kicker">GETTING AROUND</span><span style="font-size:11px;color:var(--textTertiary)">2h ago</span></div>
-              <h4 class="serif" style="margin:0;font-size:19px;line-height:1.22;">Bus Rapid Transit Adds Heated Shelters Along Lake Street</h4>
-            </article>
-            <hr class="rule" />
-            <article class="story-click" onclick="window.__openLead()">
-              <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span class="kicker">FOOD</span><span style="font-size:11px;color:var(--textTertiary)">4h ago</span></div>
-              <h4 class="serif" style="margin:0;font-size:19px;line-height:1.22;">Indoor Farmers Market Extends Saturday Run Into November</h4>
-            </article>
-            <aside class="block-card" data-pc-variant="block">
-              <div class="kicker" style="margin-bottom:6px;">GUIDE · RESOURCES</div>
-              <h4 class="serif" style="margin:0 0 8px;font-size:19px;line-height:1.2;">School-Year Free Meal Map &amp; Pantries</h4>
-              <p style="margin:0 0 12px;font-size:13px;line-height:1.45;color:var(--textSecondary);">Updated walk-in pantry hours and no-form youth meal sites across Hennepin and Ramsey counties.</p>
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <span style="font-size:11px;font-weight:600;color:var(--successInk)">38 sites verified</span>
-                <button style="padding:5px 12px;border-radius:9999px;border:none;background:var(--accentSolid);color:var(--onAccentSolid);font-size:12px;font-weight:600;cursor:pointer;">Open</button>
-              </div>
-            </aside>
-          </div>
-        </section>
-
-        <hr class="rule-strong" />
-        <div class="section-label" style="margin-bottom:14px;">AROUND THE TWIN CITIES</div>
-        <section class="trio-grid">
-          <div class="event-leaf">
-            <div class="leaf-date"><span class="leaf-month">SEP</span><span class="leaf-day">19</span></div>
-            <div>
-              <h4 class="serif" style="margin:0 0 6px;font-size:19px;line-height:1.2;">Autumn Fix-It Clinic Opens Tables for Lamps, Coats and Bikes</h4>
-              <p style="margin:0;font-size:13px;color:var(--textSecondary);line-height:1.4;">Volunteer menders and bike mechanics host a free Saturday morning session at the community center.</p>
-            </div>
-          </div>
-          <div>
-            <div class="kicker" style="margin-bottom:6px;">GETTING AROUND</div>
-            <h4 class="serif" style="margin:0 0 6px;font-size:21px;line-height:1.2;">Bus Rapid Transit Adds Heated Shelters Along Lake Street</h4>
-            <p style="margin:0;font-size:14px;color:var(--textSecondary);line-height:1.45;">Fourteen corridor platforms receive wind-shielded glass and real-time arrival displays ahead of first frost.</p>
-          </div>
-          <div>
-            <div class="kicker" style="margin-bottom:6px;">FOOD</div>
-            <h4 class="serif" style="margin:0 0 6px;font-size:21px;line-height:1.2;">Indoor Farmers Market Extends Saturday Run Into November</h4>
-            <p style="margin:0;font-size:14px;color:var(--textSecondary);line-height:1.45;">Twenty-two regional growers move inside the depot hall with root vegetables, cider, and hot soups.</p>
-          </div>
-        </section>
-
-        <hr class="rule-strong" />
-        <div class="section-label" style="margin-bottom:14px;">IN SHORT · EDITION BITS</div>
-        <section class="bits-grid">
-          ${[
-            ['14', 'blocks', 'covered by weekly volunteer grocery routes', 78],
-            ['38', 'sites', 'verified free youth meal & pantry pickups', 92],
-            ['9 PM', 'close', 'new Tue/Thu library branch pilot hours', 65],
-          ].map(([v, u, l, pct]) => `
-            <div style="display:flex;flex-direction:column;gap:6px;">
-              <div style="display:flex;align-items:baseline;gap:6px;">
-                <span class="serif" style="font-size:28px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums;">${v}</span>
-                <span style="font-size:13px;color:var(--textSecondary);">${u}</span>
-              </div>
-              <div style="height:4px;border-radius:9999px;background:var(--fill);overflow:hidden;">
-                <div style="width:${pct}%;height:100%;background:var(--accent);"></div>
-              </div>
-              <div style="font-size:13px;color:var(--textSecondary);">${l}</div>
-            </div>
-          `).join('')}
-        </section>
       `;
+      document.getElementById('ctrl-view').onchange = (e) => {
+        const v = e.target.value;
+        if (v === 'edition') state.route = { kind: 'edition' };
+        else if (v === 'community') state.route = { kind: 'section', slug: 'community' };
+        else if (v === 'resources') state.route = { kind: 'resources', filter: 'all' };
+        window.scrollTo({ top: 0 });
+        render();
+      };
+      document.getElementById('ctrl-layout').onchange = (e) => {
+        state.engine = e.target.value;
+        state.route = { kind: 'edition' };
+        render();
+      };
+      document.getElementById('ctrl-sample').onchange = (e) => {
+        state.fixture = e.target.value;
+        render();
+      };
+      document.getElementById('ctrl-media').onchange = (e) => {
+        state.mediaMode = e.target.value;
+        render();
+      };
+      document.getElementById('ctrl-inspect').onclick = () => {
+        state.inspect = !state.inspect;
+        render();
+      };
+    }
+
+    /* --------------------- Secondary Tabs (Front Page, Ask, Components, Colors) --------------------- */
+    function hashSeed(str) {
+      let h = 2166136261 >>> 0;
+      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return h >>> 0;
+    }
+    function mulberry32(a) {
+      return () => { let t = (a += 0x6d2b79f5); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    }
+    function prismMarkerHTML(text, { variant = 'underline', seed = 'every-time', style = '' } = {}) {
+      const rng = mulberry32(hashSeed(`${variant}:${seed}`));
+      const j = (amp) => (rng() * 2 - 1) * amp;
+      const strokeColor = variant === 'highlight' ? 'var(--marker)' : 'var(--accent)';
+      let inner = '';
+      if (variant === 'highlight') {
+        inner = `<path class="pm-fill-anim" d="M 1 ${18 + j(4)} Q 50 ${11 + j(4)} 99 ${14 + j(4)} L 98 ${82 + j(4)} Q 50 ${89 + j(4)} 2 ${86 + j(4)} Z" fill="${strokeColor}" fill-opacity="0.58" />`;
+      } else if (variant === 'underline') {
+        inner = `
+          <path class="pm-stroke-anim" style="--pm-len:240" d="M 1 ${91 + j(2.5)} Q 50 ${97 + j(2.5)} 99 ${88 + j(2.5)}" fill="none" stroke="${strokeColor}" stroke-width="2.6" stroke-linecap="round" vector-effect="non-scaling-stroke" />
+          <path class="pm-stroke-anim" style="--pm-len:200;animation-delay:120ms" d="M 97 ${96 + j(2)} Q 56 ${101 + j(2.5)} 22 ${98 + j(2)}" fill="none" stroke="${strokeColor}" stroke-opacity="0.82" stroke-width="1.75" stroke-linecap="round" vector-effect="non-scaling-stroke" />
+        `;
+      } else {
+        inner = `<path class="pm-stroke-anim circle-anim" style="--pm-len:360" d="M ${52 + j(4)} ${6 + j(2)} C ${96 + j(3)} ${4 + j(3)}, ${101 + j(2)} ${94 + j(3)}, ${48 + j(4)} ${95 + j(3)} C ${2 + j(3)} ${94 + j(3)}, ${-1 + j(2)} ${12 + j(3)}, ${64 + j(4)} ${9 + j(3)}" fill="none" stroke="${strokeColor}" stroke-width="2.4" stroke-linecap="round" vector-effect="non-scaling-stroke" />`;
+      }
+      return `<span class="prism-marker ${variant}" style="${style}"><span class="pm-label">${esc(text)}</span><svg class="pm-svg" viewBox="0 0 100 100" preserveAspectRatio="none">${inner}</svg></span>`;
     }
 
     const LARKFIELD = [
@@ -892,105 +1239,70 @@
       { kicker: 'HEALTH', figure: '9 PM', title: 'Walk-in clinic stays open until 9', point: 'The Ash Avenue clinic adds two evening nurses on weekdays.' },
       { kicker: 'ROADS', figure: '3 wks', title: 'Mill Street bridge closes nights', point: 'Closed 10 p.m. to 5 a.m. while crews repaint the spans.' },
     ];
-
     function larkfieldCard(s, depth) {
-      const titleSize = depth === 'sentences' ? 28 : depth === 'headlines' ? 22 : depth === 'point' ? 18 : 15;
+      const sz = depth === 'sentences' ? 28 : depth === 'headlines' ? 22 : depth === 'point' ? 18 : 15;
       return `
         <article class="block-card" data-pc-variant="block">
           <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;">
-            <span class="kicker">${s.kicker}</span>
-            <span class="serif" style="font-size:${depth === 'glance' ? 15 : 19}px;font-weight:700;color:var(--accent)">${s.figure}</span>
+            <span class="bs-caps-md bs-kicker">${s.kicker}</span>
+            <span style="font-family:var(--ed-condensed);font-size:${depth === 'glance' ? 17 : 22}px;font-weight:700;color:var(--accentInk)">${s.figure}</span>
           </div>
-          <h3 class="serif" style="margin:0 0 ${depth === 'glance' ? 0 : 8}px;font-size:${titleSize}px;line-height:1.16;">${s.title}</h3>
-          ${depth !== 'glance' ? `<p style="margin:0;font-size:${depth === 'point' ? 13 : 14}px;color:var(--textSecondary);line-height:1.45;">${s.point}</p>` : ''}
+          <h3 class="bs-headline" style="font-size:${sz}px;margin-bottom:${depth === 'glance' ? 0 : 8}px;">${s.title}</h3>
+          ${depth !== 'glance' ? `<p class="bs-deck" style="font-size:${depth === 'point' ? 13 : 14}px;">${s.point}</p>` : ''}
           ${depth === 'sentences' && s.d1l ? `
-            <hr class="rule" style="margin:12px 0;" />
-            <div style="font-size:10px;font-weight:700;color:var(--textTertiary);letter-spacing:0.06em;">${s.d1l}</div>
-            <p style="margin:4px 0 12px;font-size:13px;line-height:1.45;">${s.d1}</p>
-            <div style="font-size:10px;font-weight:700;color:var(--textTertiary);letter-spacing:0.06em;">${s.d2l}</div>
-            <p style="margin:4px 0 0;font-size:13px;line-height:1.45;">${s.d2}</p>
+            <hr style="border:none;border-top:1px solid var(--bs-rule);margin:12px 0;" />
+            <div class="bs-caps bs-muted">${s.d1l}</div><p style="margin:4px 0 12px;font-size:13px;">${s.d1}</p>
+            <div class="bs-caps bs-muted">${s.d2l}</div><p style="margin:4px 0 0;font-size:13px;">${s.d2}</p>
           ` : ''}
         </article>
       `;
     }
-
     function renderFrontPage() {
-      const effective = state.frontPageTier === 'auto'
-        ? (window.innerWidth >= 900 ? 'wide' : window.innerWidth >= 600 ? 'mid' : 'narrow')
-        : state.frontPageTier;
-      const editionLabel = effective === 'wide' ? 'Wide · 12-col Grid' : effective === 'mid' ? 'Mid · 6-col Grid' : 'Narrow · 2-col Grid';
-
-      let gridHTML = '';
-      if (effective === 'wide') {
-        gridHTML = `
-          <div class="fp-top">
-            ${larkfieldCard(LARKFIELD[0], 'sentences')}
-            <div class="fp-right">
-              ${larkfieldCard(LARKFIELD[1], 'headlines')}
-              <div class="fp-pair">
-                ${larkfieldCard(LARKFIELD[2], 'point')}
-                ${larkfieldCard(LARKFIELD[3], 'point')}
-              </div>
+      const t = state.frontPageTier;
+      const grid = t === 'wide'
+        ? `<div class="fp-top">${larkfieldCard(LARKFIELD[0], 'sentences')}<div class="fp-right">${larkfieldCard(LARKFIELD[1], 'headlines')}<div class="fp-pair">${larkfieldCard(LARKFIELD[2], 'point')}${larkfieldCard(LARKFIELD[3], 'point')}</div></div></div><div class="fp-glances-4">${LARKFIELD.slice(4).map((s) => larkfieldCard(s, 'glance')).join('')}</div>`
+        : t === 'mid'
+        ? `<div style="max-width:720px;">${larkfieldCard(LARKFIELD[0], 'headlines')}<div class="fp-grid-2">${LARKFIELD.slice(1, 5).map((s) => larkfieldCard(s, 'point')).join('')}</div><div class="fp-grid-3">${LARKFIELD.slice(5).map((s) => larkfieldCard(s, 'glance')).join('')}</div></div>`
+        : `<div style="max-width:420px;display:flex;flex-direction:column;gap:12px;">${larkfieldCard(LARKFIELD[0], 'headlines')}${larkfieldCard(LARKFIELD[1], 'point')}<div class="fp-grid-2" style="margin-top:0;">${LARKFIELD.slice(2).map((s) => larkfieldCard(s, 'glance')).join('')}</div></div>`;
+      return `
+        <div class="pg-container">
+          <div style="margin-bottom:18px;border-bottom:1px solid var(--bs-rule);padding-bottom:16px;">
+            <div class="bs-caps bs-muted">Friday, November 6, 2026 · Sable River</div>
+            <h1 style="font-family:var(--ed-condensed);font-size:64px;line-height:0.9;margin:8px 0 0;text-transform:uppercase;letter-spacing:-0.03em;">The Larkfield Reader</h1>
+          </div>
+          <div style="margin-bottom:18px;">
+            <div class="segmented">
+              ${[['wide', 'Wide 12-col'], ['mid', 'Mid 6-col'], ['narrow', 'Narrow 2-col']].map(([id, lbl]) => `<button class="${state.frontPageTier === id ? 'active' : ''}" data-fp-tier="${id}">${lbl}</button>`).join('')}
             </div>
           </div>
-          <div class="fp-glances-4">
-            ${LARKFIELD.slice(4).map(s => larkfieldCard(s, 'glance')).join('')}
-          </div>
-        `;
-      } else if (effective === 'mid') {
-        gridHTML = `
-          <div style="max-width:720px;">
-            ${larkfieldCard(LARKFIELD[0], 'headlines')}
-            <div class="fp-grid-2">${LARKFIELD.slice(1, 5).map(s => larkfieldCard(s, 'point')).join('')}</div>
-            <div class="fp-grid-3">${LARKFIELD.slice(5).map(s => larkfieldCard(s, 'glance')).join('')}</div>
-          </div>
-        `;
-      } else {
-        gridHTML = `
-          <div style="max-width:420px;display:flex;flex-direction:column;gap:12px;">
-            ${larkfieldCard(LARKFIELD[0], 'headlines')}
-            ${larkfieldCard(LARKFIELD[1], 'point')}
-            <div class="fp-grid-2" style="margin-top:0;">${LARKFIELD.slice(2).map(s => larkfieldCard(s, 'glance')).join('')}</div>
-          </div>
-        `;
-      }
-
-      return `
-        ${mastheadHTML('The Larkfield Reader', 'Friday, November 6, 2026', '48°F Overcast · Sable River', editionLabel)}
-        <div style="margin: 6px 0 18px;">
-          <div class="segmented">
-            ${[['auto', 'Auto'], ['wide', 'Wide 12-col'], ['mid', 'Mid 6-col'], ['narrow', 'Narrow 2-col']].map(([id, lbl]) => `
-              <button class="${state.frontPageTier === id ? 'active' : ''}" data-fp-tier="${id}">${lbl}</button>
-            `).join('')}
-          </div>
+          ${grid}
         </div>
-        ${gridHTML}
       `;
     }
 
     function renderAsk() {
       const roles = currentDotworkRolesAttr();
       return `
-        <div style="max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:16px;">
+        <div class="pg-container" style="max-width:760px;display:flex;flex-direction:column;gap:16px;">
           <div class="block-card" data-pc-variant="block">
-            <div style="font-size:13px;font-weight:600;margin-bottom:10px;">Live Dotwork WebGPU · 4-role OKLCH harmony (${pascal(state.page)} · ${pascal(state.accent)})</div>
-            <div class="dotwork-surface-frame banner">
+            <div class="bs-caps bs-muted" style="margin-bottom:10px;">Live Dotwork GPU · 4-role OKLCH harmony (${pascal(state.page)} · ${pascal(state.accent)})</div>
+            <div class="dotwork-banner">
               <dotwork-canvas src="./assets/agent-thinking.dotwork" fit="cover" playing="true" interactive roles="${roles}"></dotwork-canvas>
             </div>
           </div>
-          ${state.askResponses.map(item => `
+          ${state.askResponses.map((item) => `
             <div class="block-card" data-pc-variant="block">
-              <h3 class="serif" style="margin:0 0 8px;font-size:19px;">${item.q}</h3>
-              <p style="margin:0;font-size:15px;line-height:1.5;color:var(--textSecondary);">${item.a}</p>
+              <h3 class="bs-headline" style="font-size:21px;">${esc(item.q)}</h3>
+              <p class="bs-deck">${esc(item.a)}</p>
               <div class="citation-row">
-                <span class="citation-pill">1 · Corridor Log</span>
-                <span class="citation-pill">2 · Pantry Map</span>
-                <span class="citation-pill">3 · Library Pilot</span>
+                <span class="citation-pill">1 · Grocery Route</span>
+                <span class="citation-pill">2 · Library Pilot</span>
+                <span class="citation-pill">3 · Tool Library</span>
               </div>
             </div>
           `).join('')}
           <form class="ask-composer" id="ask-form">
-            <input id="ask-input" placeholder="Ask Minnesota, Together. or The Larkfield Reader..." value="${state.askDraft.replace(/"/g, '&quot;')}" />
+            <input id="ask-input" placeholder="Ask Minnesota, Together. or The Larkfield Reader..." />
             <button type="submit">Ask</button>
           </form>
         </div>
@@ -999,173 +1311,149 @@
 
     function renderComponents() {
       const seed = MARKER_SEEDS[state.markerSeedIndex % MARKER_SEEDS.length];
-      const phrase = state.markerVariant === 'circle' ? '42 routes' : 'The neighbors who keep showing up';
+      const phrase = state.markerVariant === 'circle' ? '22 posts' : 'The neighbors who keep showing up';
       return `
-        <div style="max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:22px;">
-          <!-- 1. Interactive Prism Marker Pen Lab -->
+        <div class="pg-container" style="max-width:900px;display:flex;flex-direction:column;gap:24px;">
           <section class="block-card" data-pc-variant="block">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-              <div class="section-label">PRISM MARKER · PROCEDURAL PEN ENGINE (1:1 MULBERRY32)</div>
+              <div class="bs-caps bs-muted">PRISM MARKER · PROCEDURAL PEN ENGINE (1:1 MULBERRY32)</div>
               <div style="display:flex;gap:8px;">
-                <button class="pill-btn" id="marker-replay">Replay</button>
-                <button class="pill-btn" id="marker-seed">Seed: ${seed}</button>
+                <button class="theme-btn" id="marker-replay">Replay</button>
+                <button class="theme-btn" id="marker-seed">Seed: ${seed}</button>
               </div>
             </div>
             <div class="segmented" style="margin-bottom:16px;">
-              ${[['highlight', 'Highlight'], ['underline', 'Underline'], ['circle', 'Circle']].map(([v, lbl]) => `
-                <button class="${state.markerVariant === v ? 'active' : ''}" data-marker-variant="${v}">${lbl}</button>
-              `).join('')}
+              ${[['highlight', 'Highlight'], ['underline', 'Underline'], ['circle', 'Circle']].map(([v, lbl]) => `<button class="${state.markerVariant === v ? 'active' : ''}" data-marker-variant="${v}">${lbl}</button>`).join('')}
             </div>
             <div style="background:var(--ground);border:1px solid var(--borderSubtle);border-radius:12px;padding:30px 20px;text-align:center;">
-              ${prismMarkerHTML(phrase, { variant: state.markerVariant, seed: `${seed}-${state.markerNonce}`, fontClass: 'serif', fontStyle: 'font-size:26px;font-weight:700;' })}
+              ${prismMarkerHTML(phrase, { variant: state.markerVariant, seed: `${seed}-${state.markerNonce}`, style: 'font-family:var(--ed-display);font-size:28px;font-weight:700;' })}
             </div>
           </section>
-
-          <!-- 2. Signature Prism CardStacks (Fan & Lift) -->
           <section>
-            <div class="section-label" style="margin-bottom:10px;">CARDSTACK · CLICK TO SPRING OPEN (FAN &amp; LIFT)</div>
+            <div class="bs-caps bs-muted" style="margin-bottom:10px;">CARDSTACK · CLICK TO SPRING OPEN (FAN &amp; LIFT)</div>
             <div class="cardstack-row">
               <button class="cardstack fan ${state.cardFanOpen ? 'open' : ''}" id="cs-fan">
-                <span class="cs-layer cs-back2"></span>
-                <span class="cs-layer cs-back1"></span>
+                <span class="cs-layer cs-back2"></span><span class="cs-layer cs-back1"></span>
                 <span class="cs-layer cs-front" style="background:var(--accentSolid);color:var(--onAccentSolid);">
-                  <span class="cs-count">14 stories</span>
-                  <span class="cs-title" style="font-size:20px;">Winter Transit Notes</span>
+                  <span class="bs-caps" style="font-size:10px;opacity:0.85;">14 stories</span>
+                  <span style="font-family:var(--ed-display);font-size:20px;font-weight:700;line-height:1.15;">Winter Transit Notes</span>
                 </span>
               </button>
               <button class="cardstack lift ${state.cardLiftOpen ? 'open' : ''}" id="cs-lift">
-                <span class="cs-layer cs-back2"></span>
-                <span class="cs-layer cs-back1"></span>
+                <span class="cs-layer cs-back2"></span><span class="cs-layer cs-back1"></span>
                 <span class="cs-layer cs-front" style="background:var(--chart3, #52407d);color:#ffffff;">
-                  <span class="cs-count">38 sites</span>
-                  <span class="cs-title" style="font-size:17px;">Neighborhood Pantry Guides</span>
+                  <span class="bs-caps" style="font-size:10px;opacity:0.85;">38 sites</span>
+                  <span style="font-family:var(--ed-display);font-size:17px;font-weight:700;line-height:1.15;">Neighborhood Pantry Guides</span>
                 </span>
               </button>
             </div>
           </section>
-
-          <!-- 3. Flat vs Block Card (surfaces.block proof) -->
           <section class="spec-grid">
             <div class="flat-card">
-              <div class="kicker" style="margin-bottom:6px;">FLAT CARD</div>
-              <div class="serif" style="font-size:32px;font-weight:700;font-variant-numeric:tabular-nums;" id="web-counter">${state.counter}</div>
-              <p style="font-size:13px;color:var(--textSecondary);margin:6px 0 12px;">No fill, 1px hairline edge, zero shadow. Mirrors the SwiftUI Flat Card 1:1.</p>
+              <div class="bs-caps bs-kicker" style="margin-bottom:6px;">FLAT CARD</div>
+              <div style="font-family:var(--ed-condensed);font-size:40px;font-weight:700;">${state.counter}</div>
+              <p class="bs-deck" style="font-size:13px;margin:6px 0 12px;">No fill, 1px hairline edge, zero shadow.</p>
               <button id="bump-counter" style="padding:7px 14px;border-radius:9999px;border:none;background:var(--accentSolid);color:var(--onAccentSolid);font-size:13px;font-weight:600;cursor:pointer;">+12 Signals</button>
             </div>
             <div class="block-card" data-pc-variant="block">
-              <div class="kicker" style="margin-bottom:6px;">BLOCK CARD · surfaces.block</div>
-              <p style="font-size:13px;color:var(--textSecondary);margin:0 0 12px;">Input inside <code>data-pc-variant="block"</code> automatically remaps <code>--field</code> → <code>--blockField</code> (white in light, raised in dark).</p>
-              <input class="field-input" value="${pascal(state.page)} · Warm Paper" />
-            </div>
-          </section>
-
-          <!-- 4. Native Controls Parity -->
-          <section class="block-card" data-pc-variant="block" style="display:flex;flex-direction:column;gap:14px;">
-            <div class="section-label">CONTROLS PARITY (NATIVE PICKER, TOGGLE &amp; SLIDER ON iOS)</div>
-            <div class="segmented" style="align-self:flex-start;">
-              ${['Edition', 'Reading', 'Archive'].map((lbl, idx) => `
-                <button class="${state.demoSegment === idx ? 'active' : ''}" data-demo-seg="${idx}">${lbl}</button>
-              `).join('')}
-            </div>
-            <label style="display:flex;align-items:center;justify-content:space-between;font-size:14px;">
-              <span>Continuous corners &amp; haptics enabled</span>
-              <input type="checkbox" id="demo-toggle" ${state.demoToggle ? 'checked' : ''} style="accent-color:var(--accentSolid);width:18px;height:18px;" />
-            </label>
-            <div>
-              <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;">
-                <span>Editorial density</span>
-                <span style="font-variant-numeric:tabular-nums;color:var(--accentInk);font-weight:600;" id="demo-slider-val">${state.demoSlider}%</span>
-              </div>
-              <input type="range" id="demo-slider" min="0" max="100" value="${state.demoSlider}" style="width:100%;accent-color:var(--accentSolid);" />
+              <div class="bs-caps bs-kicker" style="margin-bottom:6px;">BLOCK CARD · surfaces.block</div>
+              <p class="bs-deck" style="font-size:13px;margin:0 0 12px;">Remaps <code>--field</code> &rarr; <code>--blockField</code> inside <code>data-pc-variant="block"</code>.</p>
+              <input style="width:100%;padding:9px 12px;border-radius:8px;border:1px solid var(--borderSubtle);background:var(--field);color:var(--text);font-size:14px;" value="${pascal(state.page)} · Proved OKLCH" />
             </div>
           </section>
         </div>
       `;
     }
 
+    function renderColors() {
+      return `
+        <div class="pg-container" style="max-width:960px;">
+          <div class="bs-caps bs-muted" style="margin-bottom:10px;">Page Color (11 Live Prism UI v0.178.0 Palettes · Compiled from tokens.pc)</div>
+          <div class="swatch-grid" style="margin-bottom:28px;">
+            ${PALETTES.map((p) => `
+              <button class="swatch-tile ${state.page === p.id ? 'active' : ''}" data-pick-page="${p.id}">
+                <div class="swatch-preview" style="background:${state.dark ? p.dark : p.light}"><span style="background:${p.accent}"></span></div>
+                <span>${p.label}</span>
+              </button>
+            `).join('')}
+          </div>
+          <div class="bs-caps bs-muted" style="margin-bottom:10px;">Accent (Orthogonal to Page Color)</div>
+          <div class="swatch-grid">
+            ${PALETTES.map((a) => `
+              <button class="swatch-tile ${state.accent === a.id ? 'active' : ''}" data-pick-accent="${a.id}">
+                <div style="display:flex;align-items:center;gap:6px;"><span style="width:12px;height:12px;border-radius:50%;background:${a.accent};display:inline-block;"></span><span>${a.label}</span></div>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
     function render() {
-      const main = document.getElementById('main-content');
-      document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
-      const titles = {
-        broadsheet: 'Broadsheet · Web 1:1 (Minnesota, Together.)',
-        frontPage: 'Front Page · Web 1:1 (The Larkfield Reader)',
-        ask: 'Ask & Surface · Live Dotwork WebGPU',
-        components: 'Components · Marker, CardStack & Controls',
-        colors: 'Colors & Tokens · 11 × 11 Proved Prism Palettes',
-      };
-      document.getElementById('topbar-title').textContent = titles[state.tab];
+      document.querySelectorAll('.docs-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
+      const names = { broadsheet: 'Broadsheet', frontPage: 'Front Page', ask: 'Ask & GPU', components: 'Components', colors: 'Colors' };
+      document.getElementById('crumb-page').textContent = names[state.tab];
+      renderStudyBar();
+      const root = document.getElementById('app-root');
+      if (state.tab === 'broadsheet') root.innerHTML = renderBroadsheetPage();
+      else if (state.tab === 'frontPage') root.innerHTML = renderFrontPage();
+      else if (state.tab === 'ask') root.innerHTML = renderAsk();
+      else if (state.tab === 'components') root.innerHTML = renderComponents();
+      else root.innerHTML = renderColors();
 
-      if (state.tab === 'broadsheet') main.innerHTML = renderBroadsheet();
-      else if (state.tab === 'frontPage') main.innerHTML = renderFrontPage();
-      else if (state.tab === 'ask') main.innerHTML = renderAsk();
-      else if (state.tab === 'components') main.innerHTML = renderComponents();
-      else if (state.tab === 'colors') {
-        main.innerHTML = '<div style="max-width:880px;margin:0 auto;" id="colors-inline"></div>';
-        renderThemePickers(document.getElementById('colors-inline'));
-      }
-
-      document.getElementById('open-lead-article')?.addEventListener('click', (e) => {
-        if (e.target.closest('dotwork-canvas')) return;
-        state.articleOpen = true;
-        render();
+      // Wire broadsheet navigation
+      root.querySelectorAll('[data-go-edition]').forEach((el) => { el.onclick = () => { state.route = { kind: 'edition' }; window.scrollTo({ top: 0 }); render(); }; });
+      root.querySelectorAll('[data-go-section]').forEach((el) => { el.onclick = () => { state.route = { kind: 'section', slug: el.dataset.goSection }; window.scrollTo({ top: 0 }); render(); }; });
+      root.querySelectorAll('[data-go-resources]').forEach((el) => { el.onclick = () => { state.route = { kind: 'resources', filter: el.dataset.goResources }; window.scrollTo({ top: 0 }); render(); }; });
+      root.querySelectorAll('[data-open-article]').forEach((el) => {
+        el.onclick = (e) => {
+          if (e.target.closest('dotwork-canvas')) return;
+          state.route = { kind: 'article', id: el.dataset.openArticle };
+          window.scrollTo({ top: 0 });
+          render();
+        };
       });
-      document.getElementById('back-edition')?.addEventListener('click', () => { state.articleOpen = false; render(); });
-      document.getElementById('bump-counter')?.addEventListener('click', () => { state.counter += 12; render(); });
-      document.getElementById('marker-replay')?.addEventListener('click', () => { state.markerNonce += 1; render(); });
-      document.getElementById('marker-seed')?.addEventListener('click', () => { state.markerSeedIndex += 1; state.markerNonce += 1; render(); });
+
+      // Secondary tab handlers
+      root.querySelectorAll('[data-fp-tier]').forEach((b) => { b.onclick = () => { state.frontPageTier = b.dataset.fpTier; render(); }; });
+      root.querySelectorAll('[data-marker-variant]').forEach((b) => { b.onclick = () => { state.markerVariant = b.dataset.markerVariant; state.markerNonce++; render(); }; });
+      document.getElementById('marker-replay')?.addEventListener('click', () => { state.markerNonce++; render(); });
+      document.getElementById('marker-seed')?.addEventListener('click', () => { state.markerSeedIndex++; state.markerNonce++; render(); });
       document.getElementById('cs-fan')?.addEventListener('click', () => { state.cardFanOpen = !state.cardFanOpen; render(); });
       document.getElementById('cs-lift')?.addEventListener('click', () => { state.cardLiftOpen = !state.cardLiftOpen; render(); });
-      document.getElementById('demo-toggle')?.addEventListener('change', (e) => { state.demoToggle = e.target.checked; });
-      document.getElementById('demo-slider')?.addEventListener('input', (e) => {
-        state.demoSlider = Number(e.target.value);
-        const out = document.getElementById('demo-slider-val');
-        if (out) out.textContent = `${state.demoSlider}%`;
-      });
+      document.getElementById('bump-counter')?.addEventListener('click', () => { state.counter += 12; render(); });
       document.getElementById('ask-form')?.addEventListener('submit', (e) => {
         e.preventDefault();
-        const inp = document.getElementById('ask-input');
-        const q = (inp?.value || '').trim();
+        const q = (document.getElementById('ask-input')?.value || '').trim();
         if (!q) return;
-        state.askResponses.unshift({
-          q,
-          a: `Synthesized from 6 Broadsheet reports and 8 Larkfield front-page briefs under the active ${pascal(state.page)} · ${pascal(state.accent)} theme.`,
-        });
-        state.askDraft = '';
+        state.askResponses.unshift({ q, a: `Synthesized from all 22 Broadsheet posts under ${pascal(state.page)} · ${pascal(state.accent)}.` });
         render();
       });
-
-      main.querySelectorAll('[data-cat]').forEach(btn => {
-        btn.onclick = () => { state.category = btn.dataset.cat; render(); };
-      });
-      main.querySelectorAll('[data-fp-tier]').forEach(btn => {
-        btn.onclick = () => { state.frontPageTier = btn.dataset.fpTier; render(); };
-      });
-      main.querySelectorAll('[data-marker-variant]').forEach(btn => {
-        btn.onclick = () => { state.markerVariant = btn.dataset.markerVariant; state.markerNonce += 1; render(); };
-      });
-      main.querySelectorAll('[data-demo-seg]').forEach(btn => {
-        btn.onclick = () => { state.demoSegment = Number(btn.dataset.demoSeg); render(); };
-      });
+      root.querySelectorAll('[data-pick-page]').forEach((b) => { b.onclick = () => { state.page = b.dataset.pickPage; state.accent = b.dataset.pickPage; syncThemeAttrs(); renderPopover(); render(); }; });
+      root.querySelectorAll('[data-pick-accent]').forEach((b) => { b.onclick = () => { state.accent = b.dataset.pickAccent; syncThemeAttrs(); renderPopover(); render(); }; });
 
       requestAnimationFrame(syncDotworkCanvases);
     }
 
-    window.__openLead = () => { state.articleOpen = true; render(); };
-
-    document.querySelectorAll('.nav-btn').forEach(btn => {
-      btn.onclick = () => { state.tab = btn.dataset.tab; state.articleOpen = false; render(); };
+    document.querySelectorAll('.docs-tab').forEach((b) => {
+      b.onclick = () => { state.tab = b.dataset.tab; state.popoverOpen = false; renderPopover(); render(); };
     });
-    document.getElementById('toggle-dark-btn').onclick = () => { state.dark = !state.dark; syncThemeAttrs(); render(); };
-    document.getElementById('open-theme-btn').onclick = () => {
-      renderThemePickers(document.getElementById('theme-modal-body'));
-      document.getElementById('theme-modal').classList.add('open');
+    document.getElementById('mode-light').onclick = () => { state.dark = false; syncThemeAttrs(); renderPopover(); };
+    document.getElementById('mode-dark').onclick = () => { state.dark = true; syncThemeAttrs(); renderPopover(); };
+    document.getElementById('theme-btn').onclick = (e) => {
+      e.stopPropagation();
+      state.popoverOpen = !state.popoverOpen;
+      renderPopover();
     };
-    document.getElementById('close-theme-btn').onclick = () => document.getElementById('theme-modal').classList.remove('open');
-    document.getElementById('theme-modal').onclick = (e) => {
-      if (e.target.id === 'theme-modal') document.getElementById('theme-modal').classList.remove('open');
-    };
+    document.addEventListener('click', (e) => {
+      if (state.popoverOpen && !e.target.closest('.docs-right')) {
+        state.popoverOpen = false;
+        renderPopover();
+      }
+    });
 
     syncThemeAttrs();
+    renderPopover();
     render();
   </script>
 </body>

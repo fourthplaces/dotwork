@@ -15,8 +15,13 @@ targets:
       - path: PrismPlaygroundApp.swift
       - path: ../Sources/PrismPlaygroundApp/Generated/App.swift
       - path: ../pc/ios/PrismPlaygroundController.swift
+      - path: ../pc/ios/BroadsheetStudyEngine.swift
+      - path: ../pc/ios/BroadsheetStudyView.swift
       - path: ../../prism-phone/pc/ios/PrismMarkerView.swift
       - path: Resources/agent-thinking.dotwork
+        buildPhase: resources
+      - path: Resources/Fonts
+        type: folder
         buildPhase: resources
     dependencies:
       - package: Dotwork

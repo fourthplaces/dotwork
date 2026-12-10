@@ -516,7 +516,16 @@ public struct DotworkPreviewRoot: View {
     private func detailContent(for section: PlaygroundSection, theme: ThemeValues, width: CGFloat) -> some View {
         switch section {
         case .broadsheet:
-            broadsheetView(theme: theme, width: width)
+            BroadsheetStudyView(
+                theme: theme,
+                pageLabel: pagePalette.label,
+                accentLabel: accentPalette.label,
+                viewportWidth: width
+            )
+            .navigationTitle("Broadsheet")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
         case .frontPage:
             frontPageView(theme: theme, width: width)
         case .ask:
