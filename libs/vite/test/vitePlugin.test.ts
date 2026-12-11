@@ -235,7 +235,7 @@ test('validateLocalProxyRequest blocks cross-origin, cross-port loopback, DNS re
 });
 
 test('dotworkBuild compiles direct .pc imports statelessly (zero daemon, zero data-pc-id, content-hash cache invalidates on token edit)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw_vite_build_'));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dw_vite_build_')));
   try {
     const pcDir = path.join(dir, 'pc');
     fs.mkdirSync(pcDir, { recursive: true });
@@ -270,18 +270,63 @@ public component ActionButton {
     const resolvedPc = buildPlugin.resolveId?.('./pc/button.pc', path.join(dir, 'App.tsx'));
     assert.equal(resolvedPc, buttonPath);
 
-    const tsx = await buildPlugin.load?.(buttonPath);
-    assert.ok(typeof tsx === 'string' && tsx.includes('export const ActionButton'), `emits React TSX: ${tsx?.slice(0, 200)}`);
-    assert.ok(tsx.includes(`${buttonPath}?dotwork-pc-css`), 'imports virtual CSS module');
-    assert.ok(!tsx.includes('data-pc-id'), 'production build TSX must have ZERO data-pc-id dev tags');
+    const js = await buildPlugin.load?.(buttonPath);
+    assert.ok(typeof js === 'string' && js.includes('export const ActionButton'), `emits pure ESM JS: ${js?.slice(0, 200)}`);
+    assert.ok(js.includes(`${buttonPath}?dotwork-pc.css`), 'imports virtual CSS module ending in .css for Vite CSS extraction');
+    assert.ok(!js.includes('interface ActionButtonProps'), 'production ESM JS must have zero raw TypeScript syntax');
+    assert.ok(!js.includes('data-pc-id'), 'production build JS must have ZERO data-pc-id dev tags');
 
-    const css = await buildPlugin.load?.(`${buttonPath}?dotwork-pc-css`);
+    const css = await buildPlugin.load?.(`${buttonPath}?dotwork-pc.css`);
     assert.ok(typeof css === 'string' && css.includes('#2563eb'), `emits production CSS: ${css}`);
 
     // Mutate imported `tokens.pc` and verify content-hash closure invalidates cache cleanly!
     fs.writeFileSync(tokensPath, 'target any\npublic token accent = #10b981\n');
-    const cssUpdated = await buildPlugin.load?.(`${buttonPath}?dotwork-pc-css`);
+    const cssUpdated = await buildPlugin.load?.(`${buttonPath}?dotwork-pc.css`);
     assert.ok(typeof cssUpdated === 'string' && cssUpdated.includes('#10b981'), 'cache invalidates on imported tokens.pc change');
+
+    // Run a REAL Vite 7 / Rollup production `vite.build(...)` on a real React+TS+.pc app!
+    const pnpmStore = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../../node_modules/.pnpm');
+    const viteEntry = fs.existsSync(pnpmStore)
+      ? fs.readdirSync(pnpmStore).find((e) => e.startsWith('vite@'))
+      : undefined;
+    if (viteEntry) {
+      const viteMod = (await import(path.join(pnpmStore, viteEntry, 'node_modules/vite/dist/node/index.js'))) as {
+        build: (cfg: Record<string, unknown>) => Promise<unknown>;
+      };
+      fs.writeFileSync(
+        path.join(dir, 'index.html'),
+        '<!doctype html><html><body><div id="root"></div><script type="module" src="/main.ts"></script></body></html>\n',
+      );
+      fs.writeFileSync(
+        path.join(dir, 'main.ts'),
+        'import { ActionButton } from "./pc/button.pc";\nconsole.log(ActionButton);\n',
+      );
+      const outDir = path.join(dir, 'dist');
+      await viteMod.build({
+        root: dir,
+        logLevel: 'silent',
+        plugins: [dotwork()],
+        build: {
+          outDir,
+          minify: false,
+          rollupOptions: {
+            external: ['react', 'react-dom'],
+          },
+        },
+      });
+      const assetsDir = path.join(outDir, 'assets');
+      const assetFiles = fs.readdirSync(assetsDir);
+      const jsFile = assetFiles.find((f) => f.endsWith('.js'));
+      const cssFile = assetFiles.find((f) => f.endsWith('.css'));
+      assert.ok(jsFile, `REAL vite build must emit JS asset: ${assetFiles.join(', ')}`);
+      assert.ok(cssFile, `REAL vite build must extract CSS asset from ?dotwork-pc.css: ${assetFiles.join(', ')}`);
+      const builtJs = fs.readFileSync(path.join(assetsDir, jsFile), 'utf8');
+      const builtCss = fs.readFileSync(path.join(assetsDir, cssFile), 'utf8');
+      assert.ok(builtJs.includes('Launch'), 'REAL vite build bundle contains ActionButton render output');
+      assert.ok(!builtJs.includes('data-pc-id'), 'REAL vite build bundle has ZERO data-pc-id dev tags');
+      assert.ok(!builtJs.includes('dotwork-design-bar'), 'REAL vite build bundle has ZERO Live Design Bar bytes');
+      assert.ok(builtCss.includes('#10b981'), `REAL vite build CSS contains live token color:\n${builtCss}`);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

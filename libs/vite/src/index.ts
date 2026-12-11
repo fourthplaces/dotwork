@@ -163,10 +163,11 @@ export interface DotworkVitePlugin {
   }>;
 }
 
-const VIRTUAL_PC_CSS_SUFFIX = '?dotwork-pc-css';
+const VIRTUAL_PC_CSS_SUFFIX = '?dotwork-pc.css';
 
 interface StatelessPcCompileResult {
   ok: boolean;
+  js?: string;
   tsx?: string;
   css?: string;
   error?: string;
@@ -298,7 +299,8 @@ export function dotworkBuild(options: DotworkViteOptions = {}): DotworkVitePlugi
         if (!compiled.ok) {
           throw new Error(`Dotwork build compile failed for ${cleanId}: ${compiled.error ?? 'unknown error'}`);
         }
-        return compiled.tsx ?? '';
+        // Return pure transpiled ESM JS so Rollup parses direct `.pc` imports natively with zero TSX syntax errors!
+        return compiled.js ?? compiled.tsx ?? '';
       }
       return null;
     },
@@ -693,7 +695,11 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           // Red-screen immunity: fall back cleanly to disk if draft failed pre-flight.
           return null;
         }
-        return pcTarget.kind === 'css' ? (compiled.css ?? '') : (compiled.tsx ?? '');
+        return pcTarget.kind === 'css'
+          ? (compiled.css ?? '')
+          : isDirectPc
+            ? (compiled.js ?? compiled.tsx ?? '')
+            : (compiled.tsx ?? '');
       }
 
       // 3. Virtual Draft Take overlay for hand-written host files (zero disk write until Save!).

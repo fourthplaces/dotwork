@@ -1507,19 +1507,31 @@ fn run_pc_compile_cli(args: &[String]) -> u8 {
                 });
             }
         };
+        let stem = pc_path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or("component.pc");
         let resolved_css_import = css_imp
             .map(str::to_string)
-            .unwrap_or_else(|| {
-                let stem = pc_path
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .unwrap_or("component.pc");
-                format!("./{stem}.css")
-            });
+            .unwrap_or_else(|| format!("./{stem}.css"));
         let tsx = paperclip_html::emit_react_tsx(&lowered, &resolved_css_import);
+        let js = match dotwork_compiler::code_bundler::transpile_tsx_to_esm(
+            &format!("{stem}.tsx"),
+            &tsx,
+        ) {
+            Ok(code) => code,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "path": pc_path.display().to_string(),
+                    "error": format!("Failed to transpile generated TSX to ESM JS: {e}"),
+                });
+            }
+        };
         let mut out = json!({
             "ok": true,
             "path": pc_path.display().to_string(),
+            "js": js,
             "tsx": tsx,
             "css": lowered.css,
             "imports": graph.documents.keys().cloned().collect::<Vec<_>>(),
@@ -1564,7 +1576,7 @@ fn run_pc_compile_cli(args: &[String]) -> u8 {
             let Some(p_str) = entry.as_str() else { continue };
             let p = PathBuf::from(p_str);
             let css_imp_owned = if virtual_css {
-                Some(format!("{p_str}?dotwork-pc-css"))
+                Some(format!("{p_str}?dotwork-pc.css"))
             } else {
                 None
             };

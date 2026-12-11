@@ -1659,3 +1659,61 @@ public component ExploreScreen {
     );
     assert!(kt.contains("Settings.Global.ANIMATOR_DURATION_SCALE") && kt.contains("val calm = _pcReduceMotion"), "{kt}");
 }
+
+#[test]
+fn multi_named_slots_compile_and_pass_real_swift6_typecheck() {
+    let pc_src = r#"
+target swiftui
+
+public component DialogShell {
+  prop title: string = "Confirm"
+  render VStack root {
+    slot header {
+      Text { text title }
+    }
+    slot body {
+      Text { text "Default body" }
+    }
+    slot footer {
+      Text { text "Cancel" }
+    }
+    slot children {
+      Text { text "Extra" }
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("dialog.pc", pc_src);
+    let graph = PcGraph::load("dialog.pc", &loader).expect("load multi-slot pc");
+    let swift = compile_swiftui(&graph).expect("compile SwiftUI").swift;
+
+    let full_swift = format!(
+        "{swift}\n\nstruct MultiSlotHostConsumer: View {{\n    var body: some View {{\n        VStack {{\n            DialogShell()\n            DialogShell(\n                title: \"Delete Item\",\n                header: {{ Text(\"Custom Header\") }},\n                bodyContent: {{ Text(\"Custom Body\") }},\n                footer: {{ Text(\"Delete\") }}\n            ) {{\n                Text(\"Trailing children slot\")\n            }}\n        }}\n    }}\n}}\n"
+    );
+
+    let sdk_out = Command::new("xcrun").args(["--show-sdk-path"]).output();
+    if let Ok(sdk) = sdk_out {
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp_swift = std::env::temp_dir().join("paperclip_multi_slot_swift6_check.swift");
+            std::fs::write(&tmp_swift, &full_swift).expect("write temp swift file");
+            let output = Command::new("swiftc")
+                .args([
+                    "-typecheck",
+                    "-swift-version",
+                    "6",
+                    "-sdk",
+                    &sdk_path,
+                    tmp_swift.to_str().unwrap(),
+                ])
+                .output()
+                .expect("run swiftc");
+            assert!(
+                output.status.success(),
+                "real Swift 6 swiftc -typecheck failed on multi-slot component:\n{}\n--- GENERATED ---\n{}",
+                String::from_utf8_lossy(&output.stderr),
+                full_swift
+            );
+        }
+    }
+}

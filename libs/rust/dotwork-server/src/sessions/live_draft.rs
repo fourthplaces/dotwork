@@ -301,6 +301,11 @@ fn compile_pc_from_view(
         ..ReactCodegenOptions::default()
     };
     let tsx = emit_react_tsx_with_options(&output, &css_import, &react_opts);
+    let js = dotwork_compiler::code_bundler::transpile_tsx_to_esm(
+        &format!("{clean_pc}.tsx"),
+        &tsx,
+    )
+    .ok();
     let dts = emit_react_dts(&output);
 
     let components: Vec<Value> = output
@@ -325,6 +330,7 @@ fn compile_pc_from_view(
     Ok(json!({
         "ok": true,
         "pcPath": clean_pc,
+        "js": js,
         "tsx": tsx,
         "css": output.css,
         "dts": dts,
@@ -1467,9 +1473,39 @@ impl SessionStore {
                         .next()
                         .map(|p| format!("pc/{p}"))
                 });
-            let src = candidate_path
-                .as_deref()
-                .and_then(|p| draft_view.read_text(p));
+            let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
+            let src = candidate_path.as_deref().and_then(|p| {
+                draft_view.read_text(p).or_else(|| {
+                    if p.starts_with("pc/") {
+                        return None;
+                    }
+                    let root = s.project_root.as_ref()?;
+                    let rel_on_disk = p.strip_prefix("code/").unwrap_or(p);
+                    let rel_p = Path::new(rel_on_disk);
+                    if rel_on_disk.is_empty()
+                        || rel_p.is_absolute()
+                        || rel_p
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        return None;
+                    }
+                    let candidate = root.join(rel_on_disk);
+                    let canon_root = SessionStore::canonical_or_absolute(root);
+                    let canon_cand = SessionStore::canonical_or_absolute(&candidate);
+                    if !canon_cand.starts_with(&canon_root) {
+                        return None;
+                    }
+                    if !allowed_roots.is_empty()
+                        && !allowed_roots
+                            .iter()
+                            .any(|r| canon_cand.starts_with(&SessionStore::canonical_or_absolute(r)))
+                    {
+                        return None;
+                    }
+                    std::fs::read_to_string(&candidate).ok()
+                })
+            });
             let pc_list = draft_view.list_pc_rel_paths();
             let ctx = json!({
                 "pcFiles": pc_list,
@@ -1532,7 +1568,7 @@ impl SessionStore {
              Preserve existing component names, props, imports, and valid Paperclip syntax. Never drop unrelated components."
         } else {
             "You are Dotwork Live Designer editing a UI source file inside an in-memory live Draft Take.\n\
-             Return ONLY valid JSON: {\"reply\": \"short 1-sentence summary\", \"content\": \"<complete updated file>\", \"scope\": \"instance\" | \"component\" | \"system\"}.\n\
+             Prefer surgical patches: return ONLY valid JSON: {\"reply\": \"short 1-sentence summary\", \"edits\": [{\"find\": \"exact existing snippet\", \"replace\": \"updated snippet\"}], \"scope\": \"instance\" | \"component\" | \"system\"} (or \"content\" for small files).\n\
              Preserve exports, types, and surrounding application logic."
         };
         let user_prompt = format!(
@@ -1570,15 +1606,40 @@ impl SessionStore {
             .and_then(Value::as_str)
             .unwrap_or("Updated live draft.")
             .to_string();
-        let next_content = ai_val
-            .get("content")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| {
-                ai_val
-                    .as_str()
-                    .and_then(extract_pc_code_block)
-            });
+        let next_content = if let Some(edits_arr) = ai_val.get("edits").and_then(Value::as_array) {
+            if !edits_arr.is_empty() {
+                let mut patched = file_content.clone();
+                let mut applied_any = false;
+                for ed in edits_arr {
+                    let Some(find) = ed.get("find").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(replace) = ed.get("replace").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if !find.is_empty() && patched.contains(find) {
+                        patched = patched.replacen(find, replace, 1);
+                        applied_any = true;
+                    }
+                }
+                applied_any.then_some(patched)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+        .or_else(|| {
+            ai_val
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            ai_val
+                .as_str()
+                .and_then(extract_pc_code_block)
+        });
 
         let Some(updated_src) = next_content.filter(|s| !s.trim().is_empty()) else {
             return Ok(json!({

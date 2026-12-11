@@ -34,6 +34,7 @@ export interface CompiledPcModule {
   pcPath: string;
   refName: string;
   treeSha256: string;
+  js?: string;
   tsx?: string;
   css?: string;
   dts?: string;
