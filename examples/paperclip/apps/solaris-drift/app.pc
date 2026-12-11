@@ -1,0 +1,575 @@
+target html
+
+import "./tokens.pc" as t
+import "./components.pc" as ui
+import "./engines/solaris-arena/scene.pc" as arena
+
+/**
+ * SOLARIS DRIFT — Mixed-Media Neon WebGL2 Arcade Survival Arena.
+ * Full Paperclip HUD + WebGL2 refractive glass buttons + 60fps WebGL2/2D game engine + Web Audio synth SFX.
+ *
+ * @frame(x: 0, y: 0, width: 1280, height: 800)
+ */
+public component SolarisDriftApp {
+  script(src: "./code/solaris.ts", target: "web", name: "SolarisDriftApp")
+
+  render main root(id: "solarisRoot") {
+    style {
+      position: relative
+      width: 1280px
+      height: 800px
+      overflow: hidden
+      background: t.bgVoid
+      color: t.ink
+      fontFamily: t.fontSans
+      userSelect: none
+    }
+
+    // Layer 0 + 1: Full-bleed 60fps WebGL2 Nebula/Grid + Vector Arcade Arena
+    div arenaHost(id: "arenaHost") {
+      style {
+        position: absolute
+        inset: 0
+        width: 100%
+        height: 100%
+      }
+      arena.SolarisArenaStage stage {
+        style {
+          display: block
+          width: 1280px
+          height: 800px
+        }
+      }
+    }
+
+    // Layer 2A: Floating Top Arcade Telemetry HUD
+    header topHud {
+      style {
+        position: absolute
+        top: 18px
+        left: 20px
+        right: 20px
+        display: flex
+        alignItems: flex-start
+        justifyContent: space-between
+        gap: 14px
+        pointerEvents: none
+        zIndex: 10
+      }
+
+      div leftCluster {
+        style {
+          display: flex
+          alignItems: center
+          gap: 10px
+        }
+        div brandBadge {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 2px
+            padding: 8px 14px
+            borderRadius: 12px
+            background: t.bgGlass
+            border: 1px solid t.borderGlow
+            backdropFilter: blur(12px)
+          }
+          span brandTitle {
+            style {
+              fontFamily: t.fontMono
+              fontSize: 13px
+              fontWeight: 800
+              letterSpacing: 0.16em
+              color: t.ink
+            }
+            text "SOLARIS DRIFT"
+          }
+          span brandSub(id: "hudModeBadge") {
+            style {
+              fontFamily: t.fontMono
+              fontSize: 10px
+              fontWeight: 600
+              letterSpacing: 0.12em
+              color: t.plasma
+            }
+            text "DEMO AUTOPILOT"
+          }
+        }
+        ui.HudStatPill scorePill(valueId: "hudScore", label: "SCORE", value: "000,000", accent: #f8fafc)
+        ui.HudStatPill comboPill(valueId: "hudCombo", label: "COMBO", value: "×1", accent: #fcd34d)
+        ui.HudStatPill wavePill(valueId: "hudWave", label: "WAVE", value: "01", accent: #38bdf8)
+      }
+
+      // Boss Health Bar (dynamically revealed on Dreadnought waves)
+      div bossBarWrap(id: "bossBarWrap") {
+        style {
+          display: none
+          flexDirection: column
+          gap: 5px
+          minWidth: 280px
+          padding: 9px 14px
+          borderRadius: 12px
+          background: rgba(24, 8, 16, 0.82)
+          border: 1px solid rgba(251, 113, 133, 0.5)
+          backdropFilter: blur(12px)
+        }
+        div bossHeader {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+          }
+          span bossName {
+            style {
+              fontFamily: t.fontMono
+              fontSize: 10px
+              fontWeight: 800
+              letterSpacing: 0.14em
+              color: t.nova
+            }
+            text "SOLARIS DREADNOUGHT"
+          }
+          span bossPct(id: "bossHpText") {
+            style {
+              fontFamily: t.fontMono
+              fontSize: 11px
+              fontWeight: 700
+              color: t.ink
+            }
+            text "100%"
+          }
+        }
+        div bossTrack {
+          style {
+            width: 100%
+            height: 7px
+            borderRadius: 999px
+            background: rgba(251, 113, 133, 0.18)
+            overflow: hidden
+          }
+          div bossFill(id: "bossHpFill") {
+            style {
+              width: 100%
+              height: 100%
+              borderRadius: 999px
+              background: linear-gradient(90deg, #fb7185, #fcd34d)
+            }
+          }
+        }
+      }
+
+      div rightCluster {
+        style {
+          display: flex
+          alignItems: center
+          gap: 10px
+        }
+        div shieldCard {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 5px
+            padding: 8px 14px
+            borderRadius: 12px
+            background: t.bgGlass
+            border: 1px solid t.borderSubtle
+            backdropFilter: blur(12px)
+          }
+          span shieldLabel {
+            style {
+              fontFamily: t.fontMono
+              fontSize: 10px
+              fontWeight: 600
+              letterSpacing: 0.14em
+              color: t.inkMuted
+            }
+            text "SHIELDS"
+          }
+          div shieldPips(id: "hudShields") {
+            style {
+              display: flex
+              alignItems: center
+              gap: 5px
+            }
+            span pip1(id: "shieldPip1") {
+              style {
+                width: 22px
+                height: 8px
+                borderRadius: 999px
+                background: t.shield
+                boxShadow: 0 0 10px rgba(52, 211, 153, 0.55)
+              }
+            }
+            span pip2(id: "shieldPip2") {
+              style {
+                width: 22px
+                height: 8px
+                borderRadius: 999px
+                background: t.shield
+                boxShadow: 0 0 10px rgba(52, 211, 153, 0.55)
+              }
+            }
+            span pip3(id: "shieldPip3") {
+              style {
+                width: 22px
+                height: 8px
+                borderRadius: 999px
+                background: t.shield
+                boxShadow: 0 0 10px rgba(52, 211, 153, 0.55)
+              }
+            }
+            span pip4(id: "shieldPip4") {
+              style {
+                width: 22px
+                height: 8px
+                borderRadius: 999px
+                background: t.shield
+                boxShadow: 0 0 10px rgba(52, 211, 153, 0.55)
+              }
+            }
+          }
+        }
+        ui.HudStatPill bestPill(valueId: "hudBest", label: "BEST", value: "000,000", accent: #94a3b8)
+      }
+    }
+
+    // Layer 2B: Floating Bottom Tactile Ability & Audio Dock
+    footer bottomHud {
+      style {
+        position: absolute
+        bottom: 18px
+        left: 20px
+        right: 20px
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: 14px
+        pointerEvents: none
+        zIndex: 10
+      }
+
+      div abilityCluster {
+        style {
+          display: flex
+          alignItems: center
+          gap: 12px
+          pointerEvents: auto
+        }
+
+        // Solar Nova Charge Gauge + Trigger Button
+        div novaPanel {
+          style {
+            display: flex
+            alignItems: center
+            gap: 12px
+            padding: 8px 12px 8px 14px
+            borderRadius: 14px
+            background: t.bgGlass
+            border: 1px solid t.borderSubtle
+            backdropFilter: blur(12px)
+          }
+          div novaMeter {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 5px
+              minWidth: 148px
+            }
+            div novaRow {
+              style {
+                display: flex
+                alignItems: center
+                justifyContent: space-between
+              }
+              span novaTitle {
+                style {
+                  fontFamily: t.fontMono
+                  fontSize: 10px
+                  fontWeight: 700
+                  letterSpacing: 0.12em
+                  color: t.solar
+                }
+                text "SOLAR NOVA"
+              }
+              span novaPct(id: "hudNovaPct") {
+                style {
+                  fontFamily: t.fontMono
+                  fontSize: 11px
+                  fontWeight: 700
+                  color: t.ink
+                }
+                text "65%"
+              }
+            }
+            div novaTrack {
+              style {
+                width: 100%
+                height: 6px
+                borderRadius: 999px
+                background: rgba(252, 211, 77, 0.16)
+                overflow: hidden
+              }
+              div novaFill(id: "hudNovaFill") {
+                style {
+                  width: 65%
+                  height: 100%
+                  borderRadius: 999px
+                  background: linear-gradient(90deg, #38bdf8, #fcd34d)
+                }
+              }
+            }
+          }
+          ui.GlassActionButton novaBtn(
+            idAttr: "btnNova",
+            label: "NOVA",
+            sublabel: "[SPACE]",
+            tint: #fcd34d,
+            energy: 0.95
+          )
+        }
+
+        ui.GlassActionButton dashBtn(
+          idAttr: "btnDash",
+          label: "PHASE DASH",
+          sublabel: "[SHIFT]",
+          tint: #38bdf8,
+          energy: 0.85
+        )
+      }
+
+      div utilityCluster {
+        style {
+          display: flex
+          alignItems: center
+          gap: 8px
+          pointerEvents: auto
+        }
+        button themeBtn(id: "btnTheme", type: "button") {
+          style {
+            appearance: none
+            padding: 9px 13px
+            borderRadius: 11px
+            background: t.bgGlass
+            border: 1px solid t.borderSubtle
+            color: t.inkMuted
+            fontFamily: t.fontMono
+            fontSize: 11px
+            fontWeight: 600
+            letterSpacing: 0.08em
+            cursor: pointer
+            backdropFilter: blur(12px)
+          }
+          text "ARENA: NEBULA"
+        }
+        button audioBtn(id: "btnAudio", type: "button") {
+          style {
+            appearance: none
+            padding: 9px 13px
+            borderRadius: 11px
+            background: t.bgGlass
+            border: 1px solid t.borderSubtle
+            color: t.shield
+            fontFamily: t.fontMono
+            fontSize: 11px
+            fontWeight: 600
+            letterSpacing: 0.08em
+            cursor: pointer
+            backdropFilter: blur(12px)
+          }
+          text "SFX: ON"
+        }
+        button pauseBtn(id: "btnPause", type: "button") {
+          style {
+            appearance: none
+            padding: 9px 13px
+            borderRadius: 11px
+            background: t.bgGlass
+            border: 1px solid t.borderSubtle
+            color: t.ink
+            fontFamily: t.fontMono
+            fontSize: 11px
+            fontWeight: 600
+            letterSpacing: 0.08em
+            cursor: pointer
+            backdropFilter: blur(12px)
+          }
+          text "PAUSE [P]"
+        }
+      }
+    }
+
+    // Layer 2C: Translucent Title / Launch Overlay (visible over live Attract-mode dogfight)
+    section titleOverlay(id: "titleOverlay") {
+      style {
+        position: absolute
+        inset: 0
+        display: flex
+        alignItems: center
+        justifyContent: center
+        background: radial-gradient(circle at center, rgba(4, 7, 15, 0.25), rgba(4, 7, 15, 0.72))
+        zIndex: 20
+      }
+
+      div titleCard {
+        style {
+          display: flex
+          flexDirection: column
+          alignItems: center
+          gap: 18px
+          padding: 34px 42px
+          maxWidth: 560px
+          borderRadius: 22px
+          background: t.bgGlassStrong
+          border: 1px solid t.borderGlow
+          boxShadow: 0 28px 80px rgba(0, 0, 0, 0.65)
+          backdropFilter: blur(18px)
+          textAlign: center
+        }
+
+        span eyebrow {
+          style {
+            fontFamily: t.fontMono
+            fontSize: 11px
+            fontWeight: 700
+            letterSpacing: 0.24em
+            color: t.plasma
+            textTransform: uppercase
+          }
+          text "DOTWORK MIXED-MEDIA ARCADE"
+        }
+
+        h1 heroTitle {
+          style {
+            margin: 0
+            fontFamily: t.fontSans
+            fontSize: 44px
+            fontWeight: 800
+            letterSpacing: 0.08em
+            lineHeight: 1.05
+            color: t.ink
+          }
+          text "SOLARIS DRIFT"
+        }
+
+        p heroSub {
+          style {
+            margin: 0
+            fontSize: 14px
+            lineHeight: 1.55
+            color: t.inkMuted
+            maxWidth: 420px
+          }
+          text "Pilot through living WebGL2 shockwave fields, harvest magnetic solar shards, and detonate EMP Novas against Dreadnought waves."
+        }
+
+        div controlsRow {
+          style {
+            display: flex
+            flexWrap: wrap
+            justifyContent: center
+            gap: 8px
+          }
+          ui.ControlHintPill h1(keyText: "MOUSE / WASD", actionText: "Fly & Auto-Aim")
+          ui.ControlHintPill h2(keyText: "HOLD CLICK", actionText: "Overclock Fire")
+          ui.ControlHintPill h3(keyText: "SHIFT / R-CLICK", actionText: "Phase Dash")
+          ui.ControlHintPill h4(keyText: "SPACE", actionText: "Solar Nova EMP")
+        }
+
+        div launchRow {
+          style {
+            display: flex
+            alignItems: center
+            gap: 12px
+            marginTop: 6px
+          }
+          ui.GlassActionButton launchBtn(
+            idAttr: "btnLaunch",
+            label: "LAUNCH RUN",
+            sublabel: "[ENTER]",
+            tint: #38bdf8,
+            energy: 1.2
+          )
+        }
+      }
+    }
+
+    // Layer 2D: Pause & Game Over Overlay (hidden until paused or shields depleted)
+    section statusOverlay(id: "statusOverlay") {
+      style {
+        position: absolute
+        inset: 0
+        display: none
+        alignItems: center
+        justifyContent: center
+        background: rgba(4, 7, 15, 0.72)
+        backdropFilter: blur(8px)
+        zIndex: 25
+      }
+
+      div statusCard {
+        style {
+          display: flex
+          flexDirection: column
+          alignItems: center
+          gap: 16px
+          padding: 32px 40px
+          minWidth: 380px
+          borderRadius: 20px
+          background: t.bgGlassStrong
+          border: 1px solid rgba(251, 113, 133, 0.4)
+          boxShadow: 0 24px 72px rgba(0, 0, 0, 0.7)
+          textAlign: center
+        }
+
+        span statusEyebrow(id: "statusEyebrow") {
+          style {
+            fontFamily: t.fontMono
+            fontSize: 11px
+            fontWeight: 700
+            letterSpacing: 0.2em
+            color: t.nova
+          }
+          text "SHIELDS DEPLETED"
+        }
+
+        h2 statusHeading(id: "statusHeading") {
+          style {
+            margin: 0
+            fontSize: 34px
+            fontWeight: 800
+            letterSpacing: 0.06em
+            color: t.ink
+          }
+          text "RUN TERMINATED"
+        }
+
+        div summaryGrid {
+          style {
+            display: flex
+            alignItems: center
+            gap: 10px
+          }
+          ui.HudStatPill finalScorePill(valueId: "finalScore", label: "FINAL SCORE", value: "000,000", accent: #fcd34d)
+          ui.HudStatPill finalWavePill(valueId: "finalWave", label: "WAVE", value: "01", accent: #38bdf8)
+          ui.HudStatPill finalKillsPill(valueId: "finalKills", label: "CLEARED", value: "0", accent: #34d399)
+        }
+
+        div statusActions {
+          style {
+            display: flex
+            alignItems: center
+            gap: 10px
+            marginTop: 4px
+          }
+          ui.GlassActionButton primaryStatusBtn(
+            idAttr: "btnStatusPrimary",
+            label: "PLAY AGAIN",
+            sublabel: "[ENTER]",
+            tint: #38bdf8,
+            energy: 1.15
+          )
+        }
+      }
+    }
+  }
+}

@@ -1205,10 +1205,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               model: caps?.designer?.model ?? null,
             };
           },
-          sessionTurn: async (prompt, frames) => {
+          sessionTurn: async (prompt, frames, threadId) => {
             if (!sessionClient) throw new Error('No session LLM backend connected.');
             machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
-            const res = await sessionClient.designerTurn(prompt, frames);
+            const res = await sessionClient.designerTurn(
+              prompt,
+              frames,
+              threadId ? { threadId } : undefined,
+            );
             machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
             syncSnapshotRef.current?.(res.snapshot);
             if (res.resynthesized) {

@@ -31,7 +31,7 @@ import {
 } from '../ColorPickerControl.tsx';
 import {
   LockButton,
-  buildLabelProvenanceAttrs,
+  ProvenanceLabel,
   formatSliderValue,
   mapLabelOrigin,
   type InspectorViewProps,
@@ -78,6 +78,7 @@ export function SliderControlRow(props: {
     startVal: number;
     moved: boolean;
   } | null>(null);
+  const lastScrubMovedRef = useRef(false);
   const livePreview = Boolean(control.livePreview);
 
   const span = control.max > control.min ? control.max - control.min : 1;
@@ -150,6 +151,7 @@ export function SliderControlRow(props: {
   const finishLabelScrub = (e: React.PointerEvent<HTMLLabelElement>, commit: boolean) => {
     const s = scrubRef.current;
     if (!s || s.pointerId !== e.pointerId) return;
+    lastScrubMovedRef.current = s.moved;
     scrubRef.current = null;
     if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
       e.currentTarget.releasePointerCapture?.(e.pointerId);
@@ -181,39 +183,35 @@ export function SliderControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             ) : null}
-            {(() => {
-              const lp = buildLabelProvenanceAttrs(
-                control.provenance,
-                targetId,
-                control.id,
-                onReset,
-                'Drag left/right to scrub (Shift for fine control) · Double-click to reset',
-              );
-              return (
-                <InspectorLabel
-                  scrub
-                  locked={Boolean(control.locked)}
-                  origin={lp.origin}
-                  resettable={lp.resettable}
-                  root={{
-                    htmlFor: `dw-ctl-${control.id}`,
-                    title: lp.title,
-                    onClick: lp.onClick,
-                    onPointerDown: handleLabelPointerDown,
-                    onPointerMove: handleLabelPointerMove,
-                    onPointerUp: (e) => finishLabelScrub(e, true),
-                    onPointerCancel: (e) => finishLabelScrub(e, false),
-                    onLostPointerCapture: (e) => finishLabelScrub(e, false),
-                    onDoubleClick: (e) => {
-                      e.preventDefault();
-                      resetToDefault();
-                    },
-                  }}
-                >
-                  {control.label}
-                </InspectorLabel>
-              );
-            })()}
+            <ProvenanceLabel
+              provenance={control.provenance}
+              targetId={targetId}
+              controlId={control.id}
+              label={control.label}
+              onReset={onReset}
+              baseTitle="Drag left/right to scrub (Shift for fine control) · Double-click to reset"
+              scrub
+              locked={Boolean(control.locked)}
+              suppressClick={() => {
+                if (lastScrubMovedRef.current) {
+                  lastScrubMovedRef.current = false;
+                  return true;
+                }
+                return false;
+              }}
+              root={{
+                htmlFor: `dw-ctl-${control.id}`,
+                onPointerDown: handleLabelPointerDown,
+                onPointerMove: handleLabelPointerMove,
+                onPointerUp: (e) => finishLabelScrub(e, true),
+                onPointerCancel: (e) => finishLabelScrub(e, false),
+                onLostPointerCapture: (e) => finishLabelScrub(e, false),
+                onDoubleClick: (e) => {
+                  e.preventDefault();
+                  resetToDefault();
+                },
+              }}
+            />
           </>
         }
         right={
@@ -331,19 +329,15 @@ export function SelectControlRow(props: {
             onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
           />
         ) : null}
-        {(() => {
-          const lp = buildLabelProvenanceAttrs(control.provenance, targetId, control.id, onReset);
-          return (
-            <InspectorLabel
-              locked={Boolean(control.locked)}
-              origin={lp.origin}
-              resettable={lp.resettable}
-              root={{ htmlFor: `dw-ctl-${control.id}`, title: lp.title, onClick: lp.onClick }}
-            >
-              {control.label}
-            </InspectorLabel>
-          );
-        })()}
+        <ProvenanceLabel
+          provenance={control.provenance}
+          targetId={targetId}
+          controlId={control.id}
+          label={control.label}
+          onReset={onReset}
+          locked={Boolean(control.locked)}
+          root={{ htmlFor: `dw-ctl-${control.id}` }}
+        />
       </span>
       <InspectorSelect
         root={{
@@ -402,24 +396,15 @@ export function ColorControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             ) : null}
-            {(() => {
-              const lp = buildLabelProvenanceAttrs(
-                control.provenance,
-                targetId,
-                control.id,
-                onReset,
-              );
-              return (
-                <InspectorLabel
-                  locked={Boolean(control.locked)}
-                  origin={lp.origin}
-                  resettable={lp.resettable}
-                  root={{ as: 'span', title: lp.title, onClick: lp.onClick }}
-                >
-                  {control.label}
-                </InspectorLabel>
-              );
-            })()}
+            <ProvenanceLabel
+              provenance={control.provenance}
+              targetId={targetId}
+              controlId={control.id}
+              label={control.label}
+              onReset={onReset}
+              locked={Boolean(control.locked)}
+              root={{ as: 'span' }}
+            />
           </>
         }
       />
@@ -460,19 +445,15 @@ export function ToggleControlRow(props: {
             onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
           />
         ) : null}
-        {(() => {
-          const lp = buildLabelProvenanceAttrs(control.provenance, targetId, control.id, onReset);
-          return (
-            <InspectorLabel
-              locked={Boolean(control.locked)}
-              origin={lp.origin}
-              resettable={lp.resettable}
-              root={{ as: 'span', title: lp.title, onClick: lp.onClick }}
-            >
-              {control.label}
-            </InspectorLabel>
-          );
-        })()}
+        <ProvenanceLabel
+          provenance={control.provenance}
+          targetId={targetId}
+          controlId={control.id}
+          label={control.label}
+          onReset={onReset}
+          locked={Boolean(control.locked)}
+          root={{ as: 'span' }}
+        />
       </span>
       <InspectorToggle
         on={control.value}
@@ -600,18 +581,14 @@ export function TextControlRow(props: {
       <InspectorRowHeader
         left={
           <>
-            {(() => {
-              const lp = buildLabelProvenanceAttrs(control.provenance, targetId, control.id, onReset);
-              return (
-                <InspectorLabel
-                  origin={lp.origin}
-                  resettable={lp.resettable}
-                  root={{ htmlFor: `dw-ctl-${control.id}`, title: lp.title, onClick: lp.onClick }}
-                >
-                  {control.label}
-                </InspectorLabel>
-              );
-            })()}
+            <ProvenanceLabel
+              provenance={control.provenance}
+              targetId={targetId}
+              controlId={control.id}
+              label={control.label}
+              onReset={onReset}
+              root={{ htmlFor: `dw-ctl-${control.id}` }}
+            />
           </>
         }
       />
@@ -802,17 +779,14 @@ export function AlignMatrixControlRow(props: {
       overridden={control.provenance?.kind === 'override'}
       root={{ 'data-testid': `inspector-control-${control.id}` }}
     >
-      <InspectorLabel
-        {...buildLabelProvenanceAttrs(
-          control.provenance,
-          targetId,
-          control.id,
-          onReset,
-          'Click any of the 9 alignment dots to position flex children',
-        )}
-      >
-        {control.label}
-      </InspectorLabel>
+      <ProvenanceLabel
+        provenance={control.provenance}
+        targetId={targetId}
+        controlId={control.id}
+        label={control.label}
+        onReset={onReset}
+        baseTitle="Click any of the 9 alignment dots to position flex children"
+      />
       <div
         role="radiogroup"
         aria-label={control.label}

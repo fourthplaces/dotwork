@@ -161,6 +161,8 @@ export type RightDesignerPanelProps = {
   ) => void;
   onInspectorReset?: (targetId: string | null, controlId: string) => void;
   onInspectorLockToggle?: (targetId: string | null, controlId: string, locked: boolean) => void;
+  onActivateVariant?: (variantNames: string[]) => void;
+  onJumpToSource?: (file: string, component?: string | null) => void;
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
   onSaveColorToken?: (
     req: SaveColorTokenRequest,
@@ -626,6 +628,8 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   onChange={props.onInspectorChange}
                   onReset={props.onInspectorReset}
                   onToggleLock={props.onInspectorLockToggle}
+                  onActivateVariant={props.onActivateVariant}
+                  onJumpToSource={props.onJumpToSource}
                   onControlDragStateChange={props.onControlDragStateChange}
                   onSaveColorToken={props.onSaveColorToken}
                   colorTokenTargetLabel={props.colorTokenTargetLabel}
@@ -670,6 +674,8 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   onChange={props.onInspectorChange}
                   onReset={props.onInspectorReset}
                   onToggleLock={props.onInspectorLockToggle}
+                  onActivateVariant={props.onActivateVariant}
+                  onJumpToSource={props.onJumpToSource}
                   onControlDragStateChange={props.onControlDragStateChange}
                   onSaveColorToken={props.onSaveColorToken}
                   colorTokenTargetLabel={props.colorTokenTargetLabel}

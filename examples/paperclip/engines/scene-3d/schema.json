@@ -1,0 +1,134 @@
+{
+  "id": "custom/scene-3d",
+  "label": "Interactive 3D Studio",
+  "description": "Interactive drag-to-orbit WebGL2 PBR 3D studio showcase for sculpted forms, product turntables, crystal prisms, and 3D hero elements.",
+  "runtime": "web-dom",
+  "surface": "webgl2",
+  "mountable": true,
+  "embedModes": ["layer", "overlay"],
+  "platforms": ["web"],
+  "intentTags": [
+    "3d",
+    "3d-model",
+    "turntable",
+    "product",
+    "pbr",
+    "sculpture",
+    "orb",
+    "torus",
+    "crystal",
+    "interactive-3d"
+  ],
+  "doodleSemantics": "Freehand strokes define the 3D subject's placement or silhouette focus; motion arrows set the orbit axis, spin direction, and turntable speed.",
+  "clarifiers": [
+    {
+      "id": "scene3d-form",
+      "when": "when the 3D subject or material feel is unspecified",
+      "question": "What 3D form and finish should we sculpt here?",
+      "options": [
+        "Brushed titanium torus knot",
+        "Frosted glass crystal prism",
+        "Obsidian product pod with rim light",
+        "Iridescent sculpted orb"
+      ]
+    }
+  ],
+  "pipeline": {
+    "supportsDoodleInput": true,
+    "supportsMotionArrows": true,
+    "supportsLayerSlicing": false,
+    "supportsPrivateDrafts": true,
+    "promptGuide": "Mount <Scene3D /> inside an HTML container or standalone scene. Map user lighting/material cues onto form, lighting, metallic, roughness, accentColor, and spinSpeed."
+  },
+  "elements": [
+    {
+      "tag": "Scene3D",
+      "description": "Interactive PBR 3D turntable & raymarched studio sculpture.",
+      "children": "none",
+      "args": [
+        {
+          "name": "form",
+          "label": "3D Form",
+          "type": "enum",
+          "options": ["torus-knot", "crystal-prism", "product-pod", "sculpted-orb"],
+          "default": "torus-knot",
+          "group": "Subject",
+          "display": "segmented"
+        },
+        {
+          "name": "lighting",
+          "label": "Studio Light",
+          "type": "enum",
+          "options": ["studio", "rim-neon", "golden-hour", "obsidian"],
+          "default": "studio",
+          "group": "Lighting",
+          "display": "pills"
+        },
+        {
+          "name": "accentColor",
+          "label": "Accent Light",
+          "type": "color",
+          "default": "#38bdf8",
+          "group": "Lighting"
+        },
+        {
+          "name": "baseColor",
+          "label": "Surface Tint",
+          "type": "color",
+          "default": "#cbd5e1",
+          "group": "Material"
+        },
+        {
+          "name": "metallic",
+          "label": "Metallic",
+          "type": "number",
+          "min": 0,
+          "max": 1,
+          "step": 0.02,
+          "default": 0.82,
+          "group": "Material"
+        },
+        {
+          "name": "roughness",
+          "label": "Roughness",
+          "type": "number",
+          "min": 0.05,
+          "max": 0.95,
+          "step": 0.02,
+          "default": 0.22,
+          "group": "Material"
+        },
+        {
+          "name": "spinSpeed",
+          "label": "Turntable Speed",
+          "type": "number",
+          "min": -2.0,
+          "max": 2.0,
+          "step": 0.05,
+          "default": 0.45,
+          "group": "Camera"
+        },
+        {
+          "name": "elevation",
+          "label": "Camera Tilt",
+          "type": "number",
+          "min": -0.9,
+          "max": 0.9,
+          "step": 0.02,
+          "default": 0.24,
+          "group": "Camera"
+        },
+        {
+          "name": "zoom",
+          "label": "Zoom",
+          "type": "number",
+          "min": 0.65,
+          "max": 1.65,
+          "step": 0.02,
+          "default": 1.0,
+          "group": "Camera"
+        }
+      ]
+    }
+  ]
+}

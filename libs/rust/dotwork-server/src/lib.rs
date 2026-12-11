@@ -12,6 +12,7 @@ pub mod designer;
 pub mod doodle;
 pub mod dotproj;
 mod embedded;
+pub mod engine_catalog;
 pub mod engine_policy;
 pub mod feedback;
 pub mod filmstrip;

@@ -1495,6 +1495,7 @@ async fn chat_rerender_direction_change_and_full_undo_redo_history() {
             vec![],
             None,
             None,
+            None,
         )
         .await
         .expect("chat rerender");
@@ -1512,6 +1513,7 @@ async fn chat_rerender_direction_change_and_full_undo_redo_history() {
             &sid,
             "Change direction — turn this into an HTML / React card in dark mode".to_string(),
             vec![],
+            None,
             None,
             None,
         )
@@ -2764,6 +2766,7 @@ public component StoryBook {
             &sid,
             "Move the lantern upper-right and add hover glow".to_string(),
             Vec::new(),
+            None,
             None,
             None,
         )

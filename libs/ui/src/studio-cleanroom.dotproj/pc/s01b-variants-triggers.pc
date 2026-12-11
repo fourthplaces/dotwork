@@ -1,0 +1,711 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+
+/**
+ * 08 · SECTION 1B: ZERO-SYNTAX INTERACTIVE TRIGGERS & MULTI-VARIANT EXPLORATIONS
+ *
+ * Based on a full audit of `paperclip/src/ast.rs` & `parser.rs` (built-in portable triggers,
+ * UniversalQuery viewport/container/system/input triggers, prop-derived triggers, and full DNF
+ * AND/OR combinations) — exposing ZERO syntax (`:hover`, `< 640px`, `+`, `,`, `@media`, `t.*`)!
+ *
+ *   Artboard 1 (`S01B_ZeroSyntaxPatterns`): 4 flush-panel explorations side-by-side:
+ *     A · Interactive Width Range Bar (Screen vs Card draggable range slider + device presets)
+ *     B · Spatial AND/OR Combinations (Same row = together, stacked `or` row = either — full DNF!)
+ *     C · Zero-Setup Built-In Interactions & Environment (Hover/Press/Focus/Touch/Accessibility)
+ *     D · Plain-English Smart Condition (Prop-driven automatic triggers, zero code operators)
+ *
+ *   Artboard 2 (`S01B_OnCanvasBreakpointRuler`): Full Canonical Studio showing direct
+ *     on-canvas Breakpoint Ruler with draggable threshold notches synced live to the Right Panel.
+ */
+
+token {
+  zCanvas: #0f1216
+  zPanel: #151920
+  zPanelSubtle: #12161c
+  zPill: rgba(21, 25, 32, 0.95)
+  zWell: rgba(255, 255, 255, 0.045)
+  zWellHover: rgba(255, 255, 255, 0.085)
+  zHairline: rgba(255, 255, 255, 0.075)
+  zBorder: rgba(255, 255, 255, 0.1)
+  zShadow: rgba(0, 0, 0, 0.38)
+  zInk: #eef2f6
+  zInk2: #b8c2ce
+  zInkMuted: #84909e
+  zInkFaint: #636f7d
+  zAccent: #85aed1
+  zAccentSoft: rgba(133, 174, 209, 0.14)
+  zAccentBorder: rgba(133, 174, 209, 0.3)
+  zComp: #c2ade0
+  zCompSoft: rgba(194, 173, 224, 0.14)
+  zCompBorder: rgba(194, 173, 224, 0.34)
+  zLive: #6ec49c
+  zSolid: #eef2f6
+  zOnSolid: #11151a
+}
+
+style panelBox {
+  display: flex
+  flexDirection: column
+  radius: 14px
+  background: zPanel
+  border: { width: 1px, style: solid, color: zBorder }
+  shadow: { x: 0, y: 10px, blur: 28px, color: zShadow }
+  color: zInk
+  overflow: hidden
+}
+
+style pHead {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  height: 42px
+  padding: { x: 14px, y: 0 }
+  borderBottom: { width: 1px, style: solid, color: zHairline }
+  flexShrink: 0
+}
+
+style pTabs {
+  display: flex
+  alignItems: center
+  gap: 16px
+  height: 36px
+  padding: { x: 14px, y: 0 }
+  borderBottom: { width: 1px, style: solid, color: zHairline }
+  flexShrink: 0
+}
+
+style tabOn {
+  display: inline-flex
+  alignItems: center
+  height: 36px
+  font: { size: 11px, weight: 600 }
+  color: zInk
+  borderBottom: { width: 1.5px, style: solid, color: zInk }
+}
+
+style tabOff {
+  display: inline-flex
+  alignItems: center
+  height: 36px
+  font: { size: 11px, weight: 500 }
+  color: zInkMuted
+}
+
+style sec {
+  display: flex
+  flexDirection: column
+  gap: 10px
+  padding: { x: 14px, y: 12px }
+  borderBottom: { width: 1px, style: solid, color: zHairline }
+}
+
+style secTitle {
+  font: { size: 10px, weight: 600, letterSpacing: 0.055em }
+  textTransform: uppercase
+  color: zInkFaint
+}
+
+style rowBetween {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: 8px
+}
+
+style seg2 {
+  display: grid
+  gridTemplateColumns: "1fr 1fr"
+  gap: 2px
+  height: 26px
+  padding: 2px
+  radius: 7px
+  background: zWell
+  border: { width: 1px, style: solid, color: zHairline }
+}
+
+style seg3 {
+  display: grid
+  gridTemplateColumns: "1fr 1fr 1fr"
+  gap: 2px
+  height: 26px
+  padding: 2px
+  radius: 7px
+  background: zWell
+  border: { width: 1px, style: solid, color: zHairline }
+}
+
+style segOn {
+  display: flex
+  alignItems: center
+  justifyContent: center
+  radius: 5px
+  background: zWellHover
+  color: zInk
+  font: { size: 10px, weight: 600 }
+}
+
+style segAccentOn {
+  display: flex
+  alignItems: center
+  justifyContent: center
+  radius: 5px
+  background: zAccentSoft
+  border: { width: 1px, style: solid, color: zAccentBorder }
+  color: zAccent
+  font: { size: 10px, weight: 600 }
+}
+
+style segOff {
+  display: flex
+  alignItems: center
+  justifyContent: center
+  radius: 5px
+  color: zInkMuted
+  font: { size: 10px, weight: 500 }
+}
+
+style chipOff {
+  display: inline-flex
+  alignItems: center
+  gap: 5px
+  height: 24px
+  padding: { x: 9px, y: 0 }
+  radius: 6px
+  background: zWell
+  border: { width: 1px, style: solid, color: zHairline }
+  color: zInkMuted
+  font: { size: 10px, weight: 500 }
+}
+
+style chipCompOn {
+  display: inline-flex
+  alignItems: center
+  gap: 5px
+  height: 24px
+  padding: { x: 9px, y: 0 }
+  radius: 6px
+  background: zCompSoft
+  border: { width: 1px, style: solid, color: zCompBorder }
+  color: zComp
+  font: { size: 10px, weight: 600 }
+}
+
+style chipAccentOn {
+  display: inline-flex
+  alignItems: center
+  gap: 5px
+  height: 24px
+  padding: { x: 9px, y: 0 }
+  radius: 6px
+  background: zAccentSoft
+  border: { width: 1px, style: solid, color: zAccentBorder }
+  color: zAccent
+  font: { size: 10px, weight: 600 }
+}
+
+style selectWell {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  height: 28px
+  padding: { x: 9px, y: 0 }
+  radius: 7px
+  background: zWell
+  border: { width: 1px, style: solid, color: zHairline }
+  font: { size: 11px }
+  color: zInk
+}
+
+style footerNote {
+  padding: { x: 14px, y: 12px }
+  marginTop: auto
+  background: zPanelSubtle
+  borderTop: { width: 1px, style: solid, color: zHairline }
+  font: { size: 10px }
+  color: zInkMuted
+  lineHeight: 1.45
+}
+
+// ============================================================================
+// ARTBOARD 1 · 4 ZERO-SYNTAX TRIGGER & MULTI-VARIANT EXPLORATIONS
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 40, width: 1440, height: 780)
+ */
+public component S01B_ZeroSyntaxPatterns {
+  render div board {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 20px
+      width: 100%
+      height: 100%
+      padding: 28px
+      background: zCanvas
+      color: zInk
+      font: { family: t.fontSans, size: 12px }
+      overflow: hidden
+    }
+
+    div head {
+      style extends rowBetween {}
+      div l {
+        style { display: flex; flexDirection: column; gap: 4px }
+        span ey { style extends secTitle { color: zAccent } text "SECTION 1B · ZERO-SYNTAX TRIGGERS & FULL DNF COMBINATIONS" }
+        span ti { style { font: { size: 19px, weight: 600, letterSpacing: -0.02em } } text "100% of Paperclip's Trigger & Variant Grammar — Zero Syntax Exposed" }
+      }
+      span badge {
+        style { padding: { x: 10px, y: 4px }; radius: 999px; background: zWell; border: { width: 1px, style: solid, color: zHairline }; font: { size: 10px }; color: zInk2 }
+        text "No :hover · No @media · No < 640px · No + / ,"
+      }
+    }
+
+    div grid4 {
+      style {
+        display: grid
+        gridTemplateColumns: "1fr 1fr 1fr 1fr"
+        gap: 20px
+        flex: 1
+        minHeight: 0
+      }
+
+      // ----------------------------------------------------------------------
+      // EXPLORATION A · INTERACTIVE WIDTH RANGE BAR (SCREEN vs CARD)
+      // ----------------------------------------------------------------------
+      div colA {
+        style { display: flex; flexDirection: column; gap: 8px; minHeight: 0 }
+        div cap { style extends rowBetween {} span a { style { font: { size: 11px, weight: 600 } } text "A · Interactive Size Trigger" } span b { style { font: { size: 10px }; color: zAccent } text "Draggable Range" } }
+
+        aside pA {
+          style extends panelBox { flex: 1 }
+          div h { style extends pHead {} div id { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { style { font: { size: 12px, weight: 600 } } text "NoteCard" } } span t { style { font: { size: 10px }; color: zAccent } text "Tablet" } }
+          div tb { style extends pTabs {} span t1 { style extends tabOn {} text "Design" } span t2 { style extends tabOff {} text "Props" } span t3 { style extends tabOff {} text "Motion" } }
+
+          // Flush section: Screen vs Card Scope + Device Presets + Draggable Dual-Handle Range Bar
+          div s1 {
+            style extends sec { background: zPanelSubtle }
+            div sh { style extends rowBetween {} span t { style extends secTitle {} text "Applies When Size Matches" } span m { style { font: { size: 10px }; color: zInkMuted } text "Any width" } }
+
+            // Screen (`viewport`) vs This Card (`container`)!
+            div scope {
+              style extends seg2 {}
+              span a { style extends segAccentOn {} text "Screen Width" }
+              span b { style extends segOff {} text "Card Width" }
+            }
+
+            // One-click friendly device presets (zero syntax!)
+            div presets {
+              style extends seg3 {}
+              span d1 { style extends segOff {} text "Phone" }
+              span d2 { style extends segAccentOn {} text "Tablet" }
+              span d3 { style extends segOff {} text "Desktop" }
+            }
+
+            // Interactive Dual-Handle Visual Width Range Slider (`640px` to `1024px`!)
+            div sliderBox {
+              style { display: flex; flexDirection: column; gap: 8px; padding: { top: 6px, right: 2px, bottom: 2px, left: 2px } }
+              div readout {
+                style extends rowBetween {}
+                span l { style { font: { size: 10px }; color: zInk2 } text "Between" }
+                span r { style { font: { family: t.fontMono, size: 11px, weight: 600 }; color: zAccent } text "640 – 1024 px" }
+              }
+              // Visual track with shaded active range & two draggable handles
+              div track {
+                style { display: flex; alignItems: center; height: 6px; radius: 999px; background: zWellHover }
+                div leftGap { style { width: 32%; height: 6px } }
+                div activeSpan {
+                  style { display: flex; alignItems: center; justifyContent: space-between; width: 38%; height: 6px; radius: 999px; background: zAccent }
+                  span hL { style { width: 12px; height: 12px; radius: 999px; background: zSolid; border: { width: 2px, style: solid, color: zPanel } } }
+                  span hR { style { width: 12px; height: 12px; radius: 999px; background: zSolid; border: { width: 2px, style: solid, color: zPanel } } }
+                }
+              }
+              div ticks {
+                style extends rowBetween { font: { family: t.fontMono, size: 9px }; color: zInkFaint }
+                span a { text "320" }
+                span b { text "640" }
+                span c { text "1024" }
+                span d { text "1440" }
+              }
+            }
+
+            // Orientation toggle (`viewport.orientation`)
+            div orient {
+              style extends rowBetween { padding: { top: 4px, right: 0, bottom: 0, left: 0 } }
+              span l { style { font: { size: 10px }; color: zInkMuted } text "Orientation" }
+              div seg { style extends seg3 { width: 162px } span o1 { style extends segOn {} text "Any" } span o2 { style extends segOff {} text "Portrait" } span o3 { style extends segOff {} text "Wide" } }
+            }
+          }
+
+          div noteA {
+            style extends footerNote {}
+            text "Drag either handle or resize the canvas edge directly. Compiles cleanly to universal viewport or container queries across Web, iOS & Android."
+          }
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // EXPLORATION B · SPATIAL AND/OR ROWS (100% DNF POWER, ZERO `+` OR `,`)
+      // ----------------------------------------------------------------------
+      div colB {
+        style { display: flex; flexDirection: column; gap: 8px; minHeight: 0 }
+        div cap { style extends rowBetween {} span a { style { font: { size: 11px, weight: 600 } } text "B · Spatial AND / OR Rules" } span b { style { font: { size: 10px }; color: zComp } text "Full DNF · No Math" } }
+
+        aside pB {
+          style extends panelBox { flex: 1 }
+          div h { style extends pHead {} div id { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { style { font: { size: 12px, weight: 600 } } text "Button" } } span t { style { font: { size: 10px }; color: zComp } text "2 cases" } }
+          div tb { style extends pTabs {} span t1 { style extends tabOn {} text "Design" } span t2 { style extends tabOff {} text "Props" } span t3 { style extends tabOff {} text "Motion" } }
+
+          div s1 {
+            style extends sec { gap: 10px }
+            div sh { style extends rowBetween {} span t { style extends secTitle {} text "Applies To Either Case" } span m { style { font: { size: 10px }; color: zInkMuted } text "Base" } }
+
+            // Case 1 (Same horizontal row = ALL of these together -> Solid AND Hover)
+            div case1 {
+              style { display: flex; flexDirection: column; gap: 6px; padding: 10px; radius: 8px; background: zPanelSubtle; border: { width: 1px, style: solid, color: zHairline } }
+              div ch { style extends rowBetween {} span l { style { font: { size: 9px, weight: 600 }; color: zInkMuted; textTransform: uppercase; letterSpacing: 0.05em } text "All active together" } span c { style { font: { size: 10px }; color: zInkFaint } text "Active" } }
+              div pills {
+                style { display: flex; flexWrap: wrap; gap: 5px }
+                span p1 { style extends chipCompOn {} text "Solid" }
+                span p2 { style extends chipCompOn {} text "Hover" }
+                span p3 { style extends chipOff {} text "Mobile" }
+              }
+            }
+
+            // Gentle plain-English `or` divider between stacked cases!
+            div orDiv {
+              style { display: flex; alignItems: center; gap: 8px }
+              span l1 { style { flex: 1; height: 1px; background: zHairline } }
+              span orLbl { style { font: { size: 10px, weight: 600 }; color: zInkMuted; textTransform: uppercase; letterSpacing: 0.06em } text "or" }
+              span l2 { style { flex: 1; height: 1px; background: zHairline } }
+            }
+
+            // Case 2 (Outline AND Focus — shares the exact same highlight style!)
+            div case2 {
+              style { display: flex; flexDirection: column; gap: 6px; padding: 10px; radius: 8px; background: zPanelSubtle; border: { width: 1px, style: solid, color: zHairline } }
+              div ch { style extends rowBetween {} span l { style { font: { size: 9px, weight: 600 }; color: zInkMuted; textTransform: uppercase; letterSpacing: 0.05em } text "All active together" } i.IconClose(size: "xs") }
+              div pills {
+                style { display: flex; flexWrap: wrap; gap: 5px }
+                span p1 { style extends chipCompOn {} text "Outline" }
+                span p2 { style extends chipCompOn {} text "Focus" }
+              }
+            }
+
+            // Quiet add-case trigger
+            div addCase {
+              style { display: flex; alignItems: center; justifyContent: center; gap: 6px; height: 28px; radius: 7px; border: { width: 1px, style: dashed, color: zBorder }; color: zInkMuted; font: { size: 10px, weight: 500 } }
+              i.IconPlus(size: "xs")
+              span { text "Add another case (or)" }
+            }
+          }
+
+          div noteB {
+            style extends footerNote {}
+            text "Same row = together (AND). Stacked row = either (OR). Represents 100% of Paperclip's DNF combinations with zero boolean operators."
+          }
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // EXPLORATION C · ZERO-SETUP BUILT-IN STATES & ENVIRONMENT SHELF
+      // ----------------------------------------------------------------------
+      div colC {
+        style { display: flex; flexDirection: column; gap: 8px; minHeight: 0 }
+        div cap { style extends rowBetween {} span a { style { font: { size: 11px, weight: 600 } } text "C · Built-In States (Zero Setup)" } span b { style { font: { size: 10px }; color: zLive } text "Ready Out of Box" } }
+
+        aside pC {
+          style extends panelBox { flex: 1 }
+          div h { style extends pHead {} div id { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { style { font: { size: 12px, weight: 600 } } text "NoteCard" } } span t { style { font: { size: 10px }; color: zInkMuted } text "Built-in" } }
+          div tb { style extends pTabs {} span t1 { style extends tabOn {} text "Design" } span t2 { style extends tabOff {} text "Props" } span t3 { style extends tabOff {} text "Motion" } }
+
+          // Bucket 1: Interaction (zero `:hover` or `:focus-visible` setup needed!)
+          div b1 {
+            style extends sec { gap: 7px }
+            span t { style extends secTitle {} text "Interaction" }
+            div pills {
+              style { display: flex; flexWrap: wrap; gap: 5px }
+              span a { style extends chipCompOn {} text "Hover" }
+              span b { style extends chipOff {} text "Press" }
+              span c { style extends chipOff {} text "Focus" }
+              span d { style extends chipOff {} text "Disabled" }
+              span e { style extends chipOff {} text "Open" }
+              span f { style extends chipOff {} text "Checked" }
+            }
+          }
+
+          // Bucket 2: Device & Input (maps to `input.pointer`, `input.hover`)
+          div b2 {
+            style extends sec { gap: 7px }
+            span t { style extends secTitle {} text "Device & Size" }
+            div pills {
+              style { display: flex; flexWrap: wrap; gap: 5px }
+              span a { style extends chipAccentOn {} text "Phone" }
+              span b { style extends chipOff {} text "Tablet" }
+              span c { style extends chipOff {} text "Narrow Card" }
+              span d { style extends chipOff {} text "Touch" }
+              span e { style extends chipOff {} text "Mouse" }
+            }
+          }
+
+          // Bucket 3: Accessibility & Appearance (maps to `system.*`)
+          div b3 {
+            style extends sec { gap: 7px; borderBottom: { width: 0, style: solid, color: transparent } }
+            span t { style extends secTitle {} text "Appearance & Accessibility" }
+            div pills {
+              style { display: flex; flexWrap: wrap; gap: 5px }
+              span a { style extends chipOff {} text "Dark" }
+              span b { style extends chipOff {} text "Daylight" }
+              span c { style extends chipOff {} text "High Contrast" }
+              span d { style extends chipOff {} text "Reduced Motion" }
+              span e { style extends chipOff {} text "Right-to-Left" }
+            }
+          }
+
+          div noteC {
+            style extends footerNote {}
+            text "All 16 portable Paperclip states work immediately without defining a single trigger rule. Click any chip to preview & style it live."
+          }
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // EXPLORATION D · PLAIN-ENGLISH PROP-DRIVEN SMART CONDITION
+      // ----------------------------------------------------------------------
+      div colD {
+        style { display: flex; flexDirection: column; gap: 8px; minHeight: 0 }
+        div cap { style extends rowBetween {} span a { style { font: { size: 11px, weight: 600 } } text "D · Smart Prop Trigger" } span b { style { font: { size: 10px }; color: zAccent } text "Auto-Activates" } }
+
+        aside pD {
+          style extends panelBox { flex: 1 }
+          div h { style extends pHead {} div id { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { style { font: { size: 12px, weight: 600 } } text "TagList" } } span t { style { font: { size: 10px }; color: zComp } text "Compact" } }
+          div tb { style extends pTabs {} span t1 { style extends tabOn {} text "Design" } span t2 { style extends tabOff {} text "Props" } span t3 { style extends tabOff {} text "Motion" } }
+
+          // Plain-English sentence builder (zero `>`, `==`, or code syntax!)
+          div s1 {
+            style extends sec { background: zPanelSubtle; gap: 9px }
+            div sh { style extends rowBetween {} span t { style extends secTitle {} text "Automatic Trigger" } span on { style { font: { size: 10px, weight: 600 }; color: zLive } text "Active" } }
+
+            span intro { style { font: { size: 11px }; color: zInk2 } text "Turn on Compact automatically when:" }
+
+            div field {
+              style extends selectWell {}
+              span a { style { color: zComp; font: { weight: 600 } } text "◇ Item Count" }
+              i.IconChevronDown(size: "xs")
+            }
+
+            div opRow {
+              style { display: grid; gridTemplateColumns: "1.4fr 0.8fr"; gap: 6px }
+              div op {
+                style extends selectWell {}
+                span a { style { color: zInk2 } text "is more than" }
+                i.IconChevronDown(size: "xs")
+              }
+              div val {
+                style extends selectWell {}
+                span a { style { font: { family: t.fontMono, size: 11px, weight: 600 } } text "4" }
+              }
+            }
+
+            div liveTest {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 10px, y: 7px }; radius: 7px; background: zWell; font: { size: 10px } }
+              span l { style { color: zInkMuted } text "Current sample: 6 items" }
+              span r { style { color: zLive; font: { weight: 600 } } text "Matches ✓" }
+            }
+          }
+
+          // Lifecycle Pose (zero `@starting-style` syntax!)
+          div s2 {
+            style extends sec { gap: 7px; borderBottom: { width: 0, style: solid, color: transparent } }
+            span t { style extends secTitle {} text "Entry / Exit Pose" }
+            div seg {
+              style extends seg3 {}
+              span p1 { style extends segOn {} text "Resting" }
+              span p2 { style extends segOff {} text "Entering" }
+              span p3 { style extends segOff {} text "Leaving" }
+            }
+          }
+
+          div noteD {
+            style extends footerNote {}
+            text "Turns Paperclip's prop-derived triggers and lifecycle poses into plain English with live match feedback."
+          }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ARTBOARD 2 · DIRECT ON-CANVAS INTERACTIVE BREAKPOINT RULER (FULL STUDIO!)
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 880, width: 1440, height: 900)
+ */
+public component S01B_OnCanvasBreakpointRuler {
+  render div root {
+    style {
+      display: grid
+      gridTemplateColumns: "256px 1fr 280px"
+      width: 100%
+      height: 100%
+      padding: 14px
+      gap: 14px
+      background: zCanvas
+      color: zInk
+      font: { family: t.fontSans, size: 12px }
+      overflow: hidden
+    }
+
+    // LEFT PANEL
+    aside leftPanel {
+      style extends panelBox { height: 100% }
+      div lh { style extends pHead {} div b { style { display: inline-flex; alignItems: center; gap: 6px } span d { style { width: 7px; height: 7px; radius: 999px; background: zAccent } } span { style { font: { size: 12px, weight: 600 } } text "Finding Light" } i.IconChevronDown(size: "xs") } div a { style { display: inline-flex; gap: 10px; color: zInkMuted } i.IconSearch(size: "xs") i.IconPanelLeft(size: "xs") } }
+      div lt { style extends pTabs {} span t1 { style extends tabOn {} text "Layers" } span t2 { style extends tabOff {} text "Files" } span t3 { style extends tabOff {} text "System" } }
+      div tree {
+        style { display: flex; flexDirection: column; gap: 2px; padding: 10px; flex: 1 }
+        div r0 { style { display: flex; alignItems: center; justifyContent: space-between; height: 26px; padding: { x: 8px, y: 0 }; radius: 6px; color: zInk2; font: { size: 11px } } div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconFrame(size: "xs") span { text "ChapterScreen" } } span m { style { font: { family: t.fontMono, size: 9px }; color: zAccent } text "520px" } }
+        div r1 { style { display: flex; alignItems: center; justifyContent: space-between; height: 26px; padding: { top: 0, right: 8px, bottom: 0, left: 20px }; radius: 6px; background: zAccentSoft; color: zInk; font: { size: 11px, weight: 600 } } div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { text "NoteCard" } } span d { style { font: { size: 9px }; color: zAccent } text "Phone" } }
+      }
+      div lf { style { display: flex; alignItems: center; justifyContent: space-between; height: 36px; padding: { x: 14px, y: 0 }; borderTop: { width: 1px, style: solid, color: zHairline }; background: zPanelSubtle; font: { size: 10px }; color: zInkMuted } span { text "NoteCard.pc" } div ur { style { display: inline-flex; gap: 10px } i.IconUndo(size: "xs") i.IconRedo(size: "xs") } }
+    }
+
+    // CENTER COLUMN: DIRECT ON-CANVAS BREAKPOINT RULER (DRAG EDGE TO TRIGGER!)
+    div center {
+      style { display: flex; flexDirection: column; alignItems: center; justifyContent: space-between; height: 100%; minWidth: 0 }
+
+      div modePill {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 16px
+          height: 40px
+          padding: { top: 0, right: 12px, bottom: 0, left: 20px }
+          radius: 999px
+          background: zPill
+          border: { width: 1px, style: solid, color: zBorder }
+          shadow: { x: 0, y: 8px, blur: 22px, color: zShadow }
+        }
+        span m1 { style extends tabOn { height: 40px } text "Design" }
+        span m2 { style extends tabOff { height: 40px } i.IconPlay(size: "xs") text "Preview" }
+        span m3 { style extends tabOff { height: 40px } i.IconHistory(size: "xs") text "History" }
+        span sep { style { width: 1px; height: 14px; background: zHairline } }
+        div pres { style { display: inline-flex; alignItems: center; gap: 6px; height: 26px; padding: { x: 9px, y: 0 }; radius: 999px; background: zWell; font: { size: 11px }; color: zInk2 } span d { style { width: 6px; height: 6px; radius: 999px; background: zLive } } span { text "Maya +1" } }
+      }
+
+      // STAGE WITH WHISPER-QUIET INTERACTIVE BREAKPOINT RULER ABOVE ARTBOARD
+      div stageBox {
+        style { display: flex; flexDirection: column; alignItems: center; gap: 14px; width: 100%; maxWidth: 680px }
+
+        // Interactive Breakpoint Ruler (drag notches directly — zero media query typing!)
+        div ruler {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 6px
+            width: 100%
+            padding: { x: 14px, y: 10px }
+            radius: 12px
+            background: zPanel
+            border: { width: 1px, style: solid, color: zHairline }
+          }
+          div rTop {
+            style extends rowBetween {}
+            div left {
+              style { display: inline-flex; alignItems: center; gap: 8px }
+              span activeChip { style extends chipAccentOn { height: 20px } text "Phone · Active" }
+              span cur { style { font: { family: t.fontMono, size: 10px }; color: zInk2 } text "Canvas width: 520 px" }
+            }
+            span addHere {
+              style { padding: { x: 8px, y: 3px }; radius: 6px; background: zWell; color: zInk2; font: { size: 10px, weight: 500 } }
+              text "+ Breakpoint at 520 px"
+            }
+          }
+          // Ruler bar showing Phone (< 640) | Tablet (640–1024) | Desktop (1024+)
+          div rTrack {
+            style { display: grid; gridTemplateColumns: "44% 28% 28%"; gap: 3px; height: 20px }
+            div z1 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 8px, y: 0 }; radius: 5px; background: zAccentSoft; border: { width: 1px, style: solid, color: zAccentBorder }; color: zAccent; font: { size: 9px, weight: 600 } } span a { text "Phone" } span b { style { font: { family: t.fontMono } } text "640 ⋮" } }
+            div z2 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 8px, y: 0 }; radius: 5px; background: zWell; color: zInkMuted; font: { size: 9px } } span a { text "Tablet" } span b { style { font: { family: t.fontMono } } text "1024 ⋮" } }
+            div z3 { style { display: flex; alignItems: center; justifyContent: center; radius: 5px; background: zWell; color: zInkFaint; font: { size: 9px } } text "Desktop" }
+          }
+        }
+
+        // Resized Artboard at 520px with draggable right resize edge pill!
+        div resizeRow {
+          style { display: flex; alignItems: center; gap: 10px }
+          div artboard {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 12px
+              width: 390px
+              padding: 20px
+              radius: 16px
+              background: zPanel
+              border: { width: 1.5px, style: solid, color: zAccent }
+              shadow: { x: 0, y: 18px, blur: 44px, color: zShadow }
+            }
+            div ch { style extends rowBetween {} span a { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; color: zAccent } text "AUTO-SWITCHED TO PHONE" } span b { style { font: { family: t.fontMono, size: 10px }; color: zInkMuted } text "520 px" } }
+            span h { style { font: { size: 17px, weight: 600 }; lineHeight: 1.25 } text "Morning Light Over the Ridge" }
+            span p { style { font: { size: 11px }; color: zInk2; lineHeight: 1.5 } text "Drag the right edge past 640 px to flip automatically between Phone and Tablet — no trigger syntax required." }
+            span btn { style { textAlign: center; padding: { x: 12px, y: 8px }; radius: 8px; background: zSolid; color: zOnSolid; font: { size: 11px, weight: 600 } } text "Open Chapter" }
+          }
+          // Tactile vertical resize handle right beside artboard edge!
+          div dragEdge {
+            style { width: 6px; height: 54px; radius: 999px; background: zAccent; opacity: 0.85 }
+          }
+        }
+      }
+
+      div dock {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 4px
+          height: 40px
+          padding: { top: 0, right: 6px, bottom: 0, left: 8px }
+          radius: 999px
+          background: zPill
+          border: { width: 1px, style: solid, color: zBorder }
+          shadow: { x: 0, y: 8px, blur: 22px, color: zShadow }
+        }
+        div t1 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; background: zWellHover; color: zInk } i.IconPointer(size: "sm") }
+        div t2 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: zInkMuted } i.IconFrame(size: "sm") }
+        div t3 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: zInkMuted } i.IconType(size: "sm") }
+        div t4 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: zInkMuted } i.IconPlus(size: "sm") }
+        span sep { style { width: 1px; height: 14px; background: zHairline; margin: { x: 4px, y: 0 } } }
+        div ai { style { display: inline-flex; alignItems: center; gap: 5px; height: 28px; padding: { x: 11px, y: 0 }; radius: 999px; background: zWellHover; color: zInk; font: { size: 11px, weight: 600 } } i.IconSparkles(size: "xs") span { text "AI" } }
+      }
+    }
+
+    // RIGHT PANEL: Automatically lights up `Phone` as you drag across 640px!
+    aside rightPanel {
+      style extends panelBox { height: 100% }
+      div rh { style extends pHead {} div id { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { style { font: { size: 12px, weight: 600 } } text "NoteCard" } span tg { style { font: { family: t.fontMono, size: 10px }; color: zInkFaint } text "Stack" } } div acts { style { display: inline-flex; gap: 10px; color: zInkMuted } i.IconLock(size: "xs") i.IconPanelRight(size: "xs") } }
+      div rt { style extends pTabs {} span t1 { style extends tabOn {} text "Design" } span t2 { style extends tabOff {} text "Props" } span t3 { style extends tabOff {} text "Motion" } span t4 { style extends tabOff {} text "AI" } }
+
+      div secAuto {
+        style extends sec { background: zPanelSubtle }
+        div h { style extends rowBetween {} span a { style extends secTitle { color: zAccent } text "Active From Canvas Size" } span b { style { font: { family: t.fontMono, size: 10px }; color: zAccent } text "Phone" } }
+        div pills {
+          style { display: flex; flexWrap: wrap; gap: 5px }
+          span p1 { style extends chipOff {} text "Base" }
+          span p2 { style extends chipAccentOn {} text "Phone (up to 640)" }
+          span p3 { style extends chipOff {} text "Hover" }
+          span p4 { style extends chipOff {} text "Disabled" }
+        }
+      }
+
+      div secOv {
+        style extends sec { flex: 1; borderBottom: { width: 0, style: solid, color: transparent } }
+        span t { style extends secTitle {} text "Phone Overrides" }
+        div r1 { style extends rowBetween {} span l { style { width: 54px; font: { size: 11px }; color: zAccent } text "Padding" } div f { style extends selectWell { flex: 1 } span a { style { font: { family: t.fontMono, size: 11px } } text "20 px" } span b { style { font: { size: 9px }; color: zAccent } text "Phone" } } }
+        div r2 { style extends rowBetween {} span l { style { width: 54px; font: { size: 11px }; color: zAccent } text "CTA" } div f { style extends selectWell { flex: 1 } span a { text "Full width" } span b { style { font: { size: 9px }; color: zAccent } text "Phone" } } }
+      }
+
+      div rf { style { display: flex; alignItems: center; justifyContent: space-between; height: 36px; padding: { x: 14px, y: 0 }; borderTop: { width: 1px, style: solid, color: zHairline }; background: zPanelSubtle; font: { size: 10px }; color: zInkMuted } span { text "Viewport" } div z { style { display: inline-flex; alignItems: center; gap: 8px; color: zInk2; font: { family: t.fontMono, size: 10px } } i.IconMinus(size: "xs") span { text "100%" } i.IconPlus(size: "xs") } }
+    }
+  }
+}

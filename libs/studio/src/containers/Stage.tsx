@@ -1873,7 +1873,9 @@ export function Stage(props: {
             renderOnly="loader"
             playing={playing}
             placingComment={placingComment}
-            doodleActive={doodleMode === 'stroke'}
+            doodleActive={doodleMode !== 'off'}
+            doodleMode={doodleMode}
+            onDoodleModeChange={(mode) => send({ type: 'ui/doodleModeChanged', mode })}
             doodleColor={doodleColor}
             onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
             sketchingPath={doodleMode === 'arrow'}
@@ -2265,7 +2267,9 @@ export function StageBottomBar(props: {
           : undefined
       }
       placingComment={placingComment}
-      doodleActive={doodleMode === 'stroke'}
+      doodleActive={doodleMode !== 'off'}
+      doodleMode={doodleMode}
+      onDoodleModeChange={(mode) => send({ type: 'ui/doodleModeChanged', mode })}
       doodleColor={doodleColor}
       doodleTokenSwatches={doodleTokenSwatches}
       hasDoodleStrokes={docDoodleStrokes.length > 0}

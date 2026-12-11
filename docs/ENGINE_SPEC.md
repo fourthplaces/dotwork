@@ -44,6 +44,11 @@ export interface EngineTargetSchema {
   embedModes?: string[];
   acceptsChildrenFrom?: string[];
   allowUnknownElements?: boolean;
+  platforms?: Array<'web' | 'ios' | 'android' | 'macos' | string>;
+  intentTags?: string[];
+  doodleSemantics?: string;
+  clarifiers?: EnginePipelineClarifierSpec[];
+  pipeline?: EnginePipelineSpec;
   elements?: EngineElementSchema[];
   triggers?: EngineTriggerSchema[];
 }

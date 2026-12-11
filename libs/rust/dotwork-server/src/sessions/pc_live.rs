@@ -2536,7 +2536,7 @@ public component {comp_name} {{\n\
         paperclip::evaluate_node_by_id(&graph, target, &ctx)
     }
 
-    /// Tier 2 on-demand Designer node inspection (`paperclip::inspect_node_with_registry`) keyed by
+    /// Tier 2 on-demand Designer node inspection (`paperclip::inspect_node_with_options`) keyed by
     /// canonical opaque `virt_id` (or `frame:N` shorthand) and stamped with the session's monotonic `rev`.
     pub fn pc_inspect_node(
         &self,
@@ -2544,6 +2544,25 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
         virt_id: &str,
         active_variants: &[String],
+    ) -> Result<paperclip::InspectedNode, String> {
+        self.pc_inspect_node_with_env(
+            session_id,
+            entry_path,
+            virt_id,
+            active_variants,
+            paperclip::EnvironmentContext::default(),
+        )
+    }
+
+    /// Tier 2 on-demand Designer node inspection with an explicit [`paperclip::EnvironmentContext`]
+    /// (appearance, Dynamic Type / font scale, contrast, device class, viewport dimensions).
+    pub fn pc_inspect_node_with_env(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        virt_id: &str,
+        active_variants: &[String],
+        environment: paperclip::EnvironmentContext,
     ) -> Result<paperclip::InspectedNode, String> {
         let (rev, graph, engine_files) = {
             let mut guard = self.sessions.write();
@@ -2560,10 +2579,16 @@ public component {comp_name} {{\n\
         };
         let reg = session_engine_registry(&engine_files);
         let schemas = reg.schema_registry();
+        let style_models = reg.style_model_registry();
         let variant_set: std::collections::BTreeSet<String> =
             active_variants.iter().cloned().collect();
+        let opts = paperclip::InspectOptions {
+            registry: Some(&schemas),
+            style_models: Some(&style_models),
+            environment,
+        };
         let mut inspected =
-            paperclip::inspect_node_with_registry(&graph, virt_id, &variant_set, Some(&schemas))?;
+            paperclip::inspect_node_with_options(&graph, virt_id, &variant_set, &opts)?;
         inspected.revision = rev;
         Ok(inspected)
     }

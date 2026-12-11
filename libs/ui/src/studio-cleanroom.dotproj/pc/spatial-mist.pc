@@ -1,0 +1,847 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+import "./primitives.pc" as p
+import "./spatial-parts.pc" as s
+
+/**
+ * 03 · SPATIAL MIST — 6 Hog-Wild Explorations of the Fused Signature Direction:
+ *   Spatial Minimal HUD (V05) + Nordic Mist Calm (V08) + Obsidian Floating Glass (V01)
+ *   + Full-Bleed Carbon Crisp Underline Tabs (V02).
+ *
+ *   S01 · Pure Spatial Craft        — Hero 85% open canvas, corner islands, Carbon underline tabs
+ *   S02 · Zero-AI Drawer & Handles  — Peeking Files/Folders + Layers glass sheet + Live Gap/Reorder handles
+ *   S03 · Spatial Orbit & Quick-Add — Floating Selection Pill + `I` Quick-Insert Palette + Smart Autocomplete
+ *   S04 · Spatial Doodle & Shotgun  — Floating `✦ AI` Carbon tab + Doodle lens + Ghost Variations + Scope card
+ *   S05 · Frosted Daylight Mist     — Synced Desktop + Mobile breakpoints in luminous frosted daylight glass
+ *   S06 · Edge-to-Edge 3D & Shader  — Full-bleed viewport + floating Entities, Optics & Playtest HUD
+ */
+
+style mistStageDark {
+  display: flex
+  flexDirection: column
+  justifyContent: space-between
+  width: 100%
+  height: 100%
+  padding: 18px
+  background: "radial-gradient(circle at 50% 42%, #15202b 0%, #0d1218 58%, #090c11 100%)"
+  color: #edf3f2
+  font: { family: t.fontSans, size: 12px }
+  overflow: hidden
+}
+
+style mistStageDaylight {
+  display: flex
+  flexDirection: column
+  justifyContent: space-between
+  width: 100%
+  height: 100%
+  padding: 18px
+  background: "radial-gradient(circle at 50% 38%, #f3f7fa 0%, #e5ecf1 62%, #dce5ec 100%)"
+  color: #101923
+  font: { family: t.fontSans, size: 12px }
+  overflow: hidden
+}
+
+style midRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  flex: 1
+  gap: 18px
+  minHeight: 0
+}
+
+style centerCol {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  flex: 1
+  gap: 14px
+  minWidth: 0
+}
+
+style bottomRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  width: 100%
+  flexShrink: 0
+}
+
+style badgePill {
+  display: inline-flex
+  alignItems: center
+  gap: 6px
+  padding: { x: 10px, y: 4px }
+  radius: 999px
+  background: rgba(18, 24, 32, 0.72)
+  border: { width: 1px, style: solid, color: rgba(210, 238, 232, 0.1) }
+  font: { family: t.fontMono, size: 10px }
+  color: #8ea5b2
+}
+
+// ============================================================================
+// S01 · PURE SPATIAL CRAFT (Hero Signature Direction)
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 40, width: 1440, height: 900)
+ */
+public component S01_PureSpatialCraft {
+  render div root {
+    style extends mistStageDark {}
+
+    s.SpatialTopBar(theme: "dark") {
+      insert title { span t1 { style { font: { size: 12px, weight: 600 } } text "S01 · Pure Spatial Craft" } }
+      insert crumb { span c1 { style { opacity: 0.7; font: { size: 11px } } text "PricingCard.pc" } }
+    }
+
+    div mid {
+      style extends midRow {}
+
+      s.SpatialIconSpine(theme: "dark", active: "layers")
+
+      div center {
+        style extends centerCol {}
+        // Whisper-quiet artboard header above hero card
+        div artHead {
+          style { display: flex; alignItems: center; justifyContent: space-between; width: 344px; padding: { x: 4px, y: 0 } }
+          span nm { style { font: { size: 11px, weight: 500 }; color: #8ea5b2 } text "PricingCard" }
+          span sz { style { font: { family: t.fontMono, size: 10px }; color: #6ee7b7 } text "Desktop · Base" }
+        }
+        s.SpatialHeroCard(theme: "dark")
+      }
+
+      // Auto-sized floating glass inspector with crisp Carbon underline tabs!
+      s.MistIsland(theme: "dark", shape: "card") {
+        style { width: 286px }
+        s.CarbonTabBar(theme: "dark") {
+          insert tabs {
+            s.CarbonTab(theme: "dark", active: true) { text "Design" }
+            s.CarbonTab(theme: "dark") { text "Props" }
+            s.CarbonTab(theme: "dark") { text "Motion" }
+            s.CarbonTab(theme: "dark", tone: "indigo") { text "✦ AI" }
+          }
+          insert trailing {
+            span lk { style { opacity: 0.55 } i.IconLock(size: "xs") }
+          }
+        }
+        s.MistInspectorBody(theme: "dark")
+      }
+    }
+
+    div bottom {
+      style extends bottomRow {}
+      span leftStat { style extends badgePill {} text "85% Open Canvas  ·  Floating Mist Glass" }
+      s.SpatialBottomCapsule(theme: "dark", dockMode: "hybrid")
+      span rightStat { style extends badgePill {} text "100%  ·  Fit ⌘1" }
+    }
+  }
+}
+
+// ============================================================================
+// S02 · ZERO-AI DRAWER PEEKING & ON-CANVAS DIRECT MANIPULATION HANDLES
+// ============================================================================
+
+/**
+ * @frame(x: 1560, y: 40, width: 1440, height: 900)
+ */
+public component S02_ZeroAiDrawerAndHandles {
+  render div root {
+    style extends mistStageDark {}
+
+    s.SpatialTopBar(theme: "dark") {
+      insert title { span t1 { style { font: { size: 12px, weight: 600 } } text "S02 · Zero-AI Craft & Handles" } }
+      insert crumb { span c1 { style { opacity: 0.7; font: { size: 11px } } text "components/Pricing.pc" } }
+    }
+
+    div mid {
+      style extends midRow { alignItems: stretch; padding: { x: 0, y: 8px } }
+
+      // Left cluster: 46px Spine + Floating Expanded Files & Layers Glass Sheet
+      div leftCluster {
+        style { display: flex; alignItems: center; gap: 10px }
+        s.SpatialIconSpine(theme: "dark", active: "files")
+
+        s.MistIsland(theme: "dark", shape: "card") {
+          style { width: 252px; height: 100% }
+          s.CarbonTabBar(theme: "dark") {
+            insert tabs {
+              s.CarbonTab(theme: "dark", active: true) { text "Files" }
+              s.CarbonTab(theme: "dark") { text "Layers" }
+              s.CarbonTab(theme: "dark") { text "Tokens" }
+            }
+            insert trailing {
+              div acts {
+                style { display: inline-flex; gap: 6px; opacity: 0.75 }
+                i.IconPlus(size: "xs")
+                i.IconSearch(size: "xs")
+              }
+            }
+          }
+
+          // Top Half: Files & Folders Tree (Zero-AI complete!)
+          div filesSec {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 3px
+              padding: 12px
+              borderBottom: { width: 1px, style: solid, color: rgba(210, 238, 232, 0.08) }
+            }
+            div fHead {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 0, right: 4px, bottom: 6px, left: 4px } }
+              span h { style { font: { size: 10px, weight: 600, letterSpacing: 0.06em }; textTransform: uppercase; color: #7d929e } text "PROJECT FILES" }
+              span nf { style { font: { size: 10px }; color: #6ee7b7 } text "+ File  + Folder" }
+            }
+            div f1 {
+              style { display: flex; alignItems: center; gap: 6px; padding: { x: 8px, y: 5px }; radius: 7px; color: #b5c6ce; font: { size: 11px } }
+              i.IconFolderOpen(size: "xs")
+              span { text "components/" }
+            }
+            div f2 {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 5px, right: 8px, bottom: 5px, left: 22px }; radius: 7px; background: rgba(110, 231, 183, 0.14); color: #edf3f2; font: { size: 11px, weight: 600 } }
+              div fl { style { display: inline-flex; alignItems: center; gap: 6px } i.IconFile(size: "xs") span { text "Pricing.pc" } }
+              span dot { style { width: 6px; height: 6px; radius: 999px; background: #6ee7b7 } }
+            }
+            div f3 {
+              style { display: flex; alignItems: center; gap: 6px; padding: { top: 5px, right: 8px, bottom: 5px, left: 22px }; radius: 7px; color: #8ea5b2; font: { size: 11px } }
+              i.IconFile(size: "xs")
+              span { text "HeaderBar.pc" }
+            }
+            div f4 {
+              style { display: flex; alignItems: center; gap: 6px; padding: { x: 8px, y: 5px }; radius: 7px; color: #8ea5b2; font: { size: 11px } }
+              i.IconDiamond(size: "xs")
+              span { text "tokens.pc" }
+            }
+          }
+
+          // Bottom Half: Live Layers Tree
+          div layersSec {
+            style { display: flex; flexDirection: column; gap: 3px; padding: 12px; flex: 1 }
+            span lh { style { font: { size: 10px, weight: 600, letterSpacing: 0.06em }; textTransform: uppercase; color: #7d929e; padding: { top: 0, right: 4px, bottom: 6px, left: 4px } } text "LAYERS · PRICING.PC" }
+            div l1 {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 8px, y: 5px }; radius: 7px; color: #b5c6ce; font: { size: 11px } }
+              div ll { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { text "PricingCard" } }
+              span tg { style { font: { family: t.fontMono, size: 9px }; color: #7d929e } text "Stack" }
+            }
+            div l2 {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 5px, right: 8px, bottom: 5px, left: 20px }; radius: 7px; background: rgba(129, 140, 248, 0.16); color: #edf3f2; font: { size: 11px, weight: 600 } }
+              div ll { style { display: inline-flex; alignItems: center; gap: 6px } i.IconType(size: "xs") span { text "Headline" } }
+              span tg { style { font: { size: 9px }; color: #a5b4fc } text "Moving" }
+            }
+            div l3 {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 5px, right: 8px, bottom: 5px, left: 20px }; radius: 7px; color: #8ea5b2; font: { size: 11px } }
+              div ll { style { display: inline-flex; alignItems: center; gap: 6px } i.IconSlot(size: "xs") span { text "slot · cta" } }
+              span tg { style { font: { size: 9px }; color: #d8b4fe } text "Slot" }
+            }
+            div l4 {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 5px, right: 8px, bottom: 5px, left: 20px }; radius: 7px; color: #8ea5b2; font: { size: 11px } }
+              div ll { style { display: inline-flex; alignItems: center; gap: 6px } i.IconSparkles(size: "xs") span { text "liquid-glass" } }
+              span tg { style { font: { size: 9px }; color: #6ee7b7 } text "Mount" }
+            }
+          }
+        }
+      }
+
+      // CENTER STAGE: LIVE DIRECT-MANIPULATION OVERLAYS (GAP SCRUB + FLOW REORDER LINE + ⌥ MEASURE)
+      div center {
+        style extends centerCol {}
+
+        // Top measurement callout
+        div measureRow {
+          style { display: inline-flex; alignItems: center; gap: 8px; padding: { x: 10px, y: 4px }; radius: 999px; background: rgba(110, 231, 183, 0.12); border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.3) } }
+          span m1 { style { font: { size: 10px, weight: 600 }; color: #6ee7b7 } text "FLOW-FIRST DIRECT MANIPULATION" }
+          span m2 { style { font: { family: t.fontMono, size: 10px }; color: #b5c6ce } text "Drag = Reorder · Hover = Gap/Pad" }
+        }
+
+        // Artboard with live visual padding well, gap scrub pill & 1.5px insertion line
+        div dmCard {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 10px
+            width: 360px
+            padding: 22px
+            radius: 18px
+            background: rgba(20, 27, 36, 0.92)
+            border: { width: 1.5px, style: solid, color: #6ee7b7 }
+            shadow: { x: 0, y: 24px, blur: 64px, color: rgba(3, 8, 16, 0.6) }
+          }
+
+          // Padding top visual guide strip
+          div padGuide {
+            style { display: flex; alignItems: center; justifyContent: center; height: 18px; radius: 6px; background: rgba(110, 231, 183, 0.1); border: { width: 1px, style: dashed, color: rgba(110, 231, 183, 0.35) } }
+            span pg { style { font: { family: t.fontMono, size: 9px, weight: 600 }; color: #6ee7b7 } text "↕ Padding 22px · Drag to scrub" }
+          }
+
+          // Child 1
+          div child1 {
+            style { padding: 10px; radius: 10px; background: rgba(255, 255, 255, 0.04); border: { width: 1px, style: solid, color: rgba(210, 238, 232, 0.08) } }
+            span t1 { style { font: { size: 18px, weight: 600 } } text "Craft without friction" }
+          }
+
+          // LIVE FLOW REORDER 1.5PX INSERTION LINE + GAP HANDLE PILL
+          div insertLine {
+            style { display: flex; alignItems: center; gap: 6px }
+            span lBar { style { flex: 1; height: 2px; radius: 999px; background: #818cf8 } }
+            span pill {
+              style {
+                padding: { x: 8px, y: 2px }
+                radius: 999px
+                background: #818cf8
+                color: #0b1018
+                font: { family: t.fontMono, size: 9px, weight: 600 }
+              }
+              text "↕ Gap 14px · ◆ space4"
+            }
+            span rBar { style { flex: 1; height: 2px; radius: 999px; background: #818cf8 } }
+          }
+
+          // Child 2 (selected with corner resize handles)
+          div child2 {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+              padding: 12px
+              radius: 10px
+              background: rgba(129, 140, 248, 0.1)
+              border: { width: 1.5px, style: solid, color: #818cf8 }
+            }
+            span txt { style { font: { size: 12px }; color: #d6e2e8 } text "Reorders cleanly via MoveNode" }
+            span sz { style { padding: { x: 6px, y: 2px }; radius: 4px; background: #818cf8; color: #0b1018; font: { family: t.fontMono, size: 9px, weight: 600 } } text "Fill · 100%" }
+          }
+        }
+      }
+
+      // Right Floating Inspector (Design tab)
+      s.MistIsland(theme: "dark", shape: "card") {
+        style { width: 282px; alignSelf: center }
+        s.CarbonTabBar(theme: "dark") {
+          insert tabs {
+            s.CarbonTab(theme: "dark", active: true) { text "Design" }
+            s.CarbonTab(theme: "dark") { text "Props" }
+            s.CarbonTab(theme: "dark") { text "Motion" }
+          }
+        }
+        s.MistInspectorBody(theme: "dark")
+      }
+    }
+
+    div bottom {
+      style extends bottomRow {}
+      span lStat { style extends badgePill {} text "Zero-AI Complete · Files + Folders + Flow D&D" }
+      s.SpatialBottomCapsule(theme: "dark", dockMode: "zeroAi")
+      span rStat { style extends badgePill {} text "⇧A Wrap Stack · ⌥ Measure" }
+    }
+  }
+}
+
+// ============================================================================
+// S03 · SPATIAL SELECTION ORBIT + FLOATING QUICK-INSERT + TOKEN PEEK
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 1020, width: 1440, height: 900)
+ */
+public component S03_SpatialOrbitAndQuickInsert {
+  render div root {
+    style extends mistStageDark {}
+
+    s.SpatialTopBar(theme: "dark") {
+      insert title { span t1 { style { font: { size: 12px, weight: 600 } } text "S03 · Spatial Orbit & Quick-Insert" } }
+      insert crumb { span c1 { style { opacity: 0.7; font: { size: 11px } } text "Canvas-First Affordances" } }
+    }
+
+    div mid {
+      style extends midRow {}
+
+      s.SpatialIconSpine(theme: "dark", active: "components")
+
+      // Center Stage with Floating Selection Action Pill + Floating `I` Quick-Insert Palette!
+      div stageWrap {
+        style { display: flex; alignItems: center; justifyContent: center; gap: 24px; flex: 1 }
+
+        // Left: Floating Quick-Insert Palette (`I`) right near the canvas!
+        s.MistIsland(theme: "dark", shape: "card") {
+          style { width: 238px }
+          div qHead {
+            style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 14px, y: 11px }; borderBottom: { width: 1px, style: solid, color: rgba(210, 238, 232, 0.08) } }
+            div ql { style { display: inline-flex; alignItems: center; gap: 6px } i.IconSearch(size: "xs") span { style { font: { size: 11px }; color: #8ea5b2 } text "Insert anything…" } }
+            span k { style { font: { family: t.fontMono, size: 9px }; padding: { x: 5px, y: 1px }; radius: 4px; background: rgba(255, 255, 255, 0.08) } text "I" }
+          }
+          div qBody {
+            style { display: flex; flexDirection: column; gap: 4px; padding: 10px }
+            span c1 { style { font: { size: 9px, weight: 600, letterSpacing: 0.06em }; textTransform: uppercase; color: #7d929e; padding: { x: 6px, y: 3px } } text "PRIMITIVES" }
+            div i1 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 8px, y: 6px }; radius: 8px; background: rgba(110, 231, 183, 0.14); color: #6ee7b7; font: { size: 11px, weight: 600 } } div l { style { display: inline-flex; gap: 7px; alignItems: center } i.IconFrame(size: "xs") span { text "Stack Container" } } span r { style { font: { family: t.fontMono, size: 9px } } text "F" } }
+            div i2 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 8px, y: 6px }; radius: 8px; color: #c7d5dc; font: { size: 11px } } div l { style { display: inline-flex; gap: 7px; alignItems: center } i.IconType(size: "xs") span { text "Text Block" } } span r { style { font: { family: t.fontMono, size: 9px }; opacity: 0.5 } text "T" } }
+            span c2 { style { font: { size: 9px, weight: 600, letterSpacing: 0.06em }; textTransform: uppercase; color: #7d929e; padding: { top: 8px, right: 6px, bottom: 3px, left: 6px } } text "COMPONENTS & SHADERS" }
+            div i3 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 8px, y: 6px }; radius: 8px; color: #c7d5dc; font: { size: 11px } } div l { style { display: inline-flex; gap: 7px; alignItems: center } i.IconComponent(size: "xs") span { text "Button · Primary" } } span r { style { font: { size: 9px }; color: #a5b4fc } text "UI" } }
+            div i4 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 8px, y: 6px }; radius: 8px; color: #c7d5dc; font: { size: 11px } } div l { style { display: inline-flex; gap: 7px; alignItems: center } i.IconSparkles(size: "xs") span { text "liquid-glass" } } span r { style { font: { size: 9px }; color: #6ee7b7 } text "Shader" } }
+          }
+        }
+
+        // Center: Floating Selection Action Orbit Pill hovering directly above the Peeking Card!
+        div cardOrbit {
+          style { display: flex; flexDirection: column; alignItems: center; gap: 12px }
+
+          s.MistIsland(theme: "dark", shape: "pill") {
+            style { height: 34px; padding: { x: 10px, y: 0 }; gap: 8px; border: { width: 1px, style: solid, color: rgba(129, 140, 248, 0.4) } }
+            span a { style { font: { size: 11px, weight: 600 }; color: #6ee7b7 } text "◆ PricingCard" }
+            span sep { style { width: 1px; height: 12px; background: rgba(210, 238, 232, 0.14) } }
+            span b { style { font: { size: 10px }; color: #b5c6ce } text "Swap" }
+            span c { style { font: { size: 10px }; color: #b5c6ce } text "Pin" }
+            span d { style { padding: { x: 8px, y: 3px }; radius: 999px; background: rgba(129, 140, 248, 0.2); color: #a5b4fc; font: { size: 10px, weight: 600 } } text "✦ Direct" }
+          }
+
+          s.SpatialHeroCard(theme: "dark", state: "peeking") {
+            insert extra {
+              div peekBanner {
+                style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 10px, y: 6px }; radius: 8px; background: rgba(129, 140, 248, 0.14); border: { width: 1px, style: dashed, color: rgba(129, 140, 248, 0.45) } }
+                span t { style { font: { size: 10px, weight: 600 }; color: #a5b4fc } text "Live Hover-Peek · ◆ space4 (8px)" }
+                span k { style { font: { family: t.fontMono, size: 9px }; color: #a5b4fc } text "↵ Apply" }
+              }
+            }
+          }
+        }
+      }
+
+      // Right Floating Inspector + Live Smart Autocomplete Popover docked neatly beside it
+      div rightStack {
+        style { display: flex; flexDirection: column; gap: 10px; alignItems: flex-end }
+        s.MistIsland(theme: "dark", shape: "card") {
+          style { width: 282px }
+          s.CarbonTabBar(theme: "dark") {
+            insert tabs {
+              s.CarbonTab(theme: "dark", active: true) { text "Design" }
+              s.CarbonTab(theme: "dark") { text "Props" }
+              s.CarbonTab(theme: "dark") { text "Motion" }
+            }
+          }
+          div pWrap {
+            style { display: flex; flexDirection: column; gap: 10px; padding: 14px }
+            div fRow {
+              style { display: flex; alignItems: center; justifyContent: space-between; gap: 8px }
+              span l { style { width: 52px; font: { size: 11px, weight: 500 }; color: #818cf8 } text "Gap" }
+              div box {
+                style { flex: 1; display: flex; alignItems: center; justifyContent: space-between; height: 28px; padding: { x: 9px, y: 0 }; radius: 8px; background: rgba(129, 140, 248, 0.12); border: { width: 1px, style: solid, color: #818cf8 } }
+                span txt { style { font: { family: t.fontMono, size: 11px } } text "8px|" }
+                span tag { style { font: { size: 9px, weight: 600 }; color: #a5b4fc } text "MATCH" }
+              }
+            }
+            p.SmartAutocompletePopover
+          }
+        }
+      }
+    }
+
+    div bottom {
+      style extends bottomRow {}
+      span lStat { style extends badgePill {} text "Eyes stay on canvas · Orbit Pill + Hover-Peek" }
+      s.SpatialBottomCapsule(theme: "dark", dockMode: "hybrid")
+      span rStat { style extends badgePill {} text "Type 8px -> ◆ space4" }
+    }
+  }
+}
+
+// ============================================================================
+// S04 · SPATIAL DOODLE, SHOTGUN GHOST ORBIT & FLOATING AI CARBON TAB
+// ============================================================================
+
+/**
+ * @frame(x: 1560, y: 1020, width: 1440, height: 900)
+ */
+public component S04_SpatialDoodleAndShotgun {
+  render div root {
+    style extends mistStageDark {}
+
+    s.SpatialTopBar(theme: "dark") {
+      insert title { span t1 { style { font: { size: 12px, weight: 600 } } text "S04 · Spatial Doodle & Shotgun" } }
+      insert crumb { span c1 { style { opacity: 0.7; font: { size: 11px } } text "Sketch -> Remix -> Apply" } }
+    }
+
+    div mid {
+      style extends midRow {}
+
+      s.SpatialIconSpine(theme: "dark", active: "layers")
+
+      // Vast Open Stage: Primary Doodle Card + Floating Shotgun Ghost Variations + Scoped Impact Pill
+      div stageCenter {
+        style { display: flex; alignItems: center; justifyContent: center; gap: 22px; flex: 1 }
+
+        div primaryStack {
+          style { display: flex; flexDirection: column; alignItems: center; gap: 12px }
+
+          s.SpatialHeroCard(theme: "dark") {
+            insert extra {
+              div doodleWell {
+                style {
+                  display: flex
+                  alignItems: center
+                  justifyContent: space-between
+                  padding: 12px
+                  radius: 12px
+                  background: rgba(110, 231, 183, 0.08)
+                  border: { width: 1px, style: dashed, color: rgba(110, 231, 183, 0.4) }
+                }
+                svg ink(viewBox: "0 0 180 40", fill: "none") {
+                  style { width: 170px; height: 38px; color: #6ee7b7 }
+                  path p1(stroke: "currentColor", stroke-width: "2.2", stroke-linecap: "round", d: "M12 22 C 16 7, 56 6, 60 20 C 62 34, 18 35, 12 22")
+                  path p2(stroke: "currentColor", stroke-width: "2.2", stroke-linecap: "round", stroke-linejoin: "round", d: "M74 21 C 102 10, 134 10, 162 20 M 152 12 L 164 20 L 152 27")
+                }
+                span lbl { style { font: { size: 10px, weight: 600 }; color: #6ee7b7 } text "Float right ->" }
+              }
+            }
+          }
+
+          // Whisper-quiet Floating Scope Card
+          s.MistIsland(theme: "dark", shape: "pill") {
+            style { height: 38px; padding: { x: 14px, y: 0 }; gap: 12px }
+            span q { style { font: { size: 11px }; color: #b5c6ce } text "Apply to:" }
+            span b1 { style { padding: { x: 9px, y: 4px }; radius: 999px; background: rgba(255, 255, 255, 0.08); font: { size: 10px, weight: 500 } } text "This copy" }
+            span b2 { style { padding: { x: 9px, y: 4px }; radius: 999px; background: rgba(110, 231, 183, 0.18); color: #6ee7b7; font: { size: 10px, weight: 600 } } text "All 8 screens" }
+          }
+        }
+
+        // Floating Translucent Ghost Variation Cards
+        div ghosts {
+          style { display: flex; flexDirection: column; gap: 14px }
+
+          s.MistIsland(theme: "dark", shape: "card") {
+            style { width: 230px; padding: 16px; gap: 8px; border: { width: 1px, style: dashed, color: rgba(110, 231, 183, 0.42) } }
+            div gh1 {
+              style { display: flex; alignItems: center; justifyContent: space-between }
+              span b { style { font: { size: 10px, weight: 600 }; color: #6ee7b7 } text "Option B · Editorial" }
+              span k { style { padding: { x: 8px, y: 3px }; radius: 999px; background: #6ee7b7; color: #0a1416; font: { size: 10px, weight: 600 } } text "Keep" }
+            }
+            span d { style { font: { size: 11px }; color: #8ea5b2 } text "Luminous frosted border + gentle scroll parallax." }
+            div bar { style { height: 42px; radius: 10px; background: rgba(110, 231, 183, 0.08); border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.16) } } }
+          }
+
+          s.MistIsland(theme: "dark", shape: "card") {
+            style { width: 230px; padding: 16px; gap: 8px; border: { width: 1px, style: dashed, color: rgba(210, 238, 232, 0.18) } }
+            div gh2 {
+              style { display: flex; alignItems: center; justifyContent: space-between }
+              span b { style { font: { size: 10px, weight: 600 }; color: #9eb0b8 } text "Option C · Whisper" }
+              span k { style { padding: { x: 8px, y: 3px }; radius: 999px; background: rgba(255, 255, 255, 0.08); font: { size: 10px } } text "Keep" }
+            }
+            span d { style { font: { size: 11px }; color: #7d929e } text "Borderless mist surface with crisp mono pricing." }
+            div bar { style { height: 42px; radius: 10px; background: rgba(255, 255, 255, 0.04) } }
+          }
+        }
+      }
+
+      // Floating Right Glass Card switched to `✦ AI` Carbon Underline Tab!
+      s.MistIsland(theme: "dark", shape: "card") {
+        style { width: 296px }
+        s.CarbonTabBar(theme: "dark") {
+          insert tabs {
+            s.CarbonTab(theme: "dark") { text "Design" }
+            s.CarbonTab(theme: "dark") { text "Props" }
+            s.CarbonTab(theme: "dark") { text "Motion" }
+            s.CarbonTab(theme: "dark", active: true, tone: "indigo") { text "✦ AI" }
+          }
+          insert trailing {
+            span stop { style { padding: { x: 8px, y: 2px }; radius: 999px; background: rgba(248, 113, 113, 0.16); color: #f87171; font: { size: 9px, weight: 600 } } text "Stop" }
+          }
+        }
+        div chat {
+          style { display: flex; flexDirection: column; gap: 12px; padding: 14px }
+          div uMsg {
+            style { display: flex; flexDirection: column; gap: 6px; padding: 12px; radius: 12px; background: rgba(255, 255, 255, 0.05); border: { width: 1px, style: solid, color: rgba(210, 238, 232, 0.08) } }
+            span uh { style { font: { size: 9px, weight: 600, letterSpacing: 0.05em }; color: #6ee7b7 } text "YOU · 2 DOODLE STROKES" }
+            span ut { style { font: { size: 11px }; lineHeight: 1.45 } text "Drift this card gently right on scroll; keep HeaderBar locked." }
+          }
+          div aMsg {
+            style { display: flex; flexDirection: column; gap: 10px; padding: 12px; radius: 12px; background: rgba(129, 140, 248, 0.09); border: { width: 1px, style: solid, color: rgba(129, 140, 248, 0.25) } }
+            div ah {
+              style { display: flex; justifyContent: space-between; alignItems: center }
+              span l { style { font: { size: 9px, weight: 600 }; color: #a5b4fc } text "✦ DOTWORK AI" }
+              span r { style { font: { family: t.fontMono, size: 9px }; color: #6ee7b7 } text "Rev #14" }
+            }
+            span at { style { font: { size: 11px }; color: #c7d5dc; lineHeight: 1.4 } text "Drafted 2 spatial options. Tune the float feel directly:" }
+            div knob {
+              style { display: flex; flexDirection: column; gap: 6px; padding: 10px; radius: 10px; background: rgba(12, 17, 24, 0.72) }
+              div kh { style { display: flex; justifyContent: space-between } span k1 { style { font: { size: 10px, weight: 500 } } text "Float Intensity" } span k2 { style { font: { family: t.fontMono, size: 10px }; color: #6ee7b7 } text "0.62" } }
+              p.SliderTrack(sweetBand: true) {
+                insert readout { p.UnitValue { insert number { text "62" } insert unit { text "%" } } }
+              }
+            }
+            div chips {
+              style { display: flex; gap: 6px }
+              span c1 { style { padding: { x: 10px, y: 4px }; radius: 999px; background: #6ee7b7; color: #0a1416; font: { size: 10px, weight: 600 } } text "Apply" }
+              span c2 { style { padding: { x: 10px, y: 4px }; radius: 999px; background: rgba(255, 255, 255, 0.08); font: { size: 10px } } text "Softer" }
+              span c3 { style { padding: { x: 10px, y: 4px }; radius: 999px; background: rgba(255, 255, 255, 0.05); color: #8ea5b2; font: { size: 10px } } text "Undo" }
+            }
+          }
+        }
+      }
+    }
+
+    // Bottom: Floating Doodle Lens Pill (`Sketch <-> Rendered`) + Spatial Capsule
+    div bottom {
+      style extends bottomRow {}
+      span lStat { style extends badgePill {} text "Finding Light Sketch <-> Rendered Lens" }
+      div dockGroup {
+        style { display: flex; alignItems: center; gap: 10px }
+        s.MistIsland(theme: "dark", shape: "pill") {
+          style { height: 40px; border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.35) } }
+          span sk { style { padding: { x: 9px, y: 4px }; radius: 999px; background: rgba(110, 231, 183, 0.18); color: #6ee7b7; font: { size: 10px, weight: 600 } } text "Sketch" }
+          span rn { style { padding: { x: 8px, y: 4px }; color: #8ea5b2; font: { size: 10px } } text "Rendered" }
+          span go { style { padding: { x: 10px, y: 4px }; radius: 999px; background: #edf3f2; color: #0d131a; font: { size: 10px, weight: 600 } } text "Send Doodle" }
+        }
+        s.SpatialBottomCapsule(theme: "dark", dockMode: "zeroAi")
+      }
+      span rStat { style extends badgePill {} text "HeaderBar · AI Locked" }
+    }
+  }
+}
+
+// ============================================================================
+// S05 · FROSTED DAYLIGHT MIST + SYNCED RESPONSIVE BREAKPOINTS
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 2000, width: 1440, height: 900)
+ */
+public component S05_FrostedDaylightMist {
+  render div root {
+    style extends mistStageDaylight {}
+
+    s.SpatialTopBar(theme: "daylight") {
+      insert title { span t1 { style { font: { size: 12px, weight: 600 } } text "S05 · Frosted Daylight Mist" } }
+      insert crumb { span c1 { style { opacity: 0.7; font: { size: 11px } } text "Synced Breakpoints · mode: daylight" } }
+    }
+
+    div mid {
+      style extends midRow {}
+
+      s.SpatialIconSpine(theme: "daylight", active: "layers")
+
+      // Synced Desktop + Mobile Breakpoint Artboards side-by-side!
+      div breakpoints {
+        style { display: flex; alignItems: center; justifyContent: center; gap: 28px; flex: 1 }
+
+        div deskWrap {
+          style { display: flex; flexDirection: column; gap: 8px }
+          div dh {
+            style { display: flex; justifyContent: space-between; padding: { x: 4px, y: 0 } }
+            span a { style { font: { size: 11px, weight: 600 }; color: #334155 } text "Desktop" }
+            span b { style { font: { family: t.fontMono, size: 10px }; color: #0f766e } text "1440px · Base" }
+          }
+          s.SpatialHeroCard(theme: "daylight")
+        }
+
+        div mobWrap {
+          style { display: flex; flexDirection: column; gap: 8px }
+          div mh {
+            style { display: flex; justifyContent: space-between; padding: { x: 4px, y: 0 } }
+            span a { style { font: { size: 11px, weight: 600 }; color: #334155 } text "Mobile" }
+            span b { style { padding: { x: 6px, y: 1px }; radius: 999px; background: rgba(67, 56, 202, 0.1); color: #4338ca; font: { family: t.fontMono, size: 9px, weight: 600 } } text "trigger: mobile" }
+          }
+          div mobCard {
+            style {
+              display: flex
+              flexDirection: column
+              gap: 12px
+              width: 236px
+              padding: 18px
+              radius: 22px
+              background: #ffffff
+              border: { width: 1.5px, style: solid, color: rgba(15, 28, 42, 0.14) }
+              shadow: { x: 0, y: 18px, blur: 42px, color: rgba(15, 28, 42, 0.1) }
+              color: #101923
+            }
+            span pill { style { alignSelf: flex-start; padding: { x: 7px, y: 2px }; radius: 999px; background: rgba(15, 118, 110, 0.1); color: #0f766e; font: { size: 9px, weight: 600 } } text "STUDIO PASS" }
+            span h { style { font: { size: 16px, weight: 600 }; lineHeight: 1.2 } text "Craft without friction" }
+            span p { style { font: { size: 11px }; color: #475569; lineHeight: 1.4 } text "Automatically reflows when viewport < 640px." }
+            span btn { style { textAlign: center; padding: { x: 12px, y: 8px }; radius: 999px; background: #0f172a; color: #ffffff; font: { size: 11px, weight: 600 } } text "$24 / mo · Start" }
+          }
+        }
+      }
+
+      // Floating Frosted Daylight Inspector with Teal Carbon Underline Tabs!
+      s.MistIsland(theme: "daylight", shape: "card") {
+        style { width: 286px }
+        s.CarbonTabBar(theme: "daylight") {
+          insert tabs {
+            s.CarbonTab(theme: "daylight", active: true) { text "Design" }
+            s.CarbonTab(theme: "daylight") { text "Props" }
+            s.CarbonTab(theme: "daylight") { text "Motion" }
+            s.CarbonTab(theme: "daylight") { text "✦ AI" }
+          }
+        }
+        s.MistInspectorBody(theme: "daylight")
+      }
+    }
+
+    div bottom {
+      style extends bottomRow {}
+      span lStat { style extends badgePill { background: rgba(255, 255, 255, 0.78); color: #475569; border: { width: 1px, style: solid, color: rgba(15, 28, 42, 0.1) } } text "Frosted Ice Mist · Same Tokens, Zero Extra CSS" }
+      s.SpatialBottomCapsule(theme: "daylight", dockMode: "hybrid")
+      span rStat { style extends badgePill { background: rgba(255, 255, 255, 0.78); color: #475569; border: { width: 1px, style: solid, color: rgba(15, 28, 42, 0.1) } } text "2 Breakpoints Synced" }
+    }
+  }
+}
+
+// ============================================================================
+// S06 · EDGE-TO-EDGE 3D & MOUNTED SHADER SPATIAL HUD
+// ============================================================================
+
+/**
+ * @frame(x: 1560, y: 2000, width: 1440, height: 900)
+ */
+public component S06_SpatialModularEngineHud {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      width: 100%
+      height: 100%
+      padding: 18px
+      background: "radial-gradient(circle at 48% 46%, #1b2838 0%, #0f1622 48%, #070b11 100%)"
+      color: #edf3f2
+      font: { family: t.fontSans, size: 12px }
+      overflow: hidden
+    }
+
+    s.SpatialTopBar(theme: "dark") {
+      insert title { span t1 { style { font: { size: 12px, weight: 600 } } text "S06 · Spatial 3D & Shader HUD" } }
+      insert crumb { span c1 { style { opacity: 0.7; font: { size: 11px } } text "solaris-arena + liquid-glass" } }
+    }
+
+    div mid {
+      style extends midRow {}
+
+      // Left Floating Scene Entities Island
+      s.MistIsland(theme: "dark", shape: "card") {
+        style { width: 224px }
+        s.CarbonTabBar(theme: "dark") {
+          insert tabs {
+            s.CarbonTab(theme: "dark", active: true) { text "Entities" }
+            s.CarbonTab(theme: "dark") { text "Shaders" }
+          }
+          insert trailing { i.IconPlus(size: "xs") }
+        }
+        div ents {
+          style { display: flex; flexDirection: column; gap: 4px; padding: 12px }
+          div e1 {
+            style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 9px, y: 6px }; radius: 8px; background: rgba(110, 231, 183, 0.15); color: #edf3f2; font: { size: 11px, weight: 600 } }
+            div l { style { display: inline-flex; alignItems: center; gap: 7px } i.IconDiamond(size: "xs") span { text "PlayerShip" } }
+            span b { style { font: { size: 9px }; color: #6ee7b7 } text "3D" }
+          }
+          div e2 {
+            style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 6px, right: 9px, bottom: 6px, left: 20px }; radius: 8px; color: #9eb0b8; font: { size: 11px } }
+            div l { style { display: inline-flex; alignItems: center; gap: 7px } i.IconSparkles(size: "xs") span { text "ShieldGlass" } }
+            span b { style { font: { size: 9px }; color: #a5b4fc } text "Metal" }
+          }
+          div e3 {
+            style { display: flex; alignItems: center; gap: 7px; padding: { x: 9px, y: 6px }; radius: 8px; color: #8ea5b2; font: { size: 11px } }
+            i.IconBox(size: "xs")
+            span { text "EnemyDrone · 3" }
+          }
+          div e4 {
+            style { display: flex; alignItems: center; gap: 7px; padding: { x: 9px, y: 6px }; radius: 8px; color: #8ea5b2; font: { size: 11px } }
+            i.IconBox(size: "xs")
+            span { text "SolarShard" }
+          }
+        }
+      }
+
+      // Luminous Edge-to-Edge 3D / Liquid-Glass Hero Visual Focal Point
+      div viewportCenter {
+        style extends centerCol {}
+        div orbRing {
+          style {
+            display: flex
+            flexDirection: column
+            alignItems: center
+            justifyContent: center
+            gap: 10px
+            width: 300px
+            height: 300px
+            radius: 999px
+            background: "radial-gradient(circle at 35% 32%, rgba(110, 231, 183, 0.24), rgba(129, 140, 248, 0.16) 52%, rgba(15, 22, 34, 0.4) 100%)"
+            border: { width: 1.5px, style: solid, color: rgba(110, 231, 183, 0.42) }
+            shadow: { x: 0, y: 0, blur: 84px, color: rgba(110, 231, 183, 0.18) }
+          }
+          span lbl { style { font: { family: t.fontMono, size: 10px, weight: 600, letterSpacing: 0.08em }; color: #6ee7b7 } text "PLAYERSHIP · LIQUID-GLASS" }
+          span xyz { style { font: { family: t.fontMono, size: 12px }; color: #edf3f2 } text "X 0.0   Y 1.4   Z -3.2" }
+          div plat {
+            style { display: inline-flex; gap: 6px }
+            span p1 { style { padding: { x: 7px, y: 2px }; radius: 999px; background: rgba(110, 231, 183, 0.16); color: #6ee7b7; font: { size: 9px, weight: 600 } } text "WebGPU ✓" }
+            span p2 { style { padding: { x: 7px, y: 2px }; radius: 999px; background: rgba(110, 231, 183, 0.16); color: #6ee7b7; font: { size: 9px, weight: 600 } } text "iOS Metal ✓" }
+          }
+        }
+      }
+
+      // Right Floating Inspector Card — Schema-Driven Shader & 3D Transform (Zero HTML Controls!)
+      s.MistIsland(theme: "dark", shape: "card") {
+        style { width: 290px }
+        s.CarbonTabBar(theme: "dark") {
+          insert tabs {
+            s.CarbonTab(theme: "dark", active: true) { text "Optics" }
+            s.CarbonTab(theme: "dark") { text "Transform" }
+            s.CarbonTab(theme: "dark") { text "Physics" }
+          }
+        }
+        div engBody {
+          style { display: flex; flexDirection: column; gap: 12px; padding: 16px }
+          div seg {
+            style { display: flex; gap: 4px; padding: 3px; radius: 9px; background: rgba(10, 14, 20, 0.65) }
+            span a { style { flex: 1; textAlign: center; padding: { x: 6px, y: 4px }; radius: 6px; color: #7d929e; font: { size: 10px } } text "Entity Mesh" }
+            span b { style { flex: 1; textAlign: center; padding: { x: 6px, y: 4px }; radius: 6px; background: rgba(110, 231, 183, 0.16); color: #6ee7b7; font: { size: 10px, weight: 600 } } text "Mounted Glass" }
+          }
+
+          div sl1 {
+            style { display: flex; flexDirection: column; gap: 5px }
+            div h { style { display: flex; justifyContent: space-between } span l { style { font: { size: 11px }; color: #b5c6ce } text "Refraction" } span sw { style { font: { size: 9px, weight: 600 }; color: #6ee7b7 } text "@sweet" } }
+            p.SliderTrack(sweetBand: true) { insert readout { p.UnitValue { insert number { text "0.62" } insert unit { text "" } } } }
+          }
+
+          div sl2 {
+            style { display: flex; flexDirection: column; gap: 5px }
+            div h { style { display: flex; justifyContent: space-between } span l { style { font: { size: 11px }; color: #b5c6ce } text "Frost Blur" } span v { style { font: { family: t.fontMono, size: 10px }; color: #7d929e } text "18px" } }
+            p.SliderTrack(fill: "low", sweetBand: true) { insert readout { p.UnitValue { insert number { text "18" } insert unit { text "px" } } } }
+          }
+
+          div sl3 {
+            style { display: flex; flexDirection: column; gap: 5px }
+            div h { style { display: flex; justifyContent: space-between } span l { style { font: { size: 11px }; color: #b5c6ce } text "Specular Rim" } span v { style { font: { family: t.fontMono, size: 10px }; color: #7d929e } text "0.84" } }
+            p.SliderTrack(fill: "high") { insert readout { p.UnitValue { insert number { text "0.84" } insert unit { text "" } } } }
+          }
+
+          div vecRow {
+            style { display: flex; flexDirection: column; gap: 6px; padding: { top: 8px, right: 0, bottom: 0, left: 0 }; borderTop: { width: 1px, style: solid, color: rgba(210, 238, 232, 0.08) } }
+            span vh { style { font: { size: 10px, weight: 600, letterSpacing: 0.06em }; textTransform: uppercase; color: #7d929e } text "POSITION (VEC3)" }
+            div grid3 {
+              style { display: grid; gridTemplateColumns: "1fr 1fr 1fr"; gap: 6px }
+              div vx { style { display: flex; justifyContent: space-between; padding: { x: 8px, y: 6px }; radius: 7px; background: rgba(255, 255, 255, 0.05) } span a { style { font: { size: 9px }; color: #7d929e } text "X" } span b { style { font: { family: t.fontMono, size: 10px } } text "0.0" } }
+              div vy { style { display: flex; justifyContent: space-between; padding: { x: 8px, y: 6px }; radius: 7px; background: rgba(255, 255, 255, 0.05) } span a { style { font: { size: 9px }; color: #7d929e } text "Y" } span b { style { font: { family: t.fontMono, size: 10px } } text "1.4" } }
+              div vz { style { display: flex; justifyContent: space-between; padding: { x: 8px, y: 6px }; radius: 7px; background: rgba(255, 255, 255, 0.05) } span a { style { font: { size: 9px }; color: #7d929e } text "Z" } span b { style { font: { family: t.fontMono, size: 10px } } text "-3.2" } }
+            }
+          }
+        }
+      }
+    }
+
+    // Bottom Floating Simulation HUD Capsule!
+    div bottom {
+      style extends bottomRow {}
+      span lStat { style extends badgePill {} text "Zero HTML Clutter · Edge-to-Edge Viewport" }
+      s.MistIsland(theme: "dark", shape: "pill") {
+        style { height: 44px; padding: { x: 14px, y: 0 }; gap: 12px; border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.35) } }
+        span st { style { font: { size: 11px }; color: #fbbf24 } text "● Paused in Design" }
+        span play { style { padding: { x: 12px, y: 5px }; radius: 999px; background: #6ee7b7; color: #0b1416; font: { size: 11px, weight: 600 } } text "▶ Playtest 60fps" }
+        span rst { style { padding: { x: 10px, y: 5px }; radius: 999px; background: rgba(255, 255, 255, 0.08); font: { size: 11px } } text "Restart" }
+        span keys { style { font: { family: t.fontMono, size: 10px }; color: #8ea5b2 } text "WASD · Space · Esc" }
+      }
+      span rStat { style extends badgePill {} text "Simulation Clock" }
+    }
+  }
+}

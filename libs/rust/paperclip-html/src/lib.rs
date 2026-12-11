@@ -14,6 +14,7 @@ pub mod lens;
 pub mod lint;
 pub mod live;
 pub mod schema;
+pub mod style_model;
 
 pub use css::{
     emit_html_matrix_sheet, emit_html_preview, emit_html_preview_with, emit_react_dts,
@@ -43,3 +44,4 @@ pub use lens::{
 pub use lint::HtmlLinter;
 pub use live::{sanitize_live_css, HtmlLiveTarget};
 pub use schema::html_target_schema;
+pub use style_model::{HtmlStyleModel, HTML_INHERITABLE_PROPS, HTML_SHORTHAND_MAP};

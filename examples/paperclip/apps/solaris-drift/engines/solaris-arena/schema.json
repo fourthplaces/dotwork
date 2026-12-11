@@ -1,0 +1,380 @@
+{
+  "id": "custom/solaris-arena",
+  "label": "Solaris Drift Arena",
+  "description": "60fps mixed-media WebGL2 + vector arcade survival arena where every ship, enemy archetype, boss, and solar shard is a directly selectable, draggable, and inspectable Paperclip entity.",
+  "runtime": "web-dom",
+  "surface": "webgl2",
+  "mountable": true,
+  "embedModes": ["layer", "overlay"],
+  "platforms": ["web"],
+  "intentTags": [
+    "game",
+    "arcade",
+    "shooter",
+    "arena",
+    "space",
+    "neon",
+    "interactive-game",
+    "webgl2"
+  ],
+  "doodleSemantics": "Freehand strokes carve flight paths or spawn regions; motion arrows set drift vectors, boss sweep trajectories, or enemy attack lanes.",
+  "clarifiers": [
+    {
+      "id": "solaris-vibe",
+      "when": "when the arena atmosphere or difficulty pace is unspecified",
+      "question": "What visual mood and pace should the arena have?",
+      "options": [
+        "Deep Space Nebula (balanced arcade)",
+        "Cyber Grid (crisp neon vector)",
+        "Solar Flare (intense hyper speed)"
+      ]
+    }
+  ],
+  "elements": [
+    {
+      "tag": "SolarisArena",
+      "description": "Root 1280×800 WebGL2 nebula & gravity-grid arena containing editable game entities.",
+      "children": ["PlayerShip", "EnemyDrone", "BossShip", "SolarShard"],
+      "args": [
+        {
+          "name": "arenaTheme",
+          "label": "Arena Theme",
+          "type": "enum",
+          "options": ["nebula", "cyber-grid", "solar-flare", "void-prism"],
+          "default": "nebula",
+          "group": "Atmosphere",
+          "display": "segmented"
+        },
+        {
+          "name": "difficulty",
+          "label": "Difficulty",
+          "type": "enum",
+          "options": ["chill", "arcade", "hyper"],
+          "default": "arcade",
+          "group": "Gameplay",
+          "display": "pills"
+        },
+        {
+          "name": "bloom",
+          "label": "Glow Intensity",
+          "type": "number",
+          "min": 0.2,
+          "max": 1.6,
+          "step": 0.05,
+          "default": 1.05,
+          "group": "Atmosphere"
+        },
+        {
+          "name": "accentColor",
+          "label": "Grid Tint",
+          "type": "color",
+          "default": "#38bdf8",
+          "group": "Palette"
+        },
+        {
+          "name": "dangerColor",
+          "label": "Threat Tint",
+          "type": "color",
+          "default": "#fb7185",
+          "group": "Palette"
+        }
+      ]
+    },
+    {
+      "tag": "PlayerShip",
+      "description": "Playable starfighter entity — click, drag, resize, recolor, or swap hull silhouette directly on canvas.",
+      "children": "none",
+      "args": [
+        {
+          "name": "shape",
+          "label": "Hull Silhouette",
+          "type": "enum",
+          "options": ["viper", "interceptor", "delta", "nova-wing"],
+          "default": "viper",
+          "group": "Design",
+          "display": "segmented"
+        },
+        {
+          "name": "hullColor",
+          "label": "Hull Color",
+          "type": "color",
+          "default": "#38bdf8",
+          "group": "Design"
+        },
+        {
+          "name": "coreColor",
+          "label": "Cockpit Core",
+          "type": "color",
+          "default": "#ffffff",
+          "group": "Design"
+        },
+        {
+          "name": "scale",
+          "label": "Scale",
+          "type": "number",
+          "min": 0.6,
+          "max": 2.2,
+          "step": 0.05,
+          "default": 1.0,
+          "group": "Transform"
+        },
+        {
+          "name": "x",
+          "label": "X",
+          "type": "number",
+          "min": 40,
+          "max": 1240,
+          "step": 4,
+          "default": 640,
+          "group": "Transform",
+          "rowGroup": "pos"
+        },
+        {
+          "name": "y",
+          "label": "Y",
+          "type": "number",
+          "min": 40,
+          "max": 760,
+          "step": 4,
+          "default": 420,
+          "group": "Transform",
+          "rowGroup": "pos"
+        },
+        {
+          "name": "speed",
+          "label": "Thruster Speed",
+          "type": "number",
+          "min": 0.5,
+          "max": 2.0,
+          "step": 0.05,
+          "default": 1.0,
+          "group": "Combat"
+        },
+        {
+          "name": "fireRate",
+          "label": "Fire Rate",
+          "type": "number",
+          "min": 0.6,
+          "max": 2.2,
+          "step": 0.05,
+          "default": 1.0,
+          "group": "Combat"
+        },
+        {
+          "name": "shields",
+          "label": "Max Shields",
+          "type": "number",
+          "min": 1,
+          "max": 4,
+          "step": 1,
+          "default": 4,
+          "group": "Combat"
+        }
+      ]
+    },
+    {
+      "tag": "EnemyDrone",
+      "description": "Hostile enemy formation unit & archetype blueprint (Swarmer, Lancer, or Pulsar).",
+      "children": "none",
+      "args": [
+        {
+          "name": "kind",
+          "label": "Archetype",
+          "type": "enum",
+          "options": ["swarmer", "lancer", "pulsar"],
+          "default": "swarmer",
+          "group": "Archetype",
+          "display": "segmented"
+        },
+        {
+          "name": "color",
+          "label": "Glow Color",
+          "type": "color",
+          "default": "#fb7185",
+          "group": "Design"
+        },
+        {
+          "name": "scale",
+          "label": "Scale",
+          "type": "number",
+          "min": 0.6,
+          "max": 2.2,
+          "step": 0.05,
+          "default": 1.0,
+          "group": "Transform"
+        },
+        {
+          "name": "x",
+          "label": "X",
+          "type": "number",
+          "min": 40,
+          "max": 1240,
+          "step": 4,
+          "default": 280,
+          "group": "Transform",
+          "rowGroup": "pos"
+        },
+        {
+          "name": "y",
+          "label": "Y",
+          "type": "number",
+          "min": 40,
+          "max": 760,
+          "step": 4,
+          "default": 230,
+          "group": "Transform",
+          "rowGroup": "pos"
+        },
+        {
+          "name": "hp",
+          "label": "Hull HP",
+          "type": "number",
+          "min": 1,
+          "max": 20,
+          "step": 1,
+          "default": 2,
+          "group": "Combat"
+        },
+        {
+          "name": "speed",
+          "label": "Speed",
+          "type": "number",
+          "min": 0.5,
+          "max": 2.0,
+          "step": 0.05,
+          "default": 1.0,
+          "group": "Combat"
+        }
+      ]
+    },
+    {
+      "tag": "BossShip",
+      "description": "Solaris Dreadnought boss entity — controls visual scale, armor tint, core color, HP, and cannon spread.",
+      "children": "none",
+      "args": [
+        {
+          "name": "color",
+          "label": "Armor Color",
+          "type": "color",
+          "default": "#fb7185",
+          "group": "Design"
+        },
+        {
+          "name": "coreColor",
+          "label": "Core Halo",
+          "type": "color",
+          "default": "#fcd34d",
+          "group": "Design"
+        },
+        {
+          "name": "scale",
+          "label": "Scale",
+          "type": "number",
+          "min": 0.7,
+          "max": 2.0,
+          "step": 0.05,
+          "default": 1.0,
+          "group": "Transform"
+        },
+        {
+          "name": "x",
+          "label": "X",
+          "type": "number",
+          "min": 80,
+          "max": 1200,
+          "step": 4,
+          "default": 640,
+          "group": "Transform",
+          "rowGroup": "pos"
+        },
+        {
+          "name": "y",
+          "label": "Y",
+          "type": "number",
+          "min": 80,
+          "max": 720,
+          "step": 4,
+          "default": 175,
+          "group": "Transform",
+          "rowGroup": "pos"
+        },
+        {
+          "name": "hp",
+          "label": "Boss HP",
+          "type": "number",
+          "min": 15,
+          "max": 150,
+          "step": 1,
+          "default": 42,
+          "group": "Combat"
+        },
+        {
+          "name": "spreadCount",
+          "label": "Cannon Spread",
+          "type": "number",
+          "min": 3,
+          "max": 13,
+          "step": 2,
+          "default": 7,
+          "group": "Combat"
+        }
+      ]
+    },
+    {
+      "tag": "SolarShard",
+      "description": "Magnetic energy crystal pickup that charges the Solar Nova EMP gauge.",
+      "children": "none",
+      "args": [
+        {
+          "name": "color",
+          "label": "Crystal Color",
+          "type": "color",
+          "default": "#fcd34d",
+          "group": "Design"
+        },
+        {
+          "name": "scale",
+          "label": "Scale",
+          "type": "number",
+          "min": 0.6,
+          "max": 2.2,
+          "step": 0.05,
+          "default": 1.0,
+          "group": "Transform"
+        },
+        {
+          "name": "x",
+          "label": "X",
+          "type": "number",
+          "min": 40,
+          "max": 1240,
+          "step": 4,
+          "default": 470,
+          "group": "Transform",
+          "rowGroup": "pos"
+        },
+        {
+          "name": "y",
+          "label": "Y",
+          "type": "number",
+          "min": 40,
+          "max": 760,
+          "step": 4,
+          "default": 515,
+          "group": "Transform",
+          "rowGroup": "pos"
+        },
+        {
+          "name": "value",
+          "label": "Nova Charge",
+          "type": "number",
+          "min": 2,
+          "max": 40,
+          "step": 1,
+          "default": 10,
+          "group": "Gameplay"
+        }
+      ]
+    }
+  ]
+}

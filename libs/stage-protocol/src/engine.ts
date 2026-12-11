@@ -81,6 +81,13 @@ export type ComputedTransform2D = {
   scaleY: number;
 };
 
+export type ComputedFidelity =
+  | 'live-dom'
+  | 'live-simulator'
+  | 'live-device'
+  | 'live-gpu'
+  | 'baseline';
+
 export type ComputedNodeState = {
   nodeId: string;
   sourceId: string;
@@ -96,6 +103,10 @@ export type ComputedNodeState = {
   properties: Record<string, unknown>;
   activeVariants?: string[];
   resolvedTokens?: Record<string, unknown>;
+  /** Fidelity of these live computed measurements (`'live-dom'`, `'live-simulator'`, `'baseline'`, etc.). */
+  fidelity?: ComputedFidelity;
+  /** Document AST revision stamped alongside `selectionRev` for strict stale-response fencing. */
+  revision?: number;
   /** Monotonic selection revision fence for async native/worker hosts. */
   selectionRev?: number;
 };

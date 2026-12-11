@@ -32,6 +32,7 @@ pub mod mutate;
 pub mod outline;
 pub mod overrides;
 pub mod parser;
+pub mod provenance;
 pub mod resolver;
 pub mod schema;
 pub mod semantic;
@@ -93,9 +94,17 @@ pub use eval::{
     PropertyOrigin,
 };
 pub use overrides::{
-    collect_overridable_parts, resolve_instance_overrides, resolve_variant_activations,
-    strip_prefix_for_part, OverridablePart, OverridablePartKind, ResolvedChildComponentOverride,
-    ResolvedInstanceOverrides, ResolvedNodeOverride, ResolvedVariantActivations,
+    collect_overridable_parts, forward_scoped_overrides, resolve_instance_overrides,
+    resolve_variant_activations, strip_prefix_for_part, OverridablePart, OverridablePartKind,
+    ResolvedChildComponentOverride, ResolvedInstanceOverrides, ResolvedNodeOverride,
+    ResolvedVariantActivations, ScopedOverride,
+};
+pub use provenance::{
+    normalize_prop_key, push_property_with_shorthands, split_important_value, Appearance,
+    BaselineProp, ContrastLevel, EnvironmentContext, InactiveAssignment, InactiveReason,
+    IneffectiveHint, LayerMode, LayerOrigin, LayerStatus, LayoutDir, OriginCause, PropHop,
+    PropertyLayer, PropertyStack, SchemaStyleModel, StyleModelRegistry, TargetStyleModel,
+    TextScale, ValueFidelity,
 };
 pub use expand::{
     collect_declared_slots, make_virt_id, partition_instance_slots, resolve_instance_component,
@@ -129,8 +138,9 @@ pub use infer::{
     TokenCategory, TokenDependent, TypeOrigin,
 };
 pub use inspect::{
-    inspect_node, inspect_node_with_registry, inspect_style_mixin, materialize_slot_fallback,
-    InspectedNode, InspectedSlotInfo, InspectedStyleMixin,
+    inspect_node, inspect_node_with_options, inspect_node_with_registry, inspect_style_mixin,
+    materialize_slot_fallback, InspectOptions, InspectedNode, InspectedSlotInfo,
+    InspectedStyleMixin,
 };
 pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, MutationOp};
 pub use outline::{outline_graph, AstOutline, OutlineOptions};

@@ -40,6 +40,22 @@ impl EngineSynthesizer for HtmlSynthesizer {
             label: "Paperclip HTML / UI".to_string(),
             description: Some("Zero-cascade Paperclip UI component and design token synthesis.".to_string()),
             kind: "builtin".to_string(),
+            platforms: vec!["web".to_string()],
+            intent_tags: vec![
+                "ui".to_string(),
+                "layout".to_string(),
+                "html".to_string(),
+                "css".to_string(),
+                "card".to_string(),
+                "dashboard".to_string(),
+                "typography".to_string(),
+                "form".to_string(),
+            ],
+            doodle_semantics: Some(
+                "Freehand strokes indicate layout regions, wireframes, or elements to reshape/reposition; arrows indicate alignment, swap, or scroll/transition direction."
+                    .to_string(),
+            ),
+            clarifiers: Vec::new(),
             supports_doodle_input: true,
             supports_motion_arrows: false,
             supports_layer_slicing: false,

@@ -53,6 +53,27 @@ export interface EngineTriggerSchema {
   description?: string;
 }
 
+export interface EnginePipelineClarifierSpec {
+  id: string;
+  when?: string;
+  question: string;
+  options?: string[];
+}
+
+export interface EnginePipelineSpec {
+  label?: string;
+  description?: string;
+  platforms?: Array<'web' | 'ios' | 'android' | 'macos' | string>;
+  intentTags?: string[];
+  doodleSemantics?: string;
+  clarifiers?: EnginePipelineClarifierSpec[];
+  supportsDoodleInput?: boolean;
+  supportsMotionArrows?: boolean;
+  supportsLayerSlicing?: boolean;
+  supportsPrivateDrafts?: boolean;
+  promptGuide?: string;
+}
+
 export interface EngineTargetSchema {
   id?: string;
   target?: string;
@@ -70,6 +91,11 @@ export interface EngineTargetSchema {
   embedModes?: string[];
   acceptsChildrenFrom?: string[];
   allowUnknownElements?: boolean;
+  platforms?: Array<'web' | 'ios' | 'android' | 'macos' | string>;
+  intentTags?: string[];
+  doodleSemantics?: string;
+  clarifiers?: EnginePipelineClarifierSpec[];
+  pipeline?: EnginePipelineSpec;
   elements?: EngineElementSchema[];
   triggers?: EngineTriggerSchema[];
 }

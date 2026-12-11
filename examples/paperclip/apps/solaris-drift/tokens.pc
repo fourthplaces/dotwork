@@ -1,0 +1,18 @@
+public token bgVoid = #04070f
+public token bgGlass = rgba(7, 12, 24, 0.72)
+public token bgGlassStrong = rgba(6, 10, 22, 0.86)
+public token borderSubtle = rgba(148, 163, 184, 0.16)
+public token borderGlow = rgba(56, 189, 248, 0.36)
+
+public token ink = #f8fafc
+public token inkMuted = #94a3b8
+public token inkDim = #64748b
+
+public token plasma = #38bdf8
+public token solar = #fcd34d
+public token nova = #fb7185
+public token shield = #34d399
+public token pulsar = #c084fc
+
+public token fontSans = "Inter", -apple-system, BlinkMacSystemFont, sans-serif
+public token fontMono = "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace

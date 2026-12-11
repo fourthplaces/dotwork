@@ -151,6 +151,37 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     .to_string(),
             ),
             kind: "builtin".to_string(),
+            platforms: vec![
+                "web".to_string(),
+                "ios".to_string(),
+                "android".to_string(),
+                "macos".to_string(),
+            ],
+            intent_tags: vec![
+                "painterly".to_string(),
+                "brushwork".to_string(),
+                "watercolor".to_string(),
+                "gouache".to_string(),
+                "ink".to_string(),
+                "illustration".to_string(),
+                "storybook".to_string(),
+                "living-painting".to_string(),
+                "sliced-layers".to_string(),
+            ],
+            doodle_semantics: Some(
+                "Freehand strokes define the silhouette, composition, and regions to paint; motion arrows map to wind direction, parallax drift, and animated layer flow."
+                    .to_string(),
+            ),
+            clarifiers: vec![super::PipelineClarifierSpec {
+                id: "brushwork-style".to_string(),
+                when: Some("when painting style or motion mood is unspecified".to_string()),
+                question: "What painterly feel should this have?".to_string(),
+                options: vec![
+                    "Soft watercolor & ink".to_string(),
+                    "Rich gouache & brushwork".to_string(),
+                    "Crisp editorial woodblock".to_string(),
+                ],
+            }],
             supports_doodle_input: true,
             supports_motion_arrows: true,
             supports_layer_slicing: true,

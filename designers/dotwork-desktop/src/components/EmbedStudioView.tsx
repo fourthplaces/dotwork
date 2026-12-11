@@ -49,31 +49,49 @@ interface SessionListItem {
   sourcePath?: string | null;
 }
 
-function snapshotToTab(resolved: ResolvedSession): OpenedTab {
+function snapshotToTab(resolved: ResolvedSession, engineOverride?: string | null): OpenedTab {
   const snap = resolved.snapshot as StudioSessionSnapshot & {
     engine?: string | null;
+    targetId?: string | null;
     renderModuleId?: string | null;
     activePcPath?: string | null;
     sourcePath?: string | null;
-    pcEntries?: Array<{ target?: unknown; active?: unknown }>;
+    pcEntries?: Array<{ path?: unknown; target?: unknown; active?: unknown }>;
   };
   const pcEntries = Array.isArray(snap.pcEntries) ? snap.pcEntries : [];
-  const activeEntry = pcEntries.find((e) => e?.active === true) ?? pcEntries[0];
+  const normPath = (p: unknown) =>
+    typeof p === 'string' ? p.replace(/^\/+/, '').replace(/^pc\//, '') : '';
+  const activePcNorm = normPath(snap.activePcPath);
+  const activeEntry =
+    (activePcNorm ? pcEntries.find((e) => normPath(e?.path) === activePcNorm) : undefined) ??
+    pcEntries.find((e) => e?.active === true) ??
+    pcEntries[0];
   const activeEntryTarget =
     typeof activeEntry?.target === 'string' &&
     activeEntry.target.trim().length > 0 &&
     activeEntry.target !== 'any'
       ? activeEntry.target.trim()
       : null;
+  const snapTargetId =
+    typeof snap.targetId === 'string' &&
+    snap.targetId.trim().length > 0 &&
+    snap.targetId !== 'any'
+      ? snap.targetId.trim()
+      : null;
   const activeHtmlEntry = pcEntries.some((e) => e?.active === true && e?.target === 'html');
   const anyActiveEntry = pcEntries.some((e) => e?.active === true);
   const fallbackHtmlEntry = !anyActiveEntry && pcEntries[0]?.target === 'html';
   const inferredTargetId =
-    (typeof snap.engine === 'string' && snap.engine.includes('/') ? snap.engine : null) ??
+    engineOverride ??
     activeEntryTarget ??
+    snapTargetId ??
+    (typeof snap.engine === 'string' && snap.engine.includes('/') ? snap.engine : null) ??
     undefined;
   const inferredEngine =
-    (typeof snap.engine === 'string' && snap.engine) ||
+    engineOverride ??
+    activeEntryTarget ??
+    snapTargetId ??
+    (typeof snap.engine === 'string' && snap.engine.trim().length > 0 ? snap.engine : null) ??
     (snap.renderModuleId
       ? 'render-module'
       : activeHtmlEntry || fallbackHtmlEntry
@@ -475,9 +493,15 @@ export function EmbedStudioView(): React.ReactElement {
     return () => window.clearTimeout(timer);
   }, [resolved?.sessionId]);
 
+  const [engineOverride, setEngineOverride] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEngineOverride(null);
+  }, [resolved?.sessionId]);
+
   const studioConfig = useMemo(() => {
     if (!resolved) return null;
-    const tab = snapshotToTab(resolved);
+    const tab = snapshotToTab(resolved, engineOverride);
     const customMap = resolved.customPlugins.length
       ? { [tab.sessionId]: resolved.customPlugins }
       : {};
@@ -489,7 +513,7 @@ export function EmbedStudioView(): React.ReactElement {
       label: eng.capabilities.label,
     }));
     return { tab, project, activeEngineId, engines };
-  }, [resolved]);
+  }, [resolved, engineOverride]);
 
   if (loading) {
     return (
@@ -546,6 +570,7 @@ export function EmbedStudioView(): React.ReactElement {
           enginePlugins={resolved.customPlugins}
           engines={studioConfig.engines}
           activeEngineId={studioConfig.activeEngineId}
+          onSelectEngine={(nextTargetId) => setEngineOverride(nextTargetId)}
           enableSelfHostHmr={isStudioSelfHostPath(studioConfig.tab.path)}
           onSelectionContext={(ctx) => {
             postContext(target, ctx.label, ctx.data);

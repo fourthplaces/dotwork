@@ -1493,3 +1493,63 @@ test('T40: VideoDecoder circuit breaker falls back to preferPng and setVariants 
     (globalThis as Record<string, unknown>).createImageBitmap = prevCreateBitmap;
   }
 });
+
+test('NativeSurfaceHost emits live-simulator computedBatchUpdated fenced by selectionRev on inspectNodes and preview updates', async () => {
+  const fakeFetch = (async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        components: ['CardScreen'],
+        preview: {
+          pngBase64: 'iVBORw0KGgo=',
+          width: 393,
+          height: 852,
+          scale: 2,
+          colorScheme: 'dark' as const,
+          component: 'CardScreen',
+          rects: {
+            'card_inst/badge_1': { x: 16, y: 44, width: 320, height: 64, sourceId: 'badge_src' },
+          },
+          cached: true,
+        },
+      };
+    },
+  })) as unknown as typeof fetch;
+
+  const plugin = defineStreamSurfacePlugin({
+    targetId: 'swiftui',
+    label: 'SwiftUI Native',
+    resolvePreview: () => ({
+      buildPreviewUrl: () => '/api/native-preview',
+      fetchImpl: fakeFetch,
+    }),
+  });
+  const host = plugin.createHost({ registry: new RenderEngineRegistry() });
+  const container = new MockEl('div');
+
+  const computedFacts: Array<{ byNodeId: Record<string, any>; selectionRev?: number }> = [];
+  host.subscribe((fact) => {
+    if (fact.kind === 'computedBatchUpdated') {
+      computedFacts.push({ byNodeId: fact.byNodeId, selectionRev: fact.selectionRev });
+    }
+  });
+
+  host.authoring?.attachSurfaceElement?.('root', container as unknown as HTMLElement);
+  await new Promise((r) => setTimeout(r, 25));
+
+  host.send({ kind: 'inspectNodes', nodeIds: ['badge_src'], selectionRev: 9 });
+  assert.equal(computedFacts.length, 1);
+  const first = computedFacts[0]!;
+  assert.equal(first.selectionRev, 9);
+  const badge = first.byNodeId['badge_src'];
+  assert.ok(badge, 'matched native rect via sourceId fallback');
+  assert.equal(badge.fidelity, 'live-simulator');
+  assert.equal(badge.selectionRev, 9);
+  assert.equal(badge.properties.width, '320px');
+  assert.equal(badge.properties.height, '64px');
+  assert.equal(badge.properties['color-scheme'], 'dark');
+
+  host.dispose();
+});

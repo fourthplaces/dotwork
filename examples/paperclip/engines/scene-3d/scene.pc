@@ -1,0 +1,25 @@
+target custom/scene-3d
+
+public component StudioHero3D {
+  prop form: string = "torus-knot"
+  prop lighting: string = "studio"
+  prop accentColor: color = #38bdf8
+  prop baseColor: color = #cbd5e1
+  prop metallic: number = 0.82
+  prop roughness: number = 0.22
+  prop spinSpeed: number = 0.45
+  prop elevation: number = 0.24
+  prop zoom: number = 1.0
+
+  render Scene3D sculpture(
+    form: form,
+    lighting: lighting,
+    accentColor: accentColor,
+    baseColor: baseColor,
+    metallic: metallic,
+    roughness: roughness,
+    spinSpeed: spinSpeed,
+    elevation: elevation,
+    zoom: zoom
+  )
+}

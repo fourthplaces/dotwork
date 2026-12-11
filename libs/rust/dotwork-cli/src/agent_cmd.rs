@@ -308,6 +308,7 @@ pub(crate) fn run_verify_cli(args: &[String]) -> u8 {
         }
     };
 
+    let mut visual_error: Option<String> = None;
     let visual_outcome = if visual && res.valid {
         let anchor = path_arg
             .as_deref()
@@ -316,7 +317,12 @@ pub(crate) fn run_verify_cli(args: &[String]) -> u8 {
                 if pb.is_absolute() { pb } else { cwd.join(pb) }
             })
             .unwrap_or_else(|| cwd.clone());
-        let root = resolve_project_root_or(&anchor, &cwd);
+        let fallback_root = if anchor.is_file() {
+            anchor.parent().unwrap_or(&cwd)
+        } else {
+            anchor.as_path()
+        };
+        let root = resolve_project_root_or(&anchor, fallback_root);
         match crate::visual_matrix::run_visual_matrix_for_file(
             &root,
             &res.path,
@@ -328,8 +334,9 @@ pub(crate) fn run_verify_cli(args: &[String]) -> u8 {
             Ok(vm) => Some(vm),
             Err(msg) => {
                 if !json_output {
-                    eprintln!("dotwork verify --visual warning: {msg}");
+                    eprintln!("dotwork verify --visual error: {msg}");
                 }
+                visual_error = Some(msg);
                 None
             }
         }
@@ -337,16 +344,20 @@ pub(crate) fn run_verify_cli(args: &[String]) -> u8 {
         None
     };
 
-    let layout_ok = visual_outcome
-        .as_ref()
-        .map(|v| v.layout_passed)
-        .unwrap_or(true);
+    let layout_ok = visual_error.is_none()
+        && visual_outcome
+            .as_ref()
+            .map(|v| v.layout_passed)
+            .unwrap_or(true);
     let overall_ok = res.valid && layout_ok;
 
     if json_output {
         let mut val = serde_json::to_value(&res).unwrap_or_else(|_| json!({}));
         if let Some(obj) = val.as_object_mut() {
-            if let Some(ref vm) = visual_outcome {
+            if let Some(ref err_msg) = visual_error {
+                obj.insert("visualError".to_string(), json!(err_msg));
+                obj.insert("ok".to_string(), json!(false));
+            } else if let Some(ref vm) = visual_outcome {
                 obj.insert(
                     "visualMatrix".to_string(),
                     serde_json::to_value(vm).unwrap_or(Value::Null),

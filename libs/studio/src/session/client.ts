@@ -245,7 +245,11 @@ export class DotworkSessionClient {
   async designerTurn(
     prompt: string,
     framesBase64: string[] = [],
-    options?: { mode?: 'auto' | 'resynthesize' | 'refine' | 'agent' | 'patch'; styleId?: string },
+    options?: {
+      mode?: 'auto' | 'resynthesize' | 'refine' | 'agent' | 'patch';
+      styleId?: string;
+      threadId?: string;
+    },
   ): Promise<DesignerTurnResult> {
     const res = await this.http(`${this.endpoint}/designer/turn`, {
       method: 'POST',
@@ -255,6 +259,7 @@ export class DotworkSessionClient {
         framesBase64,
         ...(options?.mode ? { mode: options.mode } : {}),
         ...(options?.styleId ? { styleId: options.styleId } : {}),
+        ...(options?.threadId ? { threadId: options.threadId } : {}),
       }),
     });
     const body = (await res.json()) as {
@@ -1234,6 +1239,7 @@ export class DotworkSessionClient {
     entry?: string;
     virtId: string;
     activeVariants?: string[];
+    environment?: import('@dotwork/stage-protocol').PcEnvironmentContext;
   }): Promise<import('./types.ts').PcInspectedNode | null> {
     try {
       const qs = new URLSearchParams();
@@ -1241,6 +1247,21 @@ export class DotworkSessionClient {
       if (req.entry) qs.set('entry', req.entry);
       if (req.activeVariants && req.activeVariants.length > 0) {
         qs.set('variants', req.activeVariants.join(','));
+      }
+      if (req.environment) {
+        const env = req.environment;
+        if (env.appearance) qs.set('appearance', env.appearance);
+        if (env.textScale) qs.set('textScale', env.textScale);
+        if (env.contrast) qs.set('contrast', env.contrast);
+        if (env.reducedMotion) qs.set('reducedMotion', 'true');
+        if (env.reducedTransparency) qs.set('reducedTransparency', 'true');
+        if (env.layoutDirection) qs.set('layoutDirection', env.layoutDirection);
+        if (env.deviceClass) qs.set('deviceClass', env.deviceClass);
+        if (env.viewportSize && env.viewportSize[0] > 0 && env.viewportSize[1] > 0) {
+          qs.set('viewportWidth', String(env.viewportSize[0]));
+          qs.set('viewportHeight', String(env.viewportSize[1]));
+        }
+        if (env.themeSeed) qs.set('themeSeed', env.themeSeed);
       }
       const res = await this.http(`${this.endpoint}/pc/inspect?${qs.toString()}`, {
         method: 'GET',

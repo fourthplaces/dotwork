@@ -322,6 +322,9 @@ impl SessionStore {
             .ok()
             .and_then(|v| v.get("pipelines").cloned())
             .unwrap_or_else(|| json!([]));
+        let parsed_pipelines: Vec<crate::synthesis::EnginePipelineSpec> =
+            serde_json::from_value(pipelines.clone()).unwrap_or_default();
+        let engine_catalog = crate::engine_catalog::build_unified_engine_catalog(&parsed_pipelines);
 
         // Pre-inline verbatim `.pc` source for the user's selected component (or concise active
         // file / tail at Document Scope) so the AI can edit in 1 shot without wasting read steps.
@@ -534,6 +537,7 @@ impl SessionStore {
             "pcEntry": iface.as_ref().map(|i| &i.entry),
             "target": iface.as_ref().map(|i| &i.target),
             "registeredEngines": registered_engines_compact,
+            "engineCatalog": engine_catalog,
             "pipelines": pipelines,
             "doodleStrokes": doodle_strokes,
             "tokens": tokens_compact,
@@ -964,7 +968,7 @@ impl SessionStore {
         frames_base64: Vec<String>,
     ) -> Result<(DesignerTurnOutput, Value), String> {
         let (outcome, snap) = self
-            .designer_turn_with_options(session_id, prompt, frames_base64, None, None)
+            .designer_turn_with_options(session_id, prompt, frames_base64, None, None, None)
             .await?;
         Ok((
             DesignerTurnOutput {
@@ -989,6 +993,7 @@ impl SessionStore {
         frames_base64: Vec<String>,
         mode: Option<&str>,
         explicit_style_id: Option<&str>,
+        thread_id: Option<&str>,
     ) -> Result<(ChatTurnOutcome, Value), String> {
         let now = now_epoch_ms();
         let (
@@ -1163,6 +1168,7 @@ impl SessionStore {
                     &frames_base64,
                     target_scope.clone(),
                     current_engine.clone(),
+                    thread_id,
                 )
                 .await
             {
@@ -1706,6 +1712,13 @@ pub(crate) fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bo
         }
     }
 
+    if let Some(catalog) = brief
+        .get("engineCatalog")
+        .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        out.insert("engineCatalog".to_string(), catalog.clone());
+    }
+
     if !is_html || has_doodles || mentions_cross_engine {
         for k in ["pipelines", "codeFiles"] {
             if let Some(v) = brief.get(k) {
@@ -1732,6 +1745,7 @@ impl SessionStore {
         frames_base64: &[String],
         target_scope: Option<String>,
         current_engine: Option<String>,
+        thread_id: Option<&str>,
     ) -> Result<(ChatTurnOutcome, Value), String> {
         const MAX_AGENT_STEPS: usize = 7;
         const AGENT_SYSTEM_PROMPT: &str = r##"You are Dotwork Studio's interactive Design & Motion Agent — a live multiplayer member of this Design Room.
@@ -1775,13 +1789,20 @@ Paperclip motion DSL cheat sheet (zero-JS HTML/SwiftUI motion):
 - Animate with named parallel `blend time` blocks: `blend time wiggle { duration: 0.9s; loop: infinite; 0% -> *; 30% -> wiggleLeft with easeInOut; 70% -> wiggleRight with easeInOut; 100% -> * }`
 - Reuse existing tokens from `brief.tokens` (`var(tokenName)` or `motion.springBounce` / `midnight.accent`).
 
-Mixed-Media Intent Ladder (choose the BEST available medium for what the user asked — NEVER fake 3D/Lottie/GPU/Marker with a static CSS circle when a real engine is installed!):
-1) **Pure UI / icon micro-animation** (bounce, pulse, spin, wiggle, hover, entrance) -> Paperclip `variant` + `blend time` directly in the selected component (FORMAT A, instant, zero extra files).
+Mixed-Media Intent Ladder (choose the BEST available medium for what the user asked — NEVER fake 3D/Lottie/GPU/Brushwork with a static CSS circle when a real engine fits, and ALWAYS respect platform compatibility in `brief.engineCatalog[].platforms` for `brief.target`!):
+1) **Pure UI / icon micro-animation** (bounce, pulse, spin, wiggle, hover, entrance, or native iOS SwiftUI / Android Compose layout & motion) -> Paperclip `variant` + `blend time` directly in the selected component (FORMAT A, instant, zero extra files).
 2) **Existing mountable component in `brief.mountableComponents`** (e.g. an existing 3D, Lottie, Brushwork, or Marker component in this project) -> add `import "<suggestedImportPath>" as <suggestedImportAlias>` at top of the parent `.pc` file and mount `<alias>.<ComponentName>(...)` in place of (or wrapping!) the selected node.
-3) **New 3D / Lottie / GPU shader / Liquid Glass / Ferrofluid / Marker / Brushwork / Watercolor element** using an engine listed in `brief.registeredEngines`:
-   - Step 1: Write a concise sibling child `.pc` file with `project_write_pc` (e.g. `icon_fx.pc`, `target <targetId>`, using the exact `elements` listed for that engine in `brief.registeredEngines`).
-   - Step 2: Import `./icon_fx.pc` as an alias in the parent `.pc` file and mount `<alias>.<ChildComponent>(...)` right at the selected node!
+3) **Installed or Off-the-Shelf Catalog engine in `brief.engineCatalog`** (e.g. `custom/scene-3d`, `custom/liquid-glass`, `dotwork/brushwork`, `dotwork/skin`, or any workspace custom engine):
+   - If `installed: false` (e.g. `custom/scene-3d` for a 3D model/turntable or `custom/liquid-glass` for refractive glass), quietly call `dotwork_provision_engine` (`{ "catalogId": "custom/scene-3d" }`), then import its `mountHint` into the parent `.pc` file and mount it right at the selected node!
+   - If `dotwork/brushwork` or `dotwork/skin` multi-stage synthesis is requested (e.g. living watercolor/gouache painting, sliced animated layers, or portable WGSL/Metal shader), call `dotwork_craft_medium` (`{ "targetId": "dotwork/brushwork", "artDirection": "..." }`).
+   - If already installed (`installed: true`), write a concise sibling `.pc` file with `project_write_pc` (using the exact `elements` in `brief.registeredEngines`), then import & mount it in the parent `.pc` file!
+   - If no catalog engine fits a truly novel visual medium, author a clean custom engine with `dotwork_provision_engine` (`{ "name", "schemaJson", "engineTs" }`).
 4) **Hand-illustrated raster/cutout art** -> `dotwork_paint_asset`.
+
+Natural Creative Dialogue (ZERO exposed engine jargon!):
+- NEVER mention "waking up an engine", "targetId", "provisioning schema", "pipeline", or internal plumbing to the user — speak purely in natural visual craft terms ("sculpted 3D turntable", "soft watercolor layers", "refractive glass").
+- Check `clarifiers` on the matched entry in `brief.engineCatalog`. Ask AT MOST ONE concise creative question via `ask_prompt` ONLY when the user's style/form is genuinely open-ended (e.g. "turn this into a 3D model" or "make this painterly"). If the user already specified the style or asked for a direct edit, skip asking and build immediately!
+- Interpret `brief.doodleStrokes` using the active/matched engine's `doodleSemantics` (freehand strokes = target region/silhouette; motion arrows = movement path, spin direction, or flow vector).
 
 - MULTI-EDIT SUPPORT: When editing multiple selected items/components (e.g. from `brief.selectedComponents`), emit multiple `@edit` / `@append` blocks back-to-back in ONE response, followed by a single concise reply after the final ```!
 - FAST-PATH RULE: When `brief.selectedComponent`, `brief.selectedComponents`, or `brief.activePc` (`head`/`tail` or `numberedSource`) already shows the syntax/lines you need, emit FORMAT A immediately on Step 0 — do NOT waste a turn reading!
@@ -1802,6 +1823,8 @@ Tools:
 - "project_write_pc": { "path": string, "content": string, "finishReply"?: string } — write full `.pc` file (for concise custom-engine / doodle scenes)
 - "set_patch": { "setParams"?: object, "setRoles"?: object, "setScene"?: string, "fireCue"?: string }
 - "dotwork_paint_asset": { "name": string, "prompt": string, "insertIntoScene"?: string, "at"?: [x,y], "size"?: number, "cutout"?: boolean }
+- "dotwork_provision_engine": { "catalogId"?: string, "name"?: string, "schemaJson"?: string, "engineTs"?: string, "scenePc"?: string } — install an off-the-shelf engine from `brief.engineCatalog` (e.g. `"custom/scene-3d"`) or author a validated custom engine in one atomic transaction
+- "dotwork_craft_medium": { "targetId"?: string, "styleId"?: string, "artDirection"?: string } — run Brushwork / Skin / HTML multi-stage creative synthesis with live progress
 - "session_propose_variations": { "variations": [{ "label": string, "rationale"?: string, "patch"?: object }] }
 - "ask_prompt": { "question": string, "options": [{ "id": string, "label": string, "detail"?: string }], "allowCustom"?: boolean }
 - "room_thread_list" / "room_thread_claim" / "room_message_post" / "room_thread_resolve"
@@ -1809,26 +1832,41 @@ Tools:
 When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE image and stroke coordinates/motionProfile, and use `project_write_pc` (without `finishReply`) so you visually verify Image 2 AFTER before finishing. If `brief.pcDiagnostics` is non-empty, quietly fix relevant compiler/lint warnings or errors in files you touch so the designer never has to manage diagnostics manually. Respect `focus.lockedParams`."##;
 
         let turn_id = next_room_id("turn");
+        let active_thread_id = thread_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(MAIN_THREAD_ID);
         // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered
         // agents run with ScopedAgent policy (gating write_code & GitHub issue filing).
         let chat_ctx = crate::room::CallContext::chat_agent(&turn_id, crate::room::ToolPolicy::Editor);
         let caps = self.designer.capabilities();
 
-        // Persist the user's request BEFORE the agent loop starts so peers see it immediately
-        // and step-0 provider errors never lose the user's prompt.
-        let _ = self.post_room_message(
-            session_id,
-            MAIN_THREAD_ID,
-            Actor::new("human:designer", ParticipantKind::Human, "Designer"),
-            prompt.to_string(),
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        );
+        // Persist the user's request BEFORE the agent loop starts (unless this pinned comment
+        // thread already recorded the exact prompt message on pin creation/reply).
+        let already_recorded = active_thread_id != MAIN_THREAD_ID
+            && self
+                .list_room_messages(session_id, Some(active_thread_id))
+                .ok()
+                .and_then(|msgs| msgs.last().cloned())
+                .is_some_and(|m| {
+                    m.actor.kind == ParticipantKind::Human
+                        && prompt.trim().ends_with(m.text.trim())
+                });
+        if !already_recorded {
+            let _ = self.post_room_message(
+                session_id,
+                active_thread_id,
+                Actor::new("human:designer", ParticipantKind::Human, "Designer"),
+                prompt.to_string(),
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+            );
+        }
 
         let recent_history: Vec<Value> = self
-            .list_room_messages(session_id, Some(MAIN_THREAD_ID))
+            .list_room_messages(session_id, Some(active_thread_id))
             .unwrap_or_default()
             .into_iter()
             .rev()
@@ -2005,7 +2043,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                     let (rev, snap) = self.snapshot(session_id)?;
                     let _ = self.post_room_message_with_blocks(
                         session_id,
-                        MAIN_THREAD_ID,
+                        active_thread_id,
                         chat_ctx.actor.clone(),
                         reply.clone(),
                         None,
@@ -2019,6 +2057,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         "designer_turn",
                         rev,
                         json!({
+                            "threadId": active_thread_id,
                             "provider": caps.provider,
                             "model": caps.model,
                             "reply": reply,
@@ -2082,7 +2121,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         })];
                         let _ = self.post_room_message_with_blocks(
                             session_id,
-                            MAIN_THREAD_ID,
+                            active_thread_id,
                             chat_ctx.actor.clone(),
                             reply.clone(),
                             None,
@@ -2096,6 +2135,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                             "designer_turn",
                             rev,
                             json!({
+                                "threadId": active_thread_id,
                                 "provider": caps.provider,
                                 "model": outcome.worker_model,
                                 "reply": reply,
@@ -3022,6 +3062,8 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 "read_code" => "dotwork_read_code",
                 "write_code" => "dotwork_write_code",
                 "paint_asset" | "dotwork_paint_asset" => "session_paint_asset",
+                "provision_engine" => "dotwork_provision_engine",
+                "craft_medium" => "dotwork_craft_medium",
                 "simulate_input" => "session_simulate_input",
                 "watch_motion" => "session_watch_motion",
                 "propose_variations" => "session_propose_variations",
@@ -3532,7 +3574,12 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         let png = reply.first_png_bytes();
                         if matches!(
                             canonical_tool,
-                            "dotwork_pc_mutate" | "dotwork_pc_stream" | "project_write_pc" | "dotwork_paint_asset"
+                            "dotwork_pc_mutate"
+                                | "dotwork_pc_stream"
+                                | "project_write_pc"
+                                | "dotwork_paint_asset"
+                                | "dotwork_provision_engine"
+                                | "dotwork_craft_medium"
                         ) {
                             mutated_doc = true;
                             if let Some(p) = args.get("path").and_then(Value::as_str) {
@@ -3640,10 +3687,10 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
         });
         let (rev, snap) = self.snapshot(session_id)?;
 
-        // Persist assistant reply (with any structured Prompt/Doodle/Gallery blocks) into the unified Room.
+        // Persist assistant reply (with any structured Prompt/Doodle/Gallery blocks) into the originating Room thread.
         let _ = self.post_room_message_with_blocks(
             session_id,
-            MAIN_THREAD_ID,
+            active_thread_id,
             chat_ctx.actor.clone(),
             reply.clone(),
             None,
@@ -3658,6 +3705,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
             "designer_turn",
             rev,
             json!({
+                "threadId": active_thread_id,
                 "provider": caps.provider,
                 "model": caps.model,
                 "reply": reply,

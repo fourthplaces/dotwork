@@ -1,0 +1,11 @@
+target custom/hud-glass
+
+public component HudGlassSurface {
+  prop tint: color = #38bdf8
+  prop energy: number = 0.85
+  prop radius: number = 12
+
+  render HudGlass glass(tint: tint, energy: energy, radius: radius) {
+    slot children
+  }
+}

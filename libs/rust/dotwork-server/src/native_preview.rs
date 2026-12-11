@@ -330,6 +330,24 @@ fn build_shared_harness_source(
 import ImageIO
 import UniformTypeIdentifiers
 
+public enum DotworkStreamHost {{
+    public static var onDirty: (() -> Void)?
+    public static var onSaveState: (([String: String]) -> Void)?
+    public static var onRestoreState: (([String: String]) -> Void)?
+    public static var savedState: [String: String] = [:]
+    public static var activeVariants: Set<String> = []
+    public static let variantsDidChangeNotification = Notification.Name("DotworkStreamVariantsDidChange")
+
+    public static func markDirty(duration: Double = 0.45) {{
+        onDirty?()
+    }}
+
+    public static func saveState(_ state: [String: String]) {{
+        savedState = state
+        onSaveState?(state)
+    }}
+}}
+
 private struct _DWRectEntry: Equatable, Sendable {{
     let key: String
     let id: String

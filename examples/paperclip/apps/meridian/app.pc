@@ -27,8 +27,6 @@ public component MeridianApp {
       border: 1px solid rgba(255, 255, 255, 0.09)
       overflow: hidden
     }
-
-    // ── Top Precision Aerospace Toolbar ─────────────────────────────────────
     header topBar {
       style {
         height: 58px
@@ -90,7 +88,6 @@ public component MeridianApp {
           text "GLOBAL MESH · 99.98%"
         }
       }
-
       div topRight {
         style {
           display: flex
@@ -107,12 +104,7 @@ public component MeridianApp {
           }
           text "14:28:09 UTC"
         }
-        gx.GlassSurface deployWrap(
-          tintColor: #ff7a3d,
-          baseColor: #1c1614,
-          intensity: 0.95,
-          radius: 10
-        ) {
+        gx.GlassSurface deployWrap(tintColor: #ff7a3d, baseColor: #1c1614, intensity: 0.95, radius: 10) {
           style {
             display: inline-flex
             borderRadius: 10px
@@ -137,8 +129,6 @@ public component MeridianApp {
         }
       }
     }
-
-    // ── Main 3-Column Command Workspace ─────────────────────────────────────
     div workspace {
       style {
         flex: 1
@@ -147,8 +137,6 @@ public component MeridianApp {
         gridTemplateColumns: 256px minmax(0, 1fr) 280px
         background: t.bg
       }
-
-      // ── Left Rail: Interactive Global Relay Directory ─────────────────────
       aside leftRail {
         style {
           display: flex
@@ -190,51 +178,13 @@ public component MeridianApp {
               text "6 ONLINE"
             }
           }
-          ui.RelayRow rowTyo(
-            idAttr: "hub-tyo",
-            code: "TYO-04",
-            city: "Tokyo Orbital",
-            region: "Asia-Pacific",
-            latency: "14.2 ms",
-            active: true
-          )
-          ui.RelayRow rowSfo(
-            idAttr: "hub-sfo",
-            code: "SFO-01",
-            city: "San Francisco",
-            region: "Americas",
-            latency: "11.6 ms"
-          )
-          ui.RelayRow rowLdn(
-            idAttr: "hub-ldn",
-            code: "LDN-02",
-            city: "London Docklands",
-            region: "Europe",
-            latency: "18.4 ms"
-          )
-          ui.RelayRow rowZrh(
-            idAttr: "hub-zrh",
-            code: "ZRH-07",
-            city: "Zurich Alpine",
-            region: "Europe",
-            latency: "9.1 ms"
-          )
-          ui.RelayRow rowSin(
-            idAttr: "hub-sin",
-            code: "SIN-03",
-            city: "Singapore Strait",
-            region: "Asia-Pacific",
-            latency: "22.8 ms"
-          )
-          ui.RelayRow rowGru(
-            idAttr: "hub-gru",
-            code: "GRU-05",
-            city: "São Paulo South",
-            region: "Americas",
-            latency: "31.5 ms"
-          )
+          ui.RelayRow rowTyo(idAttr: "hub-tyo", code: "TYO-04", city: "Tokyo Orbital", region: "Asia-Pacific", latency: "14.2 ms", active: true)
+          ui.RelayRow rowSfo(idAttr: "hub-sfo", code: "SFO-01", city: "San Francisco", region: "Americas", latency: "11.6 ms")
+          ui.RelayRow rowLdn(idAttr: "hub-ldn", code: "LDN-02", city: "London Docklands", region: "Europe", latency: "18.4 ms")
+          ui.RelayRow rowZrh(idAttr: "hub-zrh", code: "ZRH-07", city: "Zurich Alpine", region: "Europe", latency: "9.1 ms")
+          ui.RelayRow rowSin(idAttr: "hub-sin", code: "SIN-03", city: "Singapore Strait", region: "Asia-Pacific", latency: "22.8 ms")
+          ui.RelayRow rowGru(idAttr: "hub-gru", code: "GRU-05", city: "São Paulo South", region: "Americas", latency: "31.5 ms")
         }
-
         div meshCard {
           style {
             display: flex
@@ -279,8 +229,6 @@ public component MeridianApp {
           }
         }
       }
-
-      // ── Center Stage: Interactive 3D WebGL2 Globe + Smoked-Glass KPIs ────
       main centerStage {
         style {
           display: flex
@@ -290,20 +238,7 @@ public component MeridianApp {
           minWidth: 0
           minHeight: 0
         }
-
-        // Massive Mixed-Media 3D Earth Viewport wrapping floating HTML HUD!
-        globe.MeridianGlobe earthViewport(
-          targetLon: 139.65,
-          targetLat: 35.68,
-          sunAngle: 0.65,
-          atmosphere: 1.05,
-          arcIntensity: 1.15,
-          spinSpeed: 0.14,
-          radius: 18,
-          oceanColor: #0c223c,
-          atmosphereColor: #4da8ff,
-          beaconColor: #ff7a3d
-        ) {
+        globe.MeridianGlobe earthViewport(targetLon: 139.65, targetLat: 35.68, sunAngle: -1.64, atmosphere: 1.05, arcIntensity: 1.15, spinSpeed: 0.14, radius: 18, oceanColor: #0c223c, atmosphereColor: #4da8ff, beaconColor: #ff7a3d) {
           style {
             flex: 1
             width: 100%
@@ -394,7 +329,6 @@ public component MeridianApp {
                   }
                 }
               }
-
               div regionPills {
                 style {
                   display: flex
@@ -454,7 +388,6 @@ public component MeridianApp {
                 }
               }
             }
-
             div hudBottom {
               style {
                 display: flex
@@ -533,36 +466,17 @@ public component MeridianApp {
             }
           }
         }
-
-        // Bottom 3-Up Smoked Optical-Glass KPI Strip
         div kpiStrip {
           style {
             display: grid
             gridTemplateColumns: repeat(3, minmax(0, 1fr))
             gap: 12px
           }
-          ui.MetricTile kpiRelays(
-            label: "ACTIVE RELAYS",
-            value: "148 / 150",
-            sub: "+4 orbital uplinks",
-            tint: #4da8ff
-          )
-          ui.MetricTile kpiThroughput(
-            label: "GLOBAL THROUGHPUT",
-            value: "4.82 Tbps",
-            sub: "Peak 5.14 Tbps · 14.2 ms avg",
-            tint: #59dce8
-          )
-          ui.MetricTile kpiIntegrity(
-            label: "PACKET INTEGRITY",
-            value: "99.994%",
-            sub: "Zero dropped orbital frames",
-            tint: #ff7a3d
-          )
+          ui.MetricTile kpiRelays(label: "ACTIVE RELAYS", value: "148 / 150", sub: "+4 orbital uplinks", tint: #4da8ff)
+          ui.MetricTile kpiThroughput(label: "GLOBAL THROUGHPUT", value: "4.82 Tbps", sub: "Peak 5.14 Tbps · 14.2 ms avg", tint: #59dce8)
+          ui.MetricTile kpiIntegrity(label: "PACKET INTEGRITY", value: "99.994%", sub: "Zero dropped orbital frames", tint: #ff7a3d)
         }
       }
-
-      // ── Right Rail: Selected Node Telemetry & Live Orbital Feed ──────────
       aside rightRail {
         style {
           display: flex
@@ -572,7 +486,6 @@ public component MeridianApp {
           background: t.panel
           borderLeft: 1px solid t.hairline
         }
-
         div telemetryBox {
           style {
             display: flex
@@ -688,7 +601,6 @@ public component MeridianApp {
             }
           }
         }
-
         div feedBox {
           style {
             display: flex
@@ -862,7 +774,6 @@ public component MeridianApp {
             }
           }
         }
-
         div opticsBox {
           style {
             marginTop: auto

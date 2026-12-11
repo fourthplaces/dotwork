@@ -11,6 +11,7 @@ import type {
   AuthoringEdit,
   CapturedFrameResult,
   CompiledMountArtifact,
+  ComputedFidelity,
   ComputedNodeState,
   DropSourceKind,
   EngineExportResult,
@@ -751,10 +752,67 @@ export type InspectorControlValue =
   | InspectorQuadValue
   | InspectorStylePresetAction;
 
+export type InspectorProvenanceLayerSummary = {
+  value: string;
+  rawExpr?: string | null;
+  tokenRef?: string | null;
+  tokenMode?: string | null;
+  originKind:
+    | 'platformDefault'
+    | 'ancestorInherited'
+    | 'slotAmbient'
+    | 'mixin'
+    | 'inheritedComponentStyle'
+    | 'baseStyle'
+    | 'variantStyle'
+    | 'override'
+    | 'runtimeAnimated'
+    | 'runtimeHostOverride'
+    | 'other';
+  originLabel: string;
+  /** Short basename for compact display (e.g. `badge.pc`). */
+  sourceFile?: string | null;
+  /** Full workspace-relative `.pc` path for 1-click jump-to-source (e.g. `components/badge.pc`). */
+  sourcePath?: string | null;
+  /** Optional declaring component name for jump-to-source targeting. */
+  sourceComponent?: string | null;
+  overridePath?: string[] | null;
+  status: 'active' | 'shadowed' | 'partiallyShadowed' | 'bridgedInherit';
+  shadowedReason?: string | null;
+  causedByLabel?: string | null;
+  layerMode?: 'replace' | 'wrap';
+  important?: boolean;
+  fidelity?: ComputedFidelity | 'authored';
+  resettable?: boolean;
+};
+
+export type InspectorProvenanceInactiveSummary = {
+  conditionLabel: string;
+  value: string;
+  tokenRef?: string | null;
+  variantNames?: string[];
+};
+
 export type InspectorControlProvenance = {
   label: string;
   kind: 'token' | 'variant' | 'mixin' | 'override' | 'prop' | 'default' | 'computed' | 'inherited' | 'animated';
   resettable?: boolean;
+  /** Canonical property key (`color`, `padding-left`, `font-size`, etc.) for provenance popover header. */
+  propKey?: string;
+  /** Live rendered value when different from authored (e.g. `192px` for `50%`, or clamped `320px`). */
+  renderedValue?: string | null;
+  /** Honest fidelity badge (`'live-dom'`, `'live-simulator'`, `'live-device'`, `'live-gpu'`, `'baseline'`, `'authored'`). */
+  fidelity?: ComputedFidelity | 'authored';
+  /** Full ordered provenance stack (lowest -> highest precedence) for the Provenance Popover. */
+  layers?: InspectorProvenanceLayerSummary[];
+  /** Dormant assignments (inactive variants, modes, `select(...)` platform branches, pseudo-states). */
+  inactive?: InspectorProvenanceInactiveSummary[];
+  /** Present when a sibling constraint (`max-width`, `min-height`) clamps the authored value. */
+  clamped?: { authored: string; rendered: string; byProp: string } | null;
+  /** Pure static layout no-op hint (e.g. `gap` on `display: block`). */
+  ineffective?: { code: string; message: string; suggestedFix?: string | null } | null;
+  /** Exact fallback value that will take over when resetting the winning layer. */
+  resetPreviewValue?: string | null;
 };
 
 export type InspectorControlDiagnostic = {
