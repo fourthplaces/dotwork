@@ -1149,9 +1149,36 @@ async fn terrain_j_mcp_sse_and_threaded_stdio_push_notifications() {
             &sid,
             None,
             None,
-            human,
+            human.clone(),
             Some("Make the hero headline tighter".to_string()),
             None,
+        )
+        .unwrap();
+    // Main-thread Studio Chat message (`room_message_appended`) MUST also push live over SSE!
+    store
+        .post_room_message(
+            &sid,
+            "main",
+            human,
+            "Tighten the card padding in Studio Chat".to_string(),
+            None,
+            None,
+            vec![],
+            vec![],
+        )
+        .unwrap();
+    // Agent self-echo on `room_message_appended` MUST be suppressed!
+    let agent_actor = Actor::new("mcp:claude", ParticipantKind::Agent, "Claude");
+    store
+        .post_room_message(
+            &sid,
+            "main",
+            agent_actor,
+            "Self-echo must never wake the agent".to_string(),
+            None,
+            None,
+            vec![],
+            vec![],
         )
         .unwrap();
     store
@@ -1167,14 +1194,32 @@ async fn terrain_j_mcp_sse_and_threaded_stdio_push_notifications() {
         .unwrap();
 
     let mut saw_room_push = false;
+    let mut saw_chat_msg_push = false;
+    let mut saw_agent_self_echo = false;
     let mut saw_error_push = false;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < deadline && !(saw_room_push && saw_error_push) {
+    while std::time::Instant::now() < deadline
+        && !(saw_room_push && saw_chat_msg_push && saw_error_push)
+    {
         if let Ok(msg) = line_rx.recv_timeout(std::time::Duration::from_millis(200)) {
             if msg["method"] == "notifications/dotwork/inbox" {
                 let ev_type = msg["params"]["eventType"].as_str().unwrap_or("");
-                if ev_type == "room_thread_created" || ev_type == "room_message" {
+                if ev_type == "room_thread_created" {
                     saw_room_push = true;
+                }
+                if ev_type == "room_message_appended" {
+                    let kind = msg["params"]["payload"]["message"]["actor"]["kind"]
+                        .as_str()
+                        .unwrap_or("");
+                    if kind == "agent" {
+                        saw_agent_self_echo = true;
+                    } else if msg["params"]["payload"]["message"]["text"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("Tighten the card padding")
+                    {
+                        saw_chat_msg_push = true;
+                    }
                 }
                 if ev_type == "runtime_error" {
                     saw_error_push = true;
@@ -1185,6 +1230,14 @@ async fn terrain_j_mcp_sse_and_threaded_stdio_push_notifications() {
     assert!(
         saw_room_push,
         "spawned `dotwork mcp --url` MUST push unsolicited `notifications/dotwork/inbox` for human Room pin!"
+    );
+    assert!(
+        saw_chat_msg_push,
+        "spawned `dotwork mcp --url` MUST push unsolicited `notifications/dotwork/inbox` for main-thread Studio Chat `room_message_appended`!"
+    );
+    assert!(
+        !saw_agent_self_echo,
+        "agent `room_message_appended` self-echo MUST be suppressed on GET /mcp SSE!"
     );
     assert!(
         saw_error_push,

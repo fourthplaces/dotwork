@@ -2533,6 +2533,7 @@ async fn mcp_sse(
                         let push_worthy = matches!(
                             ev.event_type.as_str(),
                             "room_message"
+                                | "room_message_appended"
                                 | "room_thread_created"
                                 | "doodle_updated"
                                 | "runtime_error"
@@ -2542,7 +2543,10 @@ async fn mcp_sse(
                             continue;
                         }
                         // Suppress agent self-echoes so agents don't wake themselves on their own replies.
-                        if ev.event_type == "room_message" {
+                        if matches!(
+                            ev.event_type.as_str(),
+                            "room_message" | "room_message_appended"
+                        ) {
                             let is_agent = ev
                                 .payload
                                 .get("message")
