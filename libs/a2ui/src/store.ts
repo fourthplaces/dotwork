@@ -44,6 +44,10 @@ export function splitJsonPointer(pointer: string): string[] {
   return normalized.split('/').map(decodePointerSegment);
 }
 
+function isForbiddenPointerKey(seg: string): boolean {
+  return seg === '__proto__' || seg === 'constructor' || seg === 'prototype';
+}
+
 /** Reads a value from `root` using an RFC 6901 JSON Pointer (e.g. `"/stories/0/title"`). */
 export function resolvePointer(root: unknown, pointer: string, scopeData?: unknown): unknown {
   const trimmed = pointer.trim();
@@ -53,12 +57,14 @@ export function resolvePointer(root: unknown, pointer: string, scopeData?: unkno
   const segments = splitJsonPointer(trimmed);
   let cur: unknown = start;
   for (const seg of segments) {
+    if (isForbiddenPointerKey(seg)) return undefined;
     if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
     if (Array.isArray(cur)) {
       const idx = Number(seg);
       if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
       cur = cur[idx];
     } else {
+      if (!Object.prototype.hasOwnProperty.call(cur, seg)) return undefined;
       cur = (cur as Record<string, unknown>)[seg];
     }
   }
@@ -123,11 +129,17 @@ export function deletePointer(
   let cur: unknown = clone;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const seg = segments[i]!;
+    if (isForbiddenPointerKey(seg)) return clone;
     if (!cur || typeof cur !== 'object') return clone;
-    cur = Array.isArray(cur) ? cur[Number(seg)] : (cur as Record<string, unknown>)[seg];
+    cur = Array.isArray(cur)
+      ? cur[Number(seg)]
+      : Object.prototype.hasOwnProperty.call(cur, seg)
+        ? (cur as Record<string, unknown>)[seg]
+        : undefined;
   }
   if (!cur || typeof cur !== 'object') return clone;
   const leaf = segments[segments.length - 1]!;
+  if (isForbiddenPointerKey(leaf)) return clone;
   if (Array.isArray(cur)) {
     const idx = Number(leaf);
     if (Number.isInteger(idx) && idx >= 0 && idx < cur.length) cur.splice(idx, 1);

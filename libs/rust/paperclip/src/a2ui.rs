@@ -668,7 +668,8 @@ fn type_expr_to_a2ui_schema(ty: &TypeExpr, field_name: &str) -> Value {
                 json!({
                     "anyOf": [
                         { "type": "string", "enum": opts },
-                        { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"], "additionalProperties": false }
+                        { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"], "additionalProperties": false },
+                        { "type": "object", "properties": { "call": { "type": "string" }, "args": { "type": "object" } }, "required": ["call"], "additionalProperties": false }
                     ]
                 })
             } else {

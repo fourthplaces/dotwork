@@ -28,6 +28,14 @@ test('RFC 6901 JSON Pointer reads, writes, escapes (~0/~1), and deletes immutabl
 
   const deleted = deletePointer(updated, '/items/0');
   assert.deepEqual(deleted.items, ['b']);
+
+  // Prototype-pollution & inherited property reads are strictly blocked
+  assert.equal(resolvePointer(base, '/toString'), undefined);
+  assert.equal(resolvePointer(base, '/__proto__/polluted'), undefined);
+  const safeSet = setPointer(base, '/__proto__/polluted', true);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(resolvePointer(safeSet, '/story/title'), 'Initial');
+  deletePointer(base, '/constructor/prototype');
 });
 
 test('A2uiStore streams JSONL lifecycle, @path reactivity, @call functions, ChildList templates, and cycle safety', () => {
@@ -128,6 +136,9 @@ test('A2uiSurface enforces curated allowlist, host-injected props, userAction, a
   const actions: UserActionEvent[] = [];
   const catalog = createCuratedCatalogAdapter<HostTheme>({
     catalogId: 'test/curated-v1',
+    allowedParents: {
+      ChipOnlyInBar: ['Stack'],
+    },
     hiddenPropsByComponent: {
       Banner: ['accentHex', 'groundHex'],
     },
@@ -137,6 +148,8 @@ test('A2uiSurface enforces curated allowlist, host-injected props, userAction, a
         : {},
     components: {
       Stack: ({ children }) => React.createElement('section', null, children),
+      Box: ({ children }) => React.createElement('div', null, children),
+      ChipOnlyInBar: ({ props }) => React.createElement('span', null, String(props.label ?? '')),
       Banner: ({ props, emitAction }) => {
         // Trigger action synchronously in test helper to prove wiring
         if (props.autoTrigger) emitAction('inspectBanner', { status: props.statusText });
@@ -162,7 +175,9 @@ test('A2uiSurface enforces curated allowlist, host-injected props, userAction, a
     type: 'updateComponents',
     surfaceId: 's1',
     components: [
-      { id: 'root', component: 'Stack', children: ['b1', 'u1'] },
+      { id: 'root', component: 'Stack', children: ['b1', 'u1', 'bad-parent-box'] },
+      { id: 'bad-parent-box', component: 'Box', children: ['disallowed-chip'] },
+      { id: 'disallowed-chip', component: 'ChipOnlyInBar', props: { label: 'Misplaced Chip' } },
       {
         id: 'b1',
         component: 'Banner',
@@ -196,9 +211,11 @@ test('A2uiSurface enforces curated allowlist, host-injected props, userAction, a
   assert.match(html, /data-accent="#2563eb"/);
   assert.match(html, /data-ground="#f8fafc"/);
   assert.doesNotMatch(html, /#ff00ff/);
-  // Unregistered component degrades gracefully to plain-text fallback
+  // Unregistered component & disallowed parent placement degrade cleanly to plain-text fallback
   assert.match(html, /data-a2ui-fallback="UnregisteredRawWidget"/);
   assert.match(html, /Fallback Content/);
+  assert.match(html, /data-a2ui-fallback="ChipOnlyInBar"/);
+  assert.match(html, /data-a2ui-fallback-reason="disallowed-parent"/);
   // UserAction dispatched cleanly
   assert.equal(actions.length, 1);
   assert.equal(actions[0]?.action, 'inspectBanner');

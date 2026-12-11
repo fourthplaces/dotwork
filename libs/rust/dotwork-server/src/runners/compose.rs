@@ -12,7 +12,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -195,61 +194,16 @@ impl SurfaceRunnerBackend for ComposeRunnerBackend {
                 diagnostics: Vec::new(),
                 unavailable: false,
             })?;
+        let _ = kotlin;
 
         let toolchain = probe_compose_toolchain();
-        let Some(kotlinc) = toolchain.kotlinc else {
-            return Err(SurfaceRunnerError {
-                message: "Live Jetpack Compose streaming requires `kotlinc` / Compose Desktop toolchain on PATH (snapshot preview via `/native-preview` remains available).".to_string(),
-                diagnostics: Vec::new(),
-                unavailable: true,
-            });
+        let msg = if toolchain.has_kotlin_compiler() || toolchain.gradle.is_some() {
+            "Compose 60fps streaming requires a Compose Desktop stream host in `engines/compose/runner.json` (live Material 3 snapshot previews remain available via `/native-preview`)."
+        } else {
+            "Live Jetpack Compose 60fps streaming requires a Kotlin/Compose Desktop toolchain + `engines/compose/runner.json` (live Material 3 snapshot previews remain available via `/native-preview`)."
         };
-
-        // Verify syntax when `kotlinc` is present (streaming host runner is supplied by
-        // `engines/compose/runner` when installed; otherwise direct callers to `/native-preview`).
-        let tmp = tempfile::Builder::new()
-            .prefix("dotwork-compose-check-")
-            .tempdir()
-            .map_err(|e| SurfaceRunnerError {
-                message: format!("create compose build dir: {e}"),
-                diagnostics: Vec::new(),
-                unavailable: false,
-            })?;
-        let kt_file = tmp.path().join("Preview.kt");
-        let _ = std::fs::write(&kt_file, kotlin);
-        let out = Command::new(&kotlinc)
-            .args(["-nowarn", "-d"])
-            .arg(tmp.path())
-            .arg(&kt_file)
-            .output()
-            .map_err(|e| SurfaceRunnerError {
-                message: format!("Failed to invoke kotlinc: {e}"),
-                diagnostics: Vec::new(),
-                unavailable: true,
-            })?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let diags = parse_kotlinc_diagnostics(&stderr)
-                .into_iter()
-                .map(|d| {
-                    serde_json::json!({
-                        "severity": d.severity,
-                        "file": d.file,
-                        "line": d.line,
-                        "column": d.column,
-                        "message": d.message,
-                    })
-                })
-                .collect();
-            return Err(SurfaceRunnerError {
-                message: format!("Jetpack Compose Kotlin compilation failed: {}", stderr.trim()),
-                diagnostics: diags,
-                unavailable: false,
-            });
-        }
-
         Err(SurfaceRunnerError {
-            message: "Kotlin compiled cleanly; install a Compose Desktop stream host in `engines/compose/runner.json` for 60fps streaming or use `/native-preview` for live Material 3 Compose snapshots.".to_string(),
+            message: msg.to_string(),
             diagnostics: Vec::new(),
             unavailable: true,
         })
@@ -340,6 +294,28 @@ fn extract_compose_preview_items(kotlin: &str, component: &str) -> Vec<ComposePr
                 kind: "NavigationBar".to_string(),
                 label: "Navigation".to_string(),
                 accent: None,
+            });
+        } else if line.contains("ModalBottomSheet(") {
+            idx += 1;
+            items.push(ComposePreviewItem {
+                id: format!("m3-sheet-{idx}"),
+                kind: "Surface".to_string(),
+                label: "Modal Bottom Sheet".to_string(),
+                accent: extract_kotlin_color_hex(line),
+            });
+        } else if line.contains("Card(") || line.contains("LazyColumn(") {
+            idx += 1;
+            items.push(ComposePreviewItem {
+                id: format!("m3-container-{idx}"),
+                kind: "Surface".to_string(),
+                label: extract_first_quoted(line).unwrap_or_else(|| {
+                    if line.contains("LazyColumn(") {
+                        "List".to_string()
+                    } else {
+                        "Card".to_string()
+                    }
+                }),
+                accent: extract_kotlin_color_hex(line),
             });
         } else if line.contains("Text(") {
             let label = extract_first_quoted(line).unwrap_or_else(|| {

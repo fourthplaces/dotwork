@@ -5,7 +5,8 @@
   "description": "Shared host-agnostic A2UI v1.0 runtime shell (surface lifecycle, RFC 6901 JSON Pointer data store, adjacency-list resolver, curated catalog adapter, React renderer, and plain-text fallback).",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./server": "./src/server.ts"
   },
   "scripts": {
     "test": "tsx --test test/*.test.ts"

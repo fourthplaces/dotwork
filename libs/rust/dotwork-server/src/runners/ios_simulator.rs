@@ -6,13 +6,15 @@
 //! `.scrollDismissesKeyboard`) and linked `DotworkPlayer` Metal `DotworkView` surfaces compile
 //! and render authentically on an iOS Simulator.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,7 +24,61 @@ use crate::native_preview::{
     NativePreviewRect, NativePreviewRequest, NativePreviewResult,
 };
 
-const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v1";
+const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v2";
+#[cfg(target_os = "macos")]
+const MAX_CACHED_IOS_SIM_APPS: usize = 12;
+
+#[cfg(target_os = "macos")]
+fn compile_lock_for_hash(short_hash: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock();
+    guard
+        .entry(short_hash.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+#[cfg(target_os = "macos")]
+fn sim_device_lock(udid: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock();
+    guard
+        .entry(udid.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+#[cfg(target_os = "macos")]
+fn prune_cached_ios_sim_apps(cache_root: &Path, keep_app: &Path) {
+    let Ok(entries) = std::fs::read_dir(cache_root) else {
+        return;
+    };
+    let mut apps: Vec<(SystemTime, PathBuf)> = entries
+        .filter_map(|e| e.ok().map(|de| de.path()))
+        .filter(|p| {
+            p.is_dir()
+                && p != keep_app
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| name.starts_with("DotworkPreview-") && name.ends_with(".app"))
+        })
+        .map(|p| {
+            let mtime = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            (mtime, p)
+        })
+        .collect();
+    if apps.len() < MAX_CACHED_IOS_SIM_APPS {
+        return;
+    }
+    apps.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old_app) in apps.into_iter().skip(MAX_CACHED_IOS_SIM_APPS - 1) {
+        let _ = std::fs::remove_dir_all(old_app);
+    }
+}
 
 /// Discovered iOS Simulator device ready for preview rendering.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,12 +280,19 @@ pub fn build_ios_simulator_harness_source(
             switch_cases.push_str(&format!("        case \"{comp}\": {comp}()\n"));
         }
     }
-    let fallback_expr = if is_valid_swift_ident(default_component) {
-        format!("{default_component}()")
-    } else if let Some(first) = components.iter().find(|c| is_valid_swift_ident(c)) {
-        format!("{first}()")
+    let safe_default_component = if is_valid_swift_ident(default_component) {
+        default_component
     } else {
+        components
+            .iter()
+            .find(|c| is_valid_swift_ident(c))
+            .map(String::as_str)
+            .unwrap_or("EmptyView")
+    };
+    let fallback_expr = if safe_default_component == "EmptyView" {
         "EmptyView()".to_string()
+    } else {
+        format!("{safe_default_component}()")
     };
 
     let has_theme_values = combined.contains("struct ThemeValues")
@@ -484,7 +547,7 @@ struct DotworkIosPreviewApp: App {{
             }}
             return fallback
         }}
-        self.componentName = argVal("--component", fallback: "{default_component}")
+        self.componentName = argVal("--component", fallback: "{safe_default_component}")
         self.colorScheme = argVal("--color-scheme", fallback: "light").lowercased() == "dark" ? .dark : .light
         self.width = Double(argVal("--width", fallback: "393")) ?? 393
         self.height = Double(argVal("--height", fallback: "852")) ?? 852
@@ -547,6 +610,9 @@ pub fn compile_ios_simulator_app(
     let bundle_id = format!("com.fourthplaces.dotwork.preview.{short_hash}");
     let app_bundle = cache_root.join(format!("DotworkPreview-{short_hash}.app"));
     let exec_path = app_bundle.join("DotworkPreview");
+    // Coalesce concurrent compiles for the same hash so parallel requests never race on `.app` install.
+    let compile_lock = compile_lock_for_hash(short_hash);
+    let _compile_guard = compile_lock.lock();
     if exec_path.is_file() {
         return Ok(CompiledIosSimulatorApp {
             app_bundle,
@@ -668,6 +734,7 @@ pub fn compile_ios_simulator_app(
             unavailable: false,
         })?;
     }
+    prune_cached_ios_sim_apps(&cache_root, &app_bundle);
 
     Ok(CompiledIosSimulatorApp {
         app_bundle,
@@ -699,6 +766,10 @@ pub fn render_ios_simulator_preview(
     }
 
     let compiled = compile_ios_simulator_app(req)?;
+    // Serialize foreground simulator installs/launches/screenshots per UDID so parallel
+    // requests never cross-contaminate screenshots on the same Simulator display.
+    let dev_lock = sim_device_lock(&device.udid);
+    let _dev_guard = dev_lock.lock();
     let render_start = Instant::now();
 
     let install_out = xcode_command("xcrun")

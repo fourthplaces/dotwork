@@ -44,7 +44,6 @@ export {
   A2uiSurface,
   createCuratedCatalogAdapter,
   h,
-  renderA2uiSurfaceToStaticMarkup,
   type A2uiComponentRenderer,
   type A2uiComponentRenderProps,
   type A2uiSurfaceProps,

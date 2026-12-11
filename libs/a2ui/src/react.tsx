@@ -8,7 +8,6 @@
  */
 
 import React, { useSyncExternalStore } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 
 export const h = React.createElement;
 
@@ -35,6 +34,10 @@ export interface CuratedCatalogConfig<THostContext = Record<string, unknown>> {
   hiddenProps?: string[];
   /** Per-component prop names stripped from LLM payloads (e.g. host-injected colors). */
   hiddenPropsByComponent?: Record<string, string[]>;
+  /** Optional per-component allowed parent component names (A2UI v1.0 structural guard). */
+  allowedParents?: Record<string, string[]>;
+  /** Optional per-component allowed child component names (A2UI v1.0 structural guard). */
+  allowedChildren?: Record<string, string[]>;
   /** Optional host-injected prop resolver merged AFTER stripping hidden LLM props. */
   injectHostProps?: (
     componentName: string,
@@ -80,14 +83,33 @@ export function createCuratedCatalogAdapter<THostContext = Record<string, unknow
     node: ResolvedA2uiNode,
     hostContext: THostContext,
     emitAction: (componentId: string, action: string, payload?: Record<string, unknown>) => void,
+    parentComponent?: string,
   ): React.ReactNode => {
     const renderer = config.components[node.component];
-    if (!renderer) {
+    const allowedParentList = config.allowedParents?.[node.component];
+    const parentDisallowed =
+      allowedParentList !== undefined &&
+      allowedParentList.length > 0 &&
+      (!parentComponent || !allowedParentList.includes(parentComponent));
+    const parentAllowedChildList = parentComponent
+      ? config.allowedChildren?.[parentComponent]
+      : undefined;
+    const childDisallowed =
+      parentAllowedChildList !== undefined &&
+      parentAllowedChildList.length > 0 &&
+      !parentAllowedChildList.includes(node.component);
+
+    if (!renderer || parentDisallowed || childDisallowed) {
       return React.createElement(
         'pre',
         {
           key: node.id,
           'data-a2ui-fallback': node.component,
+          'data-a2ui-fallback-reason': !renderer
+            ? 'unregistered'
+            : parentDisallowed
+              ? 'disallowed-parent'
+              : 'disallowed-child',
           style: {
             margin: 0,
             whiteSpace: 'pre-wrap',
@@ -100,7 +122,7 @@ export function createCuratedCatalogAdapter<THostContext = Record<string, unknow
     }
 
     const renderedChildren = node.children.map((child) =>
-      renderNode(child, hostContext, emitAction),
+      renderNode(child, hostContext, emitAction, node.component),
     );
     const finalProps = sanitizeProps(node.component, node.props, hostContext);
 
@@ -177,11 +199,4 @@ export function A2uiSurface<THostContext = Record<string, unknown>>({
     },
     catalog.renderNode(tree, hostContext, emitAction),
   );
-}
-
-/** Server-side static HTML rendering helper for tests, SSR, and headless catalog QA. */
-export function renderA2uiSurfaceToStaticMarkup<THostContext = Record<string, unknown>>(
-  props: A2uiSurfaceProps<THostContext>,
-): string {
-  return renderToStaticMarkup(React.createElement(A2uiSurface<THostContext>, props));
 }

@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  A2uiStore,
-  renderA2uiSurfaceToStaticMarkup,
-  renderSurfacePlainText,
-} from '../../../libs/a2ui/src/index.ts';
+import { A2uiStore, renderSurfacePlainText } from '../../../libs/a2ui/src/index.ts';
+import { renderA2uiSurfaceToStaticMarkup } from '../../../libs/a2ui/src/server.ts';
 import {
   PRISM_A2UI_ALLOWLIST,
   PRISM_OKLCH_THEMES,

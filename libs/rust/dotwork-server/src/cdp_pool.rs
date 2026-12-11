@@ -271,6 +271,11 @@ impl CdpBrowserHandle {
                                 }
                             }
                             CdpDriverMsg::WaitEvent { session_id, method, reply } => {
+                                // Prune dropped waiters so aborted/timed-out renders never leak map entries.
+                                event_waiters.retain(|_, list| {
+                                    list.retain(|tx| !tx.is_closed());
+                                    !list.is_empty()
+                                });
                                 event_waiters
                                     .entry((session_id, method))
                                     .or_default()

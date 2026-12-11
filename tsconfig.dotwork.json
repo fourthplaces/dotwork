@@ -8,7 +8,8 @@
       "@dotwork/bundler-core": ["./libs/bundler-core/src/index.ts"],
       "@dotwork/vite": ["./libs/vite/src/index.ts"],
       "@dotwork/live-bar": ["./libs/live-bar/src/index.ts"],
-      "@fourthplaces/a2ui": ["./libs/a2ui/src/index.ts"]
+      "@fourthplaces/a2ui": ["./libs/a2ui/src/index.ts"],
+      "@fourthplaces/a2ui/server": ["./libs/a2ui/src/server.ts"]
     }
   },
   "include": [

@@ -3831,6 +3831,7 @@ async fn serve_native_preview(
             scale,
             color_scheme,
         };
+        let toolchain = crate::runners::compose::probe_compose_toolchain();
         return match crate::runners::compose::render_compose_preview(&compose_req, store.cdp_pool())
             .await
         {
@@ -3838,6 +3839,7 @@ async fn serve_native_preview(
                 "ok": true,
                 "targetId": "compose",
                 "renderMode": "material3-preview",
+                "toolchainAvailable": toolchain.has_kotlin_compiler() || toolchain.gradle.is_some(),
                 "sessionId": id,
                 "path": path,
                 "components": components,
