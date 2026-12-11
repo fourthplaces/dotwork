@@ -539,7 +539,7 @@ export function ScrubNumberInput(props: ScrubNumberInputProps) {
               {!prefixHasWarning && prefixInactiveCount > 0 ? (
                 <span
                   style={{
-                    fontSize: 8,
+                    fontSize: 'var(--dw-textMicro, 11px)',
                     opacity: 0.72,
                     fontFamily: 'ui-monospace, SFMono-Regular, monospace',
                   }}

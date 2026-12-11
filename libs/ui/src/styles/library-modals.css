@@ -71,7 +71,7 @@
 
 .dw-project-card-title {
   font-family: var(--dw-font-display);
-  font-size: 13.5px;
+  font-size: var(--dw-textBody, 14px);
   font-weight: 500;
   letter-spacing: -0.012em;
   color: var(--dw-ink);
@@ -81,7 +81,7 @@
 }
 
 .dw-project-card-sub {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -114,7 +114,7 @@
   padding: 6px 12px;
   border-radius: var(--dw-radius-pill);
   border: 1px solid var(--dw-border);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-ink);
   background: var(--dw-tint-subtle);
 }
@@ -140,6 +140,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
 }
 

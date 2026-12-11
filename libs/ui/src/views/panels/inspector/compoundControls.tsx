@@ -681,7 +681,7 @@ export function StylePresetControlRow(props: {
               color: 'inherit',
               cursor: 'pointer',
               textAlign: 'left',
-              fontSize: 11.5,
+              fontSize: 'var(--dw-textSmall, 12px)',
             }}
           >
             <span
@@ -692,7 +692,7 @@ export function StylePresetControlRow(props: {
                 width: 22,
                 height: 18,
                 borderRadius: 4,
-                fontSize: 10.5,
+                fontSize: 'var(--dw-textMicro, 11px)',
                 fontWeight: 600,
                 background: hasActive
                   ? 'var(--dw-accentSoftHover, rgba(129, 140, 248, 0.22))'
@@ -766,7 +766,7 @@ export function StylePresetControlRow(props: {
                 background: 'transparent',
                 color: 'var(--dw-muted, var(--dw-muted))',
                 cursor: 'pointer',
-                fontSize: 12,
+                fontSize: 'var(--dw-textCaption, 13px)',
                 lineHeight: 1,
                 flexShrink: 0,
               }}
@@ -819,7 +819,7 @@ export function StylePresetControlRow(props: {
                     outline: 'none',
                     background: 'transparent',
                     color: 'var(--dw-ink-primary, var(--dw-ink))',
-                    fontSize: 11,
+                    fontSize: 'var(--dw-textSmall, 12px)',
                   }}
                 />
               </div>
@@ -890,7 +890,7 @@ export function StylePresetControlRow(props: {
                       <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
                         <span
                           style={{
-                            fontSize: 11.5,
+                            fontSize: 'var(--dw-textSmall, 12px)',
                             fontWeight: 550,
                             color: 'var(--dw-ink, var(--dw-ink))',
                             overflow: 'hidden',
@@ -903,7 +903,7 @@ export function StylePresetControlRow(props: {
                         {preset.summary ? (
                           <span
                             style={{
-                              fontSize: 10,
+                              fontSize: 'var(--dw-textMicro, 11px)',
                               color: 'var(--dw-muted, var(--dw-muted))',
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
@@ -926,7 +926,7 @@ export function StylePresetControlRow(props: {
             ) : (
               <div
                 style={{
-                  fontSize: 10.5,
+                  fontSize: 'var(--dw-textMicro, 11px)',
                   color: 'var(--dw-muted, var(--dw-muted))',
                   padding: '4px 6px',
                 }}
@@ -971,7 +971,7 @@ export function StylePresetControlRow(props: {
                         : '1px solid var(--dw-border, var(--dw-border))',
                       background: 'var(--dw-surface, var(--dw-surface))',
                       color: 'var(--dw-ink, var(--dw-ink))',
-                      fontSize: 11,
+                      fontSize: 'var(--dw-textSmall, 12px)',
                       outline: 'none',
                     }}
                   />
@@ -988,7 +988,7 @@ export function StylePresetControlRow(props: {
                       border: '1px solid var(--dw-accentBorder, var(--dw-accent-border))',
                       background: 'var(--dw-accentSoft, var(--dw-accent-soft))',
                       color: 'var(--dw-accent, #818cf8)',
-                      fontSize: 11,
+                      fontSize: 'var(--dw-textSmall, 12px)',
                       fontWeight: 560,
                       cursor: candidateId && !isDuplicateName ? 'pointer' : 'not-allowed',
                       opacity: candidateId && !isDuplicateName ? 1 : 0.45,
@@ -1001,7 +1001,7 @@ export function StylePresetControlRow(props: {
                 {isDuplicateName ? (
                   <span
                     role="alert"
-                    style={{ fontSize: 10, color: 'var(--dw-dangerInk, #fca5a5)', paddingLeft: 2 }}
+                    style={{ fontSize: 'var(--dw-textMicro, 11px)', color: 'var(--dw-dangerInk, #fca5a5)', paddingLeft: 2 }}
                   >
                     Style “{candidateId}” already exists.
                   </span>

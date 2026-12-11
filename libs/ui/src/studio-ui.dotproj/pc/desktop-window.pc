@@ -55,7 +55,7 @@ public component DesktopWindow {
             display: inline-flex
             alignItems: center
             justifyContent: center
-            font: { size: 10px, weight: 600 }
+            font: { size: theme.textMicro, weight: 600 }
             color: theme.ink
           }
           text "C"
@@ -114,7 +114,7 @@ public component DesktopHomeArtboard {
         }
         div homeTitle {
           style {
-            font: { size: 20px, weight: 600 }
+            font: { size: theme.textDisplay, weight: 600 }
             color: theme.ink
           }
           text "Dotwork Projects"

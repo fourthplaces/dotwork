@@ -132,7 +132,7 @@ export function TokenAutocompleteMenu(props: TokenAutocompleteMenuProps) {
         <div
           style={{
             padding: '3px 8px 4px',
-            fontSize: 9.5,
+            fontSize: 'var(--dw-textMicro, 11px)',
             fontWeight: 650,
             letterSpacing: '0.07em',
             textTransform: 'uppercase',
@@ -199,7 +199,7 @@ export function TokenAutocompleteMenu(props: TokenAutocompleteMenuProps) {
                     alignItems: 'center',
                     gap: 5,
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                    fontSize: 10,
+                    fontSize: 'var(--dw-textMicro, 11px)',
                     color: 'var(--dw-muted, rgba(236,235,230,0.62))',
                     maxWidth: 88,
                     overflow: 'hidden',
@@ -214,7 +214,7 @@ export function TokenAutocompleteMenu(props: TokenAutocompleteMenuProps) {
             >
               <span
                 style={{
-                  fontSize: 11,
+                  fontSize: 'var(--dw-textSmall, 12px)',
                   fontWeight: isBound ? 600 : 500,
                   color: isBound ? 'var(--dw-componentInk, #6ee7b7)' : 'inherit',
                 }}

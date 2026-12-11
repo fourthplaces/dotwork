@@ -7,11 +7,18 @@
   "designs": [],
   "pcEntries": [
     {
+      "id": "kit-in-context",
+      "path": "kit-in-context.pc",
+      "target": "html",
+      "label": "Studio UI · All Controls in Context",
+      "active": true
+    },
+    {
       "id": "desktop-window",
       "path": "desktop-window.pc",
       "target": "html",
       "label": "Desktop App (Full Designer)",
-      "active": true
+      "active": false
     },
     {
       "id": "kit-atoms",
@@ -45,7 +52,7 @@
       "id": "kit-icons",
       "path": "kit-icons.pc",
       "target": "html",
-      "label": "Kit · Icons (51 Lucide)",
+      "label": "Kit · Icons (72 Lucide)",
       "active": false
     },
     {

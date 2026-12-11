@@ -144,7 +144,7 @@ export function ProvenanceIndicators(props: {
         <span
           title="Stacked additive wrapper modifier"
           style={{
-            fontSize: 8.5,
+            fontSize: 'var(--dw-textMicro, 11px)',
             lineHeight: '12px',
             padding: '0 3px',
             borderRadius: 3,
@@ -162,7 +162,7 @@ export function ProvenanceIndicators(props: {
           title={`Also set in ${inactiveCount} inactive state${inactiveCount === 1 ? '' : 's'} — click label to inspect`}
           data-testid={`provenance-inactive-count-${provenance.propKey ?? 'prop'}`}
           style={{
-            fontSize: 9,
+            fontSize: 'var(--dw-textMicro, 11px)',
             lineHeight: '13px',
             padding: '0 4px',
             borderRadius: 999,
@@ -219,7 +219,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
         display: 'flex',
         flexDirection: 'column',
         gap: compact ? 6 : 8,
-        fontSize: 11,
+        fontSize: 'var(--dw-textSmall, 12px)',
         color: 'var(--dw-ink, var(--dw-prose, #e4e4e7))',
       }}
     >
@@ -235,7 +235,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
         <span
           style={{
             fontFamily: 'ui-monospace, SFMono-Regular, monospace',
-            fontSize: 11,
+            fontSize: 'var(--dw-textSmall, 12px)',
             fontWeight: 600,
             color: 'var(--dw-ink, var(--dw-prose, #f4f4f5))',
             overflow: 'hidden',
@@ -249,7 +249,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
           <span
             data-testid="provenance-fidelity-badge"
             style={{
-              fontSize: 9.5,
+              fontSize: 'var(--dw-textMicro, 11px)',
               lineHeight: '15px',
               padding: '0 5px',
               borderRadius: 999,
@@ -292,7 +292,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
             borderRadius: 6,
             background: 'var(--dw-surface-2, rgba(255, 255, 255, 0.04))',
             border: '1px solid var(--dw-border, rgba(255, 255, 255, 0.08))',
-            fontSize: 10.5,
+            fontSize: 'var(--dw-textMicro, 11px)',
           }}
         >
           <span style={{ color: 'var(--dw-muted, rgba(255, 255, 255, 0.56))' }}>Rendered</span>
@@ -332,7 +332,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
             background: 'var(--dw-warnSoft, rgba(216, 181, 119, 0.14))',
             border: '1px solid var(--dw-warnBorder, rgba(216, 181, 119, 0.34))',
             color: 'var(--dw-warn, #d8b577)',
-            fontSize: 10.5,
+            fontSize: 'var(--dw-textMicro, 11px)',
             lineHeight: 1.4,
           }}
         >
@@ -356,7 +356,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
             background: 'var(--dw-warnSoft, rgba(216, 181, 119, 0.14))',
             border: '1px solid var(--dw-warnBorder, rgba(216, 181, 119, 0.34))',
             color: 'var(--dw-warn, #d8b577)',
-            fontSize: 10.5,
+            fontSize: 'var(--dw-textMicro, 11px)',
             lineHeight: 1.4,
             display: 'flex',
             flexDirection: 'column',
@@ -365,7 +365,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
         >
           <span>{provenance.ineffective.message}</span>
           {provenance.ineffective.suggestedFix ? (
-            <span style={{ opacity: 0.8, fontSize: 10 }}>
+            <span style={{ opacity: 0.8, fontSize: 'var(--dw-textMicro, 11px)' }}>
               Fix: {provenance.ineffective.suggestedFix}
             </span>
           ) : null}
@@ -430,7 +430,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                     style={{
                       flex: 1,
                       minWidth: 0,
-                      fontSize: 10.5,
+                      fontSize: 'var(--dw-textMicro, 11px)',
                       fontWeight: isTopWinner ? 580 : 480,
                       color: isTopWinner
                         ? 'var(--dw-ink, var(--dw-prose, #f4f4f5))'
@@ -450,7 +450,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                         title={`Open ${layer.sourcePath}${layer.sourceComponent ? ` (${layer.sourceComponent})` : ''}`}
                         onClick={() => onJumpToSource(layer.sourcePath!, layer.sourceComponent ?? null)}
                         style={{
-                          fontSize: 9.5,
+                          fontSize: 'var(--dw-textMicro, 11px)',
                           color: 'var(--dw-accent, #60a5fa)',
                           fontFamily: 'ui-monospace, SFMono-Regular, monospace',
                           flexShrink: 0,
@@ -471,7 +471,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                       <span
                         title={layer.sourcePath ?? layer.sourceFile}
                         style={{
-                          fontSize: 9.5,
+                          fontSize: 'var(--dw-textMicro, 11px)',
                           color: 'var(--dw-muted, rgba(255, 255, 255, 0.44))',
                           fontFamily: 'ui-monospace, SFMono-Regular, monospace',
                           flexShrink: 0,
@@ -512,7 +512,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                   <span
                     style={{
                       fontFamily: 'ui-monospace, SFMono-Regular, monospace',
-                      fontSize: 11,
+                      fontSize: 'var(--dw-textSmall, 12px)',
                       textDecoration: isShadowed || isWillRemove ? 'line-through' : 'none',
                       color: isTopWinner
                         ? 'var(--dw-ink, var(--dw-prose, #fafafa))'
@@ -525,7 +525,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                   {layer.tokenRef ? (
                     <span
                       style={{
-                        fontSize: 9.5,
+                        fontSize: 'var(--dw-textMicro, 11px)',
                         lineHeight: '14px',
                         padding: '0 4px',
                         borderRadius: 4,
@@ -541,7 +541,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                   {layer.important ? (
                     <span
                       style={{
-                        fontSize: 9,
+                        fontSize: 'var(--dw-textMicro, 11px)',
                         lineHeight: '14px',
                         padding: '0 4px',
                         borderRadius: 4,
@@ -556,7 +556,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                   {layer.layerMode === 'wrap' ? (
                     <span
                       style={{
-                        fontSize: 9,
+                        fontSize: 'var(--dw-textMicro, 11px)',
                         lineHeight: '14px',
                         padding: '0 4px',
                         borderRadius: 4,
@@ -570,7 +570,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                   {layer.status === 'partiallyShadowed' ? (
                     <span
                       style={{
-                        fontSize: 9,
+                        fontSize: 'var(--dw-textMicro, 11px)',
                         lineHeight: '14px',
                         padding: '0 4px',
                         borderRadius: 4,
@@ -584,7 +584,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                   {layer.status === 'bridgedInherit' ? (
                     <span
                       style={{
-                        fontSize: 9,
+                        fontSize: 'var(--dw-textMicro, 11px)',
                         lineHeight: '14px',
                         padding: '0 4px',
                         borderRadius: 4,
@@ -598,7 +598,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                   {isFallbackNext ? (
                     <span
                       style={{
-                        fontSize: 9,
+                        fontSize: 'var(--dw-textMicro, 11px)',
                         lineHeight: '14px',
                         padding: '0 4px',
                         borderRadius: 4,
@@ -617,7 +617,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                   <div
                     style={{
                       paddingLeft: 12,
-                      fontSize: 9.5,
+                      fontSize: 'var(--dw-textMicro, 11px)',
                       color: 'var(--dw-muted, rgba(255, 255, 255, 0.48))',
                     }}
                   >
@@ -629,7 +629,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                     data-testid={`provenance-cause-${idx}`}
                     style={{
                       paddingLeft: 12,
-                      fontSize: 9.5,
+                      fontSize: 'var(--dw-textMicro, 11px)',
                       color: '#fbbf24',
                       opacity: 0.9,
                     }}
@@ -648,7 +648,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
             borderRadius: 6,
             background: 'var(--dw-surface-2, rgba(255, 255, 255, 0.04))',
             border: '1px solid var(--dw-border, rgba(255, 255, 255, 0.07))',
-            fontSize: 10.5,
+            fontSize: 'var(--dw-textMicro, 11px)',
             color: 'var(--dw-muted, rgba(255, 255, 255, 0.72))',
           }}
         >
@@ -670,7 +670,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
         >
           <span
             style={{
-              fontSize: 9.5,
+              fontSize: 'var(--dw-textMicro, 11px)',
               fontWeight: 600,
               textTransform: 'uppercase',
               letterSpacing: '0.04em',
@@ -689,7 +689,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                 <>
                   <span
                     style={{
-                      fontSize: 10,
+                      fontSize: 'var(--dw-textMicro, 11px)',
                       color: 'var(--dw-muted, rgba(255, 255, 255, 0.65))',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -704,7 +704,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                       alignItems: 'center',
                       gap: 4,
                       fontFamily: 'ui-monospace, SFMono-Regular, monospace',
-                      fontSize: 10.5,
+                      fontSize: 'var(--dw-textMicro, 11px)',
                       color: 'var(--dw-ink, var(--dw-prose, #e4e4e7))',
                       flexShrink: 0,
                       maxWidth: '56%',
@@ -729,7 +729,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
                     {canPreview ? (
                       <span
                         style={{
-                          fontSize: 9,
+                          fontSize: 'var(--dw-textMicro, 11px)',
                           color: 'var(--dw-accent, #60a5fa)',
                           marginLeft: 2,
                         }}
@@ -817,7 +817,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
               ? 'rgba(59, 130, 246, 0.14)'
               : 'var(--dw-surface-2, rgba(255, 255, 255, 0.04))',
             color: 'var(--dw-ink, var(--dw-prose, #f4f4f5))',
-            fontSize: 10.5,
+            fontSize: 'var(--dw-textMicro, 11px)',
             fontWeight: 540,
             cursor: 'pointer',
           }}
@@ -826,7 +826,7 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
           <span
             style={{
               fontFamily: 'ui-monospace, SFMono-Regular, monospace',
-              fontSize: 10,
+              fontSize: 'var(--dw-textMicro, 11px)',
               color: 'var(--dw-muted, rgba(255, 255, 255, 0.65))',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -908,7 +908,7 @@ export function ProvenancePopover(props: ProvenancePopoverProps) {
         >
           <span
             style={{
-              fontSize: 10,
+              fontSize: 'var(--dw-textMicro, 11px)',
               fontWeight: 600,
               textTransform: 'uppercase',
               letterSpacing: '0.05em',
@@ -933,7 +933,7 @@ export function ProvenancePopover(props: ProvenancePopoverProps) {
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              fontSize: 13,
+              fontSize: 'var(--dw-textBody, 14px)',
               lineHeight: 1,
             }}
           >

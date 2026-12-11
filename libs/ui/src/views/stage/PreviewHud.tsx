@@ -267,7 +267,7 @@ export function PreviewHud(props: PreviewHudProps) {
                 ) : vp.id === 'mobile' ? (
                   <IconSmartphone size="xs" />
                 ) : (
-                  <span style={{ fontFamily: 'var(--dw-fontMono)', fontSize: 10 }}>16:9</span>
+                  <span style={{ fontFamily: 'var(--dw-fontMono)', fontSize: 'var(--dw-textMicro, 11px)' }}>16:9</span>
                 )}
               </PreviewViewportPill>
             ))}

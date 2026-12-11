@@ -49,7 +49,7 @@ public component StageToolbarPill {
   render div root {
     style extends stageControlBar {}
     style variant theme.light {
-      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(15, 23, 42, 0.08) }
+      shadow: { x: 0, y: 6px, blur: 18px, color: theme.shadowPanel }
     }
 
     slot children
@@ -129,7 +129,7 @@ public component StageModeSegmented {
   render div root {
     style extends stageControlBar {}
     style variant theme.light {
-      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(15, 23, 42, 0.08) }
+      shadow: { x: 0, y: 6px, blur: 18px, color: theme.shadowPanel }
     }
 
     slot children
@@ -178,13 +178,9 @@ public component PipelinePillBar {
       gap: theme.space01
       padding: { x: theme.space03, y: theme.space02 }
       radius: theme.radiusPill
-      background: theme.glass
-      border: { width: 1px, style: solid, color: theme.borderStrong }
-      backdropFilter: blur(16px)
-      shadow: { x: 0, y: 10px, blur: 30px, color: rgba(0, 0, 0, 0.45) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 8px, blur: 22px, color: rgba(15, 23, 42, 0.1) }
+      background: theme.bgPill
+      border: { width: 1px, style: solid, color: theme.border }
+      shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
     }
 
     slot children

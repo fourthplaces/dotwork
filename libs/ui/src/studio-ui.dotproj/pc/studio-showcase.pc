@@ -476,7 +476,7 @@ public component HomeGalleryCanvas {
       }
       span brand {
         style {
-          font: { size: 16px, weight: 600, letterSpacing: -0.02em }
+          font: { size: theme.textTitle, weight: 600, letterSpacing: -0.02em }
           color: theme.ink
         }
         text "Dotwork · Workspace Gallery"

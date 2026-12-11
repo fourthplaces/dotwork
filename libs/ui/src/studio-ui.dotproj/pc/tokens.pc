@@ -160,15 +160,18 @@ public token {
   radiusLg: 14px
   radiusPill: 999px
 
-  // Typography sizes
-  text2xs: 10.5px
+  // Typography sizes (unified 6-step whole-pixel scale: 11 · 12 · 13 · 14 · 16 · 20)
+  textMicro: 11px
+  textSmall: 12px
+  textCaption: 13px
+  textBody: 14px
+  textTitle: 16px
+  textDisplay: 20px
+
+  // Legacy aliases locked 1:1 to canonical scale
+  text2xs: 11px
   textXs: 12px
   textSm: 13px
-  textMicro: 10.5px
-  textSmall: 11.5px
-  textCaption: 12.5px
-  textBody: 13.5px
-  textTitle: 16px
 }
 
 token variant light {

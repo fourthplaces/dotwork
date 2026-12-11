@@ -67,7 +67,7 @@ body,
   background: transparent;
   color: var(--dw-muted);
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 450;
   cursor: pointer;
   white-space: nowrap;
@@ -215,7 +215,7 @@ body,
   align-items: center;
   gap: 6px;
   font-family: var(--dw-font-sans);
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   cursor: pointer;
   transition: background 100ms ease, color 100ms ease;
@@ -262,13 +262,13 @@ body,
 
 .desk-export-title {
   font-family: var(--dw-font-display);
-  font-size: 13px;
+  font-size: var(--dw-textBody, 14px);
   font-weight: 600;
   color: var(--dw-ink);
 }
 
 .desk-export-sub {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -282,7 +282,7 @@ body,
 }
 
 .desk-export-group-label {
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -303,7 +303,7 @@ body,
   background: rgba(236, 235, 230, 0.03);
   color: var(--dw-prose);
   font-family: var(--dw-font-sans);
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   cursor: pointer;
   text-align: left;
@@ -322,7 +322,7 @@ body,
 }
 
 .desk-export-hint {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   line-height: 1.4;
 }
@@ -340,7 +340,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
 }
 
@@ -357,7 +357,7 @@ body,
   background: rgba(236, 235, 230, 0.03);
   color: var(--dw-muted);
   font-family: var(--dw-font-mono);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   cursor: pointer;
 }
 
@@ -414,7 +414,7 @@ body,
   background: var(--dw-ivory);
   color: var(--dw-ivory-ink);
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 600;
   cursor: pointer;
   transition: opacity 110ms ease;
@@ -509,7 +509,7 @@ body,
 .desk-brand-name {
   font-family: var(--dw-font-display);
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: var(--dw-textBody, 14px);
   letter-spacing: -0.02em;
 }
 
@@ -529,7 +529,7 @@ body,
   color: var(--dw-muted);
   padding: 6px 9px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 450;
   cursor: pointer;
   text-align: left;
@@ -550,7 +550,7 @@ body,
 .desk-nav-count,
 .desk-kbd {
   font-family: var(--dw-font-mono);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-faint);
 }
 
@@ -566,7 +566,7 @@ body,
   align-items: center;
   gap: 7px;
   padding: 8px 9px 2px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-faint);
   cursor: default;
 }
@@ -574,7 +574,7 @@ body,
 .desk-engine-meta {
   margin-left: auto;
   font-family: var(--dw-font-mono);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-faint);
 }
 
@@ -604,7 +604,7 @@ body,
 .desk-gallery-title {
   margin: 0;
   font-family: var(--dw-font-display);
-  font-size: 19px;
+  font-size: var(--dw-textDisplay, 20px);
   font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--dw-ink);
@@ -638,7 +638,7 @@ body,
   border-radius: 7px;
   padding: 0 10px 0 30px;
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   outline: none;
   transition: border-color 120ms ease, background 120ms ease;
 }
@@ -664,7 +664,7 @@ body,
   background: var(--dw-ivory);
   color: var(--dw-ivory-ink);
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 600;
   letter-spacing: -0.01em;
   cursor: pointer;
@@ -718,7 +718,7 @@ body,
   background: var(--dw-panel-strong);
   border: 1px solid var(--dw-border-strong);
   color: var(--dw-ink);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   z-index: 80;
 }
 
@@ -776,7 +776,7 @@ body,
   gap: 7px;
   min-width: 0;
   color: var(--dw-ink);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 500;
 }
 
@@ -803,7 +803,7 @@ body,
 
 .desk-export-progress-pct {
   font-family: var(--dw-font-mono);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-variant-numeric: tabular-nums;
   color: var(--dw-muted);
 }
@@ -817,7 +817,7 @@ body,
   background: rgba(236, 235, 230, 0.08);
   color: var(--dw-ink);
   font-family: var(--dw-font-sans);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   cursor: pointer;
   transition: background 110ms ease;
@@ -832,7 +832,7 @@ body,
   border: none;
   background: transparent;
   color: var(--dw-muted);
-  font-size: 14px;
+  font-size: var(--dw-textBody, 14px);
   line-height: 1;
   padding: 2px 3px;
   cursor: pointer;
@@ -858,7 +858,7 @@ body,
 }
 
 .desk-export-progress-msg {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -879,7 +879,7 @@ body,
   border: none;
   background: transparent;
   color: inherit;
-  font-size: 15px;
+  font-size: var(--dw-textTitle, 16px);
   cursor: pointer;
 }
 
@@ -900,7 +900,7 @@ body,
   background: rgba(236, 235, 230, 0.04);
   color: var(--dw-ink);
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 500;
   cursor: pointer;
   transition: background 110ms ease, border-color 110ms ease;
@@ -948,14 +948,14 @@ body,
 
 .desk-media-title {
   font-family: var(--dw-font-display);
-  font-size: 15px;
+  font-size: var(--dw-textTitle, 16px);
   font-weight: 600;
   color: var(--dw-ink);
 }
 
 .desk-media-sub {
   margin-top: 3px;
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-muted);
   line-height: 1.45;
 }
@@ -997,7 +997,7 @@ body,
 
 .desk-source-ext {
   font-family: var(--dw-font-mono);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
@@ -1010,7 +1010,7 @@ body,
 }
 
 .desk-source-name {
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   color: var(--dw-ink);
   overflow: hidden;
@@ -1023,7 +1023,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
@@ -1036,7 +1036,7 @@ body,
   background: rgba(236, 235, 230, 0.05);
   color: var(--dw-prose);
   font-family: var(--dw-font-sans);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   cursor: pointer;
 }
 
@@ -1102,14 +1102,14 @@ body,
 }
 
 .desk-style-card-label {
-  font-size: 12.5px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 600;
   color: var(--dw-ink);
 }
 
 .desk-style-badge {
   font-family: var(--dw-font-mono);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   padding: 2px 6px;
   border-radius: 4px;
   background: rgba(236, 235, 230, 0.09);
@@ -1118,7 +1118,7 @@ body,
 }
 
 .desk-style-card-desc {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   line-height: 1.42;
 }
@@ -1133,7 +1133,7 @@ body,
 }
 
 .desk-media-hint {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
 }
 
@@ -1193,7 +1193,7 @@ body,
   background: transparent;
   color: var(--dw-muted);
   font-family: var(--dw-font-sans);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   cursor: pointer;
 }
@@ -1223,7 +1223,7 @@ body,
   padding: 16px 12px;
   border-radius: 9px;
   border: 1px dashed rgba(236, 235, 230, 0.14);
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   line-height: 1.5;
 }
@@ -1259,7 +1259,7 @@ body,
   background: rgba(0, 0, 0, 0.34);
   color: var(--dw-ink);
   font-family: var(--dw-font-mono);
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   line-height: 1.5;
   outline: none;
 }
@@ -1279,7 +1279,7 @@ body,
 .desk-pc-diag {
   padding: 6px 8px;
   border-radius: 6px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   line-height: 1.4;
   border: 1px solid rgba(236, 235, 230, 0.12);
   background: rgba(236, 235, 230, 0.04);
@@ -1293,13 +1293,13 @@ body,
 
 .desk-pc-diag-loc {
   font-family: var(--dw-font-mono);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 600;
 }
 
 .desk-pc-diag-hint {
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
@@ -1327,7 +1327,7 @@ body,
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
@@ -1338,12 +1338,12 @@ body,
 
 .desk-log-files {
   font-family: var(--dw-font-mono);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
 .desk-log-text {
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
   line-height: 1.45;
   white-space: pre-wrap;
@@ -1399,7 +1399,7 @@ body,
   margin-left: 5px;
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   background: rgba(236, 235, 230, 0.1);
@@ -1454,7 +1454,7 @@ body,
 
 .desk-blank-title {
   font-family: var(--dw-font-display);
-  font-size: 15px;
+  font-size: var(--dw-textTitle, 16px);
   font-weight: 500;
   letter-spacing: -0.01em;
   color: rgba(236, 235, 230, 0.86);
@@ -1473,7 +1473,7 @@ body,
   background: rgba(236, 235, 230, 0.045);
   color: rgba(236, 235, 230, 0.84);
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 500;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -1491,7 +1491,7 @@ body,
   background: transparent;
   padding: 6px 4px;
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-muted);
   cursor: pointer;
   transition: color 110ms ease;
@@ -1527,13 +1527,13 @@ body,
 
 .desk-loader-title {
   font-family: var(--dw-font-display);
-  font-size: 14px;
+  font-size: var(--dw-textBody, 14px);
   font-weight: 500;
   color: var(--dw-ink);
 }
 
 .desk-loader-sub {
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
 }
 
@@ -1567,7 +1567,7 @@ body,
 
 .desk-gallery-modal-title {
   font-family: var(--dw-font-display);
-  font-size: 16px;
+  font-size: var(--dw-textTitle, 16px);
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--dw-ink);
@@ -1601,7 +1601,7 @@ body,
 }
 
 .desk-media-pill-name {
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1740,7 +1740,7 @@ body,
   bottom: 4px;
   left: 5px;
   font-family: var(--dw-font-mono);
-  font-size: 8.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: rgba(255, 255, 255, 0.75);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
 }
@@ -1784,7 +1784,7 @@ body,
 }
 
 .desk-preview-ui-title {
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 600;
   color: var(--dw-ink);
   overflow: hidden;
@@ -1875,7 +1875,7 @@ body,
   background: rgba(236, 235, 230, 0.035);
   color: var(--dw-ink);
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   outline: none;
   transition: border-color 120ms ease, background 120ms ease;
 }
@@ -1894,7 +1894,7 @@ body,
   height: 34px;
   padding: 0 18px;
   border-radius: 9px;
-  font-size: 12.5px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 600;
 }
 
@@ -1967,13 +1967,13 @@ body,
 
 .desk-synth-title {
   font-family: var(--dw-font-display);
-  font-size: 15px;
+  font-size: var(--dw-textTitle, 16px);
   font-weight: 600;
   color: var(--dw-ink);
 }
 
 .desk-synth-sub {
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   max-width: 100%;
   overflow: hidden;
@@ -2010,7 +2010,7 @@ body,
   display: flex;
   align-items: center;
   gap: 9px;
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-muted);
   transition: color 180ms ease;
 }
@@ -2069,7 +2069,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-ink);
 }
 
@@ -2104,12 +2104,12 @@ body,
 }
 
 .desk-drop-action-label {
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 600;
 }
 
 .desk-drop-action-desc {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   line-height: 1.35;
 }
@@ -2129,7 +2129,7 @@ body,
   background: rgba(16, 17, 24, 0.92);
   border: 1px solid rgba(236, 235, 230, 0.22);
   box-shadow: 0 16px 44px rgba(0, 0, 0, 0.6);
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-ink);
 }
 
@@ -2175,7 +2175,7 @@ body,
   padding: 7px 10px;
   border-radius: 6px;
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 450;
   color: var(--dw-ink);
   cursor: pointer;
@@ -2210,7 +2210,7 @@ body,
   background: rgba(239, 68, 68, 0.08);
   color: #fca5a5;
   font-family: var(--dw-font-sans);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 500;
   cursor: pointer;
   transition: background 110ms ease, border-color 110ms ease;
@@ -2224,7 +2224,7 @@ body,
 .desk-empty-gallery {
   margin-top: 64px;
   text-align: center;
-  font-size: 13px;
+  font-size: var(--dw-textBody, 14px);
   color: var(--dw-muted);
 }
 
@@ -2254,7 +2254,7 @@ body,
   border-radius: 8px;
   border: 1px solid rgba(236, 235, 230, 0.08);
   background: rgba(255, 255, 255, 0.02);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-ink);
 }
 
@@ -2276,7 +2276,7 @@ body,
 
 .desk-history-idx {
   font-family: var(--dw-font-mono);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
   min-width: 16px;
 }
@@ -2288,7 +2288,7 @@ body,
 }
 
 .desk-history-current {
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
   flex-shrink: 0;
 }
@@ -2317,19 +2317,19 @@ body,
 }
 
 .desk-embed-status-title {
-  font-size: 14px;
+  font-size: var(--dw-textBody, 14px);
   font-weight: 500;
 }
 
 .desk-embed-status-sub {
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-muted, #8e939e);
   max-width: 520px;
   word-break: break-word;
 }
 
 .desk-embed-status-error {
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: #f87171;
   max-width: 520px;
   word-break: break-word;
@@ -2346,7 +2346,7 @@ body,
 
 .desk-embed-launcher h1 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--dw-textTitle, 16px);
   font-weight: 600;
 }
 
@@ -2364,7 +2364,7 @@ body,
   background: rgba(255, 255, 255, 0.04);
   color: inherit;
   font-family: var(--dw-font-mono);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
 }
 
 .desk-embed-sessions {
@@ -2375,7 +2375,7 @@ body,
 }
 
 .desk-embed-sessions-label {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--dw-muted, #8e939e);
@@ -2392,7 +2392,7 @@ body,
   background: rgba(255, 255, 255, 0.03);
   color: inherit;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
 }
 
 .desk-embed-session-row:hover {

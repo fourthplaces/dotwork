@@ -116,7 +116,7 @@ export function InspectorDiagnosticsBar(props: InspectorDiagnosticsBarProps) {
           }}
         >
           <span>{summaryLabel}</span>
-          <span style={{ opacity: 0.7, fontSize: 10 }}>
+          <span style={{ opacity: 0.7, fontSize: 'var(--dw-textMicro, 11px)' }}>
             {state.expanded ? '▾' : '▸'}
           </span>
         </button>
@@ -125,7 +125,7 @@ export function InspectorDiagnosticsBar(props: InspectorDiagnosticsBarProps) {
         <>
           <span
             data-testid="inspector-diagnostics-counter"
-            style={{ fontSize: 10, opacity: 0.72, fontVariantNumeric: 'tabular-nums', marginRight: 2 }}
+            style={{ fontSize: 'var(--dw-textMicro, 11px)', opacity: 0.72, fontVariantNumeric: 'tabular-nums', marginRight: 2 }}
           >
             {safeCursor + 1}/{diagnostics.length}
           </span>

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Modal } from '../../primitives/Modal.tsx';
+import { KitButton } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
 
 export function DoodleOverlay(props: {
   onSave: (title: string, dataUrl: string) => void;
@@ -80,27 +81,31 @@ export function DoodleOverlay(props: {
           onChange={(e) => setTitle(e.target.value)}
           style={{
             flex: 1,
-            padding: '7px 10px',
-            borderRadius: 8,
-            background: 'rgba(255,255,255,0.05)',
-            border: '1px solid var(--dw-border)',
-            color: 'var(--dw-ink)',
-            fontSize: 12,
+            height: 26,
+            padding: '0 10px',
+            borderRadius: 'var(--dw-radiusInput, 7px)',
+            background: 'var(--dw-bgWell)',
+            border: '1px solid var(--dw-borderHairline)',
+            color: 'var(--dw-inkPrimary, var(--dw-ink))',
+            fontSize: 'var(--dw-textCaption, 13px)',
+            outline: 'none',
           }}
         />
-        <button type="button" className="dw-pill-btn" onClick={clear}>
+        <KitButton tone="subtle" size="sm" root={{ onClick: clear }}>
           Clear
-        </button>
-        <button
-          type="button"
-          className="dw-pill-btn dw-pill-btn--primary"
-          onClick={() => {
-            const url = canvasRef.current?.toDataURL('image/png') ?? '';
-            if (url) props.onSave(title.trim() || 'Doodle', url);
+        </KitButton>
+        <KitButton
+          tone="solid"
+          size="sm"
+          root={{
+            onClick: () => {
+              const url = canvasRef.current?.toDataURL('image/png') ?? '';
+              if (url) props.onSave(title.trim() || 'Doodle', url);
+            },
           }}
         >
           Attach to chat
-        </button>
+        </KitButton>
       </div>
     </Modal>
   );

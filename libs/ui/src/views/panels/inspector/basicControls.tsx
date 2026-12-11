@@ -4,6 +4,7 @@ import type {
   InspectorControlValue,
   InspectorTokenSwatch,
 } from '@dotwork/stage-protocol';
+import { StudioSlider } from '../../../primitives/StudioSlider.tsx';
 import {
   TokenAutocompleteMenu,
   filterTokenSuggestions,
@@ -19,7 +20,6 @@ import {
   InspectorRowHeader,
   InspectorSeedRow,
   InspectorSelect,
-  InspectorSlider,
   InspectorTextInput,
   InspectorToggle,
   InspectorValue,
@@ -82,19 +82,6 @@ export function SliderControlRow(props: {
   const livePreview = Boolean(control.livePreview);
 
   const span = control.max > control.min ? control.max - control.min : 1;
-  const pct =
-    control.max > control.min
-      ? Math.max(0, Math.min(100, ((localValue - control.min) / span) * 100))
-      : 0;
-
-  let sweetLeftPct: number | null = null;
-  let sweetWidthPct: number | null = null;
-  if (control.sweetRange && control.max > control.min) {
-    const lo = Math.max(0, Math.min(100, ((control.sweetRange[0] - control.min) / span) * 100));
-    const hi = Math.max(lo, Math.min(100, ((control.sweetRange[1] - control.min) / span) * 100));
-    sweetLeftPct = lo;
-    sweetWidthPct = Math.max(2, hi - lo);
-  }
 
   const quantize = (raw: number): number => {
     const clamped = Math.max(control.min, Math.min(control.max, raw));
@@ -226,78 +213,69 @@ export function SliderControlRow(props: {
           </InspectorValue>
         }
       />
-      <InspectorSlider
-        sweetBand={
-          sweetLeftPct !== null && sweetWidthPct !== null
-            ? {
-                'data-testid': `inspector-sweet-${control.id}`,
-                title: `Sweet zone: ${control.sweetRange![0]} – ${control.sweetRange![1]}`,
-                style: { left: `${sweetLeftPct}%`, width: `${sweetWidthPct}%` },
-                'aria-hidden': true,
-              }
-            : { style: { display: 'none' }, 'aria-hidden': true }
+      <StudioSlider
+        id={`dw-ctl-${control.id}`}
+        min={control.min}
+        max={control.max}
+        step={control.step}
+        value={localValue}
+        sweetRange={control.sweetRange ?? null}
+        sweetTestId={`inspector-sweet-${control.id}`}
+        sweetTitle={
+          control.sweetRange
+            ? `Sweet zone: ${control.sweetRange[0]} – ${control.sweetRange[1]}`
+            : undefined
         }
-        range={{
-          id: `dw-ctl-${control.id}`,
-          min: control.min,
-          max: control.max,
-          step: control.step,
-          value: localValue,
-          style: {
-            background: `linear-gradient(to right, var(--dw-ink, rgba(242, 241, 236, 0.72)) 0%, var(--dw-ink, rgba(242, 241, 236, 0.72)) ${pct}%, var(--dw-borderStrong, rgba(255, 255, 255, 0.14)) ${pct}%, var(--dw-borderStrong, rgba(255, 255, 255, 0.14)) 100%)`,
-          },
-          onPointerDown: () => {
-            dragSeqRef.current += 1;
-            activeKeyRef.current = `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`;
-            pendingValueRef.current = localValue;
-            dispatchDrag({ type: 'start', value: localValue });
-            onControlDragStateChange?.(control.id, true);
-          },
-          onChange: (e) => {
-            const next = Number(e.target.value);
-            if (!Number.isFinite(next)) return;
-            pendingValueRef.current = next;
-            dispatchDrag({ type: 'move', value: next });
-            if (livePreview) {
-              onChange(targetId, control.id, next, activeKeyRef.current);
-            }
-          },
-          onPointerUp: () => {
-            dispatchDrag({ type: 'end' });
-            onControlDragStateChange?.(control.id, false);
+        onPointerDown={() => {
+          dragSeqRef.current += 1;
+          activeKeyRef.current = `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`;
+          pendingValueRef.current = localValue;
+          dispatchDrag({ type: 'start', value: localValue });
+          onControlDragStateChange?.(control.id, true);
+        }}
+        onChange={(next) => {
+          if (!Number.isFinite(next)) return;
+          pendingValueRef.current = next;
+          dispatchDrag({ type: 'move', value: next });
+          if (livePreview) {
+            onChange(targetId, control.id, next, activeKeyRef.current);
+          }
+        }}
+        onPointerUp={() => {
+          dispatchDrag({ type: 'end' });
+          onControlDragStateChange?.(control.id, false);
+          if (!livePreview && pendingValueRef.current !== control.value) {
+            onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
+          }
+          activeKeyRef.current = undefined;
+        }}
+        onPointerCancel={() => {
+          dispatchDrag({ type: 'end' });
+          onControlDragStateChange?.(control.id, false);
+          activeKeyRef.current = undefined;
+        }}
+        onKeyUp={(e) => {
+          if (
+            e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight' ||
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'Home' ||
+            e.key === 'End' ||
+            e.key === 'PageUp' ||
+            e.key === 'PageDown' ||
+            e.key === 'Enter'
+          ) {
             if (!livePreview && pendingValueRef.current !== control.value) {
-              onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
+              dragSeqRef.current += 1;
+              onChange(
+                targetId,
+                control.id,
+                pendingValueRef.current,
+                `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`,
+              );
             }
-            activeKeyRef.current = undefined;
-          },
-          onPointerCancel: () => {
-            dispatchDrag({ type: 'end' });
-            onControlDragStateChange?.(control.id, false);
-            activeKeyRef.current = undefined;
-          },
-          onKeyUp: (e) => {
-            if (
-              e.key === 'ArrowLeft' ||
-              e.key === 'ArrowRight' ||
-              e.key === 'ArrowUp' ||
-              e.key === 'ArrowDown' ||
-              e.key === 'Home' ||
-              e.key === 'End' ||
-              e.key === 'PageUp' ||
-              e.key === 'PageDown' ||
-              e.key === 'Enter'
-            ) {
-              if (!livePreview && pendingValueRef.current !== control.value) {
-                dragSeqRef.current += 1;
-                onChange(
-                  targetId,
-                  control.id,
-                  pendingValueRef.current,
-                  `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`,
-                );
-              }
-            }
-          },
+          }
         }}
       />
     </InspectorRow>

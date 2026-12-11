@@ -62,6 +62,7 @@ export function LeftPanel(
     focusFilesSearchNonce?: number;
     onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
     onCreatePcPage?: (relPath: string) => void;
+    onOpenQuickFind?: () => void;
   } = {},
 ) {
   const send = useSend();
@@ -550,6 +551,7 @@ export function LeftPanel(
         send({ type: 'ui/canvasLayerActivated', canvasId, layerId })
       }
       onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'left' })}
+      onOpenQuickFind={props.onOpenQuickFind}
       onBackHome={backHome}
       onExitFocus={() => send({ type: 'ui/entityFocusExited' })}
       onSelectEntity={(entityId, opts) => {

@@ -181,6 +181,7 @@ export type LeftEntitiesPanelProps = {
   onToggleCanvasLayer?: (canvasId: string, layerId: string) => void;
   onActivateCanvasLayer?: (canvasId: string, layerId: string) => void;
   onToggleOpen: () => void;
+  onOpenQuickFind?: () => void;
   onBackHome?: () => void;
   onExitFocus: () => void;
   onSelectEntity: (id: string, opts?: { additive?: boolean }) => void;

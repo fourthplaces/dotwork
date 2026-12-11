@@ -82,7 +82,7 @@ export function MarqueeOverlay({ marquee, transform, selectedCount }: MarqueeOve
               ? 'rgba(126, 34, 206, 0.92)'
               : 'rgba(30, 58, 138, 0.9)',
             color: '#f8fafc',
-            fontSize: 10,
+            fontSize: 'var(--dw-textMicro, 11px)',
             fontWeight: 600,
             letterSpacing: '0.02em',
             whiteSpace: 'nowrap',

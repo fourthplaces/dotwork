@@ -138,7 +138,7 @@ function InspectorViewInner(props: InspectorViewProps) {
           <path d="M14 17.5h7M17.5 14v7" />
         </svg>
         <span style={{ fontWeight: 560, color: 'var(--dw-prose)' }}>Nothing selected</span>
-        <span style={{ fontSize: 11, opacity: 0.72, maxWidth: 200, lineHeight: 1.45 }}>
+        <span style={{ fontSize: 'var(--dw-textSmall, 12px)', opacity: 0.72, maxWidth: 200, lineHeight: 1.45 }}>
           Select a layer or artboard on the canvas to inspect and edit its properties.
         </span>
       </InspectorEmptyState>
@@ -494,7 +494,7 @@ function InspectorViewInner(props: InspectorViewProps) {
                       width: 16,
                       height: 16,
                       borderRadius: 4,
-                      fontSize: 12,
+                      fontSize: 'var(--dw-textCaption, 13px)',
                       lineHeight: 1,
                       cursor: 'pointer',
                     }}
@@ -552,7 +552,7 @@ function InspectorViewInner(props: InspectorViewProps) {
                       border: 'none',
                       background: 'transparent',
                       color: 'var(--dw-muted, var(--dw-muted))',
-                      fontSize: 11,
+                      fontSize: 'var(--dw-textSmall, 12px)',
                       fontWeight: 520,
                       cursor: 'pointer',
                       textAlign: 'left',

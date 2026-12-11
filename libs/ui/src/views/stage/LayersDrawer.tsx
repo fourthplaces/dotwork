@@ -1,3 +1,4 @@
+import { StudioSlider } from '../../primitives/StudioSlider.tsx';
 import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
 import { BadgePill } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 
@@ -136,20 +137,22 @@ export function LayersDrawer(props: LayersDrawerProps) {
                   <div className="dw-layer-mode-tag">Native 3D Primitive</div>
                 )}
 
-                <label className="dw-layer-depth-row">
+                <div className="dw-layer-depth-row">
                   <span>Depth</span>
-                  <input
-                    type="range"
+                  <StudioSlider
                     min={-0.30}
                     max={0.55}
                     step={0.01}
                     value={layer.depth}
-                    onChange={(e) => props.onChangeDepth(layer.id, Number(e.target.value))}
+                    ariaLabel="Layer depth"
+                    onChange={(next) => props.onChangeDepth(layer.id, next)}
+                    readout={
+                      <span className="dw-layer-depth-val">
+                        {layer.depth > 0 ? `+${layer.depth.toFixed(2)}` : layer.depth.toFixed(2)}
+                      </span>
+                    }
                   />
-                  <span className="dw-layer-depth-val">
-                    {layer.depth > 0 ? `+${layer.depth.toFixed(2)}` : layer.depth.toFixed(2)}
-                  </span>
-                </label>
+                </div>
 
                 {layer.notes ? (
                   <p className="dw-layer-notes" title={layer.notes}>

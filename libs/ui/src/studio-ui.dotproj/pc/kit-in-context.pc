@@ -1,0 +1,465 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as i
+import "./kit-atoms.pc" as a
+import "./kit-chrome.pc" as kit
+import "./kit-chat.pc" as chat
+import "./left-sidebar.pc" as left
+import "./inspector-controls.pc" as insp
+import "./modals.pc" as mod
+
+/**
+ * IN-CONTEXT PRODUCTION UI GALLERY (`studio-ui.dotproj`)
+ *
+ * Shows every production Studio control composed inside real live panels & overlays
+ * (zero exploded atoms, zero overlapping artboards) so visual consistency can be
+ * audited directly in context across Left Sidebar, Right Inspector, Spotlight/Pins/Dock,
+ * and Daylight mode.
+ */
+
+style artboardBg {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  width: 100%
+  height: 100%
+  padding: theme.space6
+  background: theme.bgCanvas
+  color: theme.inkPrimary
+  font: { family: theme.fontSans, size: theme.textBody }
+  overflow: hidden
+}
+
+style panelFrame {
+  width: 100%
+  height: 100%
+  display: flex
+  flexDirection: column
+  radius: theme.radiusPanel
+  background: theme.bgPanel
+  border: { width: 1px, style: solid, color: theme.border }
+  shadow: { x: 0, y: 12px, blur: 32px, color: theme.shadowPanel }
+  overflow: hidden
+}
+
+style slimToolbar {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  height: 32px
+  padding: { top: 0, right: theme.space4, bottom: 0, left: theme.space5 }
+  flexShrink: 0
+}
+
+style treeList {
+  display: flex
+  flexDirection: column
+  gap: theme.space1
+  padding: { top: theme.space2, right: theme.space4, bottom: theme.space4, left: theme.space4 }
+  flex: 1
+  minHeight: 0
+}
+
+style rowBetween {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: theme.space3
+  width: 100%
+}
+
+style rowInline {
+  display: flex
+  alignItems: center
+  gap: theme.space2
+}
+
+/**
+ * 01 · Left Sidebar in Context (2-Tab Layers | Files · Inset Pills · Unified Kit Icons)
+ * @frame(x: 40, y: 40, width: 308, height: 780)
+ */
+public component StudioLeftPanel {
+  render div stage {
+    style extends artboardBg
+    div panel {
+      style extends panelFrame
+      kit.KitPanelHeader {
+        insert left {
+          a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Dotwork Studio UI" }
+        }
+        insert right {
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconSearch(size: "xs") }
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconPanelLeft(size: "xs") }
+        }
+      }
+      kit.KitTabBar(spread: "even") {
+        kit.KitTab(grow: true, active: true) {
+          insert icon { i.IconLayers(size: "xs") }
+          text "Layers"
+        }
+        kit.KitTab(grow: true) {
+          insert icon { i.IconFolder(size: "xs") }
+          text "Files"
+        }
+      }
+      div bar {
+        style extends slimToolbar
+        a.KitText(role: "micro", tone: "faint") { text "LAYERS" }
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") }
+      }
+      div tree {
+        style extends treeList
+        left.LayerRow(depth: 0, kind: "component") {
+          insert chevron { i.IconChevronDown(size: "xs") }
+          insert icon { i.IconComponent(size: "xs") }
+          text "InspectorSection"
+        }
+        left.LayerRow(depth: 1, kind: "element", selected: true) {
+          insert chevron { i.IconChevronDown(size: "xs") }
+          insert icon { i.IconBox(size: "xs") }
+          text "head"
+        }
+        left.LayerRow(depth: 2, kind: "element") {
+          insert chevron { i.IconChevronDown(size: "xs") }
+          insert icon { i.IconBox(size: "xs") }
+          text "titleGroup"
+        }
+        left.LayerRow(depth: 3, kind: "slot") {
+          insert icon { i.IconSlot(size: "xs") }
+          text "title"
+        }
+        left.LayerRow(depth: 4, kind: "text") {
+          insert icon { i.IconType(size: "xs") }
+          text "Brushwork"
+        }
+        left.LayerRow(depth: 2, kind: "slot") {
+          insert icon { i.IconSlot(size: "xs") }
+          text "meta"
+        }
+        left.LayerRow(depth: 1, kind: "element") {
+          insert chevron { i.IconChevronDown(size: "xs") }
+          insert icon { i.IconBox(size: "xs") }
+          text "body"
+        }
+        left.LayerRow(depth: 2, kind: "instance") {
+          insert icon { i.IconDiamond(size: "xs") }
+          text "KitSlider"
+        }
+        left.LayerRow(depth: 2, kind: "instance") {
+          insert icon { i.IconDiamond(size: "xs") }
+          text "InspectorSelect"
+        }
+        left.LayerRow(depth: 2, kind: "element", dim: true) {
+          insert icon { i.IconEyeOff(size: "xs") }
+          text "LegacyOverlay"
+        }
+        left.LayerRow(depth: 0, kind: "component") {
+          insert chevron { i.IconChevronRight(size: "xs") }
+          insert icon { i.IconComponent(size: "xs") }
+          text "SpotlightModal"
+        }
+      }
+      kit.KitPanelFooter {
+        insert left { a.KitText(role: "mono", tone: "faint") { text "kit-in-context.pc" } }
+        insert right { a.KitText(role: "mono", tone: "faint") { text "21 files" } }
+      }
+    }
+  }
+}
+
+/**
+ * 02 · Right Inspector in Context (Sliders · Selects · Segmented · Toggles · Inputs · Buttons)
+ * @frame(x: 468, y: 40, width: 320, height: 780)
+ */
+public component StudioInspector {
+  render div stage {
+    style extends artboardBg
+    div panel {
+      style extends panelFrame
+      kit.KitTabBar(spread: "icons") {
+        kit.KitTab(iconOnly: true, active: true) { insert icon { i.IconPalette(size: "sm") } }
+        kit.KitTab(iconOnly: true) { insert icon { i.IconSliders(size: "sm") } }
+      }
+      kit.KitVariantScopeBar {
+        insert label { text "Variant" }
+        a.KitDot(tone: "muted")
+        a.KitText(role: "caption", tone: "primary", weight: "medium") { text "Base" }
+      }
+      div scroll {
+        style {
+          display: flex
+          flexDirection: column
+          flex: 1
+          minHeight: 0
+          overflowY: auto
+        }
+        insp.InspectorSection {
+          insert title { text "LAYOUT" }
+          insert meta { text "6" }
+          insp.InspectorRow(layout: "stack") {
+            insp.InspectorLabel { text "Display" }
+            insp.InspectorSegmented {
+              insp.InspectorSegmentedOption { text "Block" }
+              insp.InspectorSegmentedOption(active: true) { text "Flex" }
+              insp.InspectorSegmentedOption { text "Grid" }
+              insp.InspectorSegmentedOption { text "None" }
+            }
+          }
+          insp.InspectorRow(layout: "inline") {
+            insp.InspectorLabel { text "Align" }
+            insp.InspectorSelect
+          }
+          insp.InspectorRow(layout: "stack") {
+            insp.InspectorLabel { text "Size" }
+            insp.InspectorPairedGrid(columns: "two") {
+              insp.InspectorNumberBox {
+                insert prefix { text "W" }
+                insert unit { text "px" }
+              }
+              insp.InspectorNumberBox {
+                insert prefix { text "H" }
+                insert unit { text "px" }
+              }
+            }
+          }
+        }
+        insp.InspectorSection {
+          insert title { text "BRUSHWORK & MOTION" }
+          insert meta { text "4" }
+          insp.InspectorRow(layout: "stack") {
+            insp.InspectorRowHeader {
+              insert left { insp.InspectorLabel(scrub: true) { text "Pigment Opacity" } }
+              insert right { insp.InspectorValue { text "0.72" } }
+            }
+            a.KitSlider(pct: 72, sweet: true, sweetLeft: 30, sweetWidth: 45, compact: true) {
+              insert readout {}
+            }
+          }
+          insp.InspectorRow(layout: "stack") {
+            insp.InspectorRowHeader {
+              insert left { insp.InspectorLabel(scrub: true) { text "Flow Turbulence" } }
+              insert right { insp.InspectorValue { text "0.34" } }
+            }
+            a.KitSlider(pct: 34, compact: true) {
+              insert readout {}
+            }
+          }
+          insp.InspectorRow(layout: "inline") {
+            insp.InspectorLabel { text "Paper Grain" }
+            insp.InspectorToggle(on: true)
+          }
+          insp.InspectorRow(layout: "inline") {
+            insp.InspectorLabel { text "Clip Bounds" }
+            insp.InspectorToggle
+          }
+          insp.InspectorPillGroup {
+            insp.InspectorPill(active: true) { text "Impasto" }
+            insp.InspectorPill { text "Ink Wash" }
+            insp.InspectorPill { text "Chalk" }
+          }
+        }
+        insp.InspectorSection {
+          insert title { text "ACTIONS & CHECKS" }
+          insert meta { text "kit" }
+          div chkRow {
+            style extends rowInline
+            a.KitCheckbox(state: "checked") { insert mark { i.IconCheck(size: "xs") } }
+            a.KitText(role: "small", tone: "secondary") { text "Sync light & dark tokens" }
+          }
+          div btnRow {
+            style extends rowInline
+            a.KitButton(tone: "subtle", size: "sm") { text "Reset" }
+            a.KitButton(tone: "accent", size: "sm") { text "Apply" }
+            a.KitButton(tone: "solid", size: "sm") { text "Save" }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 03 · Spotlight, Pins & Floating Dock in Context
+ * @frame(x: 908, y: 40, width: 520, height: 780)
+ */
+public component StudioOverlays {
+  render div stage {
+    style extends artboardBg {
+      gap: theme.space6
+      justifyContent: space-between
+    }
+    kit.KitTopModeBar
+    div spotWrap {
+      style {
+        display: flex
+        flexDirection: column
+        width: 100%
+        radius: 16px
+        background: theme.bgSidecar
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        shadow: { x: 0, y: 20px, blur: 52px, color: theme.shadowOverlay }
+        overflow: hidden
+      }
+      mod.SpotlightHeader {
+        div searchLeft {
+          style extends rowInline { gap: theme.space4; flex: 1 }
+          i.IconSearch(size: "md")
+          a.KitText(role: "title", tone: "primary") { text "KitSlider" }
+        }
+        mod.SpotlightAskAiBtn {
+          i.IconSparkles(size: "xs")
+          text "Ask AI"
+        }
+      }
+      div spotBody {
+        style {
+          display: flex
+          flexDirection: column
+          gap: theme.space1
+          padding: theme.space4
+        }
+        kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "COMPONENTS" } }
+        mod.SpotlightRow(tone: "active") {
+          insert icon { i.IconComponent(size: "sm") }
+          insert label { a.KitText(role: "body", tone: "prop", weight: "medium") { text "KitSlider" } }
+          insert trailing { a.KitIconButton(size: "xs", tone: "accent") { i.IconPlus(size: "xs") } }
+        }
+        mod.SpotlightRow {
+          insert icon { i.IconFile(size: "sm") }
+          insert label { text "kit-atoms.pc" }
+          insert trailing { a.KitText(role: "small", tone: "faint") { text "18 exports" } }
+        }
+        mod.SpotlightRow {
+          insert icon { i.IconToken(size: "sm") }
+          insert label { text "accent" }
+          insert trailing { a.KitText(role: "mono", tone: "faint") { text "#85aed1" } }
+        }
+      }
+      mod.SpotlightFooter {
+        div hints {
+          style extends rowInline { gap: theme.space4 }
+          div h1 {
+            style extends rowInline
+            a.KitKbd { text "↵" }
+            a.KitText(role: "small", tone: "muted") { text "Go to source" }
+          }
+          div h2 {
+            style extends rowInline
+            a.KitKbd { text "⌘↵" }
+            a.KitText(role: "small", tone: "muted") { text "Insert" }
+          }
+        }
+        a.KitKbd { text "⌘/" }
+      }
+    }
+    chat.KitPinCard {
+      insert context {
+        chat.KitPinBreadcrumb {
+          a.KitText(role: "small", tone: "prop", weight: "semibold") { text "KitSlider" }
+          a.KitText(role: "small", tone: "faint") { text "›" }
+          a.KitText(role: "small", tone: "secondary") { text "track" }
+        }
+      }
+      a.KitText(role: "caption", tone: "primary") { text "Match the 4px accent fill bar across all inspector and motion sliders." }
+    }
+    kit.KitBottomDock
+  }
+}
+
+/**
+ * 04 · Files Tree with Expandable Outlines in Context
+ * @frame(x: 1548, y: 40, width: 308, height: 780)
+ */
+public component StudioFiles {
+  render div stage {
+    style extends artboardBg
+    div panel {
+      style extends panelFrame
+      kit.KitPanelHeader {
+        insert left {
+          a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Dotwork Studio UI" }
+        }
+        insert right {
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconSearch(size: "xs") }
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconPanelLeft(size: "xs") }
+        }
+      }
+      kit.KitTabBar(spread: "even") {
+        kit.KitTab(grow: true) {
+          insert icon { i.IconLayers(size: "xs") }
+          text "Layers"
+        }
+        kit.KitTab(grow: true, active: true) {
+          insert icon { i.IconFolder(size: "xs") }
+          text "Files"
+        }
+      }
+      div bar {
+        style extends slimToolbar
+        a.KitText(role: "micro", tone: "faint") { text "FILES" }
+        div acts {
+          style extends rowInline
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconSearch(size: "xs") }
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") }
+        }
+      }
+      div tree {
+        style extends treeList
+        left.FileNavRow(depth: 0, kind: "token") {
+          insert chevron { i.IconChevronDown(size: "xs") }
+          insert icon { i.IconToken(size: "xs") }
+          insert meta { text "120" }
+          text "tokens.pc"
+        }
+        left.FileNavRow(depth: 1, kind: "token") {
+          insert icon { i.IconToken(size: "xs") }
+          text "accent"
+        }
+        left.FileNavRow(depth: 1, kind: "token") {
+          insert icon { i.IconToken(size: "xs") }
+          text "textCaption"
+        }
+        left.FileNavRow(depth: 0, kind: "file", active: true) {
+          insert chevron { i.IconChevronDown(size: "xs") }
+          insert icon { i.IconFile(size: "xs") }
+          insert meta { text "18" }
+          text "kit-atoms.pc"
+        }
+        left.FileNavRow(depth: 1, kind: "component") {
+          insert icon { i.IconComponent(size: "xs") }
+          text "KitSlider"
+        }
+        left.FileNavRow(depth: 1, kind: "component") {
+          insert icon { i.IconComponent(size: "xs") }
+          text "KitSwitch"
+        }
+        left.FileNavRow(depth: 1, kind: "component") {
+          insert icon { i.IconComponent(size: "xs") }
+          text "KitCheckbox"
+        }
+        left.FileNavRow(depth: 1, kind: "component") {
+          insert icon { i.IconComponent(size: "xs") }
+          text "KitButton"
+        }
+        left.FileNavRow(depth: 0, kind: "file") {
+          insert chevron { i.IconChevronRight(size: "xs") }
+          insert icon { i.IconFile(size: "xs") }
+          insert meta { text "21" }
+          text "kit-chrome.pc"
+        }
+        left.FileNavRow(depth: 0, kind: "file") {
+          insert chevron { i.IconChevronRight(size: "xs") }
+          insert icon { i.IconFile(size: "xs") }
+          insert meta { text "16" }
+          text "kit-chat.pc"
+        }
+      }
+      kit.KitPanelFooter {
+        insert left { a.KitText(role: "mono", tone: "faint") { text "kit-atoms.pc" } }
+        insert right { a.KitText(role: "mono", tone: "faint") { text "21 files" } }
+      }
+    }
+  }
+}

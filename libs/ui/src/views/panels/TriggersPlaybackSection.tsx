@@ -1,6 +1,8 @@
 import { useReducer } from 'react';
 import type { InspectorControlValue, InspectorSection } from '@dotwork/stage-protocol';
 import { IconChevron } from '../../primitives/Icons.tsx';
+import { StudioSlider } from '../../primitives/StudioSlider.tsx';
+import { KitButton } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
 import { BadgePill, SidebarSectionPanel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import { InspectorView } from './InspectorView.tsx';
 
@@ -87,16 +89,14 @@ export function TriggersPlaybackSection(props: TriggersPlaybackSectionProps) {
                       </span>
                       <span className="dw-insp-val">{pct}%</span>
                     </div>
-                    <input
-                      type="range"
-                      className="dw-insp-slider"
+                    <StudioSlider
                       min={0}
                       max={1}
                       step={0.01}
                       value={driver.value}
-                      aria-label={driver.label}
-                      data-testid={`design-driver-${driver.id}`}
-                      onChange={(e) => props.onDriverChange(driver.id, Number(e.target.value))}
+                      ariaLabel={driver.label}
+                      testId={`design-driver-${driver.id}`}
+                      onChange={(next) => props.onDriverChange(driver.id, next)}
                     />
                   </div>
                 );
@@ -107,15 +107,17 @@ export function TriggersPlaybackSection(props: TriggersPlaybackSectionProps) {
                   {props.cues.map((cue) => {
                     const flashed = props.flashedCueId === cue.id;
                     return (
-                      <button
+                      <KitButton
                         key={cue.id}
-                        type="button"
-                        className={`dw-wb-btn${flashed ? ' dw-wb-btn--active' : ''}`}
-                        data-testid={`design-cue-${cue.id}`}
-                        onClick={() => props.onFireCue(cue.id)}
+                        tone={flashed ? 'accent' : 'subtle'}
+                        size="xs"
+                        root={{
+                          'data-testid': `design-cue-${cue.id}`,
+                          onClick: () => props.onFireCue(cue.id),
+                        }}
                       >
                         {cue.label}
-                      </button>
+                      </KitButton>
                     );
                   })}
                 </div>

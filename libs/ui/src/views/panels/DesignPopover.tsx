@@ -1,4 +1,5 @@
 import { useReducer } from 'react';
+import { StudioSlider } from '../../primitives/StudioSlider.tsx';
 import type {
   InspectorControlValue,
   InspectorSection,
@@ -8,12 +9,13 @@ import type {
 } from '@dotwork/stage-protocol';
 import {
   KitButton,
+  KitCheckbox,
   KitIconButton,
   KitSegmentBar,
   KitSegmentItem,
   KitText,
 } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
-import { IconClose } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
+import { IconCheck, IconClose } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import { Panel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import { InspectorView } from './InspectorView.tsx';
 
@@ -316,34 +318,52 @@ export function DesignPopover(props: DesignPopoverProps) {
                       </div>
                     </div>
                     <div className="dw-pick-list">
-                      {pickingCand.patches.map((patch) => (
-                        <label key={patch.paramId} className="dw-pick-row">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(selectedParams[patch.paramId])}
+                      {pickingCand.patches.map((patch) => {
+                        const checked = Boolean(selectedParams[patch.paramId]);
+                        return (
+                          <button
+                            key={patch.paramId}
+                            type="button"
+                            role="checkbox"
+                            aria-checked={checked}
+                            className="dw-pick-row"
                             data-testid={`candidate-pick-param-${patch.paramId}`}
-                            onChange={() =>
+                            style={{
+                              border: 'none',
+                              background: 'transparent',
+                              width: '100%',
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                            }}
+                            onClick={() =>
                               dispatchPick({ type: 'toggleParam', paramId: patch.paramId })
                             }
-                          />
-                          <span className="dw-pick-param">{patch.label}</span>
-                          <span className="dw-pick-val">{patch.valueText}</span>
-                        </label>
-                      ))}
+                          >
+                            <KitCheckbox
+                              state={checked ? 'checked' : 'unchecked'}
+                              mark={checked ? <IconCheck size="xs" /> : null}
+                            />
+                            <span className="dw-pick-param">{patch.label}</span>
+                            <span className="dw-pick-val">{patch.valueText}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                     <div className="dw-pick-foot">
-                      <button
-                        type="button"
-                        className="dw-wb-btn dw-wb-btn--active"
-                        disabled={chosenIds.length === 0}
-                        data-testid="candidate-pick-apply"
-                        onClick={() => {
-                          props.onApplyCandidate(pickingCand.id, chosenIds);
-                          dispatchPick({ type: 'close' });
+                      <KitButton
+                        tone="accent"
+                        size="sm"
+                        root={{
+                          disabled: chosenIds.length === 0,
+                          'data-testid': 'candidate-pick-apply',
+                          onClick: () => {
+                            props.onApplyCandidate(pickingCand.id, chosenIds);
+                            dispatchPick({ type: 'close' });
+                          },
                         }}
                       >
                         Apply ({chosenIds.length})
-                      </button>
+                      </KitButton>
                     </div>
                   </div>
                 ) : null}
@@ -354,17 +374,15 @@ export function DesignPopover(props: DesignPopoverProps) {
                       <span className="dw-insp-label">Morph A ↔ B</span>
                       <span className="dw-insp-val">{Math.round(morphAlpha * 100)}%</span>
                     </div>
-                    <input
-                      type="range"
-                      className="dw-insp-slider"
+                    <StudioSlider
                       min={0}
                       max={1}
                       step={0.005}
                       value={morphAlpha}
-                      aria-label="Morph between candidate A and B"
-                      data-testid="candidate-morph-slider"
-                      onChange={(e) =>
-                        props.onMorphCandidates(firstCand.id, secondCand.id, Number(e.target.value))
+                      ariaLabel="Morph between candidate A and B"
+                      testId="candidate-morph-slider"
+                      onChange={(next) =>
+                        props.onMorphCandidates(firstCand.id, secondCand.id, next)
                       }
                     />
                   </div>

@@ -29,18 +29,15 @@ public component ModalCard {
       width: min(460px, 92vw)
       maxHeight: 84vh
       overflowY: auto
-      background: theme.glass
+      background: theme.bgSidecar
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      radius: 14px
+      radius: theme.radiusLg
       padding: theme.space06
-      color: theme.ink
-      shadow: { x: 0, y: 28px, blur: 80px, color: rgba(0, 0, 0, 0.7) }
+      color: theme.inkPrimary
+      shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
       display: flex
       flexDirection: column
       gap: theme.space05
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 20px, blur: 50px, color: rgba(15, 23, 42, 0.14) }
     }
 
     div header {
@@ -53,7 +50,7 @@ public component ModalCard {
 
       strong title {
         style {
-          font: { size: 14px, weight: 550 }
+          font: { size: theme.textBody, weight: 550 }
           color: theme.ink
         }
         slot title {
@@ -224,7 +221,7 @@ public component ShortcutRow {
         border: { width: 1px, style: solid, color: theme.borderStrong }
         background: theme.tintSubtle
         color: theme.ink
-        font: { size: 10.5px, weight: 500 }
+        font: { size: theme.textMicro, weight: 500 }
         flexShrink: 0
       }
       slot shortcut {

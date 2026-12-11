@@ -428,47 +428,98 @@ public component KitRadio {
 }
 
 public component KitSlider {
-  variant fill = mid | low | high
+  prop pct = 58
+  prop sweetLeft = 0
+  prop sweetWidth = 0
+  variant fill = custom | mid | low | high
   variant sweet
+  variant compact
+  variant hovered trigger { hover }
+  variant focused trigger { ":focus-within" }
 
   render div root {
     style extends row {
       flex: 1
       gap: kt.space4
+      minWidth: 0
     }
-    div track {
+    style variant compact {
+      gap: 0
+    }
+    div hit {
       style {
+        position: relative
         display: flex
         alignItems: center
         flex: 1
-        height: 4px
-        radius: kt.radiusPill
-        background: kt.bgWellHover
+        height: 18px
+        padding: { x: 5px, y: 0 }
+        minWidth: 0
       }
-      style variant sweet {
-        background: kt.accentSoft
-      }
-      div bar {
+      div track {
         style {
-          display: flex
-          alignItems: center
-          justifyContent: flex-end
-          width: 58%
+          position: relative
+          width: 100%
           height: 4px
           radius: kt.radiusPill
-          background: kt.accent
+          background: kt.bgWellHover
         }
-        style variant low { width: 28% }
-        style variant high { width: 82% }
-
+        div sweetBand {
+          style {
+            display: none
+            position: absolute
+            top: -2px
+            bottom: -2px
+            left: calc(sweetLeft * 1%)
+            width: calc(sweetWidth * 1%)
+            radius: kt.radiusPill
+            background: kt.accentSoft
+            borderLeft: { width: 1px, style: solid, color: kt.accentBorder }
+            borderRight: { width: 1px, style: solid, color: kt.accentBorder }
+            pointerEvents: none
+          }
+          style variant sweet {
+            display: block
+          }
+        }
+        div bar {
+          style {
+            position: absolute
+            top: 0
+            left: 0
+            width: calc(pct * 1%)
+            height: 4px
+            radius: kt.radiusPill
+            background: kt.accent
+            pointerEvents: none
+          }
+          style variant mid { width: 58% }
+          style variant low { width: 28% }
+          style variant high { width: 82% }
+        }
         span thumb {
           style extends thumbDot {
+            position: absolute
+            top: 50%
+            left: calc(pct * 1%)
+            transform: translate(-50%, -50%)
             border: { width: 1.5px, style: solid, color: kt.thumbBorder }
             shadow: { x: 0, y: 1px, blur: 4px, color: kt.shadowPanel }
-            flexShrink: 0
+            pointerEvents: none
+            transition: transform 100ms ease, box-shadow 100ms ease
+          }
+          style variant mid { left: 58% }
+          style variant low { left: 28% }
+          style variant high { left: 82% }
+          style variant hovered {
+            transform: translate(-50%, -50%) scale(1.14)
+          }
+          style variant focused {
+            shadow: { x: 0, y: 0, blur: 0, spread: 2px, color: kt.accentGlow }
           }
         }
       }
+      slot input
     }
     slot readout {
       KitText(role: "mono", tone: "secondary") { text "0.58" }

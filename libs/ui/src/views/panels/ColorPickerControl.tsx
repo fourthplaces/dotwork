@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { InspectorControlSpec, InspectorTokenSwatch } from '@dotwork/stage-protocol';
 import { AnchoredPopover, type AnchoredPopoverPlacement } from '../../primitives/AnchoredPopover.tsx';
+import { StudioSlider } from '../../primitives/StudioSlider.tsx';
 import {
   createDefaultGradientFromColor,
   formatColorForDisplay,
@@ -161,7 +162,7 @@ const COMPACT_SELECT_STYLE: React.CSSProperties = {
   border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
   background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
   color: 'var(--dw-inkPrimary, var(--dw-ink))',
-  fontSize: 10,
+  fontSize: 'var(--dw-textMicro, 11px)',
   fontWeight: 600,
   fontFamily: 'var(--dw-fontMono, ui-monospace, SFMono-Regular, monospace)',
   outline: 'none',
@@ -177,7 +178,7 @@ const COMPACT_ALPHA_STYLE: React.CSSProperties = {
   border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
   background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
   color: 'var(--dw-inkPrimary, var(--dw-ink))',
-  fontSize: 10.5,
+  fontSize: 'var(--dw-textMicro, 11px)',
   fontFamily: 'var(--dw-fontMono, ui-monospace, SFMono-Regular, monospace)',
   fontVariantNumeric: 'tabular-nums',
   textAlign: 'right',
@@ -836,7 +837,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                   ) : null}
                 </InspectorSegmented>
               ) : (
-                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--dw-ink)' }}>
+                <span style={{ fontSize: 'var(--dw-textSmall, 12px)', fontWeight: 600, color: 'var(--dw-ink)' }}>
                   {control.label}
                 </span>
               )
@@ -863,10 +864,10 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--dw-ink)' }}>Blur</span>
+                <span style={{ fontSize: 'var(--dw-textMicro, 11px)', fontWeight: 600, color: 'var(--dw-ink)' }}>Blur</span>
                 <span
                   style={{
-                    fontSize: 10.5,
+                    fontSize: 'var(--dw-textMicro, 11px)',
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                     fontVariantNumeric: 'tabular-nums',
                     color: 'var(--dw-muted)',
@@ -875,26 +876,23 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                   {glass.blur}px
                 </span>
               </div>
-              <input
-                type="range"
-                aria-label="Glass blur radius"
-                data-testid={`color-glass-blur-${control.id}`}
+              <StudioSlider
+                ariaLabel="Glass blur radius"
+                testId={`color-glass-blur-${control.id}`}
                 min={0}
                 max={60}
                 step={1}
                 value={glass.blur}
-                onChange={(e) => {
-                  const n = Number(e.target.value);
+                onChange={(n) => {
                   if (Number.isFinite(n)) updateGlass({ blur: n }, `${targetId ?? 'scene'}:${control.id}:glass-blur`);
                 }}
-                style={{ width: '100%', accentColor: 'var(--dw-accent, #7c9bff)' }}
               />
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--dw-ink)' }}>Fallback</span>
+                <span style={{ fontSize: 'var(--dw-textMicro, 11px)', fontWeight: 600, color: 'var(--dw-ink)' }}>Fallback</span>
                 <span
                   data-testid={`color-glass-fallback-${control.id}`}
                   style={{
-                    fontSize: 10,
+                    fontSize: 'var(--dw-textMicro, 11px)',
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                     color: 'var(--dw-muted)',
                   }}
@@ -902,7 +900,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                   {glass.fallback}
                 </span>
               </div>
-              <div style={{ fontSize: 10, color: 'var(--dw-muted)' }}>
+              <div style={{ fontSize: 'var(--dw-textMicro, 11px)', color: 'var(--dw-muted)' }}>
                 Pick a token swatch below or adjust the color above for Reduced Transparency fallback.
               </div>
             </div>
@@ -929,7 +927,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 3,
-                      fontSize: 10,
+                      fontSize: 'var(--dw-textMicro, 11px)',
                       color: 'var(--dw-muted)',
                     }}
                   >
@@ -1167,7 +1165,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                 'aria-label': 'Color value',
                 'data-testid': `color-value-input-${control.id}`,
                 value: textDraft ?? formattedDisplay,
-                style: { height: 24, fontSize: 10.5, padding: '0 6px' },
+                style: { height: 24, fontSize: 'var(--dw-textMicro, 11px)', padding: '0 6px' },
                 onChange: (e) => setTextDraft(e.target.value),
                 onBlur: () => {
                   if (textDraft !== null) commitTextDraft(textDraft);
@@ -1287,7 +1285,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                             placeholder: 'tokenName (e.g. skyGlow)',
                             'data-testid': `color-save-token-name-${control.id}`,
                             value: tokenNameDraft,
-                            style: { height: 24, fontSize: 10.5 },
+                            style: { height: 24, fontSize: 'var(--dw-textMicro, 11px)' },
                             onChange: (e) => setTokenNameDraft(e.target.value),
                             onKeyDown: (e) => {
                               if (e.key === 'Escape') {
@@ -1310,7 +1308,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                       {colorTokenTargetLabel ? (
                         <div
                           style={{
-                            fontSize: 10,
+                            fontSize: 'var(--dw-textMicro, 11px)',
                             color: 'var(--dw-faint)',
                             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                           }}
@@ -1323,7 +1321,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                   {saveNotice ? (
                     <div
                       style={{
-                        fontSize: 10,
+                        fontSize: 'var(--dw-textMicro, 11px)',
                         color: 'var(--dw-componentInk, #6ee7b7)',
                         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                       }}

@@ -55,7 +55,7 @@ public component SidebarTab {
       border: none
       background: transparent
       color: theme.muted
-      font: { family: inherit, size: 11px, weight: 500 }
+      font: { family: inherit, size: theme.textSmall, weight: 500 }
       cursor: pointer
       transition: background 110ms ease, color 110ms ease
     }
@@ -84,8 +84,8 @@ public component ComponentDrillBar {
       padding: { x: theme.space04, y: theme.space03 }
       margin: { top: theme.space03, right: theme.space03, bottom: theme.space02, left: theme.space03 }
       radius: 7px
-      border: { width: 1px, style: solid, color: rgba(192, 132, 252, 0.28) }
-      background: rgba(192, 132, 252, 0.09)
+      border: { width: 1px, style: solid, color: theme.propBorder }
+      background: theme.propSoft
     }
 
     slot back
@@ -109,19 +109,20 @@ public component ComponentDrillBar {
 }
 
 /**
- * Shared tree row rhythm reused by both `LayerRow` (Layers) and `FileNavRow` (Pages)
- * so both left-sidebar trees have identical height, spacing, hover, and Light/Dark selection.
+ * Shared tree row rhythm reused by both `LayerRow` (Layers) and `FileNavRow` (Files)
+ * matching `KitTreeRow` 1:1 (28px inset rounded pills, `textCaption` 13px, `accentSoft` selection).
  */
 style treeRowBase {
   position: relative
   display: flex
   alignItems: center
   gap: 6px
-  minHeight: 30px
-  radius: 0
+  width: 100%
+  minHeight: 28px
+  radius: theme.radiusRow
   border: none
-  color: theme.prose
-  font: { size: 13px, weight: 440, letterSpacing: -0.01em }
+  color: theme.inkSecondary
+  font: { family: theme.fontSans, size: theme.textCaption, weight: 450, letterSpacing: -0.005em }
   cursor: pointer
   userSelect: none
   transition: background 100ms ease, color 100ms ease
@@ -140,65 +141,58 @@ public component LayerRow {
 
   render div root {
     style extends treeRowBase {
-      padding: { top: 3px, right: 12px, bottom: 3px, left: calc(12px + depth * 14px) }
+      padding: { top: 0, right: 8px, bottom: 0, left: calc(8px + depth * 14px) }
     }
     style variant canvas {
-      font: { weight: 540 }
+      color: theme.inkPrimary
+      font: { weight: 550 }
     }
     style variant component {
-      color: theme.componentInk
-      font: { weight: 560 }
+      color: theme.prop
+      font: { weight: 550 }
     }
     style variant instance {
-      color: theme.instanceInk
+      color: theme.prop
       font: { weight: 480 }
     }
     style variant text {
-      color: theme.muted
+      color: theme.inkMuted
     }
     style variant slot {
-      color: theme.slotText
+      color: theme.accent
     }
     style variant insert {
-      color: theme.muted
+      color: theme.inkMuted
     }
     style variant emptySlot {
-      background: rgba(96, 149, 255, 0.05)
-      color: #93c5fd
+      background: theme.accentSoft
+      color: theme.accent
     }
     style variant emptySlot + hovered {
-      background: rgba(96, 149, 255, 0.11)
+      background: theme.accentSoftHover
     }
     style variant activeCanvas {
-      color: theme.ink
-      font: { weight: 550 }
+      color: theme.inkPrimary
+      font: { weight: 560 }
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.055)
-      color: theme.ink
+      background: theme.bgWellHover
+      color: theme.inkPrimary
     }
     style variant selected {
-      background: rgba(255, 255, 255, 0.1)
-      color: theme.ink
-      font: { weight: 540 }
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
     }
     style variant selected + hovered {
-      background: rgba(255, 255, 255, 0.13)
-    }
-    style variant theme.light + hovered {
-      background: rgba(15, 23, 42, 0.045)
-      color: theme.ink
-    }
-    style variant theme.light + selected {
-      background: rgba(15, 23, 42, 0.085)
-      color: theme.ink
+      background: theme.accentSoftHover
     }
     style variant dim {
-      opacity: 0.42
+      opacity: 0.44
     }
     style variant inside {
-      background: rgba(96, 149, 255, 0.14)
-      shadow: { inset: true, x: 0, y: 0, blur: 0, spread: 1.5px, color: rgba(96, 149, 255, 0.82) }
+      background: theme.accentSoftHover
+      shadow: { inset: true, x: 0, y: 0, blur: 0, spread: 1.5px, color: theme.accent }
     }
 
     div dropLine {
@@ -356,11 +350,11 @@ public component RowIconAction {
       color: theme.slotText
     }
     style variant slot + hovered {
-      background: rgba(96, 149, 255, 0.18)
+      background: theme.accentSoftHover
       color: theme.slotBlue
     }
     style variant danger + hovered {
-      background: rgba(255, 92, 92, 0.16)
+      background: theme.dangerSoft
       color: theme.dangerInk
     }
 
@@ -383,7 +377,7 @@ public component ComponentGroupHeading {
       justifyContent: space-between
       gap: theme.space02
       padding: { top: theme.space03, right: theme.space02, bottom: theme.space02, left: theme.space02 }
-      font: { size: 11px, weight: 560, letterSpacing: -0.005em }
+      font: { size: theme.textSmall, weight: 560, letterSpacing: -0.005em }
       color: theme.muted
       userSelect: none
     }
@@ -412,27 +406,27 @@ public component ComponentPreviewCard {
       flexDirection: column
       radius: 9px
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.03)
+      background: theme.bgWell
       overflow: hidden
       cursor: grab
       userSelect: none
       transition: border-color 120ms ease, background 120ms ease, transform 120ms ease, box-shadow 120ms ease
     }
     style variant hovered {
-      borderColor: rgba(167, 139, 250, 0.45)
-      background: rgba(167, 139, 250, 0.06)
-      boxShadow: "0 6px 18px rgba(0, 0, 0, 0.28)"
+      borderColor: theme.propBorder
+      background: theme.propSoft
+      shadow: { x: 0, y: 6px, blur: 18px, color: theme.shadowPanel }
     }
     style variant dragging {
       opacity: 0.55
       cursor: grabbing
     }
     style variant theme.light {
-      background: rgba(15, 23, 42, 0.025)
+      background: theme.bgWell
     }
     style variant theme.light + hovered {
-      background: rgba(139, 92, 246, 0.06)
-      boxShadow: "0 4px 12px rgba(15, 23, 42, 0.08)"
+      background: theme.propSoft
+      shadow: { x: 0, y: 4px, blur: 12px, color: theme.shadowPanel }
     }
 
     div previewWell {
@@ -444,11 +438,11 @@ public component ComponentPreviewCard {
         alignItems: center
         justifyContent: center
         overflow: hidden
-        background: rgba(0, 0, 0, 0.24)
+        background: theme.bgCanvas
         borderBottom: { width: 1px, style: solid, color: theme.border }
       }
       style variant theme.light {
-        background: rgba(15, 23, 42, 0.04)
+        background: theme.bgCanvas
       }
 
       slot preview
@@ -475,7 +469,7 @@ public component ComponentPreviewCard {
 
         span name {
           style {
-            font: { size: 11px, weight: 560 }
+            font: { size: theme.textSmall, weight: 560 }
             color: theme.ink
             overflow: hidden
             textOverflow: ellipsis
@@ -491,7 +485,7 @@ public component ComponentPreviewCard {
             display: flex
             alignItems: center
             gap: 4px
-            font: { size: 9.5px, weight: 450 }
+            font: { size: theme.textMicro, weight: 450 }
             color: theme.muted
             overflow: hidden
             textOverflow: ellipsis
@@ -521,26 +515,19 @@ public component FileNavSearch {
     style {
       flex: 1
       minWidth: 0
-      height: 30px
-      padding: { top: 0, right: 10px, bottom: 0, left: 10px }
-      border: { width: 1px, style: solid, color: theme.border }
-      radius: 7px
-      background: rgba(255, 255, 255, 0.04)
-      color: theme.ink
-      font: { family: "inherit", size: 12.5px, weight: 430 }
+      height: theme.controlSm
+      padding: { top: 0, right: theme.space4, bottom: 0, left: theme.space4 }
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      radius: theme.radiusInput
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: theme.fontSans, size: theme.textSmall, weight: 450 }
       outline: none
       transition: border-color 110ms ease, background 110ms ease
     }
     style variant focused {
-      borderColor: theme.borderStrong
-      background: rgba(255, 255, 255, 0.065)
-    }
-    style variant theme.light {
-      background: rgba(15, 23, 42, 0.035)
-    }
-    style variant theme.light + focused {
-      borderColor: rgba(15, 23, 42, 0.24)
-      background: #ffffff
+      borderColor: theme.accentBorder
+      background: theme.bgWellHover
     }
   }
 }
@@ -555,46 +542,35 @@ public component FileNavRow {
 
   render div root {
     style extends treeRowBase {
-      padding: { top: 3px, right: 12px, bottom: 3px, left: calc(12px + depth * 14px) }
+      padding: { top: 0, right: 8px, bottom: 0, left: calc(8px + depth * 14px) }
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.055)
-      color: theme.ink
+      background: theme.bgWellHover
+      color: theme.inkPrimary
     }
     style variant preselected {
-      background: rgba(255, 255, 255, 0.085)
-      color: theme.ink
+      background: theme.bgWellActive
+      color: theme.inkPrimary
     }
     style variant active {
-      background: rgba(255, 255, 255, 0.1)
-      color: theme.ink
-      font: { weight: 540 }
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
     }
     style variant active + hovered {
-      background: rgba(255, 255, 255, 0.13)
+      background: theme.accentSoftHover
     }
     style variant component {
-      color: theme.componentInk
+      color: theme.prop
     }
     style variant token {
-      color: theme.prose
+      color: theme.inkSecondary
     }
     style variant token + active {
-      color: theme.ink
+      color: theme.inkPrimary
     }
     style variant mixin {
-      color: #93c5fd
-    }
-    style variant theme.light + hovered {
-      background: rgba(15, 23, 42, 0.045)
-      color: theme.ink
-    }
-    style variant theme.light + active {
-      background: rgba(15, 23, 42, 0.085)
-      color: theme.ink
-    }
-    style variant theme.light + mixin {
-      color: #1d4ed8
+      color: theme.accent
     }
 
     slot guides
@@ -604,24 +580,23 @@ public component FileNavRow {
         display: inline-flex
         alignItems: center
         justifyContent: center
-        width: 18px
-        height: 18px
+        width: 16px
+        height: 16px
         flexShrink: 0
-        opacity: 0.58
-        transition: opacity 100ms ease, color 100ms ease
+        color: theme.inkMuted
+        transition: color 100ms ease
       }
       style variant active {
-        opacity: 0.96
+        color: theme.inkPrimary
       }
       style variant hovered {
-        opacity: 0.88
+        color: theme.inkPrimary
       }
       style variant token {
         color: theme.accent
-        opacity: 0.85
       }
-      style variant theme.light + token {
-        color: theme.accent
+      style variant component {
+        color: theme.prop
       }
       slot icon
     }
@@ -632,7 +607,7 @@ public component FileNavRow {
         overflow: hidden
         textOverflow: ellipsis
         whiteSpace: nowrap
-        lineHeight: 1.35
+        lineHeight: 1.3
       }
       slot children {
         text "studio-workspace"
@@ -645,8 +620,8 @@ public component FileNavRow {
         overflow: hidden
         textOverflow: ellipsis
         whiteSpace: nowrap
-        font: { size: 11px, weight: 450 }
-        color: theme.muted
+        font: { size: theme.textMicro, weight: 500 }
+        color: theme.inkFaint
       }
       slot meta
     }

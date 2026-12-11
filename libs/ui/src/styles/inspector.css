@@ -26,7 +26,7 @@
   align-items: center;
   justify-content: center;
   padding: 28px 18px;
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-muted);
   text-align: center;
 }
@@ -44,7 +44,7 @@
 }
 
 .dw-insp-section-title {
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -80,7 +80,7 @@
 }
 
 .dw-insp-label {
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 450;
   color: var(--dw-prose);
   user-select: none;
@@ -105,7 +105,7 @@
 
 .dw-insp-val {
   font-family: var(--dw-font-mono);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-variant-numeric: tabular-nums;
   color: var(--dw-muted);
 }
@@ -195,7 +195,7 @@
 }
 
 .dw-multi-select-count {
-  font-size: var(--dw-textSm, 12px);
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 600;
   color: var(--dw-ink);
 }
@@ -206,7 +206,7 @@
   border: 1px solid var(--dw-border);
   background: transparent;
   color: var(--dw-muted);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
@@ -240,7 +240,7 @@
   border-radius: var(--dw-radiusPill, 999px);
   background: var(--dw-tintSubtle);
   border: 1px solid var(--dw-border);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-ink);
   max-width: 100%;
   transition: background 0.12s ease, border-color 0.12s ease;
@@ -264,7 +264,7 @@
 }
 
 .dw-multi-select-chip-badge {
-  font-size: 9px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -277,7 +277,7 @@
   border: none;
   padding: 0 2px;
   color: var(--dw-muted);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   line-height: 1;
   cursor: pointer;
   border-radius: 3px;
@@ -301,7 +301,7 @@
   border: 1px solid var(--dw-accentBorder);
   background: var(--dw-accentSoft);
   color: var(--dw-ink);
-  font-size: var(--dw-textSm, 12px);
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 600;
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease;
@@ -324,7 +324,7 @@
   border: 1px solid var(--dw-border);
   background: var(--dw-tintSubtle);
   color: var(--dw-ink);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease;
@@ -347,7 +347,7 @@
 }
 
 .dw-multi-select-hint {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   line-height: 1.45;
 }

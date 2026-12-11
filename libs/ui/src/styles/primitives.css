@@ -52,7 +52,7 @@ html, body, #root {
   background: var(--dw-bg);
   color: var(--dw-ink);
   font-family: var(--dw-font-sans);
-  font-size: 13px;
+  font-size: var(--dw-textBody, 14px);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -108,7 +108,7 @@ button {
 .dw-seg-btn {
   padding: 6px 13px;
   border-radius: var(--dw-radius-pill);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 500;
   color: var(--dw-muted);
   transition: background 140ms ease, color 140ms ease;

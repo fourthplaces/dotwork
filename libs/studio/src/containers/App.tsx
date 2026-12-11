@@ -588,6 +588,7 @@ export function App(props: {
                 focusFilesSearchNonce={props.focusFilesSearchNonce}
                 onSelectPcPage={props.onSelectPcPage}
                 onCreatePcPage={props.onCreatePcPage}
+                onOpenQuickFind={() => setQuickFindOpen(true)}
               />
             )
           }

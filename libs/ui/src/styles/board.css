@@ -17,7 +17,7 @@
 .dw-home-section-title {
   margin: 0;
   font-family: var(--dw-font-display);
-  font-size: 13px;
+  font-size: var(--dw-textBody, 14px);
   font-weight: 500;
   letter-spacing: 0.02em;
   color: var(--dw-muted);
@@ -69,7 +69,7 @@
   border-radius: var(--dw-radius-pill);
   border: 1px solid var(--dw-border);
   font-family: var(--dw-font-mono);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
@@ -128,13 +128,13 @@
 
 .dw-lt-placeholder-title {
   font-family: var(--dw-font-display);
-  font-size: 12.5px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 500;
   color: var(--dw-ink);
 }
 
 .dw-lt-placeholder-sub {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   line-height: 1.4;
   color: var(--dw-muted);
 }
@@ -144,7 +144,7 @@
   padding: 1px 6px;
   border-radius: var(--dw-radius-pill);
   border: 1px solid var(--dw-border-strong);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 500;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -177,7 +177,7 @@
   border-radius: var(--dw-radius-pill);
   background: var(--dw-panel-strong);
   border: 1px solid var(--dw-border);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-muted);
   pointer-events: none;
 }
@@ -189,7 +189,7 @@
   border-radius: var(--dw-radius-pill);
   border: 1px solid var(--dw-border);
   font-family: var(--dw-font-mono);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
@@ -229,7 +229,7 @@
 .dw-lt-count {
   margin-left: auto;
   font-family: var(--dw-font-mono);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-faint);
 }
 
@@ -263,7 +263,7 @@
 }
 
 .dw-lt-canvas-sub {
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -298,7 +298,7 @@
 
 .dw-lt-empty {
   padding: 10px 12px;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-faint);
 }
 
@@ -311,7 +311,7 @@
 .dw-lt-subtitle {
   padding: 10px 14px 0;
   font-family: var(--dw-font-mono);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -324,7 +324,7 @@
   padding: 7px 9px;
   border-radius: var(--dw-radius-row);
   border: 1px solid var(--dw-border);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   line-height: 1.4;
   color: var(--dw-prose);
 }
@@ -353,7 +353,7 @@
 }
 
 .dw-lt-summary-row dt {
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--dw-faint);
@@ -362,7 +362,7 @@
 .dw-lt-summary-row dd {
   margin: 0;
   font-family: var(--dw-font-mono);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
   word-break: break-word;
 }
@@ -375,7 +375,7 @@
 .dw-lt-text-btn {
   width: auto;
   padding: 0 10px;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
 }
 
@@ -384,7 +384,7 @@
   border-radius: var(--dw-radius-pill);
   background: var(--dw-panel-strong);
   border: 1px solid var(--dw-border-strong);
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
 }
 
@@ -407,7 +407,7 @@
 }
 
 .dw-lt-drawer-scope {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -416,7 +416,7 @@
 
 .dw-lt-drawer-head .dw-panel-collapse {
   margin-left: auto;
-  font-size: 16px;
+  font-size: var(--dw-textTitle, 16px);
 }
 
 .dw-lt-drawer-body {
@@ -436,7 +436,7 @@
   align-items: center;
   gap: 10px;
   padding: 5px 12px;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
   border-bottom: 1px solid rgba(236, 235, 230, 0.04);
 }
@@ -448,7 +448,7 @@
 
 .dw-lt-rows--mono .dw-lt-row-text {
   font-family: var(--dw-font-mono);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
 }
 
 .dw-lt-time {
@@ -456,7 +456,7 @@
   width: 62px;
   font-family: var(--dw-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-faint);
 }
 
@@ -467,7 +467,7 @@
   padding: 1px 6px;
   border-radius: var(--dw-radius-pill);
   border: 1px solid var(--dw-border);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 500;
   text-align: center;
   color: var(--dw-muted);
@@ -524,7 +524,7 @@
 
 .dw-graph-title {
   font-family: var(--dw-font-display);
-  font-size: 14px;
+  font-size: var(--dw-textBody, 14px);
   font-weight: 500;
   color: var(--dw-ink);
 }
@@ -534,7 +534,7 @@
   border-radius: var(--dw-radius-pill);
   border: 1px solid var(--dw-border);
   font-family: var(--dw-font-mono);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
@@ -564,7 +564,7 @@
 
 .dw-graph-wires text {
   font-family: var(--dw-font-mono);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   fill: var(--dw-faint);
 }
 
@@ -609,7 +609,7 @@
 
 .dw-graph-node-title {
   font-family: var(--dw-font-display);
-  font-size: 12.5px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 500;
   color: var(--dw-ink);
 }
@@ -617,7 +617,7 @@
 .dw-graph-node-note {
   margin: 0;
   padding: 8px 14px 0;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   line-height: 1.4;
   color: var(--dw-muted);
 }

@@ -1,4 +1,15 @@
 import type { LayerNode } from '@dotwork/stage-protocol';
+import {
+  IconBox,
+  IconComponent,
+  IconDiamond,
+  IconFrame,
+  IconImage,
+  IconLayers,
+  IconSliders,
+  IconSlot,
+  IconType,
+} from '../../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import type { LeftEntityItem } from './types.ts';
 
 export function entitiesToLayerNodes(entities: LeftEntityItem[]): LayerNode[] {
@@ -73,10 +84,7 @@ export function LayerKindIcon(props: {
   if (props.isFrame) {
     return (
       <span className="dw-layer-icon dw-layer-icon--frame" aria-hidden="true">
-        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="2.5" y="2.5" width="11" height="11" rx="2.5" />
-          <path d="M5.5 2.5v11M2.5 6h11" opacity="0.45" />
-        </svg>
+        <IconFrame size="xs" />
       </span>
     );
   }
@@ -84,47 +92,34 @@ export function LayerKindIcon(props: {
     case 'component':
       return (
         <span className="dw-layer-icon dw-layer-icon--component" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="currentColor">
-            <path d="M8 1.4 10.6 4 8 6.6 5.4 4 8 1.4ZM12 5.4 14.6 8 12 10.6 9.4 8 12 5.4ZM8 9.4 10.6 12 8 14.6 5.4 12 8 9.4ZM4 5.4 6.6 8 4 10.6 1.4 8 4 5.4Z" />
-          </svg>
+          <IconComponent size="xs" />
         </span>
       );
     case 'instance':
       return (
         <span className="dw-layer-icon dw-layer-icon--instance" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
-            <path d="M8 2.2 13.8 8 8 13.8 2.2 8 8 2.2Z" />
-          </svg>
+          <IconDiamond size="xs" />
         </span>
       );
     case 'slot':
       return (
         <span className="dw-layer-icon dw-layer-icon--slot" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" strokeDasharray="2.6 2.2" />
-            <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
-          </svg>
+          <IconSlot size="xs" />
         </span>
       );
     case 'insert':
       return (
         <span className="dw-layer-icon dw-layer-icon--insert" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" strokeDasharray="2.4 2" />
-            <path d="M8 5.4v5.2M5.4 8h5.2" />
-          </svg>
+          <IconSlot size="xs" />
         </span>
       );
     case 'scene':
-      // Framer / Figma Canvas Frame icon
       return (
         <span
           className={`dw-layer-icon dw-layer-icon--scene${props.isActiveScene ? ' dw-layer-icon--scene-active' : ''}`}
           aria-hidden="true"
         >
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M5 2v12M11 2v12M2 5h12M2 11h12" />
-          </svg>
+          <IconFrame size="xs" />
         </span>
       );
     case 'element': {
@@ -139,84 +134,45 @@ export function LayerKindIcon(props: {
       if (tag === 'img' || tag === 'image' || tag === 'svg' || tag === 'icon' || tag === 'video' || tag === 'canvas') {
         return (
           <span className="dw-layer-icon dw-layer-icon--element" aria-hidden="true">
-            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2.4" y="2.8" width="11.2" height="10.4" rx="2" />
-              <circle cx="6" cy="6.2" r="1" fill="currentColor" stroke="none" />
-              <path d="M3.2 11.4l2.9-3 2.1 2 1.8-1.8 2.8 2.8" />
-            </svg>
-          </span>
-        );
-      }
-      if (tag === 'spacer' || tag === 'divider' || tag === 'hr') {
-        return (
-          <span className="dw-layer-icon dw-layer-icon--element" aria-hidden="true">
-            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2.5 8h11M5 5.6L2.5 8 5 10.4M11 5.6L13.5 8 11 10.4" />
-            </svg>
-          </span>
-        );
-      }
-      if (props.hasChildren) {
-        return (
-          <span className="dw-layer-icon dw-layer-icon--element" aria-hidden="true">
-            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" />
-              <path d="M5 6.2h6M5 9.8h4" opacity="0.65" />
-            </svg>
+            <IconImage size="xs" />
           </span>
         );
       }
       return (
         <span className="dw-layer-icon dw-layer-icon--element" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="2.75" y="2.75" width="10.5" height="10.5" rx="2.2" />
-          </svg>
+          <IconBox size="xs" />
         </span>
       );
     }
     case 'text':
       return (
         <span className="dw-layer-icon dw-layer-icon--text" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3.5 4h9M8 4v8.5M6 12.5h4" />
-          </svg>
+          <IconType size="xs" />
         </span>
       );
     case 'plane':
       return (
         <span className="dw-layer-icon dw-layer-icon--plane" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="2.2" y="3" width="11.6" height="10" rx="2" />
-            <circle cx="6" cy="6.6" r="1.1" fill="currentColor" stroke="none" />
-            <path d="M3.2 11.4 6.8 8.2l2.4 2.1 1.6-1.4 2.1 2.5" />
-          </svg>
+          <IconImage size="xs" />
         </span>
       );
     case 'state':
       return (
         <span className="dw-layer-icon dw-layer-icon--state" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M8 2.2 13.5 8 8 13.8 2.5 8 8 2.2Z" />
-          </svg>
+          <IconDiamond size="xs" />
         </span>
       );
     case 'pass':
       return (
         <span className="dw-layer-icon dw-layer-icon--pass" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M2.5 6 8 3l5.5 3L8 9 2.5 6Z" />
-            <path d="M2.5 9.8 8 12.8l5.5-3" opacity="0.65" />
-          </svg>
+          <IconLayers size="xs" />
         </span>
       );
     case 'input':
     case 'mask':
       return (
         <span className="dw-layer-icon dw-layer-icon--mask" aria-hidden="true">
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="8" cy="8" r="5.2" />
-            <path d="M8 2.8A5.2 5.2 0 0 1 8 13.2Z" fill="currentColor" opacity="0.35" stroke="none" />
-          </svg>
+          <IconSliders size="xs" />
         </span>
       );
     default:
@@ -224,7 +180,7 @@ export function LayerKindIcon(props: {
         <span className="dw-layer-icon dw-layer-icon--entity" aria-hidden="true">
           <span
             className="dw-entity-swatch"
-            style={{ background: props.color || '#e8c47a' }}
+            style={{ background: props.color || 'var(--dw-warn, #d8b577)' }}
           />
         </span>
       );

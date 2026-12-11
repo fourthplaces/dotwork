@@ -1,6 +1,6 @@
 /* Pipeline Stage Strip & Multiplane Layers Drawer */
 .dw-entity-mode-pill {
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   letter-spacing: 0.03em;
   text-transform: uppercase;
   padding: 1.5px 5px;
@@ -34,13 +34,13 @@
 
 .dw-pipeline-sep {
   color: rgba(255, 255, 255, 0.22);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   padding: 0 2px;
   user-select: none;
 }
 
 .dw-pipeline-count {
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   opacity: 0.72;
 }
 
@@ -48,7 +48,7 @@
   margin-left: 6px;
   padding-left: 8px;
   border-left: 1px solid var(--dw-border);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
   white-space: nowrap;
 }
@@ -73,7 +73,7 @@
 }
 
 .dw-pipeline-card-title {
-  font-size: 12.5px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 600;
   color: var(--dw-ink);
 }
@@ -103,7 +103,7 @@
 .dw-pipeline-empty {
   padding: 18px 12px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-muted);
 }
 
@@ -122,7 +122,7 @@
   border: 1px solid var(--dw-border);
   background: rgba(255, 255, 255, 0.03);
   color: var(--dw-prose);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   cursor: pointer;
   text-align: left;
 }
@@ -168,12 +168,12 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-ink);
 }
 
 .dw-layers-drawer-sub {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
 }
 
@@ -237,7 +237,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
 }
 
@@ -249,7 +249,7 @@
   border-radius: 999px;
   background: rgba(11, 13, 18, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--dw-prose);
@@ -265,7 +265,7 @@
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(11, 13, 18, 0.76);
   color: var(--dw-muted);
-  font-size: 13px;
+  font-size: var(--dw-textBody, 14px);
   line-height: 1;
   display: flex;
   align-items: center;
@@ -292,7 +292,7 @@
 }
 
 .dw-layer-name {
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 600;
   color: var(--dw-ink);
   overflow: hidden;
@@ -316,7 +316,7 @@
   border: none;
   background: transparent;
   color: var(--dw-muted);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 500;
   cursor: pointer;
 }
@@ -327,7 +327,7 @@
 }
 
 .dw-layer-mode-tag {
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
@@ -335,7 +335,7 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted);
 }
 
@@ -347,7 +347,7 @@
 
 .dw-layer-depth-val {
   font-family: var(--dw-font-mono);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   width: 34px;
   text-align: right;
   color: var(--dw-prose);
@@ -355,7 +355,7 @@
 
 .dw-layer-notes {
   margin: 0;
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   line-height: 1.35;
   color: var(--dw-muted);
   display: -webkit-box;
@@ -377,7 +377,7 @@
   border: 1px solid var(--dw-border);
   background: rgba(255, 255, 255, 0.04);
   color: var(--dw-prose);
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   cursor: pointer;
 }
 
@@ -404,7 +404,7 @@
   -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(236, 235, 230, 0.18);
   font-family: var(--dw-font-mono);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 500;
   letter-spacing: 0.03em;
   color: var(--dw-prose);
@@ -455,7 +455,7 @@
   border: 1px solid transparent;
   background: rgba(236, 235, 230, 0.045);
   color: var(--dw-prose);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   white-space: nowrap;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -502,7 +502,7 @@
 
 .dw-playtest-idx {
   font-family: var(--dw-font-mono);
-  font-size: 9.5px;
+  font-size: var(--dw-textMicro, 11px);
   opacity: 0.65;
 }
 
@@ -517,7 +517,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 4px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-muted);
 }
 
@@ -546,7 +546,7 @@
 .dw-playtest-driver-val {
   font-family: var(--dw-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   min-width: 28px;
   text-align: right;
   color: var(--dw-muted);
@@ -572,7 +572,7 @@
   gap: 4px;
   height: 22px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
 }
 
@@ -584,7 +584,7 @@
   height: 22px;
   padding: 0 7px;
   border-left: 1px solid var(--dw-border);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 500;
   color: var(--dw-muted);
   background: rgba(236, 235, 230, 0.03);

@@ -168,7 +168,7 @@ export function ComponentPreviewTile(props: {
           ) : (
             <span
               style={{
-                fontSize: 10,
+                fontSize: 'var(--dw-textMicro, 11px)',
                 color: 'var(--dw-faint)',
                 fontFamily: 'var(--dw-font-mono, monospace)',
                 letterSpacing: '0.02em',

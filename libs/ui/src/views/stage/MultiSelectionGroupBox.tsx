@@ -179,7 +179,7 @@ export function MultiSelectionGroupBox({
           borderRadius: 999,
           background: '#3b82f6',
           color: '#ffffff',
-          fontSize: 10,
+          fontSize: 'var(--dw-textMicro, 11px)',
           fontWeight: 600,
           letterSpacing: '0.02em',
           whiteSpace: 'nowrap',

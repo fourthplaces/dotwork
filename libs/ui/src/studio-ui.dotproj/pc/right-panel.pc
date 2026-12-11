@@ -611,11 +611,11 @@ public component VariantPopoverCard {
     style {
       position: absolute
       top: calc(100% + 6px)
+      left: 0
       right: 0
-      minWidth: 236px
       width: 100%
       zIndex: 40
-      padding: theme.space03
+      padding: theme.space02
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
       background: theme.glass

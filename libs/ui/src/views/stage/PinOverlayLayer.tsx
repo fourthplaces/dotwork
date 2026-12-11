@@ -231,7 +231,7 @@ const DraftPinBubble = memo(function DraftPinBubble(props: {
               background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
               color: 'var(--dw-inkPrimary, var(--dw-ink))',
               fontFamily: 'inherit',
-              fontSize: 12,
+              fontSize: 'var(--dw-textCaption, 13px)',
               lineHeight: 1.45,
               outline: 'none',
             }}

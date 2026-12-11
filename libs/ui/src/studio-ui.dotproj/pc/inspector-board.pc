@@ -46,12 +46,12 @@ public component InspectorControlRow {
       background: theme.tintSubtle
     }
     style variant overridden {
-      borderColor: rgba(96, 149, 255, 0.36)
-      background: rgba(96, 149, 255, 0.06)
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
     }
     style variant tokenized {
-      borderColor: rgba(233, 213, 255, 0.34)
-      background: rgba(233, 213, 255, 0.05)
+      borderColor: theme.propBorder
+      background: theme.propSoft
     }
     style variant locked {
       opacity: 0.72
@@ -139,7 +139,7 @@ public component InspectorSliderBar {
         background: theme.ink
         border: { width: 2px, style: solid, color: theme.surface }
         marginLeft: -6px
-        shadow: { x: 0, y: 2px, blur: 6px, color: rgba(0, 0, 0, 0.45) }
+        shadow: { x: 0, y: 2px, blur: 6px, color: theme.shadowPanel }
       }
     }
   }

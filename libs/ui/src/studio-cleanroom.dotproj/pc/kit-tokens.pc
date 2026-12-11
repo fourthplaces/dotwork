@@ -89,11 +89,12 @@ public token {
   fontSans: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif
   fontMono: "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, monospace
 
-  textMicro: 9.5px
-  textSmall: 10px
-  textCaption: 11px
-  textBody: 12px
-  textTitle: 14px
+  textMicro: 11px
+  textSmall: 12px
+  textCaption: 13px
+  textBody: 14px
+  textTitle: 16px
+  textDisplay: 20px
 
   // Canonical Spacing Scale (Strictly Reused Everywhere)
   space1: 2px

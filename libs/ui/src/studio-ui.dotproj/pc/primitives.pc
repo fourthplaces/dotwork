@@ -53,16 +53,12 @@ public component PopoverSurface {
       padding: theme.space03
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: theme.glass
-      backdropFilter: blur(18px)
-      shadow: { x: 0, y: 14px, blur: 36px, color: rgba(0, 0, 0, 0.62) }
+      background: theme.bgSidecar
+      shadow: { x: 0, y: 14px, blur: 36px, color: theme.shadowOverlay }
       zIndex: 60
       display: flex
       flexDirection: column
       gap: theme.space02
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 10px, blur: 26px, color: rgba(15, 23, 42, 0.12) }
     }
     style variant fixed {
       position: fixed
@@ -325,7 +321,7 @@ public component SidebarSectionPanel {
           border: none
           background: transparent
           color: theme.muted
-          font: { family: inherit, size: 12px, weight: 600, letterSpacing: -0.01em }
+          font: { family: inherit, size: theme.textCaption, weight: 600, letterSpacing: -0.01em }
           cursor: pointer
           transition: color 110ms ease
         }
@@ -358,7 +354,7 @@ public component SidebarSectionPanel {
         }
         span summaryText {
           style {
-            font: { size: 11px }
+            font: { size: theme.textSmall }
             color: theme.muted
             overflow: hidden
             textOverflow: ellipsis

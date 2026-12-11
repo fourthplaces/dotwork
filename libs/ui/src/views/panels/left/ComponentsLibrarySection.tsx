@@ -162,10 +162,10 @@ export function ComponentsLibrarySection(props: ComponentsLibrarySectionProps) {
             >
               <path d="M8 1.8 14.2 8 8 14.2 1.8 8 8 1.8Z" />
             </svg>
-            <span style={{ fontWeight: 560, fontSize: 12, color: 'var(--dw-ink, var(--dw-prose))' }}>
+            <span style={{ fontWeight: 560, fontSize: 'var(--dw-textCaption, 13px)', color: 'var(--dw-ink, var(--dw-prose))' }}>
               {componentDefs.length === 0 ? 'No components yet' : 'No matching components'}
             </span>
-            <span style={{ fontSize: 11, opacity: 0.72, lineHeight: 1.4 }}>
+            <span style={{ fontSize: 'var(--dw-textSmall, 12px)', opacity: 0.72, lineHeight: 1.4 }}>
               {componentDefs.length === 0
                 ? 'Press + or ⌥⌘K on any layer to turn it into a reusable component.'
                 : 'Try clearing or broadening the filter above.'}

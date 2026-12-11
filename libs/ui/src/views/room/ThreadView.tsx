@@ -163,7 +163,7 @@ function StepGroupCard({
             border: 'none',
             background: 'transparent',
             color: 'var(--dw-inkPrimary, var(--dw-ink))',
-            fontSize: 11,
+            fontSize: 'var(--dw-textSmall, 12px)',
             fontWeight: 550,
             cursor: 'pointer',
             padding: 0,
@@ -208,7 +208,7 @@ function StepGroupCard({
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 6,
-                fontSize: 11,
+                fontSize: 'var(--dw-textSmall, 12px)',
                 color: 'var(--dw-inkSecondary, var(--dw-prose))',
                 paddingTop: 2,
               }}
@@ -325,7 +325,7 @@ const ThreadReplyComposer = memo(function ThreadReplyComposer(props: {
           border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
           background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
           color: 'var(--dw-inkPrimary, var(--dw-ink))',
-          fontSize: 12,
+          fontSize: 'var(--dw-textCaption, 13px)',
           outline: 'none',
         }}
       />
@@ -385,7 +385,7 @@ function ThreadViewInner(props: ThreadViewProps) {
       {/* Root comment (accent-tinted user card, distinct from neutral agent replies) */}
       <div
         style={{
-          fontSize: 12,
+          fontSize: 'var(--dw-textCaption, 13px)',
           lineHeight: 1.5,
           color: 'var(--dw-inkPrimary, var(--dw-ink))',
           whiteSpace: 'pre-wrap',
@@ -436,7 +436,7 @@ function ThreadViewInner(props: ThreadViewProps) {
                     borderRadius: 8,
                     border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
                     background: 'var(--dw-bgPanelSubtle, rgba(255,255,255,0.03))',
-                    fontSize: 11,
+                    fontSize: 'var(--dw-textSmall, 12px)',
                     color: 'var(--dw-inkPrimary, var(--dw-ink))',
                   }}
                 >
@@ -508,7 +508,7 @@ function ThreadViewInner(props: ThreadViewProps) {
               <div
                 key={entry.id}
                 style={{
-                  fontSize: 12,
+                  fontSize: 'var(--dw-textCaption, 13px)',
                   lineHeight: 1.45,
                   color: 'var(--dw-inkPrimary, var(--dw-ink))',
                   padding: '6px 9px',
@@ -554,7 +554,7 @@ function ThreadViewInner(props: ThreadViewProps) {
             borderRadius: 7,
             background: 'var(--dw-accentSoft, rgba(133, 174, 209, 0.14))',
             border: '1px solid var(--dw-accentBorder, rgba(133, 174, 209, 0.36))',
-            fontSize: 11,
+            fontSize: 'var(--dw-textSmall, 12px)',
             fontWeight: 550,
             color: 'var(--dw-accent, #85aed1)',
           }}

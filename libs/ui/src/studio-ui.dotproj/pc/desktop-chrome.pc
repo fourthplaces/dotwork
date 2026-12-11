@@ -108,13 +108,13 @@ public component ExportPopoverCard {
       padding: theme.space06
       color: theme.ink
       backdropFilter: blur(20px)
-      shadow: { x: 0, y: 20px, blur: 56px, color: rgba(0, 0, 0, 0.58) }
+      shadow: { x: 0, y: 20px, blur: 56px, color: theme.shadowOverlay }
       display: flex
       flexDirection: column
       gap: theme.space05
     }
     style variant theme.light {
-      shadow: { x: 0, y: 14px, blur: 40px, color: rgba(15, 23, 42, 0.14) }
+      shadow: { x: 0, y: 14px, blur: 40px, color: theme.shadowOverlay }
     }
     slot children
   }

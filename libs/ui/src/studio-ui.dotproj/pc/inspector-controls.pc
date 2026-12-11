@@ -87,11 +87,11 @@ public component InspectorSection {
         transition: background 110ms ease, color 110ms ease
       }
       style ":hover" {
-        background: rgba(255, 255, 255, 0.025)
+        background: theme.bgWell
         color: theme.prose
       }
       style variant theme.light ":hover" {
-        background: rgba(15, 23, 42, 0.035)
+        background: theme.bgWell
         color: theme.ink
       }
       style variant collapsed {
@@ -138,7 +138,7 @@ public component InspectorSection {
           display: inline-flex
           alignItems: center
           gap: theme.space02
-          font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 10px }
+          font: { family: theme.fontMono, size: theme.textMicro }
           color: theme.faint
           flexShrink: 0
         }
@@ -195,22 +195,22 @@ public component InspectorRow {
     style variant error {
       padding: { top: theme.space02, right: theme.space02, bottom: theme.space02, left: theme.space02 }
       radius: theme.radiusMd
-      background: rgba(244, 63, 94, 0.1)
-      border: { width: 1px, style: solid, color: rgba(244, 63, 94, 0.42) }
+      background: theme.dangerSoft
+      border: { width: 1px, style: solid, color: theme.dangerBorder }
     }
     style variant theme.light + error {
-      background: rgba(244, 63, 94, 0.08)
-      border: { width: 1px, style: solid, color: rgba(225, 29, 72, 0.34) }
+      background: theme.dangerSoft
+      border: { width: 1px, style: solid, color: theme.dangerBorder }
     }
     style variant warning {
       padding: { top: theme.space02, right: theme.space02, bottom: theme.space02, left: theme.space02 }
       radius: theme.radiusMd
-      background: rgba(245, 158, 11, 0.09)
-      border: { width: 1px, style: solid, color: rgba(245, 158, 11, 0.38) }
+      background: theme.warnSoft
+      border: { width: 1px, style: solid, color: theme.warnBorder }
     }
     style variant theme.light + warning {
-      background: rgba(245, 158, 11, 0.1)
-      border: { width: 1px, style: solid, color: rgba(217, 119, 6, 0.32) }
+      background: theme.warnSoft
+      border: { width: 1px, style: solid, color: theme.warnBorder }
     }
     slot children {
       InspectorRowHeader
@@ -341,7 +341,7 @@ public component InspectorValue {
 
   render span root {
     style {
-      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 10.5px, weight: 500 }
+      font: { family: theme.fontMono, size: theme.textMicro, weight: 500 }
       fontVariantNumeric: tabular-nums
       color: theme.muted
       userSelect: none
@@ -384,18 +384,18 @@ public component InspectorLockBtn {
     }
     style ":hover" {
       color: theme.ink
-      background: rgba(255, 255, 255, 0.08)
+      background: theme.bgWellHover
     }
     style variant theme.light ":hover" {
-      background: rgba(15, 23, 42, 0.07)
+      background: theme.bgWellHover
     }
     style variant locked {
       color: theme.ink
-      background: rgba(255, 255, 255, 0.13)
+      background: theme.bgWellActive
       borderColor: theme.borderStrong
     }
     style variant theme.light + locked {
-      background: rgba(15, 23, 42, 0.1)
+      background: theme.bgWellActive
       borderColor: theme.borderStrong
     }
     slot children {
@@ -421,13 +421,13 @@ public component InspectorProvenanceChip {
       border: { width: 1px, style: solid, color: theme.borderStrong }
       background: theme.tintSubtle
       color: theme.muted
-      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 9.5px, weight: 550 }
+      font: { family: theme.fontMono, size: theme.textMicro, weight: 550 }
       lineHeight: 1.4
       whiteSpace: nowrap
       flexShrink: 0
     }
     style variant theme.light {
-      background: rgba(15, 23, 42, 0.04)
+      background: theme.bgWell
     }
     style variant inherited {
       borderColor: theme.borderHairline
@@ -481,19 +481,14 @@ public component InspectorSlider {
         position: absolute
         left: 24%
         width: 48%
-        top: 3px
-        bottom: 3px
-        radius: 3px
-        background: rgba(243, 242, 237, 0.12)
-        borderLeft: { width: 1.5px, style: solid, color: rgba(243, 242, 237, 0.5) }
-        borderRight: { width: 1.5px, style: solid, color: rgba(243, 242, 237, 0.5) }
+        top: 5px
+        bottom: 5px
+        radius: theme.radiusPill
+        background: theme.accentSoft
+        borderLeft: { width: 1px, style: solid, color: theme.accentBorder }
+        borderRight: { width: 1px, style: solid, color: theme.accentBorder }
         pointerEvents: none
         zIndex: 0
-      }
-      style variant theme.light {
-        background: rgba(17, 18, 22, 0.08)
-        borderLeft: { width: 1.5px, style: solid, color: rgba(17, 18, 22, 0.38) }
-        borderRight: { width: 1.5px, style: solid, color: rgba(17, 18, 22, 0.38) }
       }
     }
     input range(type: "range", min: "0", max: "100", value: "62") {
@@ -502,24 +497,21 @@ public component InspectorSlider {
         zIndex: 1
         appearance: none
         width: 100%
-        height: 3px
+        height: 4px
         radius: theme.radiusPill
-        background: theme.tintActive
+        background: theme.bgWellHover
         outline: none
         cursor: pointer
         margin: 0
-      }
-      style variant theme.light {
-        background: rgba(15, 23, 42, 0.14)
       }
       style "::-webkit-slider-thumb" {
         appearance: none
         width: 11px
         height: 11px
         radius: theme.radiusPill
-        background: theme.ink
-        border: { width: 1.5px, style: solid, color: theme.surface }
-        shadow: { x: 0, y: 1px, blur: 4px, color: rgba(0, 0, 0, 0.45) }
+        background: theme.thumbFill
+        border: { width: 1.5px, style: solid, color: theme.thumbBorder }
+        shadow: { x: 0, y: 1px, blur: 4px, color: theme.shadowPanel }
         cursor: pointer
         transition: transform 110ms ease, box-shadow 110ms ease
       }
@@ -527,13 +519,13 @@ public component InspectorSlider {
         width: 11px
         height: 11px
         radius: theme.radiusPill
-        background: theme.ink
-        border: { width: 1.5px, style: solid, color: theme.surface }
-        shadow: { x: 0, y: 1px, blur: 4px, color: rgba(0, 0, 0, 0.45) }
+        background: theme.thumbFill
+        border: { width: 1.5px, style: solid, color: theme.thumbBorder }
+        shadow: { x: 0, y: 1px, blur: 4px, color: theme.shadowPanel }
         cursor: pointer
       }
       style ":focus-visible" {
-        shadow: { x: 0, y: 0, blur: 0, spread: 2px, color: rgba(96, 149, 255, 0.45) }
+        shadow: { x: 0, y: 0, blur: 0, spread: 2px, color: theme.accentGlow }
       }
     }
   }
@@ -550,35 +542,30 @@ public component InspectorNumberBox {
     style {
       display: flex
       alignItems: center
-      height: 26px
+      height: theme.controlSm
       minWidth: 0
-      padding: { x: 6px, y: 0 }
-      gap: theme.space02
-      radius: 6px
-      border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.04)
+      padding: { x: theme.space4, y: 0 }
+      gap: theme.space2
+      radius: theme.radiusInput
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
       transition: border-color 110ms ease, background 110ms ease
     }
-    style variant theme.light {
-      background: rgba(15, 23, 42, 0.03)
-    }
     style ":hover" {
-      borderColor: theme.borderStrong
-      background: rgba(255, 255, 255, 0.06)
-    }
-    style variant theme.light ":hover" {
-      background: rgba(15, 23, 42, 0.05)
+      borderColor: theme.border
+      background: theme.bgWellHover
     }
     style ":focus-within" {
-      borderColor: theme.slotBlue
-      background: rgba(96, 149, 255, 0.06)
+      borderColor: theme.accent
+      background: theme.accentSoft
     }
     style variant focused {
-      borderColor: theme.slotBlue
+      borderColor: theme.accent
+      background: theme.accentSoft
     }
     span prefix {
       style {
-        font: { size: 10px, weight: 600 }
+        font: { size: theme.textMicro, weight: 600 }
         color: theme.faint
         userSelect: none
         cursor: ew-resize
@@ -596,7 +583,7 @@ public component InspectorNumberBox {
         border: none
         background: transparent
         color: theme.ink
-        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 11px, weight: 500 }
+        font: { family: theme.fontMono, size: theme.textSmall, weight: 500 }
         fontVariantNumeric: tabular-nums
         outline: none
         padding: 0
@@ -607,7 +594,7 @@ public component InspectorNumberBox {
     }
     span unit {
       style {
-        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 9.5px }
+        font: { family: theme.fontMono, size: theme.textMicro }
         color: theme.faint
         userSelect: none
         flexShrink: 0
@@ -681,7 +668,7 @@ public component InspectorAngleField {
         cursor: grab
       }
       style variant theme.light {
-        background: rgba(15, 23, 42, 0.04)
+        background: theme.bgWell
       }
       div needle {
         style {
@@ -721,15 +708,12 @@ public component InspectorSegmented {
     style {
       display: flex
       alignItems: center
-      gap: theme.space01
-      padding: theme.space01
-      radius: 7px
-      border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.03)
+      gap: theme.space1
+      padding: theme.space1
+      radius: theme.radiusInput
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
       width: 100%
-    }
-    style variant theme.light {
-      background: rgba(15, 23, 42, 0.04)
     }
     slot children {
       InspectorSegmentedOption(active: true) {
@@ -756,13 +740,13 @@ public component InspectorSegmentedOption {
     style {
       flex: 1
       minWidth: 0
-      height: 22px
-      padding: { x: 6px, y: 0 }
+      height: theme.controlXs
+      padding: { x: theme.space3, y: 0 }
       border: none
       radius: theme.radiusSm
       background: transparent
-      color: theme.muted
-      font: { family: inherit, size: 11px, weight: 500 }
+      color: theme.inkMuted
+      font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
       cursor: pointer
       whiteSpace: nowrap
       overflow: hidden
@@ -770,20 +754,17 @@ public component InspectorSegmentedOption {
       transition: background 110ms ease, color 110ms ease
     }
     style ":hover" {
-      color: theme.ink
-      background: rgba(255, 255, 255, 0.05)
-    }
-    style variant theme.light ":hover" {
-      background: rgba(15, 23, 42, 0.05)
+      color: theme.inkPrimary
+      background: theme.bgWellHover
     }
     style variant active {
-      background: theme.ink
-      color: theme.bg
+      background: theme.bgWellActive
+      color: theme.inkPrimary
       font: { weight: 600 }
     }
     style variant active ":hover" {
-      background: theme.ink
-      color: theme.bg
+      background: theme.bgWellActive
+      color: theme.inkPrimary
     }
     slot children {
       text "Option"
@@ -798,24 +779,38 @@ public component InspectorSegmentedOption {
 public component InspectorSelect {
   render select root {
     style {
-      height: 26px
+      appearance: none
+      -webkit-appearance: none
+      -moz-appearance: none
+      height: theme.controlSm
+      width: 140px
       minWidth: 112px
       maxWidth: 152px
-      padding: { x: theme.space03, y: 0 }
-      radius: 6px
-      border: { width: 1px, style: solid, color: theme.border }
-      background: theme.surfaceHover
-      color: theme.ink
-      font: { family: inherit, size: theme.textXs, weight: 460 }
+      lineHeight: 24px
+      verticalAlign: middle
+      padding: { top: 0, right: 24px, bottom: 0, left: theme.space4 }
+      radius: theme.radiusInput
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      backgroundColor: theme.bgWell
+      backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2384909e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")"
+      backgroundRepeat: no-repeat
+      backgroundPosition: "right 7px center"
+      color: theme.inkPrimary
+      font: { family: theme.fontSans, size: theme.textSmall, weight: 460 }
       cursor: pointer
       outline: none
-      transition: border-color 110ms ease, background 110ms ease
+      transition: border-color 110ms ease, background-color 110ms ease
+    }
+    style "::picker-icon" {
+      display: none
     }
     style ":hover" {
-      borderColor: theme.borderStrong
+      borderColor: theme.border
+      backgroundColor: theme.bgWellHover
     }
     style ":focus-visible" {
-      borderColor: theme.slotBlue
+      borderColor: theme.accent
+      backgroundColor: theme.accentSoft
     }
     slot children {
       option opt1 {
@@ -839,34 +834,31 @@ public component InspectorToggle {
     style {
       width: 30px
       height: 17px
-      padding: theme.space01
+      padding: theme.space1
       radius: theme.radiusPill
-      border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: theme.tintHover
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgWellHover
       display: inline-flex
       alignItems: center
       cursor: pointer
       flexShrink: 0
       transition: background 140ms ease, border-color 140ms ease
     }
-    style variant theme.light {
-      background: rgba(15, 23, 42, 0.1)
-    }
     style variant on {
-      background: theme.ink
-      borderColor: theme.ink
+      background: theme.accent
+      borderColor: theme.accent
     }
     span thumb {
       style {
         width: 11px
         height: 11px
         radius: theme.radiusPill
-        background: theme.ink
-        transition: transform 140ms ease, background 140ms ease
+        background: theme.thumbFill
+        shadow: { x: 0, y: 1px, blur: 3px, color: theme.shadowPanel }
+        transition: transform 140ms ease
       }
       style variant on {
         transform: translateX(13px)
-        background: theme.bg
       }
     }
   }
@@ -891,7 +883,7 @@ public component InspectorColorChip {
       transition: border-color 110ms ease, background 110ms ease
     }
     style variant theme.light {
-      background: rgba(15, 23, 42, 0.03)
+      background: theme.bgWell
     }
     style ":hover" {
       borderColor: theme.borderStrong
@@ -906,12 +898,12 @@ public component InspectorColorChip {
         flexShrink: 0
       }
       style variant theme.light {
-        borderColor: rgba(15, 23, 42, 0.2)
+        borderColor: theme.borderStrong
       }
     }
     span hex {
       style {
-        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 10.5px, weight: 500 }
+        font: { family: theme.fontMono, size: theme.textMicro, weight: 500 }
         fontVariantNumeric: tabular-nums
         color: theme.prose
       }
@@ -985,7 +977,7 @@ public component InspectorSwatchBtn {
       transition: transform 110ms ease, border-color 110ms ease, box-shadow 110ms ease
     }
     style variant theme.light {
-      borderColor: rgba(15, 23, 42, 0.16)
+      borderColor: theme.borderStrong
     }
     style ":hover" {
       transform: scale(1.14)
@@ -1009,31 +1001,29 @@ public component InspectorTextInput {
     style {
       width: 100%
       minWidth: 0
-      height: 26px
-      padding: { x: theme.space03, y: 0 }
-      radius: 6px
-      border: { width: 1px, style: solid, color: theme.border }
-      background: theme.tintSubtle
-      color: theme.ink
-      font: { family: inherit, size: theme.textXs, weight: 450 }
+      height: theme.controlSm
+      padding: { x: theme.space4, y: 0 }
+      radius: theme.radiusInput
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkPrimary
+      font: { family: theme.fontSans, size: theme.textSmall, weight: 450 }
       outline: none
       transition: border-color 110ms ease, background 110ms ease
     }
-    style variant theme.light {
-      background: rgba(15, 23, 42, 0.03)
-    }
     style "::placeholder" {
-      color: theme.faint
+      color: theme.inkFaint
     }
     style ":hover" {
-      borderColor: theme.borderStrong
+      borderColor: theme.border
+      background: theme.bgWellHover
     }
     style ":focus-visible" {
-      borderColor: theme.slotBlue
-      background: rgba(96, 149, 255, 0.06)
+      borderColor: theme.accent
+      background: theme.accentSoft
     }
     style variant mono {
-      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 11px }
+      font: { family: theme.fontMono, size: theme.textSmall }
     }
   }
 }
@@ -1076,7 +1066,7 @@ public component InspectorMicroBtn {
       border: { width: 1px, style: solid, color: theme.border }
       background: theme.tintSubtle
       color: theme.prose
-      font: { family: inherit, size: 11px, weight: 500 }
+      font: { family: inherit, size: theme.textSmall, weight: 500 }
       display: inline-flex
       alignItems: center
       justifyContent: center
@@ -1085,13 +1075,13 @@ public component InspectorMicroBtn {
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease
     }
     style variant theme.light {
-      background: rgba(15, 23, 42, 0.04)
+      background: theme.bgWell
     }
     style variant square {
       width: 26px
       height: 26px
       padding: 0
-      font: { size: 13px }
+      font: { size: theme.textBody }
     }
     style ":hover" {
       background: theme.surfaceHover
@@ -1139,29 +1129,26 @@ public component InspectorPill {
 
   render button root(type: "button") {
     style {
-      height: 24px
-      padding: { x: 9px, y: 0 }
+      height: theme.controlXs
+      padding: { x: theme.space4, y: 0 }
       radius: theme.radiusPill
-      border: { width: 1px, style: solid, color: theme.border }
-      background: theme.tintSubtle
-      color: theme.prose
-      font: { family: inherit, size: 11px, weight: 500 }
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textSmall, weight: 500 }
       cursor: pointer
       whiteSpace: nowrap
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease
     }
-    style variant theme.light {
-      background: rgba(15, 23, 42, 0.04)
-    }
     style ":hover" {
-      background: theme.surfaceHover
-      borderColor: theme.borderStrong
-      color: theme.ink
+      background: theme.bgWellHover
+      borderColor: theme.border
+      color: theme.inkPrimary
     }
     style variant active {
-      background: theme.ink
-      color: theme.bg
-      borderColor: theme.ink
+      background: theme.accentSoft
+      color: theme.accent
+      borderColor: theme.accentBorder
       font: { weight: 600 }
     }
     style variant active ":hover" {
@@ -1201,7 +1188,7 @@ public component InspectorActionBtn {
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease
     }
     style variant theme.light {
-      background: rgba(15, 23, 42, 0.04)
+      background: theme.bgWell
     }
     style ":hover" {
       background: theme.surfaceHover
@@ -1215,7 +1202,7 @@ public component InspectorActionBtn {
     }
     style variant active {
       borderColor: theme.slotBlue
-      background: rgba(96, 149, 255, 0.14)
+      background: theme.accentSoft
       color: theme.slotText
     }
     style ":disabled" {
@@ -1277,11 +1264,11 @@ public component InspectorOptionalAddRow {
       transition: background 110ms ease, color 110ms ease
     }
     style ":hover" {
-      background: rgba(255, 255, 255, 0.028)
+      background: theme.bgWell
       color: theme.ink
     }
     style variant theme.light ":hover" {
-      background: rgba(15, 23, 42, 0.035)
+      background: theme.bgWell
       color: theme.ink
     }
     span label {
@@ -1302,14 +1289,14 @@ public component InspectorOptionalAddRow {
         display: inline-flex
         alignItems: center
         justifyContent: center
-        font: { size: 13px, weight: 500 }
+        font: { size: theme.textBody, weight: 500 }
         lineHeight: 1
         color: theme.muted
-        background: rgba(255, 255, 255, 0.04)
+        background: theme.bgWell
         border: { width: 1px, style: solid, color: theme.border }
       }
       style variant theme.light {
-        background: rgba(15, 23, 42, 0.04)
+        background: theme.bgWell
       }
       text "+"
     }
@@ -1354,7 +1341,7 @@ public component InspectorTokenChip {
       border: { width: 1px, style: solid, color: theme.border }
       background: theme.tintSubtle
       color: theme.muted
-      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 9.5px, weight: 500 }
+      font: { family: theme.fontMono, size: theme.textMicro, weight: 500 }
       display: inline-flex
       alignItems: center
       gap: 4px
@@ -1362,7 +1349,7 @@ public component InspectorTokenChip {
       transition: background 100ms ease, border-color 100ms ease, color 100ms ease
     }
     style variant theme.light {
-      background: rgba(15, 23, 42, 0.03)
+      background: theme.bgWell
     }
     style ":hover" {
       borderColor: theme.borderStrong
@@ -1397,7 +1384,7 @@ public component InspectorLinkToggle {
       border: { width: 1px, style: solid, color: theme.border }
       background: theme.tintSubtle
       color: theme.muted
-      font: { size: 11px }
+      font: { size: theme.textSmall }
       display: inline-flex
       alignItems: center
       justifyContent: center
@@ -1406,7 +1393,7 @@ public component InspectorLinkToggle {
       transition: background 100ms ease, border-color 100ms ease, color 100ms ease
     }
     style variant theme.light {
-      background: rgba(15, 23, 42, 0.03)
+      background: theme.bgWell
     }
     style ":hover" {
       borderColor: theme.borderStrong
@@ -1414,7 +1401,7 @@ public component InspectorLinkToggle {
     }
     style variant active {
       borderColor: theme.slotBlue
-      background: rgba(96, 149, 255, 0.14)
+      background: theme.accentSoft
       color: theme.slotText
     }
     slot children {
@@ -1488,7 +1475,7 @@ public component ColorFieldTrigger {
         flexShrink: 0
       }
       style variant theme.light {
-        borderColor: rgba(15, 23, 42, 0.2)
+        borderColor: theme.borderStrong
       }
       span swatchFill {
         style {
@@ -1503,7 +1490,7 @@ public component ColorFieldTrigger {
       style {
         flex: 1
         minWidth: 0
-        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: theme.textXs, weight: 500 }
+        font: { family: theme.fontMono, size: theme.textXs, weight: 500 }
         fontVariantNumeric: tabular-nums
         color: theme.ink
         overflow: hidden
@@ -1520,7 +1507,7 @@ public component ColorFieldTrigger {
 
     span alphaText {
       style {
-        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: theme.text2xs, weight: 500 }
+        font: { family: theme.fontMono, size: theme.text2xs, weight: 500 }
         fontVariantNumeric: tabular-nums
         color: theme.faint
         flexShrink: 0
@@ -1544,7 +1531,7 @@ public component ColorPopoverCard {
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
       background: theme.glass
-      boxShadow: 0 20px 52px rgba(0, 0, 0, 0.56)
+      shadow: { x: 0, y: 18px, blur: 48px, color: theme.shadowOverlay }
       backdropFilter: blur(22px)
       display: flex
       flexDirection: column
@@ -1598,7 +1585,7 @@ public component ColorPopoverHead {
         display: inline-flex
         alignItems: center
         justifyContent: center
-        font: { size: 14px, weight: 500 }
+        font: { size: theme.textBody, weight: 500 }
         cursor: pointer
         flexShrink: 0
         transition: background 100ms ease, color 100ms ease
@@ -1879,7 +1866,7 @@ public component ColorTokenSwatch {
       transition: transform 100ms ease, border-color 100ms ease, box-shadow 100ms ease
     }
     style variant theme.light {
-      borderColor: rgba(15, 23, 42, 0.18)
+      borderColor: theme.borderStrong
     }
     style ":hover" {
       transform: scale(1.12)
@@ -1957,10 +1944,10 @@ public component InspectorInlineDiagnostic {
       wordBreak: break-word
     }
     style variant warning {
-      color: #fbbf24
+      color: theme.warn
     }
     style variant theme.light + warning {
-      color: #b45309
+      color: theme.warn
     }
     div message {
       style {
@@ -2038,12 +2025,12 @@ public component InspectorDiagItemRow {
       background: theme.surfaceHover
     }
     style variant active {
-      background: rgba(244, 63, 94, 0.12)
-      borderColor: rgba(244, 63, 94, 0.36)
+      background: theme.dangerSoft
+      borderColor: theme.dangerBorder
     }
     style variant warning + active {
-      background: rgba(245, 158, 11, 0.12)
-      borderColor: rgba(245, 158, 11, 0.36)
+      background: theme.warnSoft
+      borderColor: theme.warnBorder
     }
     div meta {
       style {
@@ -2055,10 +2042,10 @@ public component InspectorDiagItemRow {
         color: theme.dangerInk
       }
       style variant warning {
-        color: #fbbf24
+        color: theme.warn
       }
       style variant theme.light + warning {
-        color: #b45309
+        color: theme.warn
       }
       slot meta {
         text "page.pc:14 · pc.unknown_token"
@@ -2098,24 +2085,24 @@ public component InspectorDiagnosticsBanner {
       margin: { top: theme.space02, right: 10px, bottom: theme.space02, left: 10px }
       padding: { top: theme.space02, right: theme.space02, bottom: theme.space02, left: theme.space02 }
       radius: theme.radiusMd
-      border: { width: 1px, style: solid, color: rgba(244, 63, 94, 0.42) }
-      background: rgba(244, 63, 94, 0.09)
+      border: { width: 1px, style: solid, color: theme.dangerBorder }
+      background: theme.dangerSoft
       display: flex
       flexDirection: column
       gap: theme.space02
       color: theme.ink
     }
     style variant theme.light {
-      border: { width: 1px, style: solid, color: rgba(225, 29, 72, 0.34) }
-      background: rgba(244, 63, 94, 0.07)
+      border: { width: 1px, style: solid, color: theme.dangerBorder }
+      background: theme.dangerSoft
     }
     style variant warning {
-      border: { width: 1px, style: solid, color: rgba(245, 158, 11, 0.38) }
-      background: rgba(245, 158, 11, 0.09)
+      border: { width: 1px, style: solid, color: theme.warnBorder }
+      background: theme.warnSoft
     }
     style variant theme.light + warning {
-      border: { width: 1px, style: solid, color: rgba(217, 119, 6, 0.32) }
-      background: rgba(245, 158, 11, 0.08)
+      border: { width: 1px, style: solid, color: theme.warnBorder }
+      background: theme.warnSoft
     }
     div header {
       style {
@@ -2135,10 +2122,10 @@ public component InspectorDiagnosticsBanner {
           color: theme.dangerInk
         }
         style variant warning {
-          color: #fbbf24
+          color: theme.warn
         }
         style variant theme.light + warning {
-          color: #b45309
+          color: theme.warn
         }
         slot summary {
           text "2 errors · 1 warning"

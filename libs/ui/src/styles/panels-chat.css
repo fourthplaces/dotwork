@@ -13,7 +13,7 @@
   flex: 1;
   min-width: 0;
   font-family: var(--dw-font-display);
-  font-size: 13.5px;
+  font-size: var(--dw-textBody, 14px);
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--dw-ink);
@@ -23,7 +23,7 @@
 }
 
 .dw-section-label {
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -94,7 +94,7 @@
   flex-shrink: 0;
   text-align: center;
   font-family: var(--dw-font-mono);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-faint);
   transition: color 90ms ease;
 }
@@ -121,7 +121,7 @@
 
 .dw-layers-count {
   font-family: var(--dw-font-mono);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 500;
   letter-spacing: 0;
   color: var(--dw-faint);
@@ -133,14 +133,20 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 2px;
 }
 
 .dw-canvas-group {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 2px;
   position: relative;
+}
+
+.dw-layer-flat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .dw-entity-row {
@@ -153,7 +159,7 @@
   border-radius: 5px;
   border: 1px solid transparent;
   color: var(--dw-prose);
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 430;
   cursor: pointer;
   user-select: none;
@@ -165,7 +171,7 @@
   padding: 3px 6px;
   background: transparent;
   color: var(--dw-ink);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 550;
   margin-bottom: 1px;
 }
@@ -273,14 +279,14 @@
 
 .dw-layer-tag-type {
   margin-left: 5px;
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 420;
   color: var(--dw-faint);
   opacity: 0.78;
 }
 
 .dw-layer-script-badge {
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   line-height: 1;
   color: #fbbf24;
   opacity: 0.85;
@@ -296,7 +302,7 @@
   border: 1px solid rgba(96, 149, 255, 0.7);
   background: var(--dw-panel);
   color: var(--dw-ink);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-family: inherit;
   outline: none;
 }
@@ -315,7 +321,7 @@
 }
 
 .dw-layer-popover-label {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 540;
   color: var(--dw-ink);
 }
@@ -328,7 +334,7 @@
   border: 1px solid var(--dw-border-strong);
   background: var(--dw-surface);
   color: var(--dw-ink);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-family: inherit;
   outline: none;
 }
@@ -349,7 +355,7 @@
   border: 1px solid var(--dw-border-strong);
   background: transparent;
   color: var(--dw-prose);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-family: inherit;
   cursor: pointer;
 }
@@ -436,7 +442,7 @@
   border: 1px solid rgba(96, 149, 255, 0.4);
   background: rgba(96, 149, 255, 0.14);
   color: #bfdbfe;
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 540;
   font-family: inherit;
   cursor: pointer;
@@ -466,7 +472,7 @@
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.04);
   color: var(--dw-ink);
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-family: inherit;
   outline: none;
 }
@@ -477,7 +483,7 @@
 
 .dw-comp-empty {
   padding: 18px 12px;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   line-height: 1.45;
   color: var(--dw-faint);
   text-align: center;
@@ -613,7 +619,7 @@
 .dw-scope-title {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--dw-textBody, 14px);
   font-weight: 500;
   color: var(--dw-ink);
   overflow: hidden;
@@ -679,7 +685,7 @@
 }
 
 .dw-chat-source-caption {
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   color: var(--dw-muted);
   overflow: hidden;
@@ -726,7 +732,7 @@
   border-radius: 7px;
   border: 1px solid var(--dw-border);
   background: var(--dw-tint-subtle);
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   color: var(--dw-prose);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -735,7 +741,7 @@
 
 .dw-msg-flag {
   margin-top: 2px;
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-faint);
   opacity: 0;
   transition: opacity 120ms ease, color 120ms ease;
@@ -773,7 +779,7 @@
 
 .dw-prose-code {
   font-family: var(--dw-font-mono);
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   padding: 1px 5px;
   border-radius: 5px;
   background: var(--dw-tint-hover);
@@ -808,7 +814,7 @@
 }
 
 .dw-msg-action-btn {
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 500;
   color: var(--dw-faint);
   padding: 2px 0;
@@ -834,7 +840,7 @@
   cursor: pointer;
   list-style: none;
   user-select: none;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   color: var(--dw-muted);
   padding: 2px 0;
@@ -864,7 +870,7 @@
 }
 
 .dw-activity-chevron {
-  font-size: 13px;
+  font-size: var(--dw-textBody, 14px);
   line-height: 1;
   color: var(--dw-faint);
   transition: transform 140ms ease, color 120ms ease;
@@ -893,7 +899,7 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   line-height: 1.4;
 }
 
@@ -947,7 +953,7 @@
   align-items: center;
   gap: 8px;
   padding: 2px 4px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: #f0d58c;
 }
 
@@ -973,7 +979,7 @@
 .dw-feedback-toggle-btn {
   padding: 4px 9px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   color: var(--dw-muted);
   border: 1px solid transparent;
@@ -997,7 +1003,7 @@
   gap: 6px;
   padding: 4px 9px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   color: #b7e9c7;
   background: rgba(143, 211, 168, 0.12);
@@ -1026,7 +1032,7 @@
   background: var(--dw-tint-subtle);
   color: var(--dw-ink);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   line-height: 1.2;
   padding: 5px 10px;
@@ -1066,7 +1072,7 @@
 }
 
 .dw-live-options-title {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 600;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -1079,7 +1085,7 @@
   background: transparent;
   color: var(--dw-ink-muted);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   cursor: pointer;
   padding: 2px 4px;
 }
@@ -1129,7 +1135,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 600;
   background: var(--dw-tint-hover);
   color: var(--dw-ink);
@@ -1150,13 +1156,13 @@
 }
 
 .dw-live-option-label {
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   font-weight: 600;
   line-height: 1.25;
 }
 
 .dw-live-option-rationale {
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   line-height: 1.3;
   color: var(--dw-ink-muted);
 }
@@ -1185,7 +1191,7 @@
   background: var(--dw-ivory);
   color: var(--dw-ivory-ink);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 600;
   padding: 5px 12px;
   cursor: pointer;
@@ -1250,7 +1256,7 @@
   background: var(--dw-tint-hover);
   color: var(--dw-prose);
   font-family: var(--dw-font-mono);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -1265,7 +1271,7 @@
 .dw-choice-label {
   flex: 1;
   min-width: 0;
-  font-size: 11.2px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1395,7 +1401,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--dw-textBody, 14px);
   font-weight: 500;
   color: var(--dw-ink);
   min-width: 0;
@@ -1404,7 +1410,7 @@
 .dw-lightbox-counter {
   font-family: var(--dw-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-faint);
 }
 
@@ -1495,7 +1501,7 @@
 .dw-composer-hint {
   margin-left: auto;
   font-family: var(--dw-font-mono);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-faint);
   user-select: none;
 }
@@ -1537,14 +1543,14 @@
 
 .dw-chat-empty-title {
   font-family: var(--dw-font-display);
-  font-size: 15px;
+  font-size: var(--dw-textTitle, 16px);
   font-weight: 550;
   letter-spacing: -0.02em;
   color: var(--dw-ink);
 }
 
 .dw-chat-empty-sub {
-  font-size: 12.5px;
+  font-size: var(--dw-textCaption, 13px);
   line-height: 1.5;
   color: var(--dw-muted);
 }
@@ -1571,7 +1577,7 @@
   padding: 9px 11px;
   border-radius: 10px;
   text-align: left;
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   line-height: 1.35;
   color: var(--dw-prose);
   background: rgba(255, 255, 255, 0.028);
@@ -1588,7 +1594,7 @@
 
 .dw-chat-starter-arrow {
   color: var(--dw-faint);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   flex-shrink: 0;
   transition: transform 120ms ease, color 120ms ease;
 }
@@ -1613,7 +1619,7 @@
   border-radius: 6px;
   background: rgba(236, 235, 230, 0.07);
   border: 1px solid var(--dw-border);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
 }
 
@@ -1676,7 +1682,7 @@
   padding: 8px 10px 6px;
   color: var(--dw-ink);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--dw-textBody, 14px);
   line-height: 1.45;
   outline: none;
 }
@@ -1699,7 +1705,7 @@
   border: 1px solid var(--dw-border-strong);
   background: var(--dw-tint-subtle);
   color: var(--dw-ink);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   flex-shrink: 0;
   cursor: pointer;
@@ -1722,7 +1728,7 @@
   border: 1px solid var(--dw-border);
   background: var(--dw-tint-subtle);
   padding: 5px 8px;
-  font-size: 11.5px;
+  font-size: var(--dw-textSmall, 12px);
 }
 
 .dw-agent-steps--live {
@@ -1772,7 +1778,7 @@
 
 .dw-agent-step-dot {
   color: #8fd3a8;
-  font-size: 10.5px;
+  font-size: var(--dw-textMicro, 11px);
   font-weight: 700;
   flex-shrink: 0;
 }
@@ -1803,7 +1809,7 @@
 }
 
 .dw-live-option-tag {
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   font-family: var(--dw-font-mono);
   padding: 1px 6px;
   border-radius: 999px;
@@ -1819,7 +1825,7 @@
   padding: 4px 8px;
   margin-bottom: 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   color: var(--dw-warnInk);
   background: rgba(232, 196, 122, 0.14);
@@ -1845,7 +1851,7 @@
 .dw-motion-preset-btn {
   padding: 6px 6px;
   border-radius: 7px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   text-align: center;
   color: var(--dw-prose);
@@ -1871,7 +1877,7 @@
   border-radius: 10px;
   background: var(--dw-surface-raised, rgba(24, 24, 27, 0.96));
   border: 1px solid var(--dw-border);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   color: var(--dw-prose);
 }
 
@@ -1890,7 +1896,7 @@
   border: none;
   color: var(--dw-muted, #94a3b8);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--dw-textCaption, 13px);
   padding: 0 4px;
   line-height: 1;
 }
@@ -1915,7 +1921,7 @@
   border: 1px solid var(--dw-border);
   background: var(--dw-tint-subtle);
   color: var(--dw-prose);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   font-weight: 500;
   cursor: pointer;
 }
@@ -1936,7 +1942,7 @@
 
 .dw-run-settings-label {
   color: var(--dw-muted, #94a3b8);
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -1957,7 +1963,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
 }
 
 .dw-run-settings-model-row select {
@@ -1967,14 +1973,14 @@
   border: 1px solid var(--dw-border);
   background: var(--dw-tint-subtle);
   color: var(--dw-ink);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
 }
 
 .dw-run-settings-check {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
   cursor: pointer;
 }
 
@@ -1993,7 +1999,7 @@
   border-radius: 6px;
   background: var(--dw-tint-subtle);
   border: 1px solid var(--dw-border);
-  font-size: 11px;
+  font-size: var(--dw-textSmall, 12px);
 }
 
 .dw-swarm-worker-dot {
@@ -2019,7 +2025,7 @@
 
 .dw-swarm-worker-model {
   margin-left: auto;
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted, #94a3b8);
   max-width: 110px;
   overflow: hidden;
@@ -2028,6 +2034,6 @@
 }
 
 .dw-swarm-worker-status {
-  font-size: 10px;
+  font-size: var(--dw-textMicro, 11px);
   color: var(--dw-muted, #94a3b8);
 }

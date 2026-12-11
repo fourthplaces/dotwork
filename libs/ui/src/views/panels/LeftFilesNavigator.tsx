@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useReducer, useRef } from 'react';
 import { IconChevron, IconPlus, IconSearch, IconTrash } from '../../primitives/Icons.tsx';
+import { KitText } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import {
+  IconComponent,
+  IconFile,
+  IconFolder,
+  IconFolderOpen,
+  IconToken,
+} from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import {
   FileNavRow,
   FileNavSearch,
@@ -108,42 +116,21 @@ function buildFolderTree(entries: LeftPcPageEntry[]): Array<FolderTreeNode | Fil
   return root.children;
 }
 
-function NodeGlyph(props: { kind: 'folder' | 'file' | 'component' | 'token' | 'mixin' }) {
+function NodeGlyph(props: {
+  kind: 'folder' | 'file' | 'component' | 'token' | 'mixin';
+  open?: boolean;
+}) {
   switch (props.kind) {
     case 'folder':
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.6h4.5A1.5 1.5 0 0 1 14 6.1v5.4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
-        </svg>
-      );
+      return props.open ? <IconFolderOpen size="xs" /> : <IconFolder size="xs" />;
     case 'component':
-      return (
-        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 1.8 14.2 8 8 14.2 1.8 8 8 1.8Z" />
-        </svg>
-      );
+      return <IconComponent size="xs" />;
     case 'token':
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
-          <circle cx="8" cy="8" r="5" />
-          <circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none" />
-        </svg>
-      );
+      return <IconToken size="xs" />;
     case 'mixin':
-      return (
-        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
-          <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
-          <path d="M9 4.75h4.5M2.5 11.25H7" />
-        </svg>
-      );
+      return <IconComponent size="xs" />;
     default:
-      return (
-        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="2.75" y="2.25" width="10.5" height="11.5" rx="2.2" />
-          <path d="M2.75 5.75h10.5" opacity="0.55" />
-        </svg>
-      );
+      return <IconFile size="xs" />;
   }
 }
 
@@ -162,23 +149,8 @@ function fuzzyScore(needle: string, haystack: string): number {
   return qi === q.length ? 30 : 0;
 }
 
-function renderDepthGuides(depth: number) {
-  if (depth <= 0) return null;
-  return Array.from({ length: depth }, (_, i) => (
-    <span
-      key={i}
-      aria-hidden="true"
-      style={{
-        position: 'absolute',
-        left: 12 + i * 14 + 7,
-        top: 0,
-        bottom: 0,
-        width: 1,
-        background: 'var(--dw-border-hairline, rgba(255,255,255,0.075))',
-        pointerEvents: 'none',
-      }}
-    />
-  ));
+function renderDepthGuides(_depth: number) {
+  return null;
 }
 
 function stripPcExt(name: string): string {
@@ -219,6 +191,7 @@ type FilesNavUiState = {
   query: string;
   preselectedIdx: number;
   collapsedFolders: Record<string, boolean>;
+  expandedFiles: Record<string, boolean>;
   creating: boolean;
   newFileName: string;
   renamingFile: string | null;
@@ -238,6 +211,7 @@ type FilesNavUiAction =
   | { type: 'setPreselectedIdx'; index: number }
   | { type: 'stepPreselected'; delta: number; max: number }
   | { type: 'toggleFolder'; path: string }
+  | { type: 'toggleFileOutline'; path: string }
   | { type: 'toggleCreating' }
   | { type: 'setNewFileName'; value: string }
   | { type: 'closeCreating'; expand?: boolean }
@@ -253,6 +227,7 @@ const INITIAL_FILES_NAV_UI: FilesNavUiState = {
   query: '',
   preselectedIdx: 0,
   collapsedFolders: {},
+  expandedFiles: {},
   creating: false,
   newFileName: '',
   renamingFile: null,
@@ -296,6 +271,14 @@ function filesNavUiReducer(state: FilesNavUiState, action: FilesNavUiAction): Fi
         collapsedFolders: {
           ...state.collapsedFolders,
           [action.path]: !state.collapsedFolders[action.path],
+        },
+      };
+    case 'toggleFileOutline':
+      return {
+        ...state,
+        expandedFiles: {
+          ...state.expandedFiles,
+          [action.path]: !state.expandedFiles[action.path],
         },
       };
     case 'toggleCreating':
@@ -369,6 +352,17 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
   }, [focusSearchNonce]);
 
   const tree = useMemo(() => buildFolderTree(entries), [entries]);
+  const symbolsByFile = useMemo(() => {
+    const map = new Map<string, LeftPcSearchSymbol[]>();
+    for (const sym of symbols) {
+      if (sym.kind === 'file') continue;
+      const key = sym.path.replace(/^\/+/, '').replace(/^pc\//, '');
+      const list = map.get(key) ?? [];
+      list.push(sym);
+      map.set(key, list);
+    }
+    return map;
+  }, [symbols]);
   const hasMultipleTargets = useMemo(() => {
     const distinct = new Set(entries.map((e) => e.target).filter((t) => Boolean(t) && t !== 'any'));
     return distinct.size > 1;
@@ -482,7 +476,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
       if (node.kind === 'folder') {
         const isClosed = Boolean(ui.collapsedFolders[node.fullPath]);
         return (
-          <div key={`dir:${node.fullPath}`}>
+          <div key={`dir:${node.fullPath}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <FileNavRow
               depth={depth}
               kind="folder"
@@ -494,7 +488,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
                 onClick: () => dispatch({ type: 'toggleFolder', path: node.fullPath }),
               }}
               chevron={<IconChevron open={!isClosed} />}
-              icon={<NodeGlyph kind="folder" />}
+              icon={<NodeGlyph kind="folder" open={!isClosed} />}
             >
               {node.name}
             </FileNavRow>
@@ -506,6 +500,10 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
       const isActive = node.entry.path === activeEntry?.path;
       const isTokenFile = node.entry.target === 'any';
       const targetTag = shortTargetTag(node.entry.target, hasMultipleTargets);
+      const normKey = node.entry.path.replace(/^\/+/, '').replace(/^pc\//, '');
+      const fileSymbols = symbolsByFile.get(normKey) ?? [];
+      const hasFileOutline = fileSymbols.length > 0;
+      const isFileExpanded = Boolean(ui.expandedFiles[node.entry.path]);
       const isRenaming = ui.renamingFile === node.entry.path;
       if (isRenaming) {
         return (
@@ -535,73 +533,125 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
         );
       }
       return (
-        <FileNavRow
+        <div
           key={`file:${node.entry.path}`}
-          ref={
-            isActive
-              ? (el) => {
-                  if (el && lastScrolledPathRef.current !== node.entry.path) {
-                    lastScrolledPathRef.current = node.entry.path;
-                    el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-                  }
-                }
-              : undefined
-          }
-          depth={depth}
-          kind={isTokenFile ? 'token' : 'file'}
-          active={isActive}
-          guides={renderDepthGuides(depth)}
-          root={{
-            role: 'button',
-            tabIndex: 0,
-            'aria-current': isActive ? 'page' : undefined,
-            'data-testid': `pc-page-${node.entry.path}`,
-            title: onRenameFile
-              ? `${node.entry.path} (double-click to rename)`
-              : node.entry.path,
-            onClick: () => onSelectFile(node.entry.path),
-            onDoubleClick: onRenameFile
-              ? (e) => {
-                  e.stopPropagation();
-                  dispatch({ type: 'startRename', file: node.entry.path });
-                }
-              : undefined,
-          }}
-          chevron={hasAnyFolders ? <span className="dw-entity-chevron-spacer" aria-hidden="true" /> : null}
-          icon={<NodeGlyph kind={isTokenFile ? 'token' : 'file'} />}
-          meta={
-            targetTag ? (
-              <BadgePill>{targetTag}</BadgePill>
-            ) : isTokenFile && props.embedded ? (
-              <BadgePill>tokens</BadgePill>
-            ) : null
-          }
-          actions={
-            onDeleteFile && entries.length > 1 ? (
-              <RowIconAction
-                tone="danger"
-                root={{
-                  title: `Delete ${node.entry.path}`,
-                  'aria-label': `Delete ${node.entry.path}`,
-                  'data-testid': `pc-page-delete-${node.entry.path}`,
-                  onClick: (e) => {
-                    e.stopPropagation();
-                    void handleRequestDeleteFile(node.entry.path);
-                  },
-                }}
-              >
-                <IconTrash />
-              </RowIconAction>
-            ) : null
-          }
+          style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
         >
-          {props.embedded ? node.name : stripPcExt(node.name)}
-        </FileNavRow>
+          <FileNavRow
+            ref={
+              isActive
+                ? (el) => {
+                    if (el && lastScrolledPathRef.current !== node.entry.path) {
+                      lastScrolledPathRef.current = node.entry.path;
+                      el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+                    }
+                  }
+                : undefined
+            }
+            depth={depth}
+            kind={isTokenFile ? 'token' : 'file'}
+            active={isActive}
+            guides={renderDepthGuides(depth)}
+            root={{
+              role: 'button',
+              tabIndex: 0,
+              'aria-current': isActive ? 'page' : undefined,
+              'data-testid': `pc-page-${node.entry.path}`,
+              title: onRenameFile
+                ? `${node.entry.path} (double-click to rename)`
+                : node.entry.path,
+              onClick: () => onSelectFile(node.entry.path),
+              onDoubleClick: onRenameFile
+                ? (e) => {
+                    e.stopPropagation();
+                    dispatch({ type: 'startRename', file: node.entry.path });
+                  }
+                : undefined,
+            }}
+            chevron={
+              hasFileOutline ? (
+                <button
+                  type="button"
+                  className="dw-entity-chevron"
+                  title={isFileExpanded ? 'Collapse exports' : 'Expand exports'}
+                  aria-expanded={isFileExpanded}
+                  data-testid={`pc-file-expand-${node.entry.path}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    dispatch({ type: 'toggleFileOutline', path: node.entry.path });
+                  }}
+                >
+                  <IconChevron open={isFileExpanded} />
+                </button>
+              ) : hasAnyExpandable ? (
+                <span className="dw-entity-chevron-spacer" aria-hidden="true" />
+              ) : null
+            }
+            icon={<NodeGlyph kind={isTokenFile ? 'token' : 'file'} />}
+            meta={
+              targetTag ? (
+                <BadgePill>{targetTag}</BadgePill>
+              ) : hasFileOutline ? (
+                <span>{fileSymbols.length}</span>
+              ) : null
+            }
+            actions={
+              onDeleteFile && entries.length > 1 ? (
+                <RowIconAction
+                  tone="danger"
+                  root={{
+                    title: `Delete ${node.entry.path}`,
+                    'aria-label': `Delete ${node.entry.path}`,
+                    'data-testid': `pc-page-delete-${node.entry.path}`,
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      void handleRequestDeleteFile(node.entry.path);
+                    },
+                  }}
+                >
+                  <IconTrash />
+                </RowIconAction>
+              ) : null
+            }
+          >
+            {props.embedded ? node.name : stripPcExt(node.name)}
+          </FileNavRow>
+          {isFileExpanded && hasFileOutline
+            ? fileSymbols.slice(0, 40).map((sym) => (
+                <FileNavRow
+                  key={`sym:${node.entry.path}:${sym.kind}:${sym.name}`}
+                  depth={depth + 1}
+                  kind={sym.kind}
+                  guides={null}
+                  root={{
+                    role: 'button',
+                    tabIndex: 0,
+                    'data-testid': `pc-file-symbol-${node.entry.path}-${sym.name}`,
+                    onClick: () => {
+                      if (sym.kind === 'mixin' && props.onSelectStyleMixin) {
+                        props.onSelectStyleMixin({ file: sym.path, name: sym.name });
+                      } else {
+                        onSelectFile(
+                          node.entry.path,
+                          sym.kind === 'component' ? sym.name : undefined,
+                        );
+                      }
+                    },
+                  }}
+                  chevron={<span className="dw-entity-chevron-spacer" aria-hidden="true" />}
+                  icon={<NodeGlyph kind={sym.kind} />}
+                >
+                  {sym.name}
+                </FileNavRow>
+              ))
+            : null}
+        </div>
       );
     });
 
   const hasAnyFolders = useMemo(() => tree.some((n) => n.kind === 'folder'), [tree]);
-  const showSearchInput = props.embedded || ui.searchOpen || ui.query.trim().length > 0;
+  const hasAnyExpandable = hasAnyFolders || symbolsByFile.size > 0;
+  const showSearchInput = ui.searchOpen || ui.query.trim().length > 0;
 
   const searchInputEl = (
     <FileNavSearch
@@ -834,7 +884,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
         </FileNavRow>
       ))
     ) : (
-      <div style={{ padding: '12px 12px', fontSize: 11.5, color: 'var(--dw-ink-muted, var(--dw-muted))' }}>
+      <div style={{ padding: '12px 12px', fontSize: 'var(--dw-textSmall, 12px)', color: 'var(--dw-ink-muted, var(--dw-muted))' }}>
         No matching files or symbols
       </div>
     )
@@ -858,29 +908,56 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 6,
-            padding: '8px 10px',
-            borderBottom: '1px solid var(--dw-border-hairline, rgba(255,255,255,0.075))',
+            justifyContent: 'space-between',
+            height: 32,
+            padding: '0 8px 0 12px',
             flexShrink: 0,
           }}
         >
-          {searchInputEl}
-          {onCreateFile ? (
+          <KitText role="micro" tone="faint">
+            FILES
+          </KitText>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
             <RowIconAction
               root={{
-                title: 'New Paperclip File (.pc)',
-                'aria-label': 'New File',
-                'data-testid': 'files-nav-new-btn',
+                title: showSearchInput ? 'Close filter (Esc)' : 'Filter files (⌘P)',
+                'aria-label': showSearchInput ? 'Close filter' : 'Filter files',
+                'aria-pressed': showSearchInput,
+                'data-testid': 'files-nav-search-toggle',
                 onClick: (e) => {
                   e.stopPropagation();
-                  dispatch({ type: 'toggleCreating' });
+                  const willOpen = !showSearchInput;
+                  dispatch({ type: 'toggleSearch' });
+                  if (willOpen) {
+                    requestAnimationFrame(() => {
+                      searchInputRef.current?.focus();
+                    });
+                  }
                 },
               }}
             >
-              <IconPlus />
+              <IconSearch />
             </RowIconAction>
-          ) : null}
+            {onCreateFile ? (
+              <RowIconAction
+                root={{
+                  title: 'New Paperclip File (.pc)',
+                  'aria-label': 'New File',
+                  'data-testid': 'files-nav-new-btn',
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    dispatch({ type: 'toggleCreating' });
+                  },
+                }}
+              >
+                <IconPlus />
+              </RowIconAction>
+            ) : null}
+          </div>
         </div>
+        {showSearchInput ? (
+          <div style={{ padding: '2px 8px 6px', flexShrink: 0 }}>{searchInputEl}</div>
+        ) : null}
         {createFileForm}
         {refactorNotice}
         <div
@@ -888,7 +965,10 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
             flex: 1,
             minHeight: 0,
             overflowY: 'auto',
-            padding: '4px 0 8px',
+            padding: '4px 8px 10px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
           }}
         >
           {listContent}

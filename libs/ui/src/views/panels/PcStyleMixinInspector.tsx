@@ -55,7 +55,7 @@ const PILL_BASE: React.CSSProperties = {
   border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
   background: 'transparent',
   color: 'inherit',
-  fontSize: 11,
+  fontSize: 'var(--dw-textSmall, 12px)',
   fontWeight: 500,
   cursor: 'pointer',
   display: 'inline-flex',
@@ -121,7 +121,7 @@ export function PcStyleMixinInspector(props: PcStyleMixinInspectorProps) {
             alignItems: 'center',
             gap: 6,
             padding: '2px 0 8px',
-            fontSize: 11,
+            fontSize: 'var(--dw-textSmall, 12px)',
             opacity: 0.78,
           }}
         >
@@ -132,7 +132,7 @@ export function PcStyleMixinInspector(props: PcStyleMixinInspectorProps) {
             style={{
               padding: '1px 6px',
               borderRadius: 999,
-              fontSize: 10,
+              fontSize: 'var(--dw-textMicro, 11px)',
               fontWeight: 500,
               background:
                 reuseCount > 0
@@ -174,7 +174,7 @@ export function PcStyleMixinInspector(props: PcStyleMixinInspectorProps) {
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              fontSize: 12,
+              fontSize: 'var(--dw-textCaption, 13px)',
               transition: 'all 140ms ease',
               ...props.previewCss,
             }}
@@ -258,7 +258,7 @@ export function PcStyleMixinInspector(props: PcStyleMixinInspectorProps) {
                         border: 'none',
                         background: 'transparent',
                         color: 'inherit',
-                        fontSize: 11,
+                        fontSize: 'var(--dw-textSmall, 12px)',
                         cursor: 'pointer',
                       }}
                       onClick={() => {
@@ -276,7 +276,7 @@ export function PcStyleMixinInspector(props: PcStyleMixinInspectorProps) {
         </div>
 
         {props.extendsList && props.extendsList.length > 0 ? (
-          <div style={{ marginTop: 8, fontSize: 11, opacity: 0.7 }}>
+          <div style={{ marginTop: 8, fontSize: 'var(--dw-textSmall, 12px)', opacity: 0.7 }}>
             extends: <code>{props.extendsList.join(', ')}</code>
           </div>
         ) : null}

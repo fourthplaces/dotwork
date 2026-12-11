@@ -3,6 +3,7 @@
 // Paperclip-authored primitives from `chat-room.pc` (zero `useEffect`, zero `Date.now()`).
 
 import { useState } from 'react';
+import { StudioSlider } from '../../primitives/StudioSlider.tsx';
 import {
   RoomActionBtn,
   RoomAttachmentChip,
@@ -161,7 +162,7 @@ export function AttachmentBlockChip({
             }}
           />
         ) : (
-          <span style={{ fontSize: 11, color: 'var(--dw-muted, #94a3b8)' }}>📎</span>
+          <span style={{ fontSize: 'var(--dw-textSmall, 12px)', color: 'var(--dw-muted, #94a3b8)' }}>📎</span>
         )
       }
       name={blob.name}
@@ -305,7 +306,7 @@ function PromptBlockCard({
                 detail={opt.detail || null}
                 trailing={
                   isMulti ? (
-                    <span style={{ fontSize: 11, color: isSelected ? '#6ee7b7' : '#64748b' }}>
+                    <span style={{ fontSize: 'var(--dw-textSmall, 12px)', color: isSelected ? '#6ee7b7' : '#64748b' }}>
                       {isSelected ? '☑' : '☐'}
                     </span>
                   ) : null
@@ -319,25 +320,25 @@ function PromptBlockCard({
       {!locked && isSlider && block.slider ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <input
-              type="range"
+            <StudioSlider
               min={block.slider.min}
               max={block.slider.max}
               step={block.slider.step ?? 1}
               value={sliderValue}
-              onChange={(e) => setSliderValue(Number(e.target.value))}
-              style={{ flex: 1 }}
+              onChange={(next) => setSliderValue(next)}
+              readout={
+                <span style={{ fontSize: 'var(--dw-textSmall, 12px)', fontWeight: 600, minWidth: 34, textAlign: 'right' }}>
+                  {sliderValue}
+                </span>
+              }
             />
-            <span style={{ fontSize: 11, fontWeight: 600, minWidth: 34, textAlign: 'right' }}>
-              {sliderValue}
-            </span>
           </div>
           {block.slider.minLabel || block.slider.maxLabel ? (
             <div
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
-                fontSize: 9.5,
+                fontSize: 'var(--dw-textMicro, 11px)',
                 color: 'var(--dw-muted, #94a3b8)',
               }}
             >
@@ -396,7 +397,7 @@ function PromptBlockCard({
               border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.14))',
               background: 'rgba(0,0,0,0.24)',
               color: 'var(--dw-ink, #f8fafc)',
-              fontSize: 11,
+              fontSize: 'var(--dw-textSmall, 12px)',
               outline: 'none',
             }}
           />
@@ -424,7 +425,7 @@ function PromptBlockCard({
               border: 'none',
               background: 'transparent',
               color: 'var(--dw-muted, #94a3b8)',
-              fontSize: 10,
+              fontSize: 'var(--dw-textMicro, 11px)',
               cursor: 'pointer',
               padding: '1px 2px',
               textDecoration: 'underline',
@@ -456,7 +457,7 @@ function GalleryBlockCard({
       style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}
     >
       {block.title ? (
-        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--dw-muted, #94a3b8)' }}>
+        <div style={{ fontSize: 'var(--dw-textSmall, 12px)', fontWeight: 600, color: 'var(--dw-muted, #94a3b8)' }}>
           {block.title}
         </div>
       ) : null}
@@ -490,7 +491,7 @@ function GalleryBlockCard({
                 ) : null
               }
               label={item.label}
-              badge={selected ? <span style={{ fontSize: 10, color: '#6ee7b7' }}>✓</span> : null}
+              badge={selected ? <span style={{ fontSize: 'var(--dw-textMicro, 11px)', color: '#6ee7b7' }}>✓</span> : null}
               detail={item.detail || null}
             />
           );
@@ -581,7 +582,7 @@ export function EntryRichBody({
                   style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}
                 >
                   {block.title ? (
-                    <span style={{ fontSize: 10.5, color: 'var(--dw-muted, #94a3b8)' }}>
+                    <span style={{ fontSize: 'var(--dw-textMicro, 11px)', color: 'var(--dw-muted, #94a3b8)' }}>
                       {block.title}
                     </span>
                   ) : null}
@@ -730,7 +731,7 @@ export function EntryRichBody({
                       background: 'transparent',
                       padding: '0 4px',
                       borderRadius: 999,
-                      fontSize: 10.5,
+                      fontSize: 'var(--dw-textMicro, 11px)',
                       opacity: 0.45,
                       cursor: 'pointer',
                     }}

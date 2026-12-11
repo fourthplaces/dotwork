@@ -56,7 +56,7 @@ export function NewProjectModal(props: {
             background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
             border: '1px solid var(--dw-border, rgba(255,255,255,0.1))',
             color: 'var(--dw-inkPrimary, var(--dw-ink))',
-            fontSize: 12.5,
+            fontSize: 'var(--dw-textCaption, 13px)',
             outline: 'none',
           }}
         />

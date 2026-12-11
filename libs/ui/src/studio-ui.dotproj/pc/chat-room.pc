@@ -209,12 +209,12 @@ public component CanvasPinMarker {
       border: { width: 1.5px, style: solid, color: theme.borderStrong }
       background: theme.surface
       color: theme.ink
-      font: { family: inherit, size: 11px, weight: 650 }
+      font: { family: inherit, size: theme.textSmall, weight: 650 }
       display: inline-flex
       alignItems: center
       justifyContent: center
       cursor: pointer
-      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(0, 0, 0, 0.55) }
+      shadow: { x: 0, y: 6px, blur: 18px, color: theme.shadowPanel }
       transition: transform 120ms ease, background 120ms ease, border-color 120ms ease, box-shadow 180ms ease
     }
     style variant hovered {
@@ -270,7 +270,7 @@ public component CanvasPinActivityPill {
       background: theme.bgPill
       backdropFilter: blur(14px)
       color: theme.inkPrimary
-      font: { size: 11px, weight: 550 }
+      font: { size: theme.textSmall, weight: 550 }
       lineHeight: 1.2
       whiteSpace: nowrap
       maxWidth: 220px
@@ -412,7 +412,7 @@ public component CanvasPinReply {
             background: theme.propSoft
             border: { width: 1px, style: solid, color: theme.propBorder }
             color: theme.prop
-            font: { size: 8.5px, weight: 700 }
+            font: { size: theme.textMicro, weight: 700 }
             display: inline-flex
             alignItems: center
             justifyContent: center
@@ -467,10 +467,10 @@ public component PresenceCluster {
       border: { width: 1px, style: solid, color: theme.borderStrong }
       background: theme.glass
       backdropFilter: blur(14px)
-      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(0, 0, 0, 0.35) }
+      shadow: { x: 0, y: 6px, blur: 18px, color: theme.shadowPanel }
     }
     style variant theme.light {
-      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(15, 23, 42, 0.1) }
+      shadow: { x: 0, y: 6px, blur: 18px, color: theme.shadowPanel }
     }
     slot children
   }
@@ -492,7 +492,7 @@ public component PresenceAvatar {
       border: { width: 1.5px, style: solid, color: theme.borderStrong }
       background: theme.surfaceHover
       color: theme.ink
-      font: { family: inherit, size: 10px, weight: 650, letterSpacing: 0.02em }
+      font: { family: inherit, size: theme.textMicro, weight: 650, letterSpacing: 0.02em }
       display: inline-flex
       alignItems: center
       justifyContent: center
@@ -578,18 +578,19 @@ public component DiagnosticsBadge {
       color: theme.ink
     }
     style variant clean {
-      borderColor: rgba(110, 231, 183, 0.32)
-      color: theme.canvasGreen
+      borderColor: theme.live
+      background: theme.liveSoft
+      color: theme.live
     }
     style variant warn {
-      borderColor: rgba(251, 191, 36, 0.42)
-      background: rgba(251, 191, 36, 0.1)
-      color: theme.warnInk
+      borderColor: theme.warnBorder
+      background: theme.warnSoft
+      color: theme.warn
     }
     style variant error {
-      borderColor: rgba(252, 165, 165, 0.48)
-      background: rgba(252, 165, 165, 0.14)
-      color: theme.dangerInk
+      borderColor: theme.dangerBorder
+      background: theme.dangerSoft
+      color: theme.danger
     }
 
     span dot {
@@ -616,16 +617,12 @@ public component DiagnosticsPopover {
       padding: theme.space04
       radius: 12px
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: theme.glass
-      backdropFilter: blur(18px)
-      color: theme.ink
-      shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.65) }
+      background: theme.bgSidecar
+      color: theme.inkPrimary
+      shadow: { x: 0, y: 18px, blur: 44px, color: theme.shadowOverlay }
       display: flex
       flexDirection: column
       gap: theme.space03
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.14) }
     }
 
     div header {
@@ -678,16 +675,16 @@ public component DiagnosticRow {
       borderColor: theme.borderStrong
     }
     style variant error {
-      borderColor: rgba(252, 165, 165, 0.35)
-      background: rgba(252, 165, 165, 0.07)
+      borderColor: theme.dangerBorder
+      background: theme.dangerSoft
     }
     style variant warning {
-      borderColor: rgba(251, 191, 36, 0.32)
-      background: rgba(251, 191, 36, 0.06)
+      borderColor: theme.warnBorder
+      background: theme.warnSoft
     }
     style variant info {
-      borderColor: rgba(96, 149, 255, 0.28)
-      background: rgba(96, 149, 255, 0.05)
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
     }
 
     div topLine {
@@ -758,7 +755,7 @@ public component GlobalModePill {
     }
     style variant active {
       borderColor: theme.slotBlue
-      background: rgba(96, 149, 255, 0.16)
+      background: theme.accentSoft
       color: theme.ink
     }
 
@@ -871,9 +868,9 @@ public component QueuedMessageCard {
           alignItems: center
           padding: { x: theme.space02, y: theme.space01 }
           radius: theme.radiusPill
-          background: rgba(96, 149, 255, 0.14)
+          background: theme.accentSoft
           color: theme.slotBlue
-          font: { size: 10px, weight: 600 }
+          font: { size: theme.textMicro, weight: 600 }
           whiteSpace: nowrap
           flexShrink: 0
         }
@@ -977,10 +974,10 @@ public component RoomPromptCard {
       flexDirection: column
       gap: theme.space02
       padding: { x: theme.space03, y: theme.space03 }
-      radius: 9px
-      border: { width: 1px, style: solid, color: rgba(125, 211, 252, 0.28) }
-      background: rgba(15, 23, 42, 0.42)
-      color: theme.ink
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.bgPanelSubtle
+      color: theme.inkPrimary
     }
     style variant answered {
       borderColor: theme.accentBorder
@@ -989,10 +986,6 @@ public component RoomPromptCard {
     style variant superseded {
       borderColor: theme.border
       opacity: 0.72
-    }
-    style variant theme.light {
-      background: theme.surface
-      borderColor: theme.borderStrong
     }
 
     div headingRow {
@@ -1082,8 +1075,8 @@ public component RoomPromptOptionBtn {
       transition: background 110ms ease, border-color 110ms ease
     }
     style variant hovered {
-      background: theme.tintHover
-      borderColor: rgba(125, 211, 252, 0.45)
+      background: theme.bgWellHover
+      borderColor: theme.accentBorder
     }
     style variant selected {
       borderColor: theme.accentBorderStrong
@@ -1147,8 +1140,8 @@ public component RoomGalleryCard {
       transition: background 110ms ease, border-color 110ms ease
     }
     style variant hovered {
-      background: theme.tintHover
-      borderColor: rgba(125, 211, 252, 0.42)
+      background: theme.bgWellHover
+      borderColor: theme.accentBorder
     }
     style variant selected {
       borderColor: theme.accent
@@ -1242,13 +1235,10 @@ public component RoomDoodleCard {
       flexDirection: column
       gap: theme.space02
       padding: theme.space03
-      radius: 9px
+      radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(15, 23, 42, 0.48)
-      color: theme.ink
-    }
-    style variant theme.light {
-      background: theme.surface
+      background: theme.bgPanelSubtle
+      color: theme.inkPrimary
     }
 
     div header {
@@ -1280,7 +1270,7 @@ public component RoomDoodleCard {
       style {
         borderRadius: 6px
         overflow: hidden
-        background: rgba(0, 0, 0, 0.28)
+        background: theme.bgCanvas
       }
       slot children
     }
@@ -1300,15 +1290,11 @@ public component CanvasDoodleToolbar {
       gap: theme.space02
       padding: { x: theme.space04, y: theme.space02 }
       radius: theme.radiusPill
-      border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: theme.glass
-      backdropFilter: blur(16px)
-      color: theme.ink
-      shadow: { x: 0, y: 10px, blur: 28px, color: rgba(0, 0, 0, 0.48) }
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgPill
+      color: theme.inkPrimary
+      shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
       pointerEvents: auto
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 8px, blur: 24px, color: rgba(15, 23, 42, 0.14) }
     }
     slot children
   }

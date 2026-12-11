@@ -44,7 +44,7 @@ public component PreviewHudBar {
         alignItems: center
         gap: 6px
         padding: { right: theme.space02, left: 4px }
-        font: { size: 11px, weight: 550 }
+        font: { size: theme.textSmall, weight: 550 }
         color: theme.inkPrimary
       }
       span dot {
@@ -89,7 +89,7 @@ public component PreviewIconBtn {
       border: none
       background: transparent
       color: theme.prose
-      font: { size: 14px, lineHeight: 1 }
+      font: { size: theme.textBody, lineHeight: 1 }
       display: inline-flex
       alignItems: center
       justifyContent: center
@@ -180,7 +180,7 @@ public component PreviewViewportPill {
       border: none
       background: transparent
       color: theme.muted
-      font: { family: inherit, size: 10.5px, weight: 500 }
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
       cursor: pointer
     }
     style variant hovered {
@@ -210,7 +210,7 @@ public component PreviewExitBtn {
       border: { width: 1px, style: solid, color: theme.borderStrong }
       background: theme.tintSubtle
       color: theme.ink
-      font: { family: inherit, size: 11px, weight: 530 }
+      font: { family: inherit, size: theme.textSmall, weight: 530 }
       cursor: pointer
       transition: background 100ms ease
     }
@@ -237,7 +237,7 @@ public component PreviewLaunchBtn {
       border: { width: 1px, style: solid, color: theme.accentBorder }
       background: theme.accentSoft
       color: theme.accent
-      font: { family: inherit, size: 11px, weight: 540 }
+      font: { family: inherit, size: theme.textSmall, weight: 540 }
       cursor: pointer
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease
     }

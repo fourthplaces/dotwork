@@ -8,7 +8,7 @@ export function MotesSpinner(props: { label?: string }) {
         <span className="dw-mote" />
         <span className="dw-mote" />
       </span>
-      {props.label ? <span style={{ fontSize: 12, color: 'var(--dw-muted)' }}>{props.label}</span> : null}
+      {props.label ? <span style={{ fontSize: 'var(--dw-textCaption, 13px)', color: 'var(--dw-muted)' }}>{props.label}</span> : null}
     </span>
   );
 }

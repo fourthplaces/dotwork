@@ -34,7 +34,7 @@ public component HomeLibraryHead {
 
     h1 title {
       style {
-        font: { size: 20px, weight: 600, letterSpacing: -0.025em }
+        font: { size: theme.textDisplay, weight: 600, letterSpacing: -0.025em }
         margin: 0
         color: theme.ink
       }
@@ -171,7 +171,7 @@ public component ProjectCard {
 
       span title {
         style {
-          font: { size: 13.5px, weight: 500, letterSpacing: -0.012em }
+          font: { size: theme.textBody, weight: 500, letterSpacing: -0.012em }
           color: theme.ink
           overflow: hidden
           textOverflow: ellipsis
@@ -184,7 +184,7 @@ public component ProjectCard {
 
       span subtitle {
         style {
-          font: { size: 11px }
+          font: { size: theme.textSmall }
           color: theme.muted
           overflow: hidden
           textOverflow: ellipsis

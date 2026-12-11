@@ -1,6 +1,12 @@
 import { useState } from 'react';
 import { Modal } from '../../primitives/Modal.tsx';
-import { KitBadge, KitButton, KitText } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import {
+  KitBadge,
+  KitButton,
+  KitCheckbox,
+  KitText,
+} from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import { IconCheck } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 
 export type RefinementItem = {
   id: string;
@@ -59,7 +65,7 @@ export function RefinementsModal(props: {
             background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
             border: '1px solid var(--dw-border)',
             color: 'var(--dw-inkPrimary, var(--dw-ink))',
-            fontSize: 12,
+            fontSize: 'var(--dw-textCaption, 13px)',
             outline: 'none',
           }}
         />
@@ -76,15 +82,34 @@ export function RefinementsModal(props: {
             border: '1px solid var(--dw-border)',
             color: 'var(--dw-inkPrimary, var(--dw-ink))',
             fontFamily: 'inherit',
-            fontSize: 12,
+            fontSize: 'var(--dw-textCaption, 13px)',
             outline: 'none',
           }}
         />
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <label style={{ fontSize: 11, color: 'var(--dw-inkMuted, var(--dw-muted))', display: 'flex', gap: 6, alignItems: 'center' }}>
-            <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />
-            Show resolved/dismissed ({props.items.length - openCount})
-          </label>
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={showClosed}
+            onClick={() => setShowClosed((v) => !v)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: 0,
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--dw-inkMuted, var(--dw-muted))',
+              fontSize: 'var(--dw-textSmall, 12px)',
+              cursor: 'pointer',
+            }}
+          >
+            <KitCheckbox
+              state={showClosed ? 'checked' : 'unchecked'}
+              mark={showClosed ? <IconCheck size="xs" /> : null}
+            />
+            <span>Show resolved/dismissed ({props.items.length - openCount})</span>
+          </button>
           <KitButton
             tone="solid"
             size="sm"

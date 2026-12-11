@@ -10,10 +10,7 @@ import {
   IconTrash,
 } from '../../primitives/Icons.tsx';
 import {
-  KitBadge,
   KitIconButton,
-  KitSegmentBar,
-  KitSegmentItem,
   KitText,
 } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
 import {
@@ -23,12 +20,12 @@ import {
   KitTabBar,
 } from '../../studio-ui.dotproj/pc/kit-chrome.pc.tsx';
 import {
-  IconComponent,
+  IconChevronDown,
   IconFolder,
   IconHome,
   IconLayers,
   IconPanelLeft,
-  IconToken,
+  IconSearch,
 } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import {
   BadgePill,
@@ -44,7 +41,6 @@ import {
   RowIconAction,
 } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
 import { LeftFilesNavigator } from './LeftFilesNavigator.tsx';
-import { ComponentsLibrarySection } from './left/ComponentsLibrarySection.tsx';
 import {
   INITIAL_LEFT_ENTITIES_UI,
   LayerKindIcon,
@@ -83,17 +79,15 @@ export type {
 function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
   const [ui, dispatch] = useReducer(leftEntitiesUiReducer, INITIAL_LEFT_ENTITIES_UI);
   const [tabSelection, setTabSelection] = useState<{
-    tab: 'layers' | 'files' | 'system';
+    tab: 'layers' | 'files';
     seenFilesNonce: number;
   }>({ tab: 'layers', seenFilesNonce: props.focusFilesSearchNonce ?? 0 });
-  const [systemSubTab, setSystemSubTab] = useState<'components' | 'styles' | 'tokens'>('components');
   const lastScrolledSigRef = useRef<string>('');
-  const componentSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   const filesNonce = props.focusFilesSearchNonce ?? 0;
-  const leftTab: 'layers' | 'files' | 'system' =
+  const leftTab: 'layers' | 'files' =
     filesNonce > tabSelection.seenFilesNonce ? 'files' : tabSelection.tab;
-  const setLeftTab = (next: 'layers' | 'files' | 'system') =>
+  const setLeftTab = (next: 'layers' | 'files') =>
     setTabSelection({ tab: next, seenFilesNonce: filesNonce });
 
   const componentDefs = props.componentDefinitions ?? [];
@@ -318,7 +312,6 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
         actions.onInsertComponent ||
         actions.onInsertElement),
   );
-  const showSegmentedTabs = componentDefs.length > 0 || Boolean(actions?.onCreateComponent);
 
   const activeSelectedLayer: LayerNode | null = (() => {
     for (const f of frames) {
@@ -424,22 +417,6 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
     );
   };
 
-  const filteredComponents = ui.componentSearch.trim()
-    ? componentDefs.filter((c) => {
-        const q = ui.componentSearch.trim().toLowerCase();
-        return (
-          c.name.toLowerCase().includes(q) ||
-          Boolean(c.docText?.toLowerCase().includes(q)) ||
-          Boolean(c.file?.toLowerCase().includes(q)) ||
-          Boolean(c.packageName?.toLowerCase().includes(q)) ||
-          c.slotNames.some((s) => s.toLowerCase().includes(q))
-        );
-      })
-    : componentDefs;
-
-  const localComponents = filteredComponents.filter((c) => c.scope !== 'global');
-  const globalComponents = filteredComponents.filter((c) => c.scope === 'global');
-
   return (
     <FloatingPanel side="left" ariaLabel="Layers" width={props.width} onResize={props.onResize}>
       <KitPanelHeader
@@ -460,7 +437,7 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
               </KitIconButton>
             ) : null}
             <KitText
-              role="title"
+              role="body"
               tone="primary"
               weight="semibold"
               root={{
@@ -476,22 +453,38 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
           </>
         }
         right={
-          <KitIconButton
-            size="xs"
-            tone="ghost"
-            root={{
-              title: 'Hide layers (⌘[)',
-              'aria-label': 'Hide layers',
-              'data-testid': 'toggle-left-panel',
-              onClick: props.onToggleOpen,
-            }}
-          >
-            <IconPanelLeft />
-          </KitIconButton>
+          <>
+            {props.onOpenQuickFind ? (
+              <KitIconButton
+                size="xs"
+                tone="ghost"
+                root={{
+                  title: 'Quick Find (⌘/)',
+                  'aria-label': 'Quick Find',
+                  'data-testid': 'left-panel-quick-find-btn',
+                  onClick: props.onOpenQuickFind,
+                }}
+              >
+                <IconSearch size="xs" />
+              </KitIconButton>
+            ) : null}
+            <KitIconButton
+              size="xs"
+              tone="ghost"
+              root={{
+                title: 'Hide layers (⌘[)',
+                'aria-label': 'Hide layers',
+                'data-testid': 'toggle-left-panel',
+                onClick: props.onToggleOpen,
+              }}
+            >
+              <IconPanelLeft />
+            </KitIconButton>
+          </>
         }
       />
 
-      {/* Canonical 3-Tab Left Panel Bar: Layers | Files | System */}
+      {/* Canonical 2-Tab Left Panel Bar: Layers | Files (Components & Tokens live in ⌘/ Quick Find) */}
       <KitTabBar
         spread="even"
         root={{
@@ -526,19 +519,6 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
         >
           Files
         </KitTab>
-        <KitTab
-          grow
-          active={leftTab === 'system'}
-          root={{
-            role: 'tab',
-            'aria-selected': leftTab === 'system',
-            'data-testid': 'left-panel-tab-system',
-            onClick: () => setLeftTab('system'),
-          }}
-          icon={<IconToken size="xs" />}
-        >
-          System
-        </KitTab>
       </KitTabBar>
 
       {props.focusedEntityName ? (
@@ -552,7 +532,7 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
         </div>
       ) : null}
 
-      {/* TAB 2: FILES NAVIGATOR (full-height nested folders, fuzzy search, CRUD) */}
+      {/* TAB 2: FILES NAVIGATOR (full-height nested folders, opt-in filter, CRUD) */}
       {leftTab === 'files' ? (
         props.pcPages && props.pcPages.length > 0 && props.onSelectPcPage ? (
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -572,334 +552,10 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
             />
           </div>
         ) : (
-          <div style={{ flex: 1, padding: 16, color: 'var(--dw-muted)', fontSize: 12 }}>
+          <div style={{ flex: 1, padding: 16, color: 'var(--dw-inkMuted, var(--dw-muted))', fontSize: 'var(--dw-textCaption, 13px)' }}>
             Single-file workspace
           </div>
         )
-      ) : null}
-
-      {/* TAB 3: SYSTEM (Components · Styles · Tokens & Triggers) */}
-      {leftTab === 'system' ? (
-        <div
-          data-testid="left-system-tab"
-          style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
-        >
-          <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--dw-border-hairline, rgba(255,255,255,0.075))', flexShrink: 0 }}>
-            <KitSegmentBar full>
-              <KitSegmentItem
-                grow
-                active={systemSubTab === 'components'}
-                root={{
-                  'data-testid': 'left-system-sub-components',
-                  onClick: () => setSystemSubTab('components'),
-                }}
-              >
-                Components
-              </KitSegmentItem>
-              <KitSegmentItem
-                grow
-                active={systemSubTab === 'styles'}
-                root={{
-                  'data-testid': 'left-system-sub-styles',
-                  onClick: () => setSystemSubTab('styles'),
-                }}
-              >
-                Styles
-              </KitSegmentItem>
-              <KitSegmentItem
-                grow
-                active={systemSubTab === 'tokens'}
-                root={{
-                  'data-testid': 'left-system-sub-tokens',
-                  onClick: () => setSystemSubTab('tokens'),
-                }}
-              >
-                Tokens
-              </KitSegmentItem>
-            </KitSegmentBar>
-          </div>
-
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            {systemSubTab === 'components' && showSegmentedTabs ? (
-              <ComponentsLibrarySection
-                embedded
-                ui={ui}
-                dispatch={dispatch}
-                componentSearchInputRef={componentSearchInputRef}
-                componentDefs={componentDefs}
-                filteredComponents={filteredComponents}
-                localComponents={localComponents}
-                globalComponents={globalComponents}
-                activeEngineId={props.activeEngineId}
-                previewProvider={props.previewProvider}
-                previewRevision={props.previewRevision}
-                previewEnvironmentKey={props.previewEnvironmentKey}
-                actions={actions}
-                defaultInsertParentId={defaultInsertParentId}
-                selectedSignature={selectedSignature}
-                drillIntoComponent={drillIntoComponent}
-                onComponentDragStart={props.onComponentDragStart}
-                onComponentDragEnd={props.onComponentDragEnd}
-              />
-            ) : null}
-
-            {systemSubTab === 'styles' ? (
-              (() => {
-                const styleSections = (props.sections ?? []).filter(
-                  (sec) => sec.items.length > 0 && /style/i.test(`${sec.id} ${sec.title}`),
-                );
-                if (styleSections.length === 0) {
-                  return (
-                    <div
-                      style={{
-                        flex: 1,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        padding: 20,
-                        color: 'var(--dw-ink-muted, var(--dw-muted))',
-                        fontSize: 11.5,
-                      }}
-                    >
-                      No shared styles in this file
-                    </div>
-                  );
-                }
-                return (
-                  <div
-                    style={{
-                      flex: 1,
-                      minHeight: 0,
-                      overflowY: 'auto',
-                      padding: '6px 8px 10px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 2,
-                    }}
-                  >
-                    {styleSections.map((sec) => (
-                      <div
-                        key={sec.id}
-                        role="listbox"
-                        aria-label={sec.title}
-                        data-testid={`left-section-list-${sec.id}`}
-                        style={{ display: 'flex', flexDirection: 'column', gap: 1 }}
-                      >
-                        {sec.items.map((item) => (
-                          <div
-                            key={item.id}
-                            role="option"
-                            tabIndex={0}
-                            aria-selected={item.active}
-                            className={`dw-entity-row dw-nav-item-row${item.active ? ' dw-entity-row--selected dw-nav-item-row--active' : ''}`}
-                            data-testid={`left-section-item-${sec.id}-${item.id}`}
-                            title={item.label}
-                            style={{ padding: '4px 8px', minHeight: 28 }}
-                            onClick={() => sec.onSelect(item)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                sec.onSelect(item);
-                              }
-                            }}
-                          >
-                            <IconComponent size="xs" />
-                            <span className="dw-entity-name">{item.label}</span>
-                            {item.modified ? (
-                              <span className="dw-variant-modified-dot" title="Edited live" />
-                            ) : null}
-                          </div>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                );
-              })()
-            ) : null}
-
-            {systemSubTab === 'tokens' ? (
-              <div
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  overflowY: 'auto',
-                  padding: '6px 8px 10px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 2,
-                }}
-              >
-                {(() => {
-                  const tokenSymbols = (props.pcSearchSymbols ?? []).filter(
-                    (sym) => sym.kind === 'token' || sym.kind === 'mixin',
-                  );
-                  if (tokenSymbols.length === 0) {
-                    return (
-                      <div
-                        style={{
-                          padding: '20px 12px',
-                          textAlign: 'center',
-                          color: 'var(--dw-ink-muted, var(--dw-muted))',
-                          fontSize: 11.5,
-                        }}
-                      >
-                        No tokens or mixins indexed
-                      </div>
-                    );
-                  }
-                  return tokenSymbols.slice(0, 80).map((sym) => (
-                    <button
-                      key={`${sym.path}:${sym.kind}:${sym.name}`}
-                      type="button"
-                      className="dw-entity-row"
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        width: '100%',
-                        minHeight: 28,
-                        padding: '4px 8px',
-                        border: 'none',
-                        background: 'transparent',
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                      onClick={() => {
-                        if (sym.kind === 'mixin' && props.onSelectStyleMixin) {
-                          props.onSelectStyleMixin({ file: sym.path, name: sym.name });
-                        } else {
-                          props.onSelectPcPage?.(sym.path, sym.name);
-                        }
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                        {sym.kind === 'token' ? (
-                          <IconToken size="xs" />
-                        ) : (
-                          <IconComponent size="xs" />
-                        )}
-                        <span className="dw-entity-name">{sym.name}</span>
-                      </span>
-                      <KitBadge tone={sym.kind === 'token' ? 'accent' : 'neutral'}>
-                        {sym.kind}
-                      </KitBadge>
-                    </button>
-                  ));
-                })()}
-                {props.engines && props.engines.length > 1 ? (
-                  <section className="dw-left-section dw-engine-section" data-testid="left-engine-section" style={{ marginTop: 8 }}>
-                    <div className="dw-section-label">
-                      <span>Engine</span>
-                    </div>
-                    <div
-                      className="dw-states-dropdown"
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape' && engineMenuOpen) {
-                          e.stopPropagation();
-                          dispatch({ type: 'closeMenu' });
-                        }
-                      }}
-                    >
-                      {(() => {
-                        const activeEngine =
-                          props.engines.find((e) => e.id === props.activeEngineId) ?? props.engines[0];
-                        return (
-                          <>
-                            <button
-                              type="button"
-                              className={`dw-states-trigger${engineMenuOpen ? ' dw-states-trigger--open' : ''}`}
-                              aria-haspopup="listbox"
-                              aria-expanded={engineMenuOpen}
-                              aria-label="Rendering engine"
-                              data-testid="left-engine-trigger"
-                              onClick={() => dispatch({ type: 'toggleEngineMenu' })}
-                            >
-                              <span className="dw-states-trigger-left">
-                                <span className="dw-variant-dot" />
-                                <span className="dw-states-trigger-label">
-                                  {activeEngine?.label ?? 'Engine'}
-                                </span>
-                              </span>
-                              <svg
-                                width="11"
-                                height="11"
-                                viewBox="0 0 16 16"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.6"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                aria-hidden="true"
-                                style={{
-                                  transform: engineMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)',
-                                  transition: 'transform 120ms ease',
-                                  flexShrink: 0,
-                                }}
-                              >
-                                <path d="M4 6.2L8 10.2L12 6.2" />
-                              </svg>
-                            </button>
-
-                            {engineMenuOpen ? (
-                              <>
-                                <div
-                                  aria-hidden="true"
-                                  style={{
-                                    position: 'fixed',
-                                    inset: 0,
-                                    zIndex: 'calc(var(--z-panels) + 5)' as unknown as number,
-                                  }}
-                                  onMouseDown={() => dispatch({ type: 'closeMenu' })}
-                                />
-                                <div
-                                  className="dw-states-menu"
-                                  role="listbox"
-                                  aria-label="Rendering engines"
-                                  data-testid="left-engine-menu"
-                                >
-                                  <div className="dw-states-menu-list">
-                                    {props.engines.map((eng) => {
-                                      const isActive = eng.id === activeEngine?.id;
-                                      return (
-                                        <button
-                                          key={eng.id}
-                                          type="button"
-                                          role="option"
-                                          aria-selected={isActive}
-                                          className={`dw-states-menu-item${isActive ? ' dw-states-menu-item--active' : ''}`}
-                                          data-testid={`left-engine-option-${eng.id}`}
-                                          onClick={() => {
-                                            dispatch({ type: 'closeMenu' });
-                                            if (!isActive) props.onSelectEngine?.(eng.id);
-                                          }}
-                                        >
-                                          <span className="dw-states-menu-item-main">
-                                            <span className="dw-variant-dot" />
-                                            <span className="dw-variant-label">{eng.label}</span>
-                                          </span>
-                                          {isActive ? (
-                                            <span className="dw-states-menu-check">
-                                              <IconCheck />
-                                            </span>
-                                          ) : null}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              </>
-                            ) : null}
-                          </>
-                        );
-                      })()}
-                    </div>
-                  </section>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </div>
       ) : null}
 
       {/* TAB 1: NON-STYLE SCENE SECTIONS (e.g. Book pages) + UNIFIED LAYERS TREE */}
@@ -997,12 +653,13 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              padding: '5px 10px 4px 12px',
+              height: 32,
+              padding: '0 8px 0 12px',
               flexShrink: 0,
             }}
           >
             <KitText role="micro" tone="faint">
-              OUTLINE
+              LAYERS
             </KitText>
             {hasAstAddMenu ? (
               <div
@@ -1239,7 +896,7 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
             flex: 1,
             minHeight: 0,
             overflowY: 'auto',
-            padding: '0 0 8px',
+            padding: '4px 8px 10px',
           }}
         >
         {/* Framer-style Component Isolation Drill-In Breadcrumb */}
@@ -1295,7 +952,7 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 6,
-                fontSize: 11,
+                fontSize: 'var(--dw-textSmall, 12px)',
                 lineHeight: 1.45,
                 color: 'var(--dw-muted, #8d8c88)',
               }}
@@ -1305,7 +962,7 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
               ) : null}
               {editingComponent.usedIn && editingComponent.usedIn.length > 0 ? (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                  <span style={{ fontSize: 10, opacity: 0.75 }}>Used in:</span>
+                  <span style={{ fontSize: 'var(--dw-textMicro, 11px)', opacity: 0.75 }}>Used in:</span>
                   {editingComponent.usedIn.slice(0, 6).map((u, idx) => (
                     <BadgePill
                       key={`${u.file}:${u.line}:${idx}`}
@@ -1315,7 +972,7 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
                     </BadgePill>
                   ))}
                   {editingComponent.usedIn.length > 6 ? (
-                    <span style={{ fontSize: 10, opacity: 0.7 }}>
+                    <span style={{ fontSize: 'var(--dw-textMicro, 11px)', opacity: 0.7 }}>
                       +{editingComponent.usedIn.length - 6} more
                     </span>
                   ) : null}
@@ -1717,28 +1374,7 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
                               }
                             },
                           }}
-                          guides={
-                            nestedLevel > 0 ? (
-                              <>
-                                {Array.from({ length: nestedLevel }, (_, idx) => (
-                                  <span
-                                    key={idx}
-                                    aria-hidden="true"
-                                    style={{
-                                      position: 'absolute',
-                                      left: 12 + idx * 14 + 7,
-                                      top: 0,
-                                      bottom: 0,
-                                      width: 1,
-                                      background:
-                                        'var(--dw-border-hairline, rgba(255,255,255,0.075))',
-                                      pointerEvents: 'none',
-                                    }}
-                                  />
-                                ))}
-                              </>
-                            ) : null
-                          }
+                          guides={null}
                           chevron={
                             hasAnyNested ? (
                               layer.hasChildren ? (
@@ -1963,6 +1599,121 @@ function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
           })}
         </div>
         </div>
+        {props.engines && props.engines.length > 1 ? (
+          <section
+            className="dw-left-section dw-engine-section"
+            data-testid="left-engine-section"
+            style={{
+              position: 'relative',
+              zIndex: 12,
+              padding: '8px 10px',
+              borderTop: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.075))',
+              flexShrink: 0,
+            }}
+          >
+            <div className="dw-section-label">
+              <span>Engine</span>
+            </div>
+            <div
+              className="dw-states-dropdown"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && engineMenuOpen) {
+                  e.stopPropagation();
+                  dispatch({ type: 'closeMenu' });
+                }
+              }}
+            >
+              {(() => {
+                const activeEngine =
+                  props.engines.find((e) => e.id === props.activeEngineId) ?? props.engines[0];
+                return (
+                  <>
+                    <button
+                      type="button"
+                      className={`dw-states-trigger${engineMenuOpen ? ' dw-states-trigger--open' : ''}`}
+                      aria-haspopup="listbox"
+                      aria-expanded={engineMenuOpen}
+                      aria-label="Rendering engine"
+                      data-testid="left-engine-trigger"
+                      onClick={() => dispatch({ type: 'toggleEngineMenu' })}
+                    >
+                      <span className="dw-states-trigger-left">
+                        <span className="dw-variant-dot" />
+                        <span className="dw-states-trigger-label">
+                          {activeEngine?.label ?? 'Engine'}
+                        </span>
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          color: 'var(--dw-inkMuted, var(--dw-muted))',
+                          transform: engineMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                          transition: 'transform 120ms ease',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <IconChevronDown size="xs" />
+                      </span>
+                    </button>
+
+                    {engineMenuOpen ? (
+                      <>
+                        <div
+                          aria-hidden="true"
+                          style={{
+                            position: 'fixed',
+                            inset: 0,
+                            zIndex: 'calc(var(--z-panels) + 5)' as unknown as number,
+                          }}
+                          onMouseDown={() => dispatch({ type: 'closeMenu' })}
+                        />
+                        <div
+                          className="dw-states-menu dw-states-menu--up"
+                          role="listbox"
+                          aria-label="Rendering engines"
+                          data-testid="left-engine-menu"
+                        >
+                          <div className="dw-states-menu-list">
+                            {props.engines.map((eng) => {
+                              const isActive = eng.id === activeEngine?.id;
+                              return (
+                                <button
+                                  key={eng.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isActive}
+                                  className={`dw-states-menu-item${isActive ? ' dw-states-menu-item--active' : ''}`}
+                                  data-testid={`left-engine-option-${eng.id}`}
+                                  onClick={() => {
+                                    dispatch({ type: 'closeMenu' });
+                                    if (!isActive) props.onSelectEngine?.(eng.id);
+                                  }}
+                                >
+                                  <span className="dw-states-menu-item-main">
+                                    <span className="dw-variant-dot" />
+                                    <span className="dw-variant-label">{eng.label}</span>
+                                  </span>
+                                  {isActive ? (
+                                    <span className="dw-states-menu-check">
+                                      <IconCheck />
+                                    </span>
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </>
+                    ) : null}
+                  </>
+                );
+              })()}
+            </div>
+          </section>
+        ) : null}
       </div>
         </>
       ) : null}
