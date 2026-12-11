@@ -1,26 +1,88 @@
-//! Pure Paperclip -> A2UI v1.0 `catalog.json` exporter (T54).
+//! Pure Paperclip -> A2UI v1.0 `catalog.json` exporter (T54 / T66).
 //!
 //! Reads untargeted `public type ...Props` contracts (`examples/prism-phone/pc/props.pc`)
 //! and matching target implementations (`implements api.*Props`) + docco comments across
-//! one or more [`PcGraph`]s and emits a valid A2UI v1.0 Component Catalog JSON document
-//! (`components`, typed JSON Schema `props`, `variants`, `slots`, `targets`, and
-//! `promptInstructions`) so a single `.pc` contract feeds **Web + iOS SwiftUI + A2UI agents**.
+//! one or more [`PcGraph`]s and emits a spec-accurate A2UI v1.0 Component Catalog JSON document:
+//! - `protocolVersion: "1.0"` and curated LLM `instructions`
+//! - Dynamic value schemas (`DynamicString`, `DynamicNumber`, `DynamicInteger`, `DynamicBoolean`,
+//!   `Child`, `ChildList`) accepting literals, `@path` JSON Pointer bindings, or `@call` functions
+//! - Structural composition constraints (`allowedParents`, `allowedChildren`)
+//! - Explicit `functions` map with `allowedCallers` and `requiresUserActivation`
+//! - Explicit component `allowlist` and `hidden_props` / `global_hidden_props` filtering so kits
+//!   never expose internal components or host-injected theme props (e.g. `accentHex`/`groundHex`)
+//! - UAX #31 identifier validation and **zero catalog-level `theme`** (host apps inject themes)
+//!
+//! Paperclip core stays 100% pure: zero A2UI syntax, wire state, or RPC concepts inside `.pc`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::ast::{ComponentDecl, DocComment, PrimitiveType, TypeDecl, TypeExpr, TypeLiteral, VariantKind};
+use crate::ast::{
+    ComponentDecl, DocComment, PrimitiveType, TypeDecl, TypeExpr, TypeLiteral, VariantKind,
+};
 use crate::expand::collect_declared_slots;
 use crate::semantic::PcGraph;
 
-/// Configuration options for A2UI v1.0 catalog export.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Who is allowed to invoke a declared A2UI v1.0 catalog function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum A2uiFunctionCaller {
+    Model,
+    User,
+    Host,
+}
+
+/// Spec-accurate A2UI v1.0 catalog function declaration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct A2uiFunctionSpec {
+    pub description: String,
+    #[serde(default = "default_empty_object_schema")]
+    pub parameters: Value,
+    #[serde(default)]
+    pub allowed_callers: Vec<A2uiFunctionCaller>,
+    #[serde(default)]
+    pub requires_user_activation: bool,
+}
+
+fn default_empty_object_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    })
+}
+
+/// Configuration & curation options for A2UI v1.0 catalog export.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct A2uiCatalogOptions {
     pub catalog_id: String,
     pub title: String,
     pub description: String,
+    /// Optional custom LLM system instructions appended/used as top-level `instructions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// When non-empty, ONLY components listed here are exported (explicit curation allowlist).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowlist: Vec<String>,
+    /// Prop names hidden globally across every exported component (e.g. host-injected tokens).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global_hidden_props: Vec<String>,
+    /// Per-component prop names hidden from the LLM schema (e.g. `AgentThinkingBanner -> ["accentHex", "groundHex"]`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hidden_props: BTreeMap<String, Vec<String>>,
+    /// Per-component structural `allowedParents` constraint.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub allowed_parents: BTreeMap<String, Vec<String>>,
+    /// Per-component structural `allowedChildren` constraint.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub allowed_children: BTreeMap<String, Vec<String>>,
+    /// Explicit A2UI v1.0 `functions` map (`name -> spec`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub functions: BTreeMap<String, A2uiFunctionSpec>,
 }
 
 impl Default for A2uiCatalogOptions {
@@ -30,8 +92,29 @@ impl Default for A2uiCatalogOptions {
             title: "Paperclip UI Catalog".to_string(),
             description: "Multi-target component catalog generated from Paperclip (.pc) contracts."
                 .to_string(),
+            instructions: None,
+            allowlist: Vec::new(),
+            global_hidden_props: Vec::new(),
+            hidden_props: BTreeMap::new(),
+            allowed_parents: BTreeMap::new(),
+            allowed_children: BTreeMap::new(),
+            functions: BTreeMap::new(),
         }
     }
+}
+
+/// Validates a catalog component or function name against UAX #31 identifier syntax
+/// (`XID_Start` / `_` followed by zero or more `XID_Continue` characters).
+pub fn is_uax31_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let valid_start = first == '_' || first.is_alphabetic();
+    if !valid_start {
+        return false;
+    }
+    chars.all(|c| c == '_' || c.is_alphanumeric())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,7 +126,103 @@ struct ImplSummary {
     doc: Option<String>,
 }
 
-/// Export an A2UI v1.0 `catalog.json` [`Value`] from one or more loaded [`PcGraph`]s.
+fn dynamic_value_defs() -> Value {
+    let path_ref = json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string", "description": "RFC 6901 JSON Pointer into the surface data model (e.g. \"/story/title\")." }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+    });
+    let call_ref = json!({
+        "type": "object",
+        "properties": {
+            "call": { "type": "string", "description": "Declared catalog function name." },
+            "args": { "type": "object" }
+        },
+        "required": ["call"],
+        "additionalProperties": false
+    });
+    json!({
+        "DynamicString": {
+            "anyOf": [
+                { "type": "string" },
+                path_ref,
+                call_ref
+            ]
+        },
+        "DynamicNumber": {
+            "anyOf": [
+                { "type": "number" },
+                path_ref,
+                call_ref
+            ]
+        },
+        "DynamicInteger": {
+            "anyOf": [
+                { "type": "integer" },
+                path_ref,
+                call_ref
+            ]
+        },
+        "DynamicBoolean": {
+            "anyOf": [
+                { "type": "boolean" },
+                path_ref,
+                call_ref
+            ]
+        },
+        "Child": {
+            "type": "string",
+            "description": "Component ID referencing a single child in the surface adjacency list."
+        },
+        "ChildList": {
+            "anyOf": [
+                {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Explicit ordered list of child component IDs."
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "JSON Pointer to an array in the data model." },
+                        "componentId": { "type": "string", "description": "Template component ID instantiated per array item." }
+                    },
+                    "required": ["path", "componentId"],
+                    "additionalProperties": false
+                }
+            ]
+        }
+    })
+}
+
+fn is_prop_hidden(opts: &A2uiCatalogOptions, comp_name: &str, prop_name: &str) -> bool {
+    if opts.global_hidden_props.iter().any(|p| p == prop_name) {
+        return true;
+    }
+    opts.hidden_props
+        .get(comp_name)
+        .is_some_and(|list| list.iter().any(|p| p == prop_name))
+}
+
+fn is_component_allowed(opts: &A2uiCatalogOptions, comp_name: &str) -> bool {
+    if !is_uax31_identifier(comp_name) {
+        return false;
+    }
+    opts.allowlist.is_empty() || opts.allowlist.iter().any(|c| c == comp_name)
+}
+
+fn slot_schema_for_name(slot_name: &str) -> Value {
+    if matches!(slot_name, "children" | "items" | "cards" | "rows" | "tabs") {
+        json!({ "$ref": "#/$defs/ChildList" })
+    } else {
+        json!({ "$ref": "#/$defs/Child" })
+    }
+}
+
+/// Export a spec-accurate A2UI v1.0 `catalog.json` [`Value`] from one or more loaded [`PcGraph`]s.
 pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Value {
     // 1. Deduplicate all documents across all provided graphs
     let mut docs_by_file: BTreeMap<String, &crate::ast::Document> = BTreeMap::new();
@@ -56,15 +235,9 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
     // 2. Index every `public component` that `implements` a shared `public type ...Props`
     let mut impls_by_contract: BTreeMap<String, ImplSummary> = BTreeMap::new();
     let mut impls_by_name: BTreeMap<String, ImplSummary> = BTreeMap::new();
-    let mut all_modes: BTreeSet<String> = BTreeSet::new();
 
     for doc in docs_by_file.values() {
         let target = doc.effective_target().to_string();
-        for dv in &doc.variants {
-            if dv.is_public && dv.triggers.is_empty() {
-                all_modes.insert(dv.name.clone());
-            }
-        }
         for comp in &doc.components {
             if !comp.is_public {
                 continue;
@@ -74,19 +247,23 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
                 let contract_name = c_ref.segments.last().cloned().unwrap_or_default();
                 if !contract_name.is_empty() {
                     merge_summary(
-                        impls_by_contract.entry(contract_name).or_insert_with(|| summary.clone()),
+                        impls_by_contract
+                            .entry(contract_name)
+                            .or_insert_with(|| summary.clone()),
                         &summary,
                     );
                 }
             }
             merge_summary(
-                impls_by_name.entry(comp.name.clone()).or_insert_with(|| summary.clone()),
+                impls_by_name
+                    .entry(comp.name.clone())
+                    .or_insert_with(|| summary.clone()),
                 &summary,
             );
         }
     }
 
-    // 3. Emit A2UI components from every untargeted `public type <Name>Props = { ... }` contract
+    // 3. Emit A2UI v1.0 components from untargeted `public type <Name>Props = { ... }` contracts
     let mut components = Map::new();
     let mut covered_comp_names: BTreeSet<String> = BTreeSet::new();
 
@@ -102,19 +279,23 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
                 continue;
             };
             covered_comp_names.insert(comp_name.clone());
+            if !is_component_allowed(opts, &comp_name) {
+                continue;
+            }
 
             let mut props_map = Map::new();
             let mut required: Vec<String> = Vec::new();
             let mut inferred_variants = Map::new();
 
             for field in fields {
-                let mut schema = type_expr_to_json_schema(&field.ty);
-                if let Some(doc_str) = doc_summary(&field.doc) {
-                    if let Value::Object(ref mut obj) = schema {
-                        obj.insert("description".to_string(), Value::String(doc_str));
-                    }
+                if is_prop_hidden(opts, &comp_name, &field.name) {
+                    continue;
                 }
-                props_map.insert(field.name.clone(), schema.clone());
+                let mut schema = type_expr_to_a2ui_schema(&field.ty, &field.name);
+                if let Some(doc_str) = doc_summary(&field.doc) {
+                    attach_description(&mut schema, doc_str);
+                }
+                props_map.insert(field.name.clone(), schema);
                 if !field.optional && !matches!(field.ty, TypeExpr::Optional { .. }) {
                     required.push(field.name.clone());
                 }
@@ -124,10 +305,10 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
                     } = field.ty
                     {
                         inferred_variants.insert(field.name.clone(), json!({ "kind": "boolean" }));
-                    } else if let Some(opts) = string_literal_union(&field.ty) {
+                    } else if let Some(opts_enum) = string_literal_union(&field.ty) {
                         inferred_variants.insert(
                             field.name.clone(),
-                            json!({ "kind": "enum", "values": opts }),
+                            json!({ "kind": "enum", "values": opts_enum }),
                         );
                     }
                 }
@@ -145,16 +326,24 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
             let mut variants = inferred_variants;
             if let Some(m) = matched_impl {
                 for (k, v) in &m.variants {
-                    variants.entry(k.clone()).or_insert_with(|| v.clone());
+                    if !is_prop_hidden(opts, &comp_name, k) {
+                        variants.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
                 }
             }
 
             let slots: Vec<String> = matched_impl.map(|m| m.slots.clone()).unwrap_or_default();
+            for slot_name in &slots {
+                if !is_prop_hidden(opts, &comp_name, slot_name) && !props_map.contains_key(slot_name) {
+                    props_map.insert(slot_name.clone(), slot_schema_for_name(slot_name));
+                }
+            }
+
             let description = doc_summary(&td.doc)
                 .or_else(|| matched_impl.and_then(|m| m.doc.clone()))
                 .unwrap_or_else(|| format!("{comp_name} component."));
 
-            let prop_names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+            let prop_names: Vec<String> = props_map.keys().cloned().collect();
             let prompt_guidance = format!(
                 "Use `{comp_name}` for {description} Required props: [{}]. Optional props: [{}].",
                 required.join(", "),
@@ -166,24 +355,35 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
                     .join(", "),
             );
 
-            components.insert(
-                comp_name,
+            let mut comp_obj = Map::new();
+            comp_obj.insert("description".to_string(), Value::String(description));
+            comp_obj.insert("contract".to_string(), Value::String(td.name.clone()));
+            comp_obj.insert("sourceFile".to_string(), Value::String(file.clone()));
+            comp_obj.insert("targets".to_string(), json!(targets));
+            comp_obj.insert(
+                "props".to_string(),
                 json!({
-                    "description": description,
-                    "contract": td.name,
-                    "sourceFile": file,
-                    "targets": targets,
-                    "props": {
-                        "type": "object",
-                        "properties": props_map,
-                        "required": required,
-                        "additionalProperties": false,
-                    },
-                    "variants": variants,
-                    "slots": slots,
-                    "promptGuidance": prompt_guidance,
+                    "type": "object",
+                    "properties": props_map,
+                    "required": required,
+                    "additionalProperties": false,
                 }),
             );
+            comp_obj.insert("variants".to_string(), Value::Object(variants));
+            comp_obj.insert("slots".to_string(), json!(slots));
+            if let Some(parents) = opts.allowed_parents.get(&comp_name) {
+                if !parents.is_empty() {
+                    comp_obj.insert("allowedParents".to_string(), json!(parents));
+                }
+            }
+            if let Some(children) = opts.allowed_children.get(&comp_name) {
+                if !children.is_empty() {
+                    comp_obj.insert("allowedChildren".to_string(), json!(children));
+                }
+            }
+            comp_obj.insert("promptGuidance".to_string(), Value::String(prompt_guidance));
+
+            components.insert(comp_name, Value::Object(comp_obj));
         }
     }
 
@@ -194,18 +394,22 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
                 continue;
             }
             covered_comp_names.insert(comp.name.clone());
+            if !is_component_allowed(opts, &comp.name) {
+                continue;
+            }
             let mut props_map = Map::new();
             let mut required: Vec<String> = Vec::new();
             for p in &comp.props {
+                if is_prop_hidden(opts, &comp.name, &p.name) {
+                    continue;
+                }
                 let mut schema = p
                     .type_expr
                     .as_ref()
-                    .map(type_expr_to_json_schema)
-                    .unwrap_or_else(|| json!({ "type": "string" }));
+                    .map(|te| type_expr_to_a2ui_schema(te, &p.name))
+                    .unwrap_or_else(|| json!({ "$ref": "#/$defs/DynamicString" }));
                 if let Some(doc_str) = doc_summary(&p.doc) {
-                    if let Value::Object(ref mut obj) = schema {
-                        obj.insert("description".to_string(), Value::String(doc_str));
-                    }
+                    attach_description(&mut schema, doc_str);
                 }
                 props_map.insert(p.name.clone(), schema);
                 if p.default.is_none() && !p.optional {
@@ -213,43 +417,93 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
                 }
             }
             let summary = impls_by_name.get(&comp.name);
-            let description = doc_summary(&comp.doc)
-                .unwrap_or_else(|| format!("{} component.", comp.name));
-            components.insert(
-                comp.name.clone(),
+            let slots: Vec<String> = summary.map(|s| s.slots.clone()).unwrap_or_default();
+            for slot_name in &slots {
+                if !is_prop_hidden(opts, &comp.name, slot_name) && !props_map.contains_key(slot_name) {
+                    props_map.insert(slot_name.clone(), slot_schema_for_name(slot_name));
+                }
+            }
+            let variants: Map<String, Value> = summary
+                .map(|s| {
+                    s.variants
+                        .iter()
+                        .filter(|(k, _)| !is_prop_hidden(opts, &comp.name, k))
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let description =
+                doc_summary(&comp.doc).unwrap_or_else(|| format!("{} component.", comp.name));
+
+            let mut comp_obj = Map::new();
+            comp_obj.insert("description".to_string(), Value::String(description.clone()));
+            comp_obj.insert("sourceFile".to_string(), Value::String(file.clone()));
+            comp_obj.insert(
+                "targets".to_string(),
+                json!(summary
+                    .map(|s| s.targets.iter().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default()),
+            );
+            comp_obj.insert(
+                "props".to_string(),
                 json!({
-                    "description": description,
-                    "sourceFile": file,
-                    "targets": summary.map(|s| s.targets.iter().cloned().collect::<Vec<_>>()).unwrap_or_default(),
-                    "props": {
-                        "type": "object",
-                        "properties": props_map,
-                        "required": required,
-                        "additionalProperties": false,
-                    },
-                    "variants": summary.map(|s| Value::Object(s.variants.clone().into_iter().collect())).unwrap_or_else(|| json!({})),
-                    "slots": summary.map(|s| s.slots.clone()).unwrap_or_default(),
-                    "promptGuidance": format!("Use `{}`: {}", comp.name, description),
+                    "type": "object",
+                    "properties": props_map,
+                    "required": required,
+                    "additionalProperties": false,
                 }),
             );
+            comp_obj.insert("variants".to_string(), Value::Object(variants));
+            comp_obj.insert("slots".to_string(), json!(slots));
+            if let Some(parents) = opts.allowed_parents.get(&comp.name) {
+                if !parents.is_empty() {
+                    comp_obj.insert("allowedParents".to_string(), json!(parents));
+                }
+            }
+            if let Some(children) = opts.allowed_children.get(&comp.name) {
+                if !children.is_empty() {
+                    comp_obj.insert("allowedChildren".to_string(), json!(children));
+                }
+            }
+            comp_obj.insert(
+                "promptGuidance".to_string(),
+                Value::String(format!("Use `{}`: {}", comp.name, description)),
+            );
+
+            components.insert(comp.name.clone(), Value::Object(comp_obj));
         }
     }
 
-    let prompt_instructions = format!(
-        "A2UI v1.0 catalog `{}` ({} components). Emit flat adjacency-list component payloads using only declared component names and schema-valid props; all components render natively across declared targets.",
-        opts.catalog_id,
-        components.len(),
-    );
+    // 5. Filter `functions` strictly to valid UAX #31 identifiers.
+    let mut functions_map = Map::new();
+    for (fn_name, spec) in &opts.functions {
+        if is_uax31_identifier(fn_name) {
+            if let Ok(val) = serde_json::to_value(spec) {
+                functions_map.insert(fn_name.clone(), val);
+            }
+        }
+    }
 
+    let instructions = opts.instructions.clone().unwrap_or_else(|| {
+        format!(
+            "A2UI v1.0 catalog `{}` ({} curated components). Emit flat adjacency-list payloads (`createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`) using only declared component names and schema-valid dynamic props (literals, `{{\"path\":\"/...\"}}`, or `{{\"call\":\"...\"}}`). Do not invent theme or color props; the host application injects its active theme environment.",
+            opts.catalog_id,
+            components.len(),
+        )
+    });
+
+    // Note: NO top-level `theme` or `themeModes` key per A2UI v1.0 (host apps inject active themes).
     json!({
         "$schema": "https://a2ui.org/schemas/v1.0/catalog.schema.json",
-        "a2uiVersion": "1.0",
+        "protocolVersion": "1.0",
         "catalogId": opts.catalog_id,
         "title": opts.title,
         "description": opts.description,
-        "promptInstructions": prompt_instructions,
-        "themeModes": all_modes.into_iter().collect::<Vec<_>>(),
+        "instructions": instructions,
+        "$defs": dynamic_value_defs(),
         "components": components,
+        "functions": functions_map,
     })
 }
 
@@ -260,6 +514,12 @@ pub fn export_a2ui_catalog_json(
 ) -> Result<String, String> {
     let val = export_a2ui_catalog(graphs, opts);
     serde_json::to_string_pretty(&val).map_err(|e| format!("serialize A2UI catalog: {e}"))
+}
+
+fn attach_description(schema: &mut Value, description: String) {
+    if let Value::Object(ref mut obj) = schema {
+        obj.insert("description".to_string(), Value::String(description));
+    }
 }
 
 fn component_name_from_contract(td: &TypeDecl) -> Option<String> {
@@ -275,7 +535,13 @@ fn doc_summary(doc: &Option<DocComment>) -> Option<String> {
     if raw.is_empty() {
         None
     } else {
-        Some(raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "))
+        Some(
+            raw.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
     }
 }
 
@@ -341,24 +607,28 @@ fn string_literal_union(ty: &TypeExpr) -> Option<Vec<String>> {
     }
 }
 
-fn type_expr_to_json_schema(ty: &TypeExpr) -> Value {
+fn type_expr_to_a2ui_schema(ty: &TypeExpr, field_name: &str) -> Value {
     match ty {
-        TypeExpr::Optional { inner } => type_expr_to_json_schema(inner),
+        TypeExpr::Optional { inner } => type_expr_to_a2ui_schema(inner, field_name),
         TypeExpr::Primitive { primitive } => match primitive {
             PrimitiveType::String | PrimitiveType::Seed | PrimitiveType::Asset => {
-                json!({ "type": "string" })
+                json!({ "$ref": "#/$defs/DynamicString" })
             }
-            PrimitiveType::Int => json!({ "type": "integer" }),
+            PrimitiveType::Int => json!({ "$ref": "#/$defs/DynamicInteger" }),
             PrimitiveType::Number
             | PrimitiveType::Length
             | PrimitiveType::Percent
-            | PrimitiveType::Angle => json!({ "type": "number" }),
-            PrimitiveType::Bool => json!({ "type": "boolean" }),
-            PrimitiveType::Color => json!({ "type": "string", "format": "color" }),
+            | PrimitiveType::Angle => json!({ "$ref": "#/$defs/DynamicNumber" }),
+            PrimitiveType::Bool => json!({ "$ref": "#/$defs/DynamicBoolean" }),
+            PrimitiveType::Color => json!({ "$ref": "#/$defs/DynamicString", "format": "color" }),
             PrimitiveType::Insets => json!({ "type": "object" }),
-            PrimitiveType::Vec2 => json!({ "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }),
-            PrimitiveType::Vec3 => json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }),
-            PrimitiveType::Slot => json!({ "type": "string", "x-a2ui-slot": true }),
+            PrimitiveType::Vec2 => {
+                json!({ "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 })
+            }
+            PrimitiveType::Vec3 => {
+                json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 })
+            }
+            PrimitiveType::Slot => slot_schema_for_name(field_name),
         },
         TypeExpr::Literal { value } => match value {
             TypeLiteral::Str(s) => json!({ "const": s }),
@@ -371,7 +641,7 @@ fn type_expr_to_json_schema(ty: &TypeExpr) -> Value {
             let mut props = Map::new();
             let mut req = Vec::new();
             for f in fields {
-                props.insert(f.name.clone(), type_expr_to_json_schema(&f.ty));
+                props.insert(f.name.clone(), type_expr_to_a2ui_schema(&f.ty, &f.name));
                 if !f.optional {
                     req.push(f.name.clone());
                 }
@@ -384,17 +654,30 @@ fn type_expr_to_json_schema(ty: &TypeExpr) -> Value {
         }
         TypeExpr::Array { element } => json!({
             "type": "array",
-            "items": type_expr_to_json_schema(element),
+            "items": type_expr_to_a2ui_schema(element, field_name),
         }),
         TypeExpr::Tuple { elements } => json!({
             "type": "array",
-            "prefixItems": elements.iter().map(type_expr_to_json_schema).collect::<Vec<_>>(),
+            "prefixItems": elements
+                .iter()
+                .map(|el| type_expr_to_a2ui_schema(el, field_name))
+                .collect::<Vec<_>>(),
         }),
         TypeExpr::Union { variants } => {
             if let Some(opts) = string_literal_union(ty) {
-                json!({ "type": "string", "enum": opts })
+                json!({
+                    "anyOf": [
+                        { "type": "string", "enum": opts },
+                        { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"], "additionalProperties": false }
+                    ]
+                })
             } else {
-                json!({ "anyOf": variants.iter().map(type_expr_to_json_schema).collect::<Vec<_>>() })
+                json!({
+                    "anyOf": variants
+                        .iter()
+                        .map(|v| type_expr_to_a2ui_schema(v, field_name))
+                        .collect::<Vec<_>>()
+                })
             }
         }
     }
@@ -406,7 +689,18 @@ mod tests {
     use crate::semantic::MemoryFileLoader;
 
     #[test]
-    fn exports_a2ui_v1_catalog_from_shared_props_contracts_and_multi_target_impls() {
+    fn validates_uax31_identifiers() {
+        assert!(is_uax31_identifier("FeedStoryCard"));
+        assert!(is_uax31_identifier("_helper2"));
+        assert!(is_uax31_identifier("confirmAction"));
+        assert!(!is_uax31_identifier(""));
+        assert!(!is_uax31_identifier("123Bad"));
+        assert!(!is_uax31_identifier("bad-name"));
+        assert!(!is_uax31_identifier("bad name"));
+    }
+
+    #[test]
+    fn exports_spec_accurate_a2ui_v1_catalog_with_curation_and_dynamic_types() {
         let props = r#"
 /** Compact news feed story card with source attribution and claim count. */
 public type FeedStoryCardProps = {
@@ -423,8 +717,21 @@ public type FilterChipProps = {
   selected?: bool
   size?: "sm" | "md"
 }
+
+/** Live synthesis status banner with host-injected theme hex props. */
+public type AgentThinkingBannerProps = {
+  statusText: string
+  accentHex: string
+  groundHex: string
+  active?: bool
+}
+
+/** Internal layout helper that should NOT leak when allowlist is active. */
+public type InternalDebugRowProps = {
+  rawJson: string
+}
 "#;
-        let web = r#"
+        let web = r##"
 target html
 import "./props.pc" as api
 public component FeedStoryCard implements api.FeedStoryCardProps {
@@ -441,7 +748,18 @@ public component FilterChip implements api.FilterChipProps {
   variant size = sm | md
   render button { text label }
 }
-"#;
+public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
+  prop statusText: string = ""
+  prop accentHex: string = "#000000"
+  prop groundHex: string = "#ffffff"
+  variant active
+  render div { text statusText }
+}
+public component InternalDebugRow implements api.InternalDebugRowProps {
+  prop rawJson: string = ""
+  render pre { text rawJson }
+}
+"##;
         let ios = r#"
 target swiftui
 import "./props.pc" as api
@@ -460,26 +778,110 @@ public component FeedStoryCard implements api.FeedStoryCardProps {
         let g_web = PcGraph::load("web.pc", &loader).unwrap();
         let g_ios = PcGraph::load("ios.pc", &loader).unwrap();
 
+        let mut hidden_props = BTreeMap::new();
+        hidden_props.insert(
+            "AgentThinkingBanner".to_string(),
+            vec!["accentHex".to_string(), "groundHex".to_string()],
+        );
+        let mut allowed_parents = BTreeMap::new();
+        allowed_parents.insert("FilterChip".to_string(), vec!["Stack".to_string()]);
+        let mut functions = BTreeMap::new();
+        functions.insert(
+            "bookmarkStory".to_string(),
+            A2uiFunctionSpec {
+                description: "Toggle saved bookmark state for a story.".to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": { "storyId": { "type": "string" } },
+                    "required": ["storyId"],
+                    "additionalProperties": false
+                }),
+                allowed_callers: vec![A2uiFunctionCaller::User],
+                requires_user_activation: true,
+            },
+        );
+        // Invalid function identifier must be filtered out.
+        functions.insert(
+            "bad-fn-name".to_string(),
+            A2uiFunctionSpec {
+                description: "Invalid".to_string(),
+                parameters: json!({}),
+                allowed_callers: vec![A2uiFunctionCaller::Model],
+                requires_user_activation: false,
+            },
+        );
+
         let catalog = export_a2ui_catalog(
             &[&g_web, &g_ios],
             &A2uiCatalogOptions {
-                catalog_id: "prism/phone".to_string(),
-                title: "Prism Phone".to_string(),
-                description: "Prism UI Phone catalog".to_string(),
+                catalog_id: "prism/editorial-v1".to_string(),
+                title: "Prism Editorial".to_string(),
+                description: "Curated Prism UI catalog".to_string(),
+                allowlist: vec![
+                    "FeedStoryCard".to_string(),
+                    "FilterChip".to_string(),
+                    "AgentThinkingBanner".to_string(),
+                ],
+                hidden_props,
+                allowed_parents,
+                functions,
+                ..Default::default()
             },
         );
-        assert_eq!(catalog["a2uiVersion"], "1.0");
-        assert_eq!(catalog["catalogId"], "prism/phone");
+
+        assert_eq!(catalog["protocolVersion"], "1.0");
+        assert_eq!(catalog["catalogId"], "prism/editorial-v1");
+        assert!(catalog["instructions"].as_str().unwrap().contains("prism/editorial-v1"));
+        assert!(catalog.get("theme").is_none(), "A2UI v1.0 forbids catalog-level theme");
+        assert!(catalog.get("themeModes").is_none(), "A2UI v1.0 forbids catalog-level themeModes");
+        assert!(catalog["$defs"]["DynamicString"].is_object());
+        assert!(catalog["$defs"]["DynamicNumber"].is_object());
+        assert!(catalog["$defs"]["DynamicBoolean"].is_object());
+        assert!(catalog["$defs"]["Child"].is_object());
+        assert!(catalog["$defs"]["ChildList"].is_object());
+
+        // InternalDebugRow excluded by allowlist
+        assert!(catalog["components"].get("InternalDebugRow").is_none());
+
+        // Host-injected theme props stripped from AgentThinkingBanner
+        let banner = &catalog["components"]["AgentThinkingBanner"];
+        assert!(banner["props"]["properties"].get("accentHex").is_none());
+        assert!(banner["props"]["properties"].get("groundHex").is_none());
+        assert_eq!(banner["props"]["required"], json!(["statusText"]));
+        assert_eq!(
+            banner["props"]["properties"]["statusText"]["$ref"],
+            "#/$defs/DynamicString"
+        );
 
         let card = &catalog["components"]["FeedStoryCard"];
         assert_eq!(card["contract"], "FeedStoryCardProps");
-        assert!(card["description"].as_str().unwrap().contains("news feed story card"));
         assert_eq!(card["targets"], json!(["html", "swiftui"]));
-        assert_eq!(card["props"]["properties"]["claimCount"]["type"], "integer");
-        assert_eq!(card["props"]["required"], json!(["title", "summary", "claimCount"]));
+        assert_eq!(
+            card["props"]["properties"]["claimCount"]["$ref"],
+            "#/$defs/DynamicInteger"
+        );
+        assert_eq!(
+            card["props"]["properties"]["saved"]["$ref"],
+            "#/$defs/DynamicBoolean"
+        );
+        assert_eq!(
+            card["props"]["required"],
+            json!(["title", "summary", "claimCount"])
+        );
 
         let chip = &catalog["components"]["FilterChip"];
-        assert_eq!(chip["props"]["properties"]["size"]["enum"], json!(["sm", "md"]));
+        assert_eq!(chip["allowedParents"], json!(["Stack"]));
         assert_eq!(chip["variants"]["size"]["values"], json!(["sm", "md"]));
+
+        // Functions map includes valid UAX #31 function and drops invalid one
+        assert_eq!(
+            catalog["functions"]["bookmarkStory"]["requiresUserActivation"],
+            true
+        );
+        assert_eq!(
+            catalog["functions"]["bookmarkStory"]["allowedCallers"],
+            json!(["user"])
+        );
+        assert!(catalog["functions"].get("bad-fn-name").is_none());
     }
 }

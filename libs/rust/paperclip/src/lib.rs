@@ -44,7 +44,10 @@ pub mod tokens_export;
 pub mod tree;
 pub mod typecheck;
 
-pub use a2ui::{export_a2ui_catalog, export_a2ui_catalog_json, A2uiCatalogOptions};
+pub use a2ui::{
+    export_a2ui_catalog, export_a2ui_catalog_json, is_uax31_identifier, A2uiCatalogOptions,
+    A2uiFunctionCaller, A2uiFunctionSpec,
+};
 pub use matrix::{
     enumerate_document_matrix, MatrixCase, MatrixOptions, DEFAULT_MAX_CASES_PER_COMPONENT,
 };

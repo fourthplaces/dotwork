@@ -1,0 +1,309 @@
+/**
+ * Layer 2 Curated Prism UI A2UI v1.0 Catalog Adapter (`prism/editorial-v1`).
+ *
+ * Lives strictly OUTSIDE Paperclip core and `@fourthplaces/a2ui`:
+ * - Exposes a taste-locked two-tier catalog:
+ *   - Tier 1 (6 high-level semantic blocks): `FeedStoryCard`, `FilterChip`, `StoryCallout`,
+ *     `AskComposerBar`, `AgentThinkingBanner`, `ConfirmGate`
+ *   - Tier 2 (4 restrained layout primitives + 1 escape hatch): `Stack`, `Grid`, `Section`,
+ *     `Tabs`, `DotworkSurface`
+ * - Hides host-injected OKLCH theme props (`accentHex`, `groundHex`) from LLM payloads and
+ *   injects them reactively from the host's active Prism 12x12 OKLCH theme environment.
+ */
+
+import {
+  createCuratedCatalogAdapter,
+  h,
+  type CuratedCatalogAdapter,
+} from '../../../libs/a2ui/src/index.ts';
+
+export interface PrismOklchTheme {
+  id: string;
+  pageName: string;
+  accentName: string;
+  mode: 'light' | 'dark';
+  pageBg: string;
+  blockBg: string;
+  text: string;
+  textSecondary: string;
+  borderSubtle: string;
+  accentHex: string;
+  groundHex: string;
+}
+
+export const PRISM_OKLCH_THEMES: Record<string, PrismOklchTheme> = {
+  paperCobaltLight: {
+    id: 'paper-cobalt-light',
+    pageName: 'Paper',
+    accentName: 'Cobalt',
+    mode: 'light',
+    pageBg: 'oklch(0.985 0.004 85)',
+    blockBg: 'oklch(0.965 0.006 85)',
+    text: 'oklch(0.205 0.012 260)',
+    textSecondary: 'oklch(0.45 0.014 260)',
+    borderSubtle: 'oklch(0.88 0.008 85)',
+    accentHex: '#2563eb',
+    groundHex: '#faf8f5',
+  },
+  slateAmberDark: {
+    id: 'slate-amber-dark',
+    pageName: 'Slate',
+    accentName: 'Amber',
+    mode: 'dark',
+    pageBg: 'oklch(0.17 0.012 255)',
+    blockBg: 'oklch(0.22 0.014 255)',
+    text: 'oklch(0.95 0.006 85)',
+    textSecondary: 'oklch(0.72 0.01 255)',
+    borderSubtle: 'oklch(0.32 0.014 255)',
+    accentHex: '#f59e0b',
+    groundHex: '#13161f',
+  },
+};
+
+export const PRISM_A2UI_ALLOWLIST = [
+  // Tier 1: High-level semantic Prism / calm editorial blocks
+  'FeedStoryCard',
+  'FilterChip',
+  'StoryCallout',
+  'AskComposerBar',
+  'AgentThinkingBanner',
+  'ConfirmGate',
+  // Tier 2: Restrained layout primitives + 1 sandboxed escape hatch
+  'Stack',
+  'Grid',
+  'Section',
+  'Tabs',
+  'DotworkSurface',
+] as const;
+
+export const PRISM_A2UI_HIDDEN_PROPS: Record<string, string[]> = {
+  AgentThinkingBanner: ['accentHex', 'groundHex'],
+};
+
+export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchTheme> {
+  return createCuratedCatalogAdapter<PrismOklchTheme>({
+    catalogId: 'prism/editorial-v1',
+    hiddenPropsByComponent: PRISM_A2UI_HIDDEN_PROPS,
+    injectHostProps: (componentName, _props, theme) => {
+      if (componentName === 'AgentThinkingBanner') {
+        return {
+          accentHex: theme.accentHex,
+          groundHex: theme.groundHex,
+        };
+      }
+      return {};
+    },
+    components: {
+      // ── Tier 1: High-level semantic blocks ────────────────────────────
+      FeedStoryCard: ({ id, props, hostContext, emitAction }) =>
+        h(
+          'article',
+          {
+            'data-prism-component': 'FeedStoryCard',
+            'data-node-id': id,
+            'data-saved': String(Boolean(props.saved)),
+            style: {
+              background: hostContext.blockBg,
+              color: hostContext.text,
+              border: `1px solid ${hostContext.borderSubtle}`,
+              borderRadius: '14px',
+              padding: '16px',
+            },
+          },
+          h(
+            'div',
+            { style: { color: hostContext.accentHex, fontSize: '12px', fontWeight: 600 } },
+            `${String(props.source ?? '')} · ${String(props.timestamp ?? '')}`,
+          ),
+          h('h3', { style: { margin: '6px 0' } }, String(props.title ?? '')),
+          h(
+            'p',
+            { style: { color: hostContext.textSecondary, margin: '0 0 8px' } },
+            String(props.summary ?? ''),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => emitAction('bookmarkStory', { storyId: id, saved: !props.saved }),
+            },
+            `${String(props.claimCount ?? 0)} claims · ${props.saved ? 'Saved' : 'Save'}`,
+          ),
+        ),
+
+      FilterChip: ({ id, props, hostContext, emitAction }) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            'data-prism-component': 'FilterChip',
+            'data-selected': String(Boolean(props.selected)),
+            'data-size': String(props.size ?? 'md'),
+            style: {
+              borderRadius: '999px',
+              border: `1px solid ${props.selected ? hostContext.accentHex : hostContext.borderSubtle}`,
+              color: props.selected ? hostContext.accentHex : hostContext.text,
+              background: hostContext.blockBg,
+              padding: props.size === 'sm' ? '4px 10px' : '6px 14px',
+            },
+            onClick: () => emitAction('selectFilter', { chipId: id, label: props.label }),
+          },
+          `${String(props.label ?? '')} (${String(props.count ?? 0)})`,
+        ),
+
+      StoryCallout: ({ id, props, hostContext, emitAction }) =>
+        h(
+          'aside',
+          {
+            'data-prism-component': 'StoryCallout',
+            style: {
+              background: hostContext.blockBg,
+              borderLeft: `3px solid ${hostContext.accentHex}`,
+              padding: '14px 16px',
+              borderRadius: '10px',
+            },
+          },
+          h('div', { style: { fontSize: '11px' } }, String(props.eyebrow ?? '')),
+          h('strong', null, String(props.heading ?? '')),
+          h('p', null, String(props.noteText ?? props.notePlaceholder ?? '')),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => emitAction('submitNote', { calloutId: id, note: props.noteText }),
+            },
+            String(props.actionLabel ?? 'Save Note'),
+          ),
+        ),
+
+      AskComposerBar: ({ id, props, hostContext, emitAction }) =>
+        h(
+          'form',
+          {
+            'data-prism-component': 'AskComposerBar',
+            'data-thinking': String(Boolean(props.thinking)),
+            style: {
+              display: 'flex',
+              gap: '8px',
+              background: hostContext.blockBg,
+              border: `1px solid ${hostContext.borderSubtle}`,
+              borderRadius: '999px',
+              padding: '8px 14px',
+            },
+            onSubmit: (e: { preventDefault: () => void }) => {
+              e.preventDefault();
+              emitAction('submitPrompt', { composerId: id, prompt: props.prompt });
+            },
+          },
+          h('input', {
+            type: 'text',
+            defaultValue: String(props.prompt ?? ''),
+            placeholder: String(props.placeholder ?? 'Ask Prism...'),
+            readOnly: true,
+          }),
+          h('button', { type: 'submit' }, props.thinking ? 'Thinking…' : 'Ask'),
+        ),
+
+      AgentThinkingBanner: ({ props, hostContext }) =>
+        h(
+          'div',
+          {
+            'data-prism-component': 'AgentThinkingBanner',
+            'data-active': String(Boolean(props.active)),
+            'data-accent-hex': String(props.accentHex),
+            'data-ground-hex': String(props.groundHex),
+            'data-oklch-theme': hostContext.id,
+            style: {
+              background: String(props.groundHex),
+              color: hostContext.text,
+              border: `1px solid ${String(props.accentHex)}`,
+              borderRadius: '12px',
+              padding: '10px 14px',
+            },
+          },
+          String(props.statusText ?? ''),
+        ),
+
+      ConfirmGate: ({ id, props, hostContext, emitAction }) =>
+        h(
+          'div',
+          {
+            'data-prism-component': 'ConfirmGate',
+            style: {
+              background: hostContext.blockBg,
+              border: `1px solid ${hostContext.accentHex}`,
+              borderRadius: '12px',
+              padding: '14px',
+            },
+          },
+          h('strong', null, String(props.title ?? 'Confirm action')),
+          h('p', null, String(props.summary ?? '')),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () =>
+                emitAction('confirmAction', {
+                  gateId: id,
+                  actionId: props.actionId,
+                  approved: true,
+                }),
+            },
+            String(props.confirmLabel ?? 'Approve'),
+          ),
+        ),
+
+      // ── Tier 2: Restrained layout primitives + 1 escape hatch ─────────
+      Stack: ({ props, children }) =>
+        h(
+          'div',
+          {
+            'data-prism-layout': 'Stack',
+            style: {
+              display: 'flex',
+              flexDirection: props.direction === 'row' ? 'row' : 'column',
+              gap: `${Number(props.gap ?? 12)}px`,
+            },
+          },
+          children,
+        ),
+
+      Grid: ({ props, children }) =>
+        h(
+          'div',
+          {
+            'data-prism-layout': 'Grid',
+            style: {
+              display: 'grid',
+              gridTemplateColumns: `repeat(${Math.max(1, Number(props.columns ?? 2))}, minmax(0, 1fr))`,
+              gap: `${Number(props.gap ?? 12)}px`,
+            },
+          },
+          children,
+        ),
+
+      Section: ({ props, children }) =>
+        h(
+          'section',
+          { 'data-prism-layout': 'Section' },
+          props.title ? h('h2', null, String(props.title)) : null,
+          children,
+        ),
+
+      Tabs: ({ props, children }) =>
+        h(
+          'div',
+          { 'data-prism-layout': 'Tabs', 'data-active-tab': String(props.activeTab ?? '') },
+          children,
+        ),
+
+      DotworkSurface: ({ props, hostContext }) =>
+        h('div', {
+          'data-prism-escape-hatch': 'DotworkSurface',
+          'data-bundle': String(props.bundle ?? ''),
+          'data-fallback': 'metal,webgpu,webgl2,static-svg,calm',
+          'data-theme': hostContext.id,
+        }),
+    },
+  });
+}

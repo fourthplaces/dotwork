@@ -7,11 +7,15 @@
       "@dotwork/engine-kit": ["./libs/code-runtime/src/index.ts"],
       "@dotwork/bundler-core": ["./libs/bundler-core/src/index.ts"],
       "@dotwork/vite": ["./libs/vite/src/index.ts"],
-      "@dotwork/live-bar": ["./libs/live-bar/src/index.ts"]
+      "@dotwork/live-bar": ["./libs/live-bar/src/index.ts"],
+      "@fourthplaces/a2ui": ["./libs/a2ui/src/index.ts"]
     }
   },
   "include": [
     "types/**/*.d.ts",
+    "libs/a2ui/src/**/*.ts",
+    "libs/a2ui/src/**/*.tsx",
+    "libs/a2ui/test/**/*.ts",
     "libs/stage-protocol/src/**/*.ts",
     "libs/stage-protocol/test/**/*.ts",
     "libs/code-runtime/src/**/*.ts",

@@ -45,6 +45,8 @@ struct BuildCliOpts {
     lib_mode: bool,
     lib_out_dir: Option<String>,
     a2ui_out: Option<Option<String>>,
+    a2ui_allow: Vec<String>,
+    a2ui_hide_props: Vec<String>,
     check_only: bool,
     watch_mode: bool,
     watch_interval_ms: u64,
@@ -83,6 +85,32 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
                 } else {
                     opts.a2ui_out = Some(None);
                 }
+            }
+            "--a2ui-allow" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork build: --a2ui-allow requires a comma-separated component list.");
+                    return exit::USAGE;
+                };
+                opts.a2ui_allow.extend(
+                    val.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                );
+            }
+            "--a2ui-hide-prop" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork build: --a2ui-hide-prop requires a comma-separated prop list.");
+                    return exit::USAGE;
+                };
+                opts.a2ui_hide_props.extend(
+                    val.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                );
             }
             "--target" | "-t" => {
                 i += 1;
@@ -1003,6 +1031,9 @@ let package = Package(\n\
             description: format!(
                 "A2UI v1.0 multi-target component catalog generated from `{project_slug}` Paperclip contracts."
             ),
+            allowlist: opts.a2ui_allow.clone(),
+            global_hidden_props: opts.a2ui_hide_props.clone(),
+            ..Default::default()
         };
         match export_a2ui_catalog_json(&graph_refs, &a2ui_opts) {
             Ok(catalog_json) => {
