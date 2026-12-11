@@ -58,6 +58,19 @@ pub enum DiagnosticAltitude {
     Lint,
 }
 
+/// Machine-actionable byte-span text edit attached to a [`Diagnostic`].
+/// When `target_text` is `Some(needle)`, callers locate `needle` inside `source[start_byte..end_byte]`
+/// (or on `diagnostic.line` if `start_byte == end_byte`) and replace only that exact token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextEdit {
+    pub start_byte: usize,
+    pub end_byte: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_text: Option<String>,
+    pub replacement: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
@@ -71,6 +84,8 @@ pub struct Diagnostic {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<TextEdit>,
 }
 
 /// Structural role of a target primitive element within a Paperclip document.
@@ -487,6 +502,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                 code: "pc.unknown_target".to_string(),
                 message: format!("Unregistered target `{target}` (no schema registered).{dym}"),
                 hint: Some(avail),
+                fix: None,
             });
             continue;
         };
@@ -559,6 +575,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                     code: "pc.duplicate_component".to_string(),
                     message: format!("Duplicate component declaration `{}`.", comp.name),
                     hint: Some("Rename or merge one of the duplicate component definitions.".to_string()),
+                    fix: None,
                 });
             }
 
@@ -634,6 +651,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                     code: "pc.empty_render".to_string(),
                     message: format!("Component `{}` has no `render` block.", comp.name),
                     hint: Some("Add a `render <element> root { ... }` block so this component renders.".to_string()),
+                    fix: None,
                 });
             }
         }
@@ -669,6 +687,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                             imp.namespace, imp.path
                         ),
                         hint: Some("Remove the unused import or reference a token, style, or component from it.".to_string()),
+                        fix: None,
                     });
                 }
             }
@@ -766,6 +785,7 @@ fn validate_component_contract(
                 "Import an untargeted `.pc` file declaring `public type ...Props = { ... }` and check the namespace/name."
                     .to_string(),
             ),
+            fix: None,
         });
         return;
     };
@@ -785,6 +805,7 @@ fn validate_component_contract(
                 td.name
             ),
             hint: Some(format!("Define `public type {} = {{ ... }}` as a record of props/variants/slots.", td.name)),
+            fix: None,
         });
         return;
     };
@@ -828,6 +849,7 @@ fn validate_component_contract(
                         "Add `slot {}` inside `{}`'s render tree.",
                         field.name, comp.name
                     )),
+                    fix: None,
                 });
             }
             continue;
@@ -882,6 +904,7 @@ fn validate_component_contract(
                             field.name,
                             expected_literals.join(" | ")
                         )),
+                        fix: None,
                     });
                 }
                 continue;
@@ -908,6 +931,7 @@ fn validate_component_contract(
                     field.name,
                     comp.name
                 )),
+                fix: None,
             });
             continue;
         };
@@ -946,6 +970,7 @@ fn validate_component_contract(
                     "Align `prop {}` on `{}` with `{}`.",
                     field.name, comp.name, td.name
                 )),
+                fix: None,
             });
         }
     }
@@ -978,6 +1003,7 @@ fn collect_and_check_duplicate_slots(
                             "Component `{comp_name}` declares duplicate slot `{name}`."
                         ),
                         hint: Some("Give each slot inside a component a unique name.".to_string()),
+                        fix: None,
                     });
                 }
                 for nested in children {
@@ -1061,6 +1087,7 @@ fn validate_element(
                             target_comp.name
                         ),
                         hint: Some(hint),
+                        fix: None,
                     });
                 } else if !el.children.is_empty() {
                     let child_wraps_parent = registry.get(child_target).is_some_and(|cs| {
@@ -1088,6 +1115,7 @@ fn validate_element(
                                     target_comp.name
                                 ),
                                 hint: Some("Pass values via named props or style the mount box with `style { ... }`.".to_string()),
+                                fix: None,
                             });
                         }
                     }
@@ -1146,6 +1174,7 @@ fn validate_element(
                     el.tag
                 ),
                 hint: Some(hint),
+                fix: None,
             });
         } else if graph.has_private_component(file, ns, &el.tag) {
             diags.push(Diagnostic {
@@ -1160,6 +1189,7 @@ fn validate_element(
                     el.tag, el.tag
                 ),
                 hint: Some(format!("Mark `public component {}` in `{ns}` to export it.", el.tag)),
+                fix: None,
             });
         } else {
             let (best_comp, available) = graph.suggest_component(file, Some(ns), &el.tag);
@@ -1186,6 +1216,7 @@ fn validate_element(
                 code: "pc.unknown_component".to_string(),
                 message: format!("Unknown imported component `{ns}.{}`.{dym}", el.tag),
                 hint: Some(hint),
+                fix: None,
             });
         }
     } else if let Some(elem_schema) = schema.elements.iter().find(|e| e.tag == el.tag) {
@@ -1206,6 +1237,7 @@ fn validate_element(
                             el.tag, schema.id
                         ),
                         hint: Some(format!("Allowed arguments: {}", allowed.join(", "))),
+                        fix: None,
                     });
                 }
             }
@@ -1254,6 +1286,7 @@ fn validate_element(
             } else {
                 Some(hint_parts.join(". "))
             },
+            fix: None,
         });
     } else if schema.allow_unknown_elements
         && is_pascal_case(&el.tag)
@@ -1283,6 +1316,7 @@ fn validate_element(
             code: "pc.unknown_component".to_string(),
             message: format!("Unknown component `{}`.{dym}", el.tag),
             hint: Some(hint),
+            fix: None,
         });
     }
 
@@ -1410,6 +1444,7 @@ fn validate_component_instance_inserts(
                         target_comp.name
                     ),
                     hint: Some(hint),
+                    fix: None,
                 });
             }
         }
@@ -1480,6 +1515,7 @@ fn validate_component_instance_overrides(
                     target_comp.name
                 ),
                 hint: Some(hint),
+                fix: None,
             });
         }
         for st in &ov.styles {
@@ -1619,6 +1655,7 @@ fn dfs_cycle(
                             cycle_chain.join(" -> ")
                         ),
                         hint: Some("Break the cycle with a `slot` instead of instantiating the component recursively.".to_string()),
+                        fix: None,
                     });
                 }
             } else if !visited.contains(&next) {
@@ -1650,6 +1687,7 @@ fn validate_font_decls(
                 code: "pc.font_missing_source".to_string(),
                 message: format!("Font `{}` must declare `src` (local font file) or `url` (web stylesheet).", font.name),
                 hint: Some("Add `src: asset(\"./fonts/MyFont.woff2\")` or `url: \"https://fonts.googleapis.com/...\"`.".to_string()),
+                fix: None,
             });
         }
     }
@@ -1682,6 +1720,7 @@ fn validate_token_file_purity(
                 "Keep token files pure `token`s so every engine can share them, or add `target <engine>` to declare styles."
                     .to_string(),
             ),
+            fix: None,
         });
     }
     for tr in triggers {
@@ -1701,6 +1740,7 @@ fn validate_token_file_purity(
                     "Use universal queries (`viewport.width < 640px`, `system.contrast == \"more\"`, `input.pointer == \"coarse\"`) in token files, or move CSS triggers into a `target html` file."
                         .to_string(),
                 ),
+                fix: None,
             });
         }
     }
@@ -1721,6 +1761,7 @@ fn validate_token_file_purity(
                     "Use universal queries (`viewport.width < 640px`, `system.colorScheme == \"dark\"`) in token files, or attach CSS triggers in a `target html` file."
                         .to_string(),
                 ),
+                fix: None,
             });
         }
     }
@@ -1780,6 +1821,7 @@ fn validate_token_variant_blocks(
                             vpath.display()
                         ),
                         hint: Some(hint),
+                        fix: None,
                     });
                 }
             }
@@ -1911,6 +1953,7 @@ fn validate_component_motion(
                 comp.name
             ),
             hint: Some(format!("Declare `variant {state}` inside `{}`.", comp.name)),
+            fix: None,
         });
     };
 
@@ -1938,6 +1981,7 @@ fn validate_component_motion(
                         "Declare `public transition {} {{ ... }}` or import the file defining it.",
                         ext.segments.last().map(String::as_str).unwrap_or("preset")
                     )),
+                    fix: None,
                 });
             }
         }
@@ -2034,6 +2078,7 @@ fn validate_component_motion(
                                 ""
                             }
                         )),
+                        fix: None,
                     });
                 }
             }
@@ -2079,6 +2124,7 @@ fn validate_component_triggers(
                                     hint: Some(format!(
                                         "Triggers must come from a `{current_target}` file."
                                     )),
+                                    fix: None,
                                 });
                             }
                         }
@@ -2118,6 +2164,7 @@ fn validate_style_block(
                 hint: Some(
                     "Anchor `style global` inside a `slot`, a named `public style`, or a host element so its scope stays bounded. For app-wide resets, use `global_styles` in `dotwork.toml`.".to_string(),
                 ),
+                fix: None,
             });
         } else if trimmed.is_empty() {
             diags.push(Diagnostic {
@@ -2129,6 +2176,7 @@ fn validate_style_block(
                 code: "pc.empty_global_style_target".to_string(),
                 message: "Empty target in `style global \"\"`.".to_string(),
                 hint: Some("Specify the descendant target to style, e.g. `style global \"blockquote\"`.".to_string()),
+                fix: None,
             });
         } else if let Err(reason) = crate::ast::validate_global_style_target(trimmed) {
             diags.push(Diagnostic {
@@ -2142,6 +2190,7 @@ fn validate_style_block(
                 hint: Some(
                     "Use a plain descendant selector (e.g. `h1, h2`, `blockquote`, `.cm-scroller`) without `{`, `}`, `;`, `@`, `<`, or unbalanced delimiters.".to_string(),
                 ),
+                fix: None,
             });
         } else if let Some(sch) = schema {
             let allowed = sch.allow_arbitrary_global_style_targets
@@ -2166,6 +2215,7 @@ fn validate_style_block(
                         "`style global \"{trimmed}\"` is not supported on `target {current_target}`."
                     ),
                     hint: Some(hint),
+                    fix: None,
                 });
             }
         }
@@ -2183,6 +2233,7 @@ fn validate_style_block(
                     "CSS pseudo selector `style \"{pseudo}\"` is only supported on `target html` (found on `{current_target}`)."
                 ),
                 hint: Some("Remove the CSS pseudo selector or move this style to a `target html` file.".to_string()),
+                fix: None,
             });
         } else if let Err((msg, hint)) = validate_style_pseudo(pseudo) {
             diags.push(Diagnostic {
@@ -2194,6 +2245,7 @@ fn validate_style_block(
                 code: "pc.invalid_style_pseudo".to_string(),
                 message: msg,
                 hint,
+                fix: None,
             });
         }
     }
@@ -2231,6 +2283,7 @@ fn validate_style_block(
                     code: "pc.unknown_variant".to_string(),
                     message: format!("Style references undeclared variant `{v}`.{dym}"),
                     hint: Some(hint),
+                    fix: None,
                 });
             }
         }
@@ -2261,6 +2314,7 @@ fn validate_style_block(
                             hint: Some(format!(
                                 "Style mixins are engine-specific and must come from a `{current_target}` file."
                             )),
+                            fix: None,
                         });
                     }
                 }
@@ -2295,6 +2349,7 @@ fn validate_style_block(
                 hint: Some(
                     "Place `style variant ...`, `style \"::...\"`, or `style global \"...\"` as a sibling block directly inside the element or `slot`.".to_string(),
                 ),
+                fix: None,
             });
             continue;
         }
@@ -2311,6 +2366,7 @@ fn validate_style_block(
                     hint: Some(
                         "Combine modifiers on one line (e.g. `style variant hover \"::before\" { ... }`) so each state maps cleanly to a single Studio Inspector tab.".to_string(),
                     ),
+                    fix: None,
                 });
             }
         }
@@ -2365,6 +2421,7 @@ fn validate_mode_arg(
                     "Reference a declared `public variant` (e.g. `mode: t.block` or `mode: [t.dark, t.block]`)."
                         .to_string(),
                 ),
+                fix: None,
             });
         }
     }
@@ -2444,6 +2501,7 @@ fn build_unknown_token_diag(
         ns_candidates.extend(graph.local_namespaces(file));
         let best_ns = suggest_closest(bad_alias, ns_candidates.iter().map(String::as_str))
             .map(str::to_string);
+        let mut fix_edit: Option<TextEdit> = None;
         let suffix = if let Some(ref alias) = best_ns {
             let mut candidate_segs = vec![alias.clone()];
             candidate_segs.extend_from_slice(&path.segments[1..]);
@@ -2456,6 +2514,12 @@ fn build_unknown_token_diag(
                 } else {
                     rewritten.display()
                 };
+                fix_edit = Some(TextEdit {
+                    start_byte: span.start,
+                    end_byte: span.end,
+                    target_text: Some(ref_label.clone()),
+                    replacement: suggested.clone(),
+                });
                 format!(" Did you mean `{suggested}`?")
             } else {
                 format!(" Did you mean import alias `{alias}`?")
@@ -2464,11 +2528,18 @@ fn build_unknown_token_diag(
             let (best_tok, _) = graph.suggest_token(file, path);
             best_tok
                 .map(|b| {
-                    if is_var_syntax {
-                        format!(" Did you mean `var({b})`?")
+                    let suggested = if is_var_syntax {
+                        format!("var({b})")
                     } else {
-                        format!(" Did you mean `{b}`?")
-                    }
+                        b
+                    };
+                    fix_edit = Some(TextEdit {
+                        start_byte: span.start,
+                        end_byte: span.end,
+                        target_text: Some(ref_label.clone()),
+                        replacement: suggested.clone(),
+                    });
+                    format!(" Did you mean `{suggested}`?")
                 })
                 .unwrap_or_default()
         };
@@ -2503,6 +2574,7 @@ fn build_unknown_token_diag(
                 "{head} `{ref_label}`: unknown import alias `{bad_alias}`.{suffix}"
             ),
             hint: Some(hint),
+            fix: fix_edit,
         };
     }
 
@@ -2520,18 +2592,27 @@ fn build_unknown_token_diag(
                 "{head} `{ref_label}`: token `{tok_name}` exists in `{alias}` but is not marked `public`."
             ),
             hint: Some(format!("Mark `public token {tok_name}` in `{alias}` to export it.")),
+            fix: None,
         };
     }
 
     let (best, available) = graph.suggest_token(file, path);
+    let mut fix_edit: Option<TextEdit> = None;
     let dym = best
         .as_deref()
         .map(|b| {
-            if is_var_syntax {
-                format!(" Did you mean `var({b})`?")
+            let suggested = if is_var_syntax {
+                format!("var({b})")
             } else {
-                format!(" Did you mean `{b}`?")
-            }
+                b.to_string()
+            };
+            fix_edit = Some(TextEdit {
+                start_byte: span.start,
+                end_byte: span.end,
+                target_text: Some(ref_label.clone()),
+                replacement: suggested.clone(),
+            });
+            format!(" Did you mean `{suggested}`?")
         })
         .unwrap_or_default();
     let hint = if available.is_empty() {
@@ -2557,6 +2638,7 @@ fn build_unknown_token_diag(
         code: "pc.unknown_token".to_string(),
         message: format!("{head} `{ref_label}`.{dym}"),
         hint: Some(hint),
+        fix: fix_edit,
     }
 }
 
@@ -2573,12 +2655,20 @@ fn build_unknown_style_mixin_diag(
         ns_candidates.extend(graph.local_namespaces(file));
         let best_ns = suggest_closest(bad_alias, ns_candidates.iter().map(String::as_str))
             .map(str::to_string);
+        let mut fix_edit: Option<TextEdit> = None;
         let dym = if let Some(ref alias) = best_ns {
             let mut segs = vec![alias.clone()];
             segs.extend_from_slice(&ext.segments[1..]);
             let rewritten = RefPath { segments: segs };
             if graph.resolve_style_mixin(file, &rewritten).is_some() {
-                format!(" Did you mean `{}`?", rewritten.display())
+                let suggested = rewritten.display();
+                fix_edit = Some(TextEdit {
+                    start_byte: span.start,
+                    end_byte: span.end,
+                    target_text: Some(display.clone()),
+                    replacement: suggested.clone(),
+                });
+                format!(" Did you mean `{suggested}`?")
             } else {
                 format!(" Did you mean import alias `{alias}`?")
             }
@@ -2616,6 +2706,7 @@ fn build_unknown_style_mixin_diag(
                 "Cannot resolve `style extends {display}`: unknown import alias `{bad_alias}`.{dym}"
             ),
             hint: Some(hint),
+            fix: fix_edit,
         };
     }
 
@@ -2633,13 +2724,23 @@ fn build_unknown_style_mixin_diag(
                 "Cannot resolve `style extends {display}`: style `{name}` exists in `{alias}` but is not marked `public`."
             ),
             hint: Some(format!("Mark `public style {name}` in `{alias}` to export it.")),
+            fix: None,
         };
     }
 
     let (best, available) = graph.suggest_style_mixin(file, ext);
+    let mut fix_edit: Option<TextEdit> = None;
     let dym = best
         .as_deref()
-        .map(|b| format!(" Did you mean `{b}`?"))
+        .map(|b| {
+            fix_edit = Some(TextEdit {
+                start_byte: span.start,
+                end_byte: span.end,
+                target_text: Some(display.clone()),
+                replacement: b.to_string(),
+            });
+            format!(" Did you mean `{b}`?")
+        })
         .unwrap_or_default();
     let hint = if available.is_empty() {
         "Make sure the mixin exists and is marked `public` if imported.".to_string()
@@ -2658,6 +2759,7 @@ fn build_unknown_style_mixin_diag(
         code: "pc.unknown_style_mixin".to_string(),
         message: format!("Cannot resolve `style extends {display}`.{dym}"),
         hint: Some(hint),
+        fix: fix_edit,
     }
 }
 
@@ -2743,6 +2845,7 @@ fn validate_component_instance_args(
                     target_comp.name
                 ),
                 hint: Some(hint),
+                fix: None,
             });
             continue;
         }
@@ -2763,6 +2866,7 @@ fn validate_component_instance_args(
                     "Component variants are state predicates (pin with `true`/`false`). For shared cross-component modes, declare a `public variant` in an untargeted `theme.pc` file; for dynamic values, declare a `prop`."
                         .to_string(),
                 ),
+                fix: None,
             });
             continue;
         }
@@ -2787,6 +2891,7 @@ fn validate_component_instance_args(
                             target_comp.name
                         ),
                         hint: Some(format!("Valid values: {}", valid_states.join(" | "))),
+                        fix: None,
                     });
                 }
             }
@@ -2845,6 +2950,7 @@ fn run_workspace_lints(graph: &PcGraph, diags: &mut Vec<Diagnostic>) {
                     code: "pc.unused_token".to_string(),
                     message: format!("Unused private token `{}`.", tok.name),
                     hint: Some("Remove it, reference it, or mark it `public` if exported.".to_string()),
+                    fix: None,
                 });
             }
         }
@@ -2861,6 +2967,7 @@ fn run_workspace_lints(graph: &PcGraph, diags: &mut Vec<Diagnostic>) {
                     code: "pc.unused_component".to_string(),
                     message: format!("Unused private component `{}`.", comp.name),
                     hint: Some("Remove it, instantiate it, or mark it `public`.".to_string()),
+                    fix: None,
                 });
             }
         }
@@ -3089,6 +3196,7 @@ fn check_hardcoded_expr(
                             "`{prop_name}: {val_key}` matches imported token `{token_ref}`."
                         ),
                         hint: Some(format!("Use `{token_ref}` instead of `{val_key}`.")),
+                        fix: None,
                     });
                 }
             }

@@ -436,13 +436,15 @@ impl SessionStore {
                 })
                 .unwrap_or((false, None))
         };
-        let can_capture_live = if has_channel_ui {
-            eligible_client_id
-                .as_deref()
-                .is_some_and(|cid| self.live_bridge.has_client(session_id, cid))
-        } else {
-            self.live_bridge.has_live_client(session_id)
-        };
+        let has_pc_overrides = plan.has_pc_overrides();
+        let can_capture_live = !has_pc_overrides
+            && if has_channel_ui {
+                eligible_client_id
+                    .as_deref()
+                    .is_some_and(|cid| self.live_bridge.has_client(session_id, cid))
+            } else {
+                self.live_bridge.has_live_client(session_id)
+            };
         if can_capture_live {
             if let Ok(out) = self
                 .live_bridge
@@ -455,7 +457,14 @@ impl SessionStore {
                 .await
             {
                 if let Some(first) = out.frames.first() {
-                    if matches!(plan, CapturePlan::Single { preview_patch: None, .. }) {
+                    if matches!(
+                        plan,
+                        CapturePlan::Single {
+                            preview_patch: None,
+                            ..
+                        }
+                    ) && !has_pc_overrides
+                    {
                         let mut guard = self.sessions.write();
                         if let Some(s) = guard.get_mut(session_id) {
                             s.set_preview_png_silent(&first.png_bytes);
@@ -465,11 +474,26 @@ impl SessionStore {
                 return Ok(out);
             }
         }
-        // Pluggable remote/headless renderer fallback (e.g. offscreen wgpu or remote render worker).
+        // Pluggable remote/headless renderer fallback (e.g. offscreen wgpu or test renderer).
         if let Some(ref renderer) = self.fallback_renderer {
             if let Ok(out) = renderer.capture(session_id, plan).await {
                 return Ok(out);
             }
+        }
+        // Isolated loopback headless Chrome HTML fallback for Paperclip `target html` sessions
+        // (supports uncommitted candidate `pc_overrides` without touching committed session state).
+        if let Ok(Some(out)) = self
+            .render_pc_html_headless_loopback(session_id, plan.pc_overrides())
+            .await
+        {
+            return Ok(out);
+        }
+        // Invariant I3: NEVER fall back to stale `cached-preview` for uncommitted candidate edits.
+        if has_pc_overrides {
+            return Err(
+                "Candidate visual capture unavailable (no headless renderer or Chrome binary available for uncommitted pc_overrides)."
+                    .to_string(),
+            );
         }
         // Final fallback: return cached preview_png when available so offline/headless MCP calls still have eyes.
         let cached = {
@@ -494,4 +518,174 @@ impl SessionStore {
         }
     }
 
+    async fn render_pc_html_headless_loopback(
+        &self,
+        session_id: &str,
+        pc_overrides: Option<&BTreeMap<String, String>>,
+    ) -> Result<Option<CaptureOutput>, String> {
+        let Some(chrome) = discover_headless_chrome_bin() else {
+            return Ok(None);
+        };
+        let (entry_path, mut pc_files) = {
+            let guard = self.sessions.read();
+            let Some(s) = guard.get(session_id) else {
+                return Ok(None);
+            };
+            let files = s.workspace.text_map_under("pc/");
+            let entry = s
+                .pc_entries
+                .iter()
+                .find(|e| e.active && e.target.eq_ignore_ascii_case("html"))
+                .or_else(|| s.pc_entries.iter().find(|e| e.target.eq_ignore_ascii_case("html")))
+                .map(|e| e.path.clone());
+            (entry, files)
+        };
+        let mut target_entry = entry_path;
+        if let Some(overrides) = pc_overrides {
+            for (k, v) in overrides {
+                let rel = k.trim_start_matches('/').trim_start_matches("pc/").to_string();
+                if !rel.is_empty() && !rel.contains("..") {
+                    if target_entry.is_none() {
+                        target_entry = Some(rel.clone());
+                    }
+                    pc_files.insert(rel, v.clone());
+                }
+            }
+        }
+        let Some(entry) = target_entry else {
+            return Ok(None);
+        };
+        let loader = paperclip::MemoryFileLoader { files: pc_files };
+        let Ok(graph) = paperclip::PcGraph::load(&entry, &loader) else {
+            return Ok(None);
+        };
+        let Ok(doc) = graph.entry_doc() else {
+            return Ok(None);
+        };
+        if doc.target.as_deref().unwrap_or("html") != "html" {
+            return Ok(None);
+        }
+        let Ok(lowered) = paperclip_html::lower_html_css(&graph) else {
+            return Ok(None);
+        };
+        let cases = paperclip::enumerate_document_matrix(
+            &graph,
+            &entry,
+            &paperclip::MatrixOptions::default(),
+        );
+        if cases.is_empty() {
+            return Ok(None);
+        }
+        let (html_doc, sheet_w, sheet_h) =
+            paperclip_html::emit_html_matrix_sheet(&lowered, &cases, &entry);
+
+        let is_candidate = pc_overrides.is_some_and(|m| !m.is_empty());
+        let html_bytes = Arc::new(html_doc.into_bytes());
+
+        // Serve matrix HTML over an ephemeral loopback listener (zero `file://`, zero cross-file bypass).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("bind loopback capture server: {e}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| format!("loopback local_addr: {e}"))?;
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let html_for_srv = html_bytes.clone();
+        let srv_handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    accept_res = listener.accept() => {
+                        let Ok((mut sock, _)) = accept_res else { break };
+                        let body = html_for_srv.clone();
+                        tokio::spawn(async move {
+                            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                            let mut req_buf = [0u8; 1024];
+                            let _ = sock.read(&mut req_buf).await;
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = sock.write_all(hdr.as_bytes()).await;
+                            let _ = sock.write_all(&body).await;
+                            let _ = sock.shutdown().await;
+                        });
+                    }
+                }
+            }
+        });
+
+        let tmp_dir = tempfile::tempdir().map_err(|e| format!("capture tempdir: {e}"))?;
+        let profile_dir = tmp_dir.path().join("chrome-profile");
+        let out_png = tmp_dir.path().join("capture.png");
+        let url = format!("http://{addr}/matrix.html");
+
+        let mut cmd = tokio::process::Command::new(&chrome);
+        cmd.args([
+            "--headless=new",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-gpu",
+            "--virtual-time-budget=1200",
+            &format!("--user-data-dir={}", profile_dir.display()),
+            &format!("--window-size={sheet_w},{sheet_h}"),
+            &format!("--screenshot={}", out_png.display()),
+            &url,
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+
+        let run_res = tokio::time::timeout(std::time::Duration::from_secs(8), cmd.status()).await;
+        let _ = shutdown_tx.send(());
+        let _ = srv_handle.await;
+
+        let Ok(Ok(status)) = run_res else {
+            return Ok(None);
+        };
+        if !status.success() || !out_png.is_file() {
+            return Ok(None);
+        }
+        let png = std::fs::read(&out_png).map_err(|e| format!("read capture png: {e}"))?;
+        let source = if is_candidate {
+            "headless-chrome-candidate"
+        } else {
+            "headless-chrome"
+        };
+        Ok(Some(CaptureOutput {
+            frames: vec![crate::filmstrip::CapturedFrame {
+                label: if is_candidate { "candidate".to_string() } else { "matrix".to_string() },
+                png_bytes: png.clone(),
+            }],
+            contact_sheet_png: Some(png),
+            metrics: None,
+            source: source.to_string(),
+        }))
+    }
+}
+
+fn discover_headless_chrome_bin() -> Option<PathBuf> {
+    if std::env::var("DOTWORK_DISABLE_HEADLESS_CHROME").is_ok_and(|v| v == "1" || v == "true") {
+        return None;
+    }
+    if let Ok(explicit) = std::env::var("CHROME_PATH") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for candidate in [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ] {
+        let p = PathBuf::from(candidate);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
 }

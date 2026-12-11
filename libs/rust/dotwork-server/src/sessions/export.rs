@@ -415,6 +415,7 @@ impl SessionStore {
                         &CapturePlan::Single {
                             at_secs: None,
                             preview_patch: None,
+                            pc_overrides: BTreeMap::new(),
                         },
                     )
                     .await
@@ -486,6 +487,7 @@ impl SessionStore {
                         &CapturePlan::Single {
                             at_secs: None,
                             preview_patch: None,
+                            pc_overrides: BTreeMap::new(),
                         },
                     )
                     .await?;
@@ -526,6 +528,7 @@ impl SessionStore {
                         &CapturePlan::Single {
                             at_secs: None,
                             preview_patch: None,
+                            pc_overrides: BTreeMap::new(),
                         },
                     )
                     .await?;

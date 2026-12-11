@@ -1,0 +1,13 @@
+[package]
+name = "dotwork-mcp-schema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Pure, zero-I/O canonical MCP tool definitions, profiles, capability allowlists, VerificationReceipt, and StallBreaker shared by dotwork-cli and dotwork-server."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"

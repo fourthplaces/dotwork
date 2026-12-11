@@ -2488,8 +2488,15 @@ async fn list_gallery_projects(State(store): State<Arc<SessionStore>>) -> Respon
     .into_response()
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct McpQuery {
+    #[serde(default)]
+    profile: Option<String>,
+}
+
 async fn mcp_rpc(
     State(store): State<Arc<SessionStore>>,
+    Query(query): Query<McpQuery>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -2552,13 +2559,20 @@ async fn mcp_rpc(
         .get("x-dotwork-window")
         .and_then(|v| v.to_str().ok())
         .and_then(crate::channel::sanitize_window_id);
+    let profile = query
+        .profile
+        .as_deref()
+        .or_else(|| headers.get("x-dotwork-profile").and_then(|v| v.to_str().ok()))
+        .and_then(dotwork_mcp_schema::ToolProfile::parse)
+        .unwrap_or(dotwork_mcp_schema::ToolProfile::Coding);
     let verified_proxy = crate::channel_routes::resolve_verified_proxy_principal(&headers);
-    let reply = mcp::handle_rpc_with_proxy_and_window(
+    let reply = mcp::handle_rpc_with_proxy_window_profile(
         store,
         session_client_name.as_deref(),
         effective_mcp_sid,
         verified_proxy.as_ref(),
         explicit_window_id.as_deref(),
+        profile,
         val,
     )
     .await;

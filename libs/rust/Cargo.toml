@@ -25,6 +25,8 @@ members = [
     "paperclip-native",
     # Dotwork target adapter for Paperclip (`dotwork/skin` and `dotwork/brushwork`).
     "dotwork-paperclip",
+    # Pure, zero-I/O canonical MCP tool definitions, profiles, and capability allowlists.
+    "dotwork-mcp-schema",
     # Paperclip (.pc) Language Server Protocol (LSP) server (`pc-lsp`) for IDE DX.
     "paperclip-lsp",
     # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`).
@@ -69,4 +71,5 @@ paperclip = { path = "paperclip" }
 paperclip-html = { path = "paperclip-html" }
 paperclip-native = { path = "paperclip-native" }
 dotwork-paperclip = { path = "dotwork-paperclip" }
+dotwork-mcp-schema = { path = "dotwork-mcp-schema" }
 paperclip-lsp = { path = "paperclip-lsp" }

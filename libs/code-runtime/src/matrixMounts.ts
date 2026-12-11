@@ -24,9 +24,11 @@ export interface MatrixCanvasAudit {
   target: string;
   width: number;
   height: number;
-  status: 'ok' | 'blank_transparent' | 'solid_uniform' | 'zero_size';
+  status: 'ok' | 'blank_transparent' | 'solid_uniform' | 'zero_size' | 'readback_error';
   nonTransparentRatio: number;
   uniqueColors: number;
+  animationFrozen?: boolean;
+  reducedMotionSafe?: boolean;
 }
 
 export interface MatrixEngineAuditReport {
@@ -34,15 +36,21 @@ export interface MatrixEngineAuditReport {
   shaderErrors: MatrixEngineError[];
   runtimeErrors: MatrixEngineError[];
   overlayPointerBlocks: string[];
+  overlayOcclusions: string[];
   canvasAudits: MatrixCanvasAudit[];
   passed: boolean;
 }
 
-export function auditCanvasPixels(canvas: HTMLCanvasElement, target: string): MatrixCanvasAudit {
+function sampleCanvasFingerprint(canvas: HTMLCanvasElement): {
+  status: MatrixCanvasAudit['status'];
+  nonTransparentRatio: number;
+  uniqueColors: number;
+  digest: string;
+} {
   const w = canvas.width || 0;
   const h = canvas.height || 0;
   if (w <= 0 || h <= 0) {
-    return { target, width: w, height: h, status: 'zero_size', nonTransparentRatio: 0, uniqueColors: 0 };
+    return { status: 'zero_size', nonTransparentRatio: 0, uniqueColors: 0, digest: '' };
   }
   try {
     const probe = document.createElement('canvas');
@@ -52,20 +60,26 @@ export function auditCanvasPixels(canvas: HTMLCanvasElement, target: string): Ma
     probe.height = ph;
     const pctx = probe.getContext('2d');
     if (!pctx) {
-      return { target, width: w, height: h, status: 'ok', nonTransparentRatio: 1, uniqueColors: 16 };
+      return { status: 'readback_error', nonTransparentRatio: 0, uniqueColors: 0, digest: '' };
     }
     pctx.drawImage(canvas, 0, 0, pw, ph);
     const data = pctx.getImageData(0, 0, pw, ph).data;
     const total = pw * ph;
     let nonTransparent = 0;
     const buckets = new Set<number>();
+    let hash = 2166136261 >>> 0;
     for (let i = 0; i < data.length; i += 4) {
+      const r0 = data[i] ?? 0;
+      const g0 = data[i + 1] ?? 0;
+      const b0 = data[i + 2] ?? 0;
       const a = data[i + 3] ?? 0;
+      hash ^= (r0 >> 3) | ((g0 >> 3) << 5) | ((b0 >> 3) << 10) | ((a >> 4) << 15);
+      hash = Math.imul(hash, 16777619) >>> 0;
       if (a > 4) {
         nonTransparent += 1;
-        const r = (data[i] ?? 0) >> 4;
-        const g = (data[i + 1] ?? 0) >> 4;
-        const b = (data[i + 2] ?? 0) >> 4;
+        const r = r0 >> 4;
+        const g = g0 >> 4;
+        const b = b0 >> 4;
         buckets.add((r << 8) | (g << 4) | b);
       }
     }
@@ -77,16 +91,29 @@ export function auditCanvasPixels(canvas: HTMLCanvasElement, target: string): Ma
           ? 'solid_uniform'
           : 'ok';
     return {
-      target,
-      width: w,
-      height: h,
       status,
       nonTransparentRatio: Number(ratio.toFixed(4)),
       uniqueColors: buckets.size,
+      digest: hash.toString(16),
     };
   } catch {
-    return { target, width: w, height: h, status: 'ok', nonTransparentRatio: 1, uniqueColors: 16 };
+    // Fail closed on tainted/unreadable canvas readback instead of claiming 'ok'.
+    return { status: 'readback_error', nonTransparentRatio: 0, uniqueColors: 0, digest: '' };
   }
+}
+
+export function auditCanvasPixels(canvas: HTMLCanvasElement, target: string): MatrixCanvasAudit {
+  const w = canvas.width || 0;
+  const h = canvas.height || 0;
+  const sample = sampleCanvasFingerprint(canvas);
+  return {
+    target,
+    width: w,
+    height: h,
+    status: sample.status,
+    nonTransparentRatio: sample.nonTransparentRatio,
+    uniqueColors: sample.uniqueColors,
+  };
 }
 
 function isCodeRuntimeError(err: unknown): err is CodeRuntimeError {
@@ -104,6 +131,7 @@ export async function bootMatrixMounts(cfg: MatrixEngineMountConfig): Promise<Ma
   const runtimeErrors: MatrixEngineError[] = [];
   const canvasAudits: MatrixCanvasAudit[] = [];
   const overlayPointerBlocks: string[] = [];
+  const overlayOcclusions: string[] = [];
   let mountedCount = 0;
 
   const loadedPlugins = new Map<string, RenderEnginePlugin>();
@@ -250,17 +278,60 @@ export async function bootMatrixMounts(cfg: MatrixEngineMountConfig): Promise<Ma
       mountedCount += 1;
     }
 
-    // Verify Layer-2 overlay never hijacks pointer events over wrapped HTML children
+    // Verify Layer-2 overlay never hijacks pointer events or opaquely occludes wrapped HTML text
     const overlay = el.querySelector<HTMLElement>('[data-dw-layer="overlay"]');
     if (overlay && typeof elWin.getComputedStyle === 'function') {
-      const pe = elWin.getComputedStyle(overlay).pointerEvents;
+      const style = elWin.getComputedStyle(overlay);
+      const pe = style.pointerEvents;
       if (pe && pe !== 'none') {
         overlayPointerBlocks.push(`${target} overlay has pointer-events: ${pe}`);
       }
+      const hasWrappedText = Boolean(
+        el.querySelector('[data-dw-layer="content"], [data-dw-slot]')?.textContent?.trim(),
+      );
+      const overlayCanvas = overlay.querySelector<HTMLCanvasElement>('canvas');
+      if (hasWrappedText && overlayCanvas) {
+        const ovSample = sampleCanvasFingerprint(overlayCanvas);
+        const opacity = Number.parseFloat(style.opacity || '1');
+        const blend = style.mixBlendMode || 'normal';
+        if (ovSample.nonTransparentRatio > 0.96 && opacity > 0.92 && blend === 'normal') {
+          overlayOcclusions.push(
+            `${target} overlay canvas covers ${(ovSample.nonTransparentRatio * 100).toFixed(0)}% opaquely over wrapped text`,
+          );
+        }
+      }
     }
 
+    const reducedMotion =
+      typeof elWin.matchMedia === 'function' &&
+      elWin.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const seekableHost = surface.host as { seek?: (t: number) => void } | null;
     for (const canvas of Array.from(el.querySelectorAll<HTMLCanvasElement>('canvas'))) {
-      canvasAudits.push(auditCanvasPixels(canvas, target));
+      let t0Digest = '';
+      if (seekableHost && typeof seekableHost.seek === 'function') {
+        try {
+          seekableHost.seek(0.0);
+          t0Digest = sampleCanvasFingerprint(canvas).digest;
+          seekableHost.seek(1.2);
+        } catch {
+          // Host did not support deterministic seek
+        }
+      }
+      const sampleT1 = sampleCanvasFingerprint(canvas);
+      const audit: MatrixCanvasAudit = {
+        target,
+        width: canvas.width || 0,
+        height: canvas.height || 0,
+        status: sampleT1.status,
+        nonTransparentRatio: sampleT1.nonTransparentRatio,
+        uniqueColors: sampleT1.uniqueColors,
+        reducedMotionSafe: !reducedMotion || Boolean(surface.host),
+      };
+      if (t0Digest && sampleT1.digest && !reducedMotion) {
+        audit.animationFrozen = t0Digest === sampleT1.digest;
+      }
+      canvasAudits.push(audit);
     }
   }
 
@@ -270,13 +341,21 @@ export async function bootMatrixMounts(cfg: MatrixEngineMountConfig): Promise<Ma
     shaderErrors,
     runtimeErrors,
     overlayPointerBlocks,
+    overlayOcclusions,
     canvasAudits,
     passed:
       (expectedEngines === 0 || mountedCount > 0) &&
       shaderErrors.length === 0 &&
       runtimeErrors.length === 0 &&
       overlayPointerBlocks.length === 0 &&
-      !canvasAudits.some((a) => a.status === 'blank_transparent' || a.status === 'solid_uniform'),
+      overlayOcclusions.length === 0 &&
+      !canvasAudits.some(
+        (a) =>
+          a.status === 'blank_transparent' ||
+          a.status === 'solid_uniform' ||
+          a.status === 'zero_size' ||
+          a.status === 'readback_error',
+      ),
   };
 
   let outEl = document.getElementById('dw-engine-report');

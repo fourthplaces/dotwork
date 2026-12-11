@@ -270,6 +270,7 @@ fn validate_type_list(
                 code: "pc.duplicate_type".to_string(),
                 message: format!("Duplicate type declaration `{}`.", td.name),
                 hint: Some("Rename or merge one of the duplicate `type` declarations.".to_string()),
+                fix: None,
             });
         }
         if let Some(ref doc) = td.doc {
@@ -295,6 +296,7 @@ fn validate_type_list(
                     "Break the alias cycle or wrap recursive references inside a record field (`next?: Node`)."
                         .to_string(),
                 ),
+                fix: None,
             });
         }
 
@@ -358,6 +360,7 @@ pub fn validate_type_expr(
                     code: "pc.invalid_null_type".to_string(),
                     message: "Standalone `null` type is not valid.".to_string(),
                     hint: Some("Use optional syntax (`prop border?: Border` or `Border?`) instead.".to_string()),
+                    fix: None,
                 });
                 return;
             }
@@ -411,6 +414,7 @@ pub fn validate_type_expr(
                     code: "pc.unknown_type".to_string(),
                     message: format!("Unknown type `{}`.{dym}", path.display()),
                     hint: Some(hint),
+                    fix: None,
                 });
             }
         }
@@ -425,6 +429,7 @@ pub fn validate_type_expr(
                     code: "pc.inline_record_type".to_string(),
                     message: "Anonymous inline record types are not allowed directly on `prop` declarations.".to_string(),
                     hint: Some("Declare a named `type` (e.g. `type MyConfig = { ... }`) so this prop stays portable across nominal targets like Swift and Kotlin.".to_string()),
+                    fix: None,
                 });
             }
             let mut seen = BTreeSet::new();
@@ -439,6 +444,7 @@ pub fn validate_type_expr(
                         code: "pc.duplicate_type_field".to_string(),
                         message: format!("Duplicate field `{}` in record type.", field.name),
                         hint: Some("Each field in a record type must have a unique name.".to_string()),
+                        fix: None,
                     });
                 }
                 if let Some(ref doc) = field.doc {
@@ -492,6 +498,7 @@ pub fn validate_type_expr(
                         code: "pc.inline_record_type".to_string(),
                         message: "Anonymous inline discriminated union types are not allowed directly on `prop` declarations.".to_string(),
                         hint: Some("Declare a named `type` (e.g. `type Layout = ...`) so this union stays portable across TypeScript, Swift, Kotlin, and Rust.".to_string()),
+                        fix: None,
                     });
                 }
                 return;
@@ -512,6 +519,7 @@ pub fn validate_type_expr(
                     "Add a shared required string-literal discriminator field (like `kind: \"...\"` or `display: \"...\"`) to every record branch so it compiles cleanly to TypeScript, Swift, Kotlin, and Rust."
                         .to_string(),
                 ),
+                fix: None,
             });
         }
     }
@@ -544,6 +552,7 @@ fn validate_doc_control_annotations(
                     "Registered Designer controls: {}.",
                     REGISTERED_DESIGNER_CONTROLS.join(", ")
                 )),
+                fix: None,
             });
         }
     }
@@ -578,6 +587,7 @@ pub fn validate_component_types(
                     prop.name, comp.name
                 ),
                 hint: Some("Each prop in the same scope on a component must have a unique name.".to_string()),
+                fix: None,
             });
         }
         if ns.is_none() {
@@ -602,6 +612,7 @@ pub fn validate_component_types(
                     schema.id,
                     schema.reserved_props.join(", ")
                 )),
+                fix: None,
             });
         }
 
@@ -650,6 +661,7 @@ pub fn validate_component_types(
                     comp.name
                 ),
                 hint: Some("Rename either the `prop` or the `variant` so compiled host props stay unambiguous.".to_string()),
+                fix: None,
             });
         }
     }
@@ -673,6 +685,7 @@ pub fn validate_component_types(
                         comp.name
                     ),
                     hint: Some("Rename either the `prop` or the `slot` so compiled host props stay unambiguous.".to_string()),
+                    fix: None,
                 });
             }
         }
@@ -690,6 +703,7 @@ pub fn validate_component_types(
                         comp.name
                     ),
                     hint: Some("Rename either the element or the `prop` so compiled element override props don't shadow the prop.".to_string()),
+                    fix: None,
                 });
             }
         }
@@ -825,6 +839,7 @@ pub fn validate_expr_assignable(
                                 "Use a token or literal assignable to `{}`.",
                                 expected_ty.format_inline()
                             )),
+                            fix: None,
                         });
                     }
                     return;
@@ -879,6 +894,7 @@ pub fn validate_expr_assignable(
                 "Provide a value matching `{}`.",
                 expected_ty.format_inline()
             )),
+            fix: None,
         });
     }
 }
@@ -1533,6 +1549,7 @@ fn validate_expr_prop_paths(
                         "Guard this access inside a `style variant` backed by `variant has{cap} trigger {{ {prop_name} }}`.",
                         cap = capitalize_first(prop_name)
                     )),
+                    fix: None,
                 });
                 return;
             }
@@ -1594,6 +1611,7 @@ fn validate_expr_prop_paths(
                                     "Guard it inside a `style variant` with `trigger {{ {} }}`.",
                                     matching_tags[0]
                                 )),
+                                fix: None,
                             });
                         } else {
                             let all_fields: BTreeSet<String> = du
@@ -1619,6 +1637,7 @@ fn validate_expr_prop_paths(
                                     p_ty.format_inline(),
                                     format_available_list(&names, MAX_SUGGESTIONS)
                                 )),
+                                fix: None,
                             });
                         }
                     }
@@ -1674,6 +1693,7 @@ fn validate_record_field_chain(
                 "Available fields: {}.",
                 format_available_list(&names, MAX_SUGGESTIONS)
             )),
+            fix: None,
         });
         return;
     };
@@ -1697,6 +1717,7 @@ fn validate_record_field_chain(
             hint: Some(format!(
                 "Guard it inside a `style variant` with `trigger {{ {next_prefix} }}`."
             )),
+            fix: None,
         });
         return;
     }
@@ -1730,6 +1751,7 @@ fn validate_record_field_chain(
                     other.format_inline()
                 ),
                 hint: Some("Only record types have nested fields.".to_string()),
+                fix: None,
             });
         }
     }

@@ -707,28 +707,12 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
         "expected brushwork-storyboard recommended for 2 images: {opts:?}"
     );
 
-    // 2. Apply recommended brushwork-storyboard style via MCP
-    let synth_rpc = mcp::handle_rpc(
-        store.clone(),
-        json!({
-            "jsonrpc": "2.0",
-            "id": 302,
-            "method": "tools/call",
-            "params": {
-                "name": "project_apply_style",
-                "arguments": {
-                    "sessionId": sid,
-                    "styleId": "brushwork-storyboard",
-                    "clientName": "Claude"
-                }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(synth_rpc["result"]["isError"], false, "{synth_rpc}");
-    let synth_json: Value =
-        serde_json::from_str(synth_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(synth_json["engine"], "particle");
+    // 2. Apply recommended brushwork-storyboard style via store synthesis
+    let (synth, _) = store
+        .synthesize_style_with_options(&sid, "brushwork-storyboard", "Claude", None)
+        .await
+        .expect("brushwork-storyboard synthesis");
+    assert_eq!(synth.engine, "particle");
 
     // Verify playable Brushwork assets/book.json has 2 scenes and 4 decomposed multi-layer paintings (env + subject per image)
     let book_bytes = store
@@ -809,7 +793,7 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
     .await;
     assert_eq!(write_pc_rpc["result"]["isError"], false, "{write_pc_rpc}");
 
-    // 4. Append a design decision note and read the conversation log
+    // 4. Append a design decision note via canonical `dotwork_reply` and read the conversation log
     let append_rpc = mcp::handle_rpc(
         store.clone(),
         json!({
@@ -817,11 +801,11 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
             "id": 304,
             "method": "tools/call",
             "params": {
-                "name": "project_conversation_append",
+                "name": "dotwork_reply",
                 "arguments": {
                     "sessionId": sid,
-                    "role": "user",
-                    "author": "Craig",
+                    "action": "post",
+                    "threadId": "main",
                     "text": "Love the warm sunrise to cool ocean transition — keep both pc outputs!"
                 }
             }

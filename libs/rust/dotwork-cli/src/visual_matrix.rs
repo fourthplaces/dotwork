@@ -329,7 +329,11 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
     let html_path = tmp_dir.path().join("matrix.html");
     fs::write(&html_path, &html_doc)
         .map_err(|e| format!("Failed to write matrix HTML: {e}"))?;
-    let file_url = format!("file://{}", html_path.display());
+
+    // Serve matrix HTML + bundled custom engine modules over an ephemeral loopback listener
+    // (eliminating `file://` and `--allow-file-access-from-files`).
+    let loopback = LoopbackDirServer::start(tmp_dir.path().to_path_buf())?;
+    let matrix_url = format!("{}/matrix.html", loopback.base_url);
 
     let out_png = match explicit_out_png {
         Some(p) => p.to_path_buf(),
@@ -342,11 +346,13 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
             .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
     }
 
+    let profile_dir = tmp_dir.path().join("chrome-profile");
     let mut base_chrome_args: Vec<String> = vec![
         "--headless=new".to_string(),
         "--no-first-run".to_string(),
         "--no-default-browser-check".to_string(),
         "--virtual-time-budget=1600".to_string(),
+        format!("--user-data-dir={}", profile_dir.display()),
     ];
     if has_custom_engines {
         base_chrome_args.extend([
@@ -354,21 +360,19 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
             "--use-gl=angle".to_string(),
             "--use-angle=swiftshader-webgl".to_string(),
             "--enable-unsafe-swiftshader".to_string(),
-            "--allow-file-access-from-files".to_string(),
         ]);
     } else {
         base_chrome_args.push("--disable-gpu".to_string());
     }
 
-    // 1. Capture live browser layout & custom-engine sentinel telemetry via `--dump-dom`.
+    // 1. Capture live browser layout & custom-engine sentinel telemetry via `--dump-dom` (8s timeout).
     let mut dump_cmd = Command::new(&chrome);
     dump_cmd.args(&base_chrome_args).args([
         &format!("--window-size={sheet_w},{sheet_h}"),
         "--dump-dom",
-        &file_url,
+        &matrix_url,
     ]);
-    let dump_out = dump_cmd
-        .output()
+    let dump_out = run_command_with_timeout(dump_cmd, std::time::Duration::from_secs(8))
         .map_err(|e| format!("Failed to launch headless Chrome for layout audit: {e}"))?;
     let dom_str = String::from_utf8_lossy(&dump_out.stdout);
     let layout_report = extract_matrix_report_from_dom(&dom_str);
@@ -395,16 +399,17 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
         })
         .unwrap_or(sheet_h);
 
-    // 2. Capture crisp real-browser PNG contact sheet via `--screenshot`.
+    // 2. Capture crisp real-browser PNG contact sheet via `--screenshot` (8s timeout).
     let mut shot_cmd = Command::new(&chrome);
     shot_cmd.args(&base_chrome_args).args([
         &format!("--window-size={sheet_w},{final_h}"),
         &format!("--screenshot={}", out_png.display()),
-        &file_url,
+        &matrix_url,
     ]);
-    let shot_out = shot_cmd
-        .output()
+    let shot_out = run_command_with_timeout(shot_cmd, std::time::Duration::from_secs(8))
         .map_err(|e| format!("Failed to launch headless Chrome for screenshot: {e}"))?;
+
+    drop(loopback);
 
     if !shot_out.status.success() || !out_png.is_file() {
         let stderr = String::from_utf8_lossy(&shot_out.stderr);
@@ -413,11 +418,11 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
 
     let png_bytes =
         fs::read(&out_png).map_err(|e| format!("Failed to read {}: {e}", out_png.display()))?;
+    // Fail closed if the browser layout oracle did not produce a report.
     let dom_layout_passed = layout_report
         .as_ref()
-        .map(|r| r.failed_count == 0)
-        .unwrap_or(true);
-    let engine_passed = engine_report.as_ref().map(|r| r.passed).unwrap_or(true);
+        .is_some_and(|r| r.failed_count == 0);
+    let engine_passed = engine_report.as_ref().map(|r| r.passed).unwrap_or(!has_custom_engines);
     let layout_passed = dom_layout_passed && engine_passed;
 
     Ok(VisualMatrixOutcome {
@@ -440,6 +445,149 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
         snapshot_diff: None,
         note: None,
         png_bytes: Some(png_bytes),
+    })
+}
+
+struct LoopbackDirServer {
+    base_url: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LoopbackDirServer {
+    fn start(root_dir: PathBuf) -> Result<Self, String> {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("Failed to bind loopback visual server: {e}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to read loopback addr: {e}"))?;
+        let _ = listener.set_nonblocking(true);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut buf = [0u8; 2048];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let raw_path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/matrix.html");
+                        let rel = raw_path
+                            .split('?')
+                            .next()
+                            .unwrap_or("/matrix.html")
+                            .trim_start_matches('/');
+                        let safe = !rel.is_empty() && !rel.contains("..");
+                        let file_path = root_dir.join(if rel.is_empty() { "matrix.html" } else { rel });
+                        if safe && file_path.is_file() {
+                            if let Ok(bytes) = fs::read(&file_path) {
+                                let mime = match file_path.extension().and_then(|e| e.to_str()) {
+                                    Some("html") => "text/html; charset=utf-8",
+                                    Some("js" | "mjs") => "application/javascript; charset=utf-8",
+                                    Some("css") => "text/css; charset=utf-8",
+                                    Some("json") => "application/json; charset=utf-8",
+                                    Some("svg") => "image/svg+xml",
+                                    Some("png") => "image/png",
+                                    _ => "application/octet-stream",
+                                };
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    bytes.len()
+                                );
+                                let _ = stream.write_all(hdr.as_bytes());
+                                let _ = stream.write_all(&bytes);
+                            }
+                        } else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found",
+                            );
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            base_url: format!("http://{addr}"),
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for LoopbackDirServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn run_command_with_timeout(
+    mut cmd: Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut s) = stdout_pipe {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut s) = stderr_pipe {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_thread.join();
+                    let _ = stderr_thread.join();
+                    return Err(format!("timed out after {}s", timeout.as_secs()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
     })
 }
 
@@ -680,12 +828,13 @@ pub(crate) fn compare_or_update_snapshot(
     let snap_dir = root.join(".dotwork/snapshots");
     let baseline_path = snap_dir.join(format!("{stem}.png"));
 
-    if update || !baseline_path.is_file() {
+    let existed_before = baseline_path.is_file();
+    if update || !existed_before {
         fs::create_dir_all(&snap_dir)
             .map_err(|e| format!("Failed to create {}: {e}", snap_dir.display()))?;
         fs::write(&baseline_path, actual_png)
             .map_err(|e| format!("Failed to write baseline {}: {e}", baseline_path.display()))?;
-        let status = if update && baseline_path.is_file() {
+        let status = if update && existed_before {
             "updated"
         } else {
             "created"

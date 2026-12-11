@@ -438,6 +438,10 @@ pub enum CapturePlan {
         at_secs: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview_patch: Option<DesignerPatch>,
+        /// Optional uncommitted candidate `.pc` source overlays (`rel_path -> source`) rendered in
+        /// an isolated shadow overlay without mutating committed session state or returning stale pixels.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pc_overrides: BTreeMap<String, String>,
     },
     Filmstrip {
         times: Vec<f32>,
@@ -452,6 +456,8 @@ pub enum CapturePlan {
         loop_period_secs: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview_patch: Option<DesignerPatch>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pc_overrides: BTreeMap<String, String>,
     },
     DriverSweep {
         driver: String,
@@ -466,6 +472,24 @@ pub enum CapturePlan {
         #[serde(rename = "previewPatch", alias = "preview_patch", default, skip_serializing_if = "Option::is_none")]
         preview_patch: Option<DesignerPatch>,
     },
+}
+
+impl CapturePlan {
+    pub fn pc_overrides(&self) -> Option<&BTreeMap<String, String>> {
+        match self {
+            CapturePlan::Single { pc_overrides, .. }
+            | CapturePlan::Filmstrip { pc_overrides, .. }
+                if !pc_overrides.is_empty() =>
+            {
+                Some(pc_overrides)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn has_pc_overrides(&self) -> bool {
+        self.pc_overrides().is_some()
+    }
 }
 
 fn default_capture_each() -> bool {
@@ -797,6 +821,7 @@ mod tests {
                 &CapturePlan::Single {
                     at_secs: None,
                     preview_patch: None,
+                    pc_overrides: BTreeMap::new(),
                 },
             )
             .await
@@ -835,6 +860,7 @@ mod tests {
                 &CapturePlan::Single {
                     at_secs: None,
                     preview_patch: None,
+                    pc_overrides: BTreeMap::new(),
                 },
             )
             .await

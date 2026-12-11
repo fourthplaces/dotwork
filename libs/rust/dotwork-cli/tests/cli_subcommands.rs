@@ -476,19 +476,23 @@ fn mcp_standalone_serves_jsonrpc_and_multimodal_render() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
+    assert_eq!(names.len(), 13, "default coding profile should expose exactly 13 flat tools: {names:?}");
     for expected in [
-        "dotwork_commands",
-        "dotwork_project_config",
-        "dotwork_check",
-        "dotwork_compile",
-        "dotwork_export_web",
-        "dotwork_render",
-        "dotwork_pc_inspect",
+        "dotwork_context",
+        "dotwork_inspect",
+        "dotwork_verify",
+        "dotwork_apply_slices",
+        "dotwork_project_html",
+        "dotwork_refactor",
+        "dotwork_kit",
+        "dotwork_scaffold_engine",
+        "dotwork_import_html",
     ] {
         assert!(names.contains(&expected), "missing tool {expected} in {names:?}");
     }
+    assert!(!names.contains(&"dotwork_commands"), "dead dotwork_commands must be retired from MCP");
 
-    // 4. tools/call -> dotwork_pc_inspect
+    // 4. tools/call -> dotwork_inspect
     let inspect = send_and_recv(
         &mut stdin,
         &mut reader,
@@ -497,16 +501,17 @@ fn mcp_standalone_serves_jsonrpc_and_multimodal_render() {
             "id": 4,
             "method": "tools/call",
             "params": {
-                "name": "dotwork_pc_inspect",
-                "arguments": { "path": pc_file.to_str().unwrap() }
+                "name": "dotwork_inspect",
+                "arguments": { "path": pc_file.to_str().unwrap(), "includeSource": true }
             }
         }),
     );
     assert_eq!(inspect["result"]["isError"], json!(false));
     let inspect_text = inspect["result"]["content"][0]["text"].as_str().unwrap();
     let inspect_json: Value = serde_json::from_str(inspect_text).unwrap();
-    assert_eq!(inspect_json["components"][0]["name"], json!("Pill"));
-    assert_eq!(inspect_json["tokens"][0]["name"], json!("accent"));
+    assert_eq!(inspect_json["ok"], json!(true));
+    assert!(inspect_json["outline"]["text"].as_str().unwrap_or("").contains("Pill"));
+    assert!(inspect_json["source"].as_str().unwrap_or("").contains("token accent"));
 
     // 5. tools/call -> dotwork_render with multimodal image block (`includeImage: true`)
     let render_resp = send_and_recv(
@@ -650,7 +655,7 @@ fn mcp_bridges_to_remote_http_server_and_merges_local_tools() {
 
     let url = format!("http://{addr}");
     let mut child = Command::new(bin())
-        .args(["mcp", "--url", &url])
+        .args(["mcp", "--profile", "studio", "--url", &url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

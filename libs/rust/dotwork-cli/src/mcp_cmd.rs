@@ -25,8 +25,6 @@ use dotwork_compiler::export::{parse_platforms, Container, Remix};
 use dotwork_runtime::schema::Platform;
 use serde_json::{json, Value};
 
-use crate::catalog;
-
 use crate::config::DotworkConfig;
 use crate::export_cmd::{execute_export, load_or_compile_bundle, ExportArgs};
 use crate::render_cmd::{execute_render, RenderArgs};
@@ -38,7 +36,6 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "dotwork-cli";
 
 const LOCAL_TOOL_NAMES: &[&str] = &[
-    "dotwork_commands",
     "dotwork_project_config",
     "dotwork_check",
     "dotwork_compile",
@@ -55,19 +52,8 @@ const LOCAL_TOOL_NAMES: &[&str] = &[
     "paperclip_apply_html",
 ];
 
-/// Curated remote tools exposed alongside local CLI tools under `--profile coding`
-/// (keeping coding-agent context focused instead of dumping 94 Studio/room/paint tools).
-const CODING_PROFILE_REMOTE_ALLOWLIST: &[&str] = &[
-    "paperclip_verify",
-    "dotwork_upsert_ui_slices",
-    "dotwork_shotgun",
-    "dotwork_pc_find",
-    "dotwork_pc_read_component",
-    "dotwork_pc_compile",
-    "dotwork_pc_mutate",
-    "dotwork_pc_refactor",
-    "dotwork_target_schemas",
-];
+static LOCAL_STALL_BREAKER: std::sync::LazyLock<Mutex<dotwork_mcp_schema::StallBreaker>> =
+    std::sync::LazyLock::new(|| Mutex::new(dotwork_mcp_schema::StallBreaker::default()));
 
 static NEXT_BRIDGE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -107,6 +93,13 @@ impl McpBridgeConfig {
         if let Ok(mut g) = self.mcp_session_id.lock() {
             *g = sid;
         }
+    }
+
+    pub fn resolved_profile(&self) -> dotwork_mcp_schema::ToolProfile {
+        self.profile
+            .as_deref()
+            .and_then(dotwork_mcp_schema::ToolProfile::parse)
+            .unwrap_or(dotwork_mcp_schema::ToolProfile::Coding)
     }
 }
 
@@ -308,15 +301,6 @@ pub fn discover_live_daemon_in_dir(daemons_dir: &Path, cwd: &Path) -> Option<Dis
 
 pub fn local_tools_list() -> Vec<Value> {
     vec![
-        json!({
-            "name": "dotwork_commands",
-            "description": "List the Dotwork Studio command catalog with summaries and parameter schemas.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            },
-            "annotations": { "readOnlyHint": true }
-        }),
         json!({
             "name": "dotwork_project_config",
             "description": "Inspect the resolved dotwork.toml project configuration (Paperclip dirs/entries/watch, export player_js, and MCP settings).",
@@ -600,12 +584,21 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
             "result": {}
         }),
         "tools/list" => {
+            if cfg.resolved_profile() == dotwork_mcp_schema::ToolProfile::Coding {
+                let mut tools = dotwork_mcp_schema::coding_tools_list();
+                if let Some(ref sid) = cfg.session_id {
+                    for t in &mut tools {
+                        relax_session_requirement(t, sid);
+                    }
+                }
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tools": tools }
+                }));
+            }
             let mut merged = Vec::new();
             let mut seen = BTreeSet::new();
-            let coding_profile = cfg
-                .profile
-                .as_deref()
-                .is_some_and(|p| p.eq_ignore_ascii_case("coding"));
             if let Some(ref url) = cfg.remote_url {
                 match http_post_json(url, cfg, body) {
                     Ok(remote) => {
@@ -616,11 +609,6 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
                         {
                             for t in arr {
                                 let name = t.get("name").and_then(Value::as_str).unwrap_or("");
-                                if coding_profile
-                                    && !CODING_PROFILE_REMOTE_ALLOWLIST.contains(&name)
-                                {
-                                    continue;
-                                }
                                 if !name.is_empty() {
                                     seen.insert(name.to_string());
                                 }
@@ -652,6 +640,58 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+
+            // Canonical 13 coding tools: forward to live dotwork-server when connected with a
+            // session (or when the tool requires live Studio state), else run locally offline!
+            if dotwork_mcp_schema::is_coding_tool(name) {
+                let has_session = args
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty())
+                    || cfg.session_id.is_some();
+                let requires_live = matches!(
+                    name,
+                    "dotwork_shotgun" | "dotwork_take" | "dotwork_point" | "dotwork_reply"
+                );
+                let prefer_local = matches!(name, "dotwork_scaffold_engine" | "dotwork_kit")
+                    && (args.get("dir").is_some() || args.get("surface").is_some());
+                if cfg.remote_url.is_some() && (has_session || requires_live) && !prefer_local {
+                    let url = cfg.remote_url.as_deref().unwrap();
+                    return Some(match http_post_json(url, cfg, &{
+                        let mut b = bind_session(body, cfg.session_id.as_deref());
+                        absolutize_open_path(&mut b, &cfg.cwd);
+                        b
+                    }) {
+                        Ok(mut remote) => {
+                            if let Some(obj) = remote.as_object_mut() {
+                                obj.insert("id".to_string(), id);
+                            }
+                            remote
+                        }
+                        Err(e) => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": format!("MCP bridge error calling \"{name}\" at {url}: {e}") }],
+                                "isError": true
+                            }
+                        }),
+                    });
+                }
+                return Some(match execute_coding_tool_offline(cfg, name, &args) {
+                    Ok(content) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "content": content, "isError": false }
+                    }),
+                    Err(msg) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "content": [{ "type": "text", "text": msg }], "isError": true }
+                    }),
+                });
+            }
 
             // `paperclip_verify` forwards to `dotwork-server` when connected AND using live session/staging,
             // otherwise runs standalone locally with zero Studio daemon required!
@@ -911,6 +951,483 @@ fn text_block(val: &Value) -> Vec<Value> {
     })]
 }
 
+fn execute_coding_tool_offline(
+    cfg: &McpBridgeConfig,
+    name: &str,
+    args: &Value,
+) -> Result<Vec<Value>, String> {
+    let req_str = |k: &str| -> Result<String, String> {
+        args.get(k)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("Missing required argument \"{k}\"."))
+    };
+    match name {
+        "dotwork_context" => {
+            let dir = args
+                .get("dir")
+                .and_then(Value::as_str)
+                .map(|p| {
+                    let pb = PathBuf::from(p);
+                    if pb.is_absolute() { pb } else { cfg.cwd.join(pb) }
+                })
+                .unwrap_or_else(|| cfg.cwd.clone());
+            let root = crate::agent_cmd::resolve_project_root(&dir);
+            let briefing = crate::agent_cmd::build_agent_briefing_for_root(&root);
+            let include_map = args
+                .get("includeMap")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let target_filter = args.get("target").and_then(Value::as_str);
+            let reg = load_project_schema_registry(&root);
+            let mut schemas = reg.list();
+            if let Some(tf) = target_filter.filter(|s| !s.trim().is_empty()) {
+                schemas.retain(|s| s.id == tf || s.id.starts_with("custom/"));
+            }
+            let mut out = json!({
+                "ok": true,
+                "root": root.display().to_string(),
+                "summary": briefing.summary,
+                "markdown": briefing.markdown,
+                "targetSchemas": schemas,
+            });
+            if include_map {
+                let mut pc_files = std::collections::BTreeMap::new();
+                for rel in collect_workspace_pc_files(&root) {
+                    if let Ok(src) = std::fs::read_to_string(root.join(&rel)) {
+                        pc_files.insert(rel, src);
+                    }
+                }
+                let ast_map = dotwork_paperclip::synthesize_live_ast_map(&pc_files);
+                out["liveAstMap"] = serde_json::to_value(ast_map).unwrap_or(Value::Null);
+            }
+            Ok(text_block(&out))
+        }
+        "dotwork_inspect" => {
+            let path_str = req_str("path")?;
+            let full = resolve_cli_path(&cfg.cwd, &path_str);
+            let graph = paperclip::PcGraph::load_fs(&full)
+                .map_err(|e| format!("failed to load {}: {e}", full.display()))?;
+            let root = crate::agent_cmd::resolve_project_root(full.parent().unwrap_or(&cfg.cwd));
+            let reg = load_project_schema_registry(&root);
+            let focus = args.get("focus").and_then(Value::as_str);
+            let outline = paperclip::outline_graph(
+                &graph,
+                &paperclip::OutlineOptions {
+                    focus: focus.map(str::to_string),
+                    ..Default::default()
+                },
+            )?;
+            let diagnostics = paperclip::validate_graph(&graph, &reg);
+            let mut out = json!({
+                "ok": true,
+                "path": full.display().to_string(),
+                "outline": outline,
+                "diagnostics": diagnostics,
+            });
+            if let Some(nid) = args.get("nodeId").and_then(Value::as_str) {
+                let empty_variants = BTreeSet::new();
+                if let Ok(node_info) =
+                    paperclip::inspect_node_with_registry(&graph, nid, &empty_variants, Some(&reg))
+                {
+                    out["node"] = serde_json::to_value(node_info).unwrap_or(Value::Null);
+                }
+            }
+            if args
+                .get("includeSource")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                if let Ok(src) = std::fs::read_to_string(&full) {
+                    let lines: Vec<&str> = src.lines().collect();
+                    let start = args
+                        .get("startLine")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.saturating_sub(1) as usize)
+                        .unwrap_or(0)
+                        .min(lines.len());
+                    let end = args
+                        .get("endLine")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize)
+                        .unwrap_or((start + 200).min(lines.len()))
+                        .min(lines.len());
+                    out["source"] = json!(lines[start..end].join("\n"));
+                    out["lineRange"] = json!([start + 1, end]);
+                    out["totalLines"] = json!(lines.len());
+                }
+            }
+            Ok(text_block(&out))
+        }
+        "dotwork_verify" => {
+            let path = args.get("path").and_then(Value::as_str);
+            let source = args.get("source").and_then(Value::as_str);
+            let auto_fix = args.get("autoFix").and_then(Value::as_bool).unwrap_or(false)
+                || args
+                    .get("computeHeal")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            let preset = args
+                .get("preset")
+                .and_then(Value::as_str)
+                .and_then(|s| match s {
+                    "off" => Some(paperclip::LintPreset::Off),
+                    "relaxed" => Some(paperclip::LintPreset::Relaxed),
+                    "recommended" => Some(paperclip::LintPreset::Recommended),
+                    "strict" => Some(paperclip::LintPreset::Strict),
+                    _ => None,
+                });
+            let variants: Vec<String> = args
+                .get("variants")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut extra_files = std::collections::BTreeMap::new();
+            if let Some(obj) = args.get("files").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    if let Some(text) = v.as_str() {
+                        extra_files.insert(k.clone(), text.to_string());
+                    }
+                }
+            }
+            // Strictly read-only (`write = false`)!
+            let res = crate::agent_cmd::execute_verify_local(
+                &cfg.cwd,
+                path,
+                source,
+                &extra_files,
+                auto_fix,
+                false,
+                preset,
+                variants,
+            )?;
+            let capture_visual = args
+                .get("visual")
+                .or_else(|| args.get("captureVisual"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut val = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+            let mut inline_png: Option<Vec<u8>> = None;
+            let mut visual_passed: Option<bool> = None;
+            if capture_visual && res.valid {
+                let root = crate::agent_cmd::resolve_project_root_or(&cfg.cwd, &cfg.cwd);
+                let effective_src = res.fixed_source.as_deref().or(source);
+                if let Ok(vm) = crate::visual_matrix::run_visual_matrix_for_file(
+                    &root,
+                    &res.path,
+                    effective_src,
+                    &extra_files,
+                    None,
+                    None,
+                ) {
+                    inline_png = vm.png_bytes.clone();
+                    visual_passed = Some(vm.layout_passed);
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "visualMatrix".to_string(),
+                            serde_json::to_value(&vm).unwrap_or(Value::Null),
+                        );
+                        if !vm.layout_passed {
+                            obj.insert("ok".to_string(), json!(false));
+                        }
+                    }
+                } else {
+                    visual_passed = Some(false);
+                }
+            }
+            let effective_for_hash = res
+                .fixed_source
+                .clone()
+                .or_else(|| source.map(str::to_string))
+                .or_else(|| std::fs::read_to_string(resolve_cli_path(&cfg.cwd, &res.path)).ok())
+                .unwrap_or_default();
+            let receipt = dotwork_mcp_schema::VerificationReceipt::for_source(
+                &res.path,
+                res.target.as_deref().unwrap_or("html"),
+                &effective_for_hash,
+                res.valid,
+                res.error_count,
+                res.warning_count,
+                visual_passed,
+            );
+            let stall_directive = if let Ok(mut sb) = LOCAL_STALL_BREAKER.lock() {
+                if !res.valid {
+                    let sig = res
+                        .diagnostics
+                        .iter()
+                        .take(3)
+                        .map(|d| format!("{}:{}", d.code, d.message))
+                        .collect::<Vec<_>>()
+                        .join("|");
+                    sb.record_failure(&res.path, &sig)
+                } else {
+                    sb.record_success(&res.path);
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "verificationReceipt".to_string(),
+                    serde_json::to_value(&receipt).unwrap_or(Value::Null),
+                );
+                if let Some(dir) = stall_directive {
+                    obj.insert("stallDirective".to_string(), json!(dir));
+                }
+            }
+            let mut content = text_block(&val);
+            if let Some(png) = inline_png {
+                content.push(json!({
+                    "type": "image",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&png),
+                    "mimeType": "image/png"
+                }));
+            }
+            Ok(content)
+        }
+        "dotwork_apply_slices" => {
+            let default_file = args.get("file").and_then(Value::as_str).unwrap_or("pc/app.pc");
+            let default_target = args.get("target").and_then(Value::as_str).unwrap_or("html");
+            let raw_slices = args
+                .get("slices")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "dotwork_apply_slices requires `slices` array.".to_string())?;
+            let mut written_files = Vec::new();
+            let mut committed = Vec::new();
+            for item in raw_slices {
+                let slice_name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Each slice requires `name`.".to_string())?;
+                let src = item
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("Slice \"{slice_name}\" requires `source`."))?;
+                let file = item
+                    .get("file")
+                    .and_then(Value::as_str)
+                    .unwrap_or(default_file);
+                let fmt = item.get("format").and_then(Value::as_str);
+                let target = item
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .unwrap_or(default_target);
+                let full_path = resolve_cli_path(&cfg.cwd, file);
+                if fmt == Some("html") && src.contains("data-pc-id") && full_path.exists() {
+                    let (_val, _) = crate::import_cmd::execute_apply_local(
+                        &cfg.cwd,
+                        file,
+                        src,
+                        Some(slice_name),
+                        None,
+                        None,
+                        false,
+                        args.get("strict").and_then(Value::as_bool).unwrap_or(false),
+                        false,
+                        false,
+                    )?;
+                    committed.push(slice_name.to_string());
+                    if !written_files.contains(&file.to_string()) {
+                        written_files.push(file.to_string());
+                    }
+                    continue;
+                }
+                let spec = dotwork_paperclip::slice::UiSliceSpec {
+                    name: slice_name.to_string(),
+                    target: target.to_string(),
+                    source: dotwork_paperclip::slice::infer_slice_source(src, fmt),
+                    frame: item.get("frame").and_then(Value::as_array).and_then(|a| {
+                        if a.len() == 4 {
+                            Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?, a[3].as_f64()?])
+                        } else {
+                            None
+                        }
+                    }),
+                    implements: item.get("implements").and_then(Value::as_str).map(str::to_string),
+                    props: std::collections::BTreeMap::new(),
+                    variants: std::collections::BTreeMap::new(),
+                    imports: Vec::new(),
+                };
+                let compiled = dotwork_paperclip::slice::compile_ui_slice(
+                    &spec,
+                    None,
+                    target,
+                    &std::collections::BTreeMap::new(),
+                )?;
+                let existing = std::fs::read_to_string(&full_path)
+                    .unwrap_or_else(|_| format!("target {target}\n"));
+                let mut doc = paperclip::parse_document(&existing, file)
+                    .map_err(|e| format!("failed to parse {file}: {e}"))?;
+                let _ = paperclip::apply_mutation(&mut doc, &compiled.op);
+                if let Some(parent) = full_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let out_src = paperclip::serialize_document(&doc);
+                std::fs::write(&full_path, out_src)
+                    .map_err(|e| format!("failed to write {}: {e}", full_path.display()))?;
+                committed.push(slice_name.to_string());
+                if !written_files.contains(&file.to_string()) {
+                    written_files.push(file.to_string());
+                }
+            }
+            Ok(text_block(&json!({
+                "ok": true,
+                "files": written_files,
+                "committedComponents": committed,
+            })))
+        }
+        "dotwork_project_html" => {
+            let path = req_str("path")?;
+            let component = args.get("component").and_then(Value::as_str);
+            let val = crate::import_cmd::execute_project_local(&cfg.cwd, &path, component, None)?;
+            Ok(text_block(&val))
+        }
+        "dotwork_refactor" => {
+            let op_val = dotwork_mcp_schema::build_graph_mutation_op_json(args)?;
+            let op: paperclip::GraphMutationOp = serde_json::from_value(op_val)
+                .map_err(|e| format!("Invalid dotwork_refactor op: {e}"))?;
+            let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+            let dir = args
+                .get("dir")
+                .and_then(Value::as_str)
+                .map(|p| resolve_cli_path(&cfg.cwd, p))
+                .unwrap_or_else(|| cfg.cwd.clone());
+            let root = crate::agent_cmd::resolve_project_root(&dir);
+            let mut files = std::collections::BTreeMap::new();
+            for rel in collect_workspace_pc_files(&root) {
+                if let Ok(src) = std::fs::read_to_string(root.join(&rel)) {
+                    files.insert(rel, src);
+                }
+            }
+            let entry = op.primary_file();
+            let loader = paperclip::MemoryFileLoader { files: files.clone() };
+            let mut graph = paperclip::PcGraph::load(&entry, &loader)
+                .map_err(|e| format!("failed to load workspace graph for {entry}: {e}"))?;
+            // Include all sibling workspace `.pc` files so callers importing `entry` are also refactored.
+            for (rel, src) in &files {
+                if !graph.documents.contains_key(rel) {
+                    if let Ok(doc) = paperclip::parse_document(src, rel) {
+                        graph.documents.insert(rel.clone(), doc);
+                    }
+                }
+            }
+            let outcome = paperclip::apply_graph_op(&mut graph, &op)
+                .map_err(|e| format!("refactor failed: {e}"))?;
+            if !dry_run {
+                for rel in outcome.changed_files.iter().chain(outcome.added_files.iter()) {
+                    if let Some(doc) = graph.documents.get(rel) {
+                        let dest = root.join(rel);
+                        if let Some(p) = dest.parent() {
+                            let _ = std::fs::create_dir_all(p);
+                        }
+                        std::fs::write(&dest, paperclip::serialize_document(doc))
+                            .map_err(|e| format!("write {}: {e}", dest.display()))?;
+                    }
+                }
+                for rel in &outcome.removed_files {
+                    let _ = std::fs::remove_file(root.join(rel));
+                }
+            }
+            Ok(text_block(&json!({
+                "ok": true,
+                "dryRun": dry_run,
+                "changedFiles": outcome.changed_files,
+                "addedFiles": outcome.added_files,
+                "removedFiles": outcome.removed_files,
+                "externalApiImpacts": outcome.external_api_impacts,
+            })))
+        }
+        "dotwork_kit" => {
+            let action = req_str("action")?;
+            match action.as_str() {
+                "list" => {
+                    let items = dotwork_paperclip::kit_primitives();
+                    Ok(text_block(&json!({ "ok": true, "primitives": items })))
+                }
+                "add" => {
+                    let name = req_str("name")?;
+                    let primitives: Vec<String> = name
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    let target = args.get("target").and_then(Value::as_str);
+                    let dir = args.get("dir").and_then(Value::as_str);
+                    let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+                    let res = crate::agent_cmd::execute_kit_add_local(
+                        &cfg.cwd, primitives, target, dir, dry_run, false,
+                    )?;
+                    Ok(text_block(&res))
+                }
+                other => Err(format!("Unsupported dotwork_kit action \"{other}\".")),
+            }
+        }
+        "dotwork_scaffold_engine" => execute_local_tool(cfg, "dotwork_engine_scaffold", args),
+        "dotwork_import_html" => {
+            let source = args
+                .get("html")
+                .or_else(|| args.get("source"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "dotwork_import_html requires `html`.".to_string())?;
+            let (val, _) = crate::import_cmd::execute_import_local(
+                &cfg.cwd,
+                source,
+                "auto",
+                None,
+                args.get("component").and_then(Value::as_str),
+                args.get("tokensFile").and_then(Value::as_str),
+                args.get("outPath").and_then(Value::as_str),
+                args.get("strict").and_then(Value::as_bool).unwrap_or(false),
+                true,
+                false,
+                true,
+            )?;
+            Ok(text_block(&val))
+        }
+        "dotwork_shotgun" | "dotwork_take" | "dotwork_point" | "dotwork_reply" => Err(format!(
+            "Tool \"{name}\" requires a connected Dotwork session (run `dotwork serve` or open Dotwork Studio)."
+        )),
+        other => Err(format!("Unknown coding tool \"{other}\".")),
+    }
+}
+
+fn resolve_cli_path(cwd: &Path, raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() { p } else { cwd.join(p) }
+}
+
+fn collect_workspace_pc_files(root: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            if name_s.starts_with('.') || matches!(name_s.as_ref(), "node_modules" | "target" | "dist" | "build") {
+                continue;
+            }
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("pc") {
+                if let Ok(rel) = path.strip_prefix(base) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
 fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result<Vec<Value>, String> {
     let req_str = |k: &str| -> Result<String, String> {
         args.get(k)
@@ -920,10 +1437,6 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
     };
 
     match name {
-        "dotwork_commands" => {
-            let list: Vec<Value> = catalog::all().iter().map(|spec| spec.to_json()).collect();
-            Ok(text_block(&json!({ "commands": list })))
-        }
         "dotwork_project_config" => {
             let dir = args
                 .get("dir")
@@ -1308,7 +1821,7 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
             let threshold = args
                 .get("threshold")
                 .and_then(Value::as_f64)
-                .unwrap_or(0.05);
+                .unwrap_or(0.5);
             let include_image = args
                 .get("includeImage")
                 .and_then(Value::as_bool)
@@ -1502,9 +2015,9 @@ fn compute_http_read_timeout(payload: &Value) -> Duration {
         .and_then(Value::as_str)
         .unwrap_or("");
     let args = params.and_then(|p| p.get("arguments"));
-    if tool_name == "room_wait" {
+    if matches!(tool_name, "room_wait" | "dotwork_reply") {
         let wait_ms = args
-            .and_then(|a| a.get("timeoutMs"))
+            .and_then(|a| a.get("waitMs").or_else(|| a.get("timeoutMs")))
             .and_then(Value::as_u64)
             .unwrap_or(18_000)
             .min(120_000);
@@ -1513,12 +2026,12 @@ fn compute_http_read_timeout(payload: &Value) -> Duration {
     if matches!(
         tool_name,
         "dotwork_shotgun"
+            | "dotwork_verify"
+            | "dotwork_apply_slices"
             | "session_designer_turn"
             | "session_export"
-            | "session_export_dotwork"
             | "session_paint_asset"
             | "dotwork_craft_medium"
-            | "project_apply_style"
             | "paperclip_verify"
     ) {
         return Duration::from_secs(180);
@@ -1589,6 +2102,10 @@ fn http_post_json(url: &str, cfg: &McpBridgeConfig, payload: &Value) -> Result<V
     if !mcp_sid.trim().is_empty() {
         req.push_str(&format!("Mcp-Session-Id: {}\r\n", mcp_sid.trim()));
     }
+    req.push_str(&format!(
+        "X-Dotwork-Profile: {}\r\n",
+        cfg.resolved_profile().as_str()
+    ));
     if let Some(wid) = cfg.window_id.as_deref() {
         let clean: String = wid
             .trim()
@@ -1739,6 +2256,7 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
     let mut window_arg: Option<String> = None;
     let mut worktree_arg: Option<PathBuf> = None;
     let mut profile_arg: Option<String> = None;
+    let mut dump_schema = false;
     let mut standalone = false;
 
     let mut i = 0;
@@ -1760,6 +2278,7 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
                 };
                 profile_arg = Some(val.trim().to_string());
             }
+            "--dump-schema" => dump_schema = true,
             "--session" | "--window" | "--worktree" => {
                 let flag = arguments[i].clone();
                 i += 1;
@@ -1778,8 +2297,8 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
             "--standalone" => standalone = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: dotwork mcp [--url <http://127.0.0.1:8651/mcp>] [--session <id>] [--window <id>] [--worktree <path>] [--standalone]\n\
-                     Serve JSON-RPC 2.0 MCP over stdin/stdout (standalone CLI tools + optional dotwork-server HTTP bridge)."
+                    "Usage: dotwork mcp [--profile coding|studio] [--dump-schema] [--url <http://127.0.0.1:8651/mcp>] [--session <id>] [--window <id>] [--worktree <path>] [--standalone]\n\
+                     Serve JSON-RPC 2.0 MCP over stdin/stdout (defaults to 13-tool `--profile coding`; opt into `--profile studio` for full Studio/media tools)."
                 );
                 return 0;
             }
@@ -1789,6 +2308,15 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
             }
         }
         i += 1;
+    }
+
+    if dump_schema {
+        let profile = profile_arg
+            .as_deref()
+            .and_then(dotwork_mcp_schema::ToolProfile::parse)
+            .unwrap_or(dotwork_mcp_schema::ToolProfile::Coding);
+        print!("{}", dotwork_mcp_schema::render_schema_lockfile(profile));
+        return 0;
     }
 
     let cwd = worktree_arg.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));

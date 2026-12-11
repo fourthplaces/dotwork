@@ -98,16 +98,17 @@ async fn mcp_exposes_paperclip_spec_resource_and_authoring_guide_prompt() {
     assert!(prompt_text.contains("target html"));
     assert!(prompt_text.contains("# Paperclip v2 (`.pc`) Language Card"));
 
-    // 4. tools/list advertises paperclip_verify
+    // 4. Default coding profile tools/list advertises the exact 13 flat tools including dotwork_verify
     let tools_res = mcp::handle_rpc(
         store,
         json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {} }),
     )
     .await;
     let tools = tools_res["result"]["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 13, "default coding profile must advertise exactly 13 flat tools");
     assert!(
-        tools.iter().any(|t| t["name"] == "paperclip_verify"),
-        "missing paperclip_verify tool"
+        tools.iter().any(|t| t["name"] == "dotwork_verify"),
+        "missing dotwork_verify tool"
     );
 }
 

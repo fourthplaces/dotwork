@@ -912,9 +912,10 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert!(tool_names.contains(&"paperclip_verify"));
-        assert!(tool_names.contains(&"dotwork_agent_context"));
-        assert!(tool_names.contains(&"dotwork_kit_add"));
+        assert_eq!(tool_names.len(), 13);
+        assert!(tool_names.contains(&"dotwork_verify"));
+        assert!(tool_names.contains(&"dotwork_context"));
+        assert!(tool_names.contains(&"dotwork_kit"));
 
         let verify_reply = handle_rpc(
             &cfg,
@@ -923,7 +924,7 @@ mod tests {
                 "id": 2,
                 "method": "tools/call",
                 "params": {
-                    "name": "paperclip_verify",
+                    "name": "dotwork_verify",
                     "arguments": { "path": "primitives/button.pc", "preset": "strict" }
                 }
             }),
@@ -940,6 +941,7 @@ mod tests {
             serde_json::to_string_pretty(&verify_json).unwrap()
         );
         assert!(verify_json["hostUsage"].as_array().unwrap().len() == 1);
+        assert_eq!(verify_json["verificationReceipt"]["valid"], json!(true));
 
         let spec_reply = handle_rpc(
             &cfg,

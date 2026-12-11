@@ -1,0 +1,621 @@
+{
+  "estimatedTokens": 2126,
+  "profile": "coding",
+  "schemaVersion": 1,
+  "surfaceDigest": "391d04725f31c8d06f0b7d4e1084bd958174dd33b571eb6894c473c224d2bc59",
+  "toolCount": 13,
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Compact project brief: role-grouped tokens, reusable styles/contracts, Zoom-0 component map, target-filtered custom engine schemas, and live selection/pins/doodles/runtime errors.",
+      "inputSchema": {
+        "properties": {
+          "dir": {
+            "type": "string"
+          },
+          "includeMap": {
+            "type": "boolean"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "dotwork_context"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Progressive AST outline (`focus` collapses siblings), Tier-2 `PropertyStack` provenance (`nodeId`), bounded source slice (`includeSource`), and live diagnostics.",
+      "inputSchema": {
+        "properties": {
+          "endLine": {
+            "type": "integer"
+          },
+          "focus": {
+            "type": "string"
+          },
+          "includeSource": {
+            "type": "boolean"
+          },
+          "nodeId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "startLine": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_inspect"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read-only compile, multi-target parity, script check, 83-rule lint, candidate visual/sentinel audit, and optional `autoFix`/`computeHeal` patches (never returns stale pre-edit pixels). Emits `verificationReceipt`.",
+      "inputSchema": {
+        "properties": {
+          "autoFix": {
+            "type": "boolean"
+          },
+          "computeHeal": {
+            "type": "boolean"
+          },
+          "files": {
+            "type": "object"
+          },
+          "path": {
+            "type": "string"
+          },
+          "preset": {
+            "enum": [
+              "off",
+              "relaxed",
+              "recommended",
+              "strict"
+            ],
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "times": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "variants": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "visual": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_verify"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Zero-LLM atomic committer for 1..N UI slices (`format: \"pc\"` universal or `\"html\"` Tailwind lens) with `baseRev` 3-way merge, `EnsureImport` wiring, and optional `takeId` draft staging.",
+      "inputSchema": {
+        "properties": {
+          "baseRev": {
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "includeSnapshot": {
+            "type": "boolean"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "slices": {
+            "items": {
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "format": {
+                  "enum": [
+                    "pc",
+                    "html"
+                  ],
+                  "type": "string"
+                },
+                "frame": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "source"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "strict": {
+            "type": "boolean"
+          },
+          "takeId": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "themeTokens": {
+            "type": "object"
+          },
+          "tokensFile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slices"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_apply_slices"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Project a `.pc` component into constrained HTML+Tailwind with `data-pc-id` anchors and 3-way `base-hash` header (zero attrition of `@frame`, mixins, contracts, scripts, mounts).",
+      "inputSchema": {
+        "properties": {
+          "component": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "tokensFile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_project_html"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Dual-tier pipelined NDJSON parallel UI synthesis streaming fast-tier workers live with 30fps ghost artboards, zero-overlap frames, and mixed-media sibling mounts.",
+      "inputSchema": {
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "maxWorkers": {
+            "type": "integer"
+          },
+          "planOnly": {
+            "type": "boolean"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "tokensFile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_shotgun"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Atomic cross-file Paperclip graph refactor across `.pc` files and Room anchors (offline or live), returning impacted `.tsx`/`.swift`/`.kt` host call sites.",
+      "inputSchema": {
+        "properties": {
+          "baseRev": {
+            "type": "integer"
+          },
+          "component": {
+            "type": "string"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "file": {
+            "type": "string"
+          },
+          "newName": {
+            "type": "string"
+          },
+          "oldName": {
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "renameFile",
+              "deleteFile",
+              "renameImportAlias",
+              "pruneUnusedImports",
+              "renameComponent",
+              "deleteComponent",
+              "moveComponent",
+              "setComponentVisibility",
+              "renameProp",
+              "deleteProp",
+              "renameSlot",
+              "deleteSlot",
+              "renameNamedElement",
+              "renameVariant",
+              "deleteVariant",
+              "renameToken",
+              "deleteToken",
+              "renameMixin",
+              "deleteMixin"
+            ],
+            "type": "string"
+          },
+          "policy": {
+            "enum": [
+              "rejectOnConflict",
+              "deferOnLease",
+              "lastWriteWins"
+            ],
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "targetFile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "file"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_refactor"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Manage Merkle DAG Takes and Live Design Bar drafts (`create`, `inspect_impact`, `commit`, `discard`, `status`).",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "inspect_impact",
+              "commit",
+              "discard",
+              "status"
+            ],
+            "type": "string"
+          },
+          "fromRef": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "refName": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "strategy": {
+            "enum": [
+              "upstream",
+              "detach",
+              "fork"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_take"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "List or install strict-lint, canonical-token-bound starter UI primitives (`button`, `dialog`, `tabs`, `sheet`, etc.) for `html`, `swiftui`, `compose`, or `all`.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "add"
+            ],
+            "type": "string"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "target": {
+            "enum": [
+              "html",
+              "swiftui",
+              "compose",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_kit"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Scaffold a custom mixed-media rendering engine (`engines/<name>/{schema.json,engine.ts,scene.pc}`) with `defineShaderEngine`, `webgl2`/`webgpu`/`2d`/`dom`/`portable-gpu`, wrapper `.pc`, and bleed.",
+      "inputSchema": {
+        "properties": {
+          "bleed": {
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "surface": {
+            "enum": [
+              "2d",
+              "webgl2",
+              "webgpu",
+              "dom",
+              "custom",
+              "portable-gpu"
+            ],
+            "type": "string"
+          },
+          "wrapper": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_scaffold_engine"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "One-way import of raw HTML+Tailwind, CSS, or a live URL into canonical tokenized `.pc` with role-safe color snapping and auto-DRY mixins.",
+      "inputSchema": {
+        "properties": {
+          "component": {
+            "type": "string"
+          },
+          "html": {
+            "type": "string"
+          },
+          "outPath": {
+            "type": "string"
+          },
+          "strict": {
+            "type": "boolean"
+          },
+          "tokensFile": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "dotwork_import_html"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Guide human attention in Studio to `.pc` nodes/components (smart-framed camera pan, beacon pulse, or multi-stop tour) while respecting Auto-Follow.",
+      "inputSchema": {
+        "properties": {
+          "component": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "stops": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessionId"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_point"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "List unread human Room/pin threads, post a reply (never auto-resolves pins), or short-wait (`waitMs <= 18000`) for a new human message.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "post",
+              "wait"
+            ],
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "sinceMessageId": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "waitMs": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sessionId"
+        ],
+        "type": "object"
+      },
+      "name": "dotwork_reply"
+    }
+  ],
+  "wireBytes": 8504
+}

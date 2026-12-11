@@ -61,6 +61,8 @@ pub struct DiskIngestOutcome {
     pub id_remap: BTreeMap<String, String>,
     pub affected_files: Vec<String>,
     pub revoked_lease_count: usize,
+    #[serde(default)]
+    pub merged_with_studio_head: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refactor_suggestions: Vec<paperclip::RefactorSuggestion>,
 }

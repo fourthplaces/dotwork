@@ -415,6 +415,7 @@ fn prepare_commit_mechanical(
                         code: "history.unresolved_dependency".to_string(),
                         message: err,
                         hint: None,
+                        fix: None,
                     });
                     true
                 }
@@ -537,6 +538,7 @@ fn prepare_commit_mechanical(
                         code: "history.graft_parse_error".to_string(),
                         message: err,
                         hint: None,
+                        fix: None,
                     });
                     true
                 }
@@ -620,6 +622,7 @@ fn validate_cross_boundary_scripts(view: &TreeView<'_>, diagnostics: &mut Vec<Di
                             comp.name
                         ),
                         hint: Some("Include the coupled script file from the source beat or reconcile with AI.".to_string()),
+                        fix: None,
                     });
                     continue;
                 }
@@ -648,6 +651,7 @@ fn validate_cross_boundary_scripts(view: &TreeView<'_>, diagnostics: &mut Vec<Di
                             comp.name
                         ),
                         hint: Some("Include the matching script revision or fix the syntax/import error.".to_string()),
+                        fix: None,
                     });
                 }
             }

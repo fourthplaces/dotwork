@@ -55,9 +55,22 @@ pub struct LintFinding {
 }
 
 impl LintFinding {
-    /// Convert into a plain [`Diagnostic`] (appending related span context into `hint` when present).
+    /// Convert into a plain [`Diagnostic`] (appending related span context into `hint` when present
+    /// and propagating deterministic safe `LintFix` patches into `Diagnostic.fix`).
     pub fn to_diagnostic(&self) -> Diagnostic {
         let mut d = self.diagnostic.clone();
+        if d.fix.is_none() {
+            if let Some(ref f) = self.fix {
+                if f.safe {
+                    d.fix = Some(crate::schema::TextEdit {
+                        start_byte: f.start,
+                        end_byte: f.end,
+                        target_text: f.target_text.clone(),
+                        replacement: f.replacement.clone(),
+                    });
+                }
+            }
+        }
         if !self.related.is_empty() {
             let rel_summary = self
                 .related
@@ -473,5 +486,6 @@ pub fn make_lint_diagnostic(
         code: format!("pc.lint.{rule_id}"),
         message: message.into(),
         hint,
+        fix: None,
     }
 }

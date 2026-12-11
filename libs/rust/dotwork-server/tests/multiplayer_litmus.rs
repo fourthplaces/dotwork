@@ -2521,6 +2521,7 @@ async fn l16_single_socket_channel_capture_bridge_and_rust_ts_wire_contract() {
         let plan = dotwork_server::observe::CapturePlan::Single {
             at_secs: None,
             preview_patch: None,
+            pc_overrides: std::collections::BTreeMap::new(),
         };
         store_bg.live_bridge().request_frames(&ws_bg, &plan).await
     });
@@ -4338,4 +4339,116 @@ public component HeroB {
     assert_eq!(frames.len(), 2, "expected 2 canvasFrames: {brief:#}");
     assert_eq!(brief["nextFrameOrigin"]["x"].as_f64(), Some(936.0));
     assert_eq!(brief["nextFrameOrigin"]["y"].as_f64(), Some(40.0));
+}
+
+#[tokio::test]
+async fn s1_safe_three_way_disk_merge_preserves_studio_edit_and_respects_revert_and_l7_git_head() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::create_dir_all(root.join("pc")).unwrap();
+
+    let v1 = r#"target html
+
+public component HeroCard {
+  render div card {
+    style {
+      padding: 16px
+      background: #101218
+    }
+    text title "Initial Title"
+  }
+}
+"#;
+    std::fs::write(root.join("pc/app.pc"), v1).unwrap();
+
+    let store = SessionStore::new(
+        dotwork_server::designer::LlmDesignerProvider::from_env(),
+        dotwork_server::vision::AutoVisionProvider::from_env(),
+        false,
+    );
+    let (ws_id, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(root.join("pc/app.pc")),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    // 1. Human drags/edits `padding: 28px` in Studio -> commits V2 and flushes V2 to disk.
+    let v2 = v1.replace("padding: 16px", "padding: 28px");
+    let human = dotwork_server::Actor::new(
+        "human:craig",
+        dotwork_server::ParticipantKind::Human,
+        "Craig",
+    );
+    store
+        .reconcile_batch(
+            &ws_id,
+            human,
+            "Studio drag padding",
+            None,
+            vec![StateOp::PcReplace {
+                path: "app.pc".to_string(),
+                content: v2.clone(),
+            }],
+            dotwork_server::ConflictPolicy::LastWriteWins,
+        )
+        .expect("studio commit V2");
+    assert!(
+        std::fs::read_to_string(root.join("pc/app.pc"))
+            .unwrap()
+            .contains("padding: 28px"),
+        "Studio must flush V2 to disk"
+    );
+
+    // 2. S1 Race: External agent read V1 earlier, edited `title` text -> writes stale V1' to disk
+    //    (accidentally dropping Studio's `padding: 28px`). Safe 3-way merge MUST preserve BOTH
+    //    `padding: 28px` and `"Updated By Agent"` AND write merged result back to disk!
+    let v1_agent = v1.replace("\"Initial Title\"", "\"Updated By Agent\"");
+    let outcome = store
+        .ingest_disk_pc_change(&ws_id, "app.pc", &v1_agent, false)
+        .expect("ingest stale disk edit");
+    assert!(
+        outcome.merged_with_studio_head,
+        "stale concurrent disk edit must trigger safe 3-way merge with Studio HEAD"
+    );
+    assert!(!outcome.epoch_bumped);
+
+    let in_mem = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
+    let on_disk = std::fs::read_to_string(root.join("pc/app.pc")).unwrap();
+    for (label, text) in [("memory", &in_mem), ("disk", &on_disk)] {
+        assert!(
+            text.contains("28px"),
+            "{label} lost human Studio padding edit: {text}"
+        );
+        assert!(
+            text.contains("Updated By Agent"),
+            "{label} lost agent disk text edit: {text}"
+        );
+    }
+
+    // 3. Intentional Revert Guard (`git checkout -- pc/app.pc` restoring V1 verbatim):
+    //    MUST NOT 3-way merge old Studio edits back on top!
+    let revert_outcome = store
+        .ingest_disk_pc_change(&ws_id, "app.pc", v1, false)
+        .expect("ingest intentional revert");
+    assert!(
+        !revert_outcome.merged_with_studio_head,
+        "intentional revert matching an earlier rev snapshot must NOT be 3-way merged"
+    );
+    let reverted = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
+    assert!(reverted.contains("16px") && reverted.contains("Initial Title"));
+
+    // 4. Litmus L7 Guard: `.git/HEAD` changes (branch switch) -> immediate epoch bump, zero merge!
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/feat/other\n").unwrap();
+    let branch_v = v1.replace("\"Initial Title\"", "\"Branch Title\"");
+    let l7_outcome = store
+        .ingest_disk_pc_change(&ws_id, "app.pc", &branch_v, false)
+        .expect("ingest git branch switch");
+    assert!(
+        l7_outcome.epoch_bumped,
+        ".git/HEAD change must trigger Litmus L7 epoch bump"
+    );
+    assert!(!l7_outcome.merged_with_studio_head);
 }

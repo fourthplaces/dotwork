@@ -651,6 +651,7 @@ dependencies = [
  "base64 0.22.1",
  "dotwork-compiler",
  "dotwork-headless-render",
+ "dotwork-mcp-schema",
  "dotwork-paperclip",
  "dotwork-runtime",
  "image",
@@ -699,6 +700,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotwork-mcp-schema"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "dotwork-paperclip"
 version = "0.1.0"
 dependencies = [
@@ -737,6 +747,7 @@ dependencies = [
  "base64 0.22.1",
  "collab-guard",
  "dotwork-compiler",
+ "dotwork-mcp-schema",
  "dotwork-paperclip",
  "dotwork-player-ffi",
  "dotwork-runtime",

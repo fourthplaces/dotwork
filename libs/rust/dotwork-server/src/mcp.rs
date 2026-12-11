@@ -64,7 +64,15 @@ impl ToolReply {
 }
 
 pub fn tools_list() -> Value {
-    let mut tools = vec![
+    tools_list_for_profile(dotwork_mcp_schema::ToolProfile::Coding)
+}
+
+pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value {
+    if profile == dotwork_mcp_schema::ToolProfile::Coding {
+        return json!({ "tools": dotwork_mcp_schema::coding_tools_list() });
+    }
+    let mut tools = dotwork_mcp_schema::coding_tools_list();
+    tools.extend(vec![
         json!({
             "name": "dotwork_capabilities",
             "description": "Inspect dotwork-server capabilities (gRPC, MCP, LLM Designer provider, macOS CoreML / Qwen Vision provider).",
@@ -523,21 +531,10 @@ pub fn tools_list() -> Value {
                     "loopMode": { "type": "string", "enum": ["none", "native", "crossfade", "ping-pong"] },
                     "includeControls": { "type": "boolean" },
                     "maxWidth": { "type": "integer" },
-                    "glyphThreshold": { "type": "number" }
+                    "glyphThreshold": { "type": "number" },
+                    "inlineBase64": { "type": "boolean" }
                 },
                 "required": ["sessionId", "format"]
-            }
-        }),
-        json!({
-            "name": "session_export_dotwork",
-            "description": "Compile and export the active design as a portable .dotwork bundle (returns filename, skinHash, and base64 bytes).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "sessionId": { "type": "string" },
-                    "targets": { "type": "array", "items": { "type": "string" } }
-                },
-                "required": ["sessionId"]
             }
         }),
         json!({
@@ -597,7 +594,7 @@ pub fn tools_list() -> Value {
                 "required": ["sessionId", "sha256"]
             }
         }),
-    ];
+    ]);
     tools.extend([
         json!({
             "name": "project_create_from_attachments",
@@ -644,18 +641,6 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
-            "name": "project_apply_style",
-            "description": "Synthesize a chosen style direction (brushwork-storyboard, brushwork-painting, brushwork-abstract, skin-currents, html-card) from the project's attached sources into Paperclip .pc files + live playable Studio output, logging the decision in conversations/main.jsonl.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "sessionId": { "type": "string" },
-                    "styleId": { "type": "string", "description": "Any styleId from `session_pipelines` (built-in or custom engine)." }
-                },
-                "required": ["sessionId", "styleId"]
-            }
-        }),
-        json!({
             "name": "project_write_pc",
             "description": "Write or edit a Paperclip .pc file inside the project's pc/ folder (e.g. theme.pc, brushwork.pc, skin.pc, card.pc). Validates syntax immediately and records the change in conversations/main.jsonl.",
             "inputSchema": {
@@ -686,22 +671,6 @@ pub fn tools_list() -> Value {
             "description": "Inspect registered Paperclip TargetSchemas (html, dotwork/skin, dotwork/brushwork) including allowed elements, arguments, and trigger predicates.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": { "readOnlyHint": true }
-        }),
-        json!({
-            "name": "project_conversation_append",
-            "description": "Append an immutable message into the project's Room thread (defaults to \"main\").",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "sessionId": { "type": "string" },
-                    "thread": { "type": "string" },
-                    "messageId": { "type": "string", "description": "Optional idempotency key." },
-                    "text": { "type": "string" },
-                    "sourceIds": { "type": "array", "items": { "type": "string" } },
-                    "pcFilesTouched": { "type": "array", "items": { "type": "string" } }
-                },
-                "required": ["sessionId", "text"]
-            }
         }),
         json!({
             "name": "room_thread_list",
@@ -1198,6 +1167,13 @@ pub fn tools_list() -> Value {
             }
         }),
     ]);
+    let mut seen = std::collections::HashSet::new();
+    tools.retain(|t| {
+        t.get("name")
+            .and_then(Value::as_str)
+            .map(|n| seen.insert(n.to_string()))
+            .unwrap_or(false)
+    });
     json!({ "tools": tools })
 }
 
@@ -1372,6 +1348,27 @@ pub async fn handle_rpc_with_proxy_and_window(
     explicit_window_id: Option<&str>,
     body: Value,
 ) -> Value {
+    handle_rpc_with_proxy_window_profile(
+        store,
+        session_client_name,
+        mcp_session_id,
+        verified_proxy,
+        explicit_window_id,
+        dotwork_mcp_schema::ToolProfile::Coding,
+        body,
+    )
+    .await
+}
+
+pub async fn handle_rpc_with_proxy_window_profile(
+    store: Arc<SessionStore>,
+    session_client_name: Option<&str>,
+    mcp_session_id: Option<&str>,
+    verified_proxy: Option<&collab_guard::ProxyPrincipal>,
+    explicit_window_id: Option<&str>,
+    profile: dotwork_mcp_schema::ToolProfile,
+    body: Value,
+) -> Value {
     let arg_hint = body
         .get("params")
         .and_then(|p| p.get("arguments"))
@@ -1398,7 +1395,8 @@ pub async fn handle_rpc_with_proxy_and_window(
                 .map(crate::channel::derive_mcp_window_id)
         });
     let mut ctx = CallContext::mcp_agent(client_hint, client_hint, conn, ToolPolicy::Owner)
-        .with_window_id(derived_window_id);
+        .with_window_id(derived_window_id)
+        .with_profile(profile);
     if let Some(proxy) = verified_proxy {
         ctx = ctx.with_proxy_principal(proxy);
     }
@@ -1432,7 +1430,7 @@ pub async fn handle_rpc_with_context(store: Arc<SessionStore>, ctx: CallContext,
         "tools/list" => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": tools_list()
+            "result": tools_list_for_profile(ctx.profile)
         }),
         "resources/list" => json!({
             "jsonrpc": "2.0",
@@ -1532,7 +1530,9 @@ pub async fn handle_rpc_with_context(store: Arc<SessionStore>, ctx: CallContext,
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let outcome = dispatch_session_tool(&store, &ctx, name, args.clone()).await;
-            if outcome.is_ok() && (name == "session_point" || name == "session_select") {
+            if outcome.is_ok()
+                && matches!(name, "session_point" | "session_select" | "dotwork_point")
+            {
                 if let Some(ws_id) = args.get("sessionId").and_then(Value::as_str) {
                     let ttl = args
                         .get("ttlMs")
@@ -1546,23 +1546,39 @@ pub async fn handle_rpc_with_context(store: Arc<SessionStore>, ctx: CallContext,
                     );
                 }
             }
+            let inbox_meta = args
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .and_then(|sid| store.unread_room_inbox_summary(sid));
             match outcome {
-                Ok(reply) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
+                Ok(reply) => {
+                    let mut result_obj = json!({
                         "content": reply.content,
                         "isError": false
+                    });
+                    if let Some(inbox) = inbox_meta {
+                        result_obj["_meta"] = json!({ "inbox": inbox });
                     }
-                }),
-                Err(msg) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": result_obj
+                    })
+                }
+                Err(msg) => {
+                    let mut result_obj = json!({
                         "content": [{ "type": "text", "text": msg }],
                         "isError": true
+                    });
+                    if let Some(inbox) = inbox_meta {
+                        result_obj["_meta"] = json!({ "inbox": inbox });
                     }
-                }),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": result_obj
+                    })
+                }
             }
         }
         other => json!({
@@ -1675,6 +1691,7 @@ pub async fn dispatch_session_tool(
                 let plan = CapturePlan::Single {
                     at_secs: None,
                     preview_patch: None,
+                    pc_overrides: std::collections::BTreeMap::new(),
                 };
                 if let Ok(cap) = store
                     .capture_visual_for_window(&sid, ctx.window_id.as_deref(), &plan)
@@ -1931,6 +1948,7 @@ pub async fn dispatch_session_tool(
                 let plan = CapturePlan::Single {
                     at_secs: None,
                     preview_patch: None,
+                    pc_overrides: std::collections::BTreeMap::new(),
                 };
                 if let Ok(cap) = store
                     .capture_visual_for_window(&sid, effective_window_id.as_deref(), &plan)
@@ -2019,6 +2037,7 @@ pub async fn dispatch_session_tool(
                 to_state: to_state.clone(),
                 loop_period_secs: None,
                 preview_patch,
+                pc_overrides: std::collections::BTreeMap::new(),
             };
             let cap = store
                 .capture_visual_for_window(&sid, ctx.window_id.as_deref(), &plan)
@@ -2165,6 +2184,7 @@ pub async fn dispatch_session_tool(
                     let plan = CapturePlan::Single {
                         at_secs: None,
                         preview_patch: Some(p.patch.clone()),
+                        pc_overrides: std::collections::BTreeMap::new(),
                     };
                     if let Ok(cap) = store
                         .capture_visual_for_window(&sid, ctx.window_id.as_deref(), &plan)
@@ -2312,6 +2332,10 @@ pub async fn dispatch_session_tool(
                 ctx.on_behalf_of.as_deref(),
                 ctx.window_id.as_deref(),
             );
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if tx_group_id.is_some() || thread_id.is_some() {
                 let ch_sess = store.ensure_mcp_channel_session_with_window(
                     &sid,
@@ -2331,90 +2355,168 @@ pub async fn dispatch_session_tool(
                     tx_group_id,
                     thread_id,
                 )?;
-                let (_, snap) = store.snapshot(&sid)?;
-                return Ok(ToolReply::json(&json!({
-                    "result": out,
-                    "snapshot": snap,
-                })));
+                let mut payload = json!({ "result": out });
+                if include_snapshot {
+                    if let Ok((_, snap)) = store.snapshot(&sid) {
+                        payload["snapshot"] = snap;
+                    }
+                }
+                return Ok(ToolReply::json(&payload));
             }
-            let actor = crate::reconciler::Actor::from_origin(
-                args.get("actorId").and_then(Value::as_str).unwrap_or("agent:claude"),
-            );
+            let actor = ctx.actor.clone();
             let policy = args
                 .get("policy")
                 .and_then(|v| serde_json::from_value::<crate::reconciler::ConflictPolicy>(v.clone()).ok())
                 .unwrap_or(crate::reconciler::ConflictPolicy::DeferOnLease);
             let outcome = store.reconcile_batch(&sid, actor, label, base_rev, ops, policy)?;
-            Ok(ToolReply::json(&json!({
+            let mut payload = json!({
                 "rev": outcome.rev,
                 "result": outcome.status,
-                "snapshot": outcome.snapshot,
-            })))
+            });
+            if include_snapshot {
+                payload["snapshot"] = outcome.snapshot;
+            }
+            Ok(ToolReply::json(&payload))
         }
         "session_revert_tx" => {
             let sid = str_arg("sessionId")?;
             let tx_id = str_arg("txId")?;
-            let actor = crate::reconciler::Actor::from_origin(
-                args.get("actorId").and_then(Value::as_str).unwrap_or("agent:claude"),
-            );
-            let outcome = store.revert_tx(&sid, &tx_id, actor)?;
-            Ok(ToolReply::json(&json!({
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let outcome = store.revert_tx(&sid, &tx_id, ctx.actor.clone())?;
+            let mut payload = json!({
                 "rev": outcome.rev,
                 "result": outcome.status,
-                "snapshot": outcome.snapshot,
-            })))
+            });
+            if include_snapshot {
+                payload["snapshot"] = outcome.snapshot;
+            }
+            Ok(ToolReply::json(&payload))
         }
         "session_set_params" => {
             let sid = str_arg("sessionId")?;
             let values = args.get("values").cloned().unwrap_or_else(|| json!({}));
-            let (_, snap) = store.dispatch_command(&sid, "params.set", &json!({ "values": values }), "claude", None)?;
-            Ok(ToolReply::json(&snap))
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (rev, snap) =
+                store.dispatch_command(&sid, "params.set", &json!({ "values": values }), &ctx.actor.id, None)?;
+            if include_snapshot {
+                Ok(ToolReply::json(&snap))
+            } else {
+                Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "rev": rev })))
+            }
         }
         "session_set_roles" => {
             let sid = str_arg("sessionId")?;
             let roles = args.get("roles").cloned().unwrap_or_else(|| json!({}));
-            let (_, snap) = store.dispatch_command(&sid, "roles.set", &json!({ "roles": roles }), "claude", None)?;
-            Ok(ToolReply::json(&snap))
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (rev, snap) =
+                store.dispatch_command(&sid, "roles.set", &json!({ "roles": roles }), &ctx.actor.id, None)?;
+            if include_snapshot {
+                Ok(ToolReply::json(&snap))
+            } else {
+                Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "rev": rev })))
+            }
         }
         "session_select_trigger" => {
             let sid = str_arg("sessionId")?;
             let trigger = str_arg("trigger")?;
-            let (_, snap) =
-                store.dispatch_command(&sid, "trigger.select", &json!({ "trigger": trigger }), "claude", None)?;
-            Ok(ToolReply::json(&snap))
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (rev, snap) = store.dispatch_command(
+                &sid,
+                "trigger.select",
+                &json!({ "trigger": trigger }),
+                &ctx.actor.id,
+                None,
+            )?;
+            if include_snapshot {
+                Ok(ToolReply::json(&snap))
+            } else {
+                Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "rev": rev, "trigger": trigger })))
+            }
         }
         "session_fire_cue" => {
             let sid = str_arg("sessionId")?;
             let cue_id = str_arg("cueId")?;
-            let (_, snap) =
-                store.dispatch_command(&sid, "cue.fire", &json!({ "id": cue_id }), "claude", None)?;
-            Ok(ToolReply::json(&snap))
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (rev, snap) = store.dispatch_command(
+                &sid,
+                "cue.fire",
+                &json!({ "id": cue_id }),
+                &ctx.actor.id,
+                None,
+            )?;
+            if include_snapshot {
+                Ok(ToolReply::json(&snap))
+            } else {
+                Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "rev": rev, "cueId": cue_id })))
+            }
         }
         "session_undo" => {
             let sid = str_arg("sessionId")?;
-            let (_, snap) = store.dispatch_command(&sid, "undo", &json!({}), "claude", None)?;
-            Ok(ToolReply::json(&snap))
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (rev, snap) = store.dispatch_command(&sid, "undo", &json!({}), &ctx.actor.id, None)?;
+            if include_snapshot {
+                Ok(ToolReply::json(&snap))
+            } else {
+                Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "rev": rev })))
+            }
         }
         "session_redo" => {
             let sid = str_arg("sessionId")?;
-            let (_, snap) = store.dispatch_command(&sid, "redo", &json!({}), "claude", None)?;
-            Ok(ToolReply::json(&snap))
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (rev, snap) = store.dispatch_command(&sid, "redo", &json!({}), &ctx.actor.id, None)?;
+            if include_snapshot {
+                Ok(ToolReply::json(&snap))
+            } else {
+                Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "rev": rev })))
+            }
         }
         "session_designer_turn" => {
             let sid = str_arg("sessionId")?;
             let prompt = str_arg("prompt")?;
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let (out, snap) = store.designer_turn(&sid, prompt, Vec::new()).await?;
-            Ok(ToolReply::json(&json!({
+            let mut payload = json!({
                 "provider": out.provider,
                 "model": out.model,
                 "reply": out.reply,
                 "patch": out.patch,
-                "snapshot": snap,
-            })))
+            });
+            if include_snapshot {
+                payload["snapshot"] = snap;
+            }
+            Ok(ToolReply::json(&payload))
         }
         "session_export" => {
             let sid = str_arg("sessionId")?;
             let fmt_str = str_arg("format")?;
+            let inline_base64 = args
+                .get("inlineBase64")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let format: crate::media_export::ExportFormat =
                 serde_json::from_value(Value::String(fmt_str))
                     .map_err(|e| format!("Invalid export format: {e}"))?;
@@ -2441,9 +2543,19 @@ pub async fn dispatch_session_tool(
                 glyph_threshold: args.get("glyphThreshold").and_then(Value::as_f64).map(|v| v as f32),
             };
             let art = store.export_media(&sid, req).await?;
-            let mut reply = ToolReply::json(&json!({
+            let export_dir = std::env::temp_dir().join("dotwork-exports").join(&sid);
+            let _ = std::fs::create_dir_all(&export_dir);
+            let safe_name: String = art
+                .filename
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+                .collect();
+            let export_path = export_dir.join(if safe_name.is_empty() { "export.bin" } else { &safe_name });
+            let _ = std::fs::write(&export_path, &art.bytes);
+            let mut meta = json!({
                 "ok": true,
                 "filename": art.filename,
+                "exportPath": export_path.display().to_string(),
                 "mimeType": art.mime_type,
                 "format": art.format,
                 "bytes": art.bytes.len(),
@@ -2451,8 +2563,11 @@ pub async fn dispatch_session_tool(
                 "width": art.width,
                 "height": art.height,
                 "loopMode": art.loop_mode,
-                "dataBase64": B64.encode(&art.bytes),
-            }));
+            });
+            if inline_base64 {
+                meta["dataBase64"] = json!(B64.encode(&art.bytes));
+            }
+            let mut reply = ToolReply::json(&meta);
             if matches!(
                 art.format,
                 crate::media_export::ExportFormat::Png | crate::media_export::ExportFormat::SpriteSheet
@@ -2460,22 +2575,6 @@ pub async fn dispatch_session_tool(
                 reply = reply.with_png(&art.bytes);
             }
             Ok(reply)
-        }
-        "session_export_dotwork" => {
-            let sid = str_arg("sessionId")?;
-            let targets = args.get("targets").and_then(Value::as_array).map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            });
-            let exported = store.export_dotwork(&sid, None, targets)?;
-            Ok(ToolReply::json(&json!({
-                "filename": exported.filename,
-                "skinHash": exported.skin_hash,
-                "bytes": exported.bytes.len(),
-                "dotworkBase64": B64.encode(&exported.bytes),
-            })))
         }
         "session_paint_asset" => {
             let sid = str_arg("sessionId")?;
@@ -2700,34 +2799,6 @@ pub async fn dispatch_session_tool(
             }
             Ok(reply)
         }
-        "project_apply_style" => {
-            let sid = str_arg("sessionId")?;
-            let style_id = str_arg("styleId")?;
-            let art_direction = args
-                .get("artDirection")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let (synth, snap) = store
-                .synthesize_style_with_options(&sid, &style_id, &mcp_client_name, art_direction)
-                .await?;
-            let mut reply = ToolReply::json(&json!({
-                "ok": true,
-                "sessionId": sid,
-                "styleId": synth.style_id,
-                "engine": synth.engine,
-                "renderModuleId": synth.render_module_id,
-                "summary": synth.summary,
-                "quickReplies": synth.quick_replies,
-                "pcEntries": synth.pc_entries,
-                "snapshot": snap,
-            }));
-            if let Some(ref png) = synth.preview_png {
-                reply = reply.with_png(png);
-            }
-            Ok(reply)
-        }
         "dotwork_target_schemas" => {
             let reg = dotwork_paperclip::dotwork_schema_registry();
             Ok(ToolReply::json(&json!({
@@ -2771,15 +2842,22 @@ pub async fn dispatch_session_tool(
                 base_rev,
                 policy,
             )?;
-            Ok(ToolReply::json(&json!({
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut resp = json!({
                 "ok": true,
                 "sessionId": sid,
                 "path": path,
                 "hotReloaded": outcome.hot_reloaded,
                 "diagnostics": outcome.diagnostics,
                 "refactorSuggestions": outcome.refactor_suggestions,
-                "snapshot": outcome.snapshot,
-            })))
+            });
+            if include_snapshot {
+                resp["snapshot"] = outcome.snapshot;
+            }
+            Ok(ToolReply::json(&resp))
         }
         "project_conversation_read" => {
             let sid = str_arg("sessionId")?;
@@ -2790,38 +2868,6 @@ pub async fn dispatch_session_tool(
                 "sessionId": sid,
                 "thread": thread,
                 "messages": messages,
-            })))
-        }
-        "project_conversation_append" => {
-            let sid = str_arg("sessionId")?;
-            let text = str_arg("text")?;
-            let thread = args.get("thread").and_then(Value::as_str).unwrap_or("main");
-            let message_id = args
-                .get("messageId")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let pc_files_touched: Vec<String> = args
-                .get("pcFilesTouched")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
-            // Actor is derived strictly from transport CallContext (never spoofable via args).
-            let saved = store.post_room_message(
-                &sid,
-                thread,
-                ctx.actor.clone(),
-                text,
-                message_id,
-                None,
-                pc_files_touched,
-                Vec::new(),
-            )?;
-            Ok(ToolReply::json(&json!({
-                "ok": true,
-                "sessionId": sid,
-                "thread": thread,
-                "message": saved.to_legacy_conversation_message(),
-                "roomMessage": saved,
             })))
         }
         "room_thread_list" => {
@@ -3041,7 +3087,7 @@ pub async fn dispatch_session_tool(
                 "spec": ENGINE_SPEC_MD,
             })))
         }
-        "dotwork_engine_scaffold" => {
+        "dotwork_engine_scaffold" | "dotwork_scaffold_engine" => {
             let sid = str_arg("sessionId")?;
             let raw_name = str_arg("name")?;
             let slug: String = raw_name
@@ -3674,7 +3720,586 @@ export default plugin;
             let compiled = store.compile_pc_target(&sid, entry, target, package)?;
             Ok(ToolReply::json(&compiled))
         }
-        "paperclip_verify" => handle_paperclip_verify(store, ctx, args).await,
+        "dotwork_context" => {
+            let sid = str_arg("sessionId")?;
+            let target_filter = args.get("target").and_then(Value::as_str);
+            let include_map = args
+                .get("includeMap")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let (mut brief, _) = store.brief_session(&sid, None, Some(6000))?;
+            if let Some(obj) = brief.as_object_mut() {
+                if include_map {
+                    if let Ok((_, pc_files)) = store.list_pc_files(&sid) {
+                        let ast_map = dotwork_paperclip::synthesize_live_ast_map(&pc_files);
+                        obj.insert(
+                            "liveAstMap".to_string(),
+                            serde_json::to_value(ast_map).unwrap_or(Value::Null),
+                        );
+                    }
+                }
+                let reg = dotwork_paperclip::dotwork_schema_registry();
+                let mut schemas = reg.list();
+                if let Some(tf) = target_filter.filter(|s| !s.trim().is_empty()) {
+                    schemas.retain(|s| s.id == tf || s.id.starts_with("custom/"));
+                }
+                obj.insert("targetSchemas".to_string(), json!(schemas));
+                if let Some(inbox) = store.unread_room_inbox_summary(&sid) {
+                    obj.insert("inbox".to_string(), inbox);
+                }
+            }
+            Ok(ToolReply::json(&brief))
+        }
+        "dotwork_inspect" => {
+            let sid = str_arg("sessionId")?;
+            let path = str_arg("path")?;
+            let focus = args.get("focus").and_then(Value::as_str);
+            let node_id = args.get("nodeId").and_then(Value::as_str);
+            let include_source = args
+                .get("includeSource")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let outline_opts = paperclip::OutlineOptions {
+                focus: focus.map(str::to_string),
+                ..Default::default()
+            };
+            let outline = store.pc_outline(&sid, Some(&path), &outline_opts)?;
+            let mut out = json!({
+                "ok": true,
+                "sessionId": sid,
+                "path": path,
+                "outline": outline,
+            });
+            if let Some(nid) = node_id {
+                if let Ok(node_info) = store.pc_inspect_node(&sid, Some(&path), nid, &[]) {
+                    out["node"] = serde_json::to_value(node_info).unwrap_or(Value::Null);
+                }
+            }
+            if include_source {
+                if let Ok(Some(src)) = store.read_pc_file(&sid, &path) {
+                    let lines: Vec<&str> = src.lines().collect();
+                    let start = args
+                        .get("startLine")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.saturating_sub(1) as usize)
+                        .unwrap_or(0)
+                        .min(lines.len());
+                    let end = args
+                        .get("endLine")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize)
+                        .unwrap_or((start + 200).min(lines.len()))
+                        .min(lines.len());
+                    out["source"] = json!(lines[start..end].join("\n"));
+                    out["lineRange"] = json!([start + 1, end]);
+                    out["totalLines"] = json!(lines.len());
+                }
+            }
+            Ok(ToolReply::json(&out))
+        }
+        "dotwork_verify" => handle_paperclip_verify(store, ctx, args, true).await,
+        "paperclip_verify" => handle_paperclip_verify(store, ctx, args, false).await,
+        "dotwork_apply_slices" => {
+            let sid = str_arg("sessionId")?;
+            let default_file = args.get("file").and_then(Value::as_str);
+            let default_target = args.get("target").and_then(Value::as_str);
+            let tokens_file = args.get("tokensFile").and_then(Value::as_str);
+            let base_rev = ctx
+                .expected_rev
+                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let take_id = args
+                .get("takeId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            // ScopedAgent containment: strictly `.pc` files only.
+            let check_pc_path = |p: &str| -> Result<(), String> {
+                if ctx.policy == ToolPolicy::ScopedAgent && !p.trim().ends_with(".pc") {
+                    return Err(format!(
+                        "ScopedAgent may only write `.pc` files via dotwork_apply_slices (rejected \"{p}\")."
+                    ));
+                }
+                Ok(())
+            };
+            if let Some(f) = default_file {
+                check_pc_path(f)?;
+            }
+            if let Some(tf) = tokens_file {
+                check_pc_path(tf)?;
+            }
+
+            let raw_slices = args
+                .get("slices")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "dotwork_apply_slices requires a `slices` array.".to_string())?;
+            let mut slices_by_file: std::collections::BTreeMap<
+                Option<String>,
+                Vec<dotwork_paperclip::slice::UiSliceSpec>,
+            > = std::collections::BTreeMap::new();
+            for item in raw_slices {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Each slice requires `name`.".to_string())?
+                    .to_string();
+                let source_raw = item
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("Slice \"{name}\" requires `source`."))?;
+                let slice_file = item
+                    .get("file")
+                    .and_then(Value::as_str)
+                    .or(default_file)
+                    .map(str::to_string);
+                if let Some(ref f) = slice_file {
+                    check_pc_path(f)?;
+                }
+                let fmt = item.get("format").and_then(Value::as_str);
+                let slice_target = item
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .or(default_target)
+                    .unwrap_or("")
+                    .to_string();
+                let frame = item.get("frame").and_then(Value::as_array).and_then(|a| {
+                    if a.len() == 4 {
+                        Some([
+                            a[0].as_f64()?,
+                            a[1].as_f64()?,
+                            a[2].as_f64()?,
+                            a[3].as_f64()?,
+                        ])
+                    } else {
+                        None
+                    }
+                });
+                let spec = dotwork_paperclip::slice::UiSliceSpec {
+                    name,
+                    target: slice_target,
+                    source: dotwork_paperclip::slice::infer_slice_source(source_raw, fmt),
+                    frame,
+                    implements: item
+                        .get("implements")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    props: std::collections::BTreeMap::new(),
+                    variants: std::collections::BTreeMap::new(),
+                    imports: Vec::new(),
+                };
+                slices_by_file.entry(slice_file).or_default().push(spec);
+            }
+
+            let foundation = args.get("themeTokens").and_then(Value::as_object).map(|map| {
+                let mut theme_tokens = std::collections::BTreeMap::new();
+                for (k, v) in map {
+                    if let Some(s) = v.as_str() {
+                        theme_tokens.insert(k.clone(), s.to_string());
+                    }
+                }
+                dotwork_paperclip::slice::UiFoundationSpec {
+                    target: default_target.map(str::to_string),
+                    theme_tokens,
+                    dark_overrides: std::collections::BTreeMap::new(),
+                    imports: Vec::new(),
+                }
+            });
+
+            if let Some(ref_name) = take_id {
+                let mut staged_files: Vec<(String, String)> = Vec::new();
+                for (opt_file, specs) in slices_by_file {
+                    let rel = opt_file.unwrap_or_else(|| "app.pc".to_string());
+                    let rel_clean = rel
+                        .trim_start_matches('/')
+                        .trim_start_matches("pc/")
+                        .to_string();
+                    let mut doc_src = store
+                        .read_pc_file(&sid, &rel_clean)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            format!("target {}\n", default_target.unwrap_or("html"))
+                        });
+                    for spec in specs {
+                        let compiled = dotwork_paperclip::slice::compile_ui_slice(
+                            &spec,
+                            None,
+                            default_target.unwrap_or("html"),
+                            &std::collections::BTreeMap::new(),
+                        )?;
+                        let mut doc = paperclip::parse_document(&doc_src, &rel_clean)
+                            .unwrap_or_else(|_| paperclip::parse_document("target html\n", &rel_clean).unwrap());
+                        let _ = paperclip::apply_mutation(&mut doc, &compiled.op);
+                        doc_src = paperclip::serialize_document(&doc);
+                    }
+                    staged_files.push((format!("pc/{rel_clean}"), doc_src));
+                }
+                let staged = store.live_draft_stage_files(
+                    &sid,
+                    Some(ref_name),
+                    staged_files,
+                    Vec::new(),
+                    &ctx.actor.name,
+                    "dotwork_apply_slices",
+                    None,
+                )?;
+                return Ok(ToolReply::json(&json!({
+                    "ok": true,
+                    "sessionId": sid,
+                    "takeId": ref_name,
+                    "staged": staged,
+                })));
+            }
+
+            let mut outcomes = Vec::new();
+            let mut foundation_once = foundation;
+            let mut latest_rev = 0u64;
+            for (opt_file, specs) in slices_by_file {
+                let req = crate::UpsertUiSlicesRequest {
+                    target: default_target.map(str::to_string),
+                    file: opt_file,
+                    tokens_file: tokens_file.map(str::to_string),
+                    foundation: foundation_once.take(),
+                    slices: specs,
+                    base_rev,
+                };
+                let outcome = store.upsert_ui_slices(&sid, req, ctx.actor.clone())?;
+                latest_rev = outcome.rev;
+                outcomes.push(serde_json::to_value(outcome).unwrap_or(Value::Null));
+            }
+            let mut resp = json!({
+                "ok": true,
+                "sessionId": sid,
+                "rev": latest_rev,
+                "outcomes": outcomes,
+            });
+            if include_snapshot {
+                if let Ok((_, snap)) = store.snapshot(&sid) {
+                    resp["snapshot"] = snap;
+                }
+            }
+            Ok(ToolReply::json(&resp))
+        }
+        "dotwork_project_html" => {
+            let sid = str_arg("sessionId")?;
+            let path = str_arg("path")?;
+            let component = args.get("component").and_then(Value::as_str);
+            let clean = path.trim_start_matches('/').trim_start_matches("pc/");
+            let pc_src = store
+                .read_pc_file(&sid, clean)?
+                .ok_or_else(|| format!("pc/{clean} not found in session \"{sid}\"."))?;
+            let projected = paperclip_html::lens::project_pc_to_html_lens_for_path(
+                &pc_src, clean, component,
+            )?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "path": clean,
+                "componentName": projected.component_name,
+                "baseHash": projected.base_hash,
+                "html": projected.html,
+                "nodeCount": projected.node_count,
+                "opaqueAnchors": projected.opaque_anchors,
+                "preservedFeatures": projected.preserved_features,
+            })))
+        }
+        "dotwork_refactor" => {
+            let sid = str_arg("sessionId")?;
+            let op_val = dotwork_mcp_schema::build_graph_mutation_op_json(&args)?;
+            let op: paperclip::GraphMutationOp = serde_json::from_value(op_val)
+                .map_err(|e| format!("Invalid dotwork_refactor op: {e}"))?;
+            let dry_run = args
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let base_rev = ctx
+                .expected_rev
+                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let policy = args
+                .get("policy")
+                .and_then(|v| {
+                    serde_json::from_value::<crate::reconciler::ConflictPolicy>(v.clone()).ok()
+                })
+                .unwrap_or(crate::reconciler::ConflictPolicy::DeferOnLease);
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let result = store.apply_pc_graph_op_with_options(
+                &sid,
+                op,
+                ctx.actor.clone(),
+                base_rev,
+                policy,
+                dry_run,
+                include_snapshot,
+            )?;
+            Ok(ToolReply::json(&result))
+        }
+        "dotwork_take" => {
+            let sid = str_arg("sessionId")?;
+            let action = str_arg("action")?;
+            let ref_name = args
+                .get("refName")
+                .and_then(Value::as_str)
+                .unwrap_or("take/agent/default");
+            match action.as_str() {
+                "create" => {
+                    let from_ref = args.get("fromRef").and_then(Value::as_str);
+                    let take = store.history_create_take(&sid, ref_name, from_ref)?;
+                    Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "take": take })))
+                }
+                "inspect_impact" => {
+                    let ref_b = args.get("fromRef").and_then(Value::as_str).unwrap_or("main");
+                    let overlap = store.history_check_take_overlap(&sid, ref_name, ref_b)?;
+                    Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "overlap": overlap })))
+                }
+                "commit" => {
+                    let message = args
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Commit take");
+                    let strategy = args.get("strategy").and_then(Value::as_str).map(|s| {
+                        crate::sessions::LiveDraftStrategyInput {
+                            kind: s.to_string(),
+                            file: None,
+                            element_id: None,
+                            preserve_head_props: None,
+                            component_name: None,
+                            include_shared_tokens: None,
+                        }
+                    });
+                    let saved = store.live_draft_save(
+                        &sid,
+                        Some(ref_name),
+                        strategy.as_ref(),
+                        true,
+                        true,
+                        &ctx.actor.name,
+                        message,
+                    )?;
+                    Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "saved": saved })))
+                }
+                "discard" => {
+                    let res = store.history_delete_take(&sid, ref_name)?;
+                    Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "discarded": res })))
+                }
+                "status" => {
+                    let dag = store.history_beats(&sid)?;
+                    let draft = store.live_draft_manifest(&sid, Some(ref_name)).ok();
+                    Ok(ToolReply::json(&json!({
+                        "ok": true,
+                        "sessionId": sid,
+                        "dag": dag,
+                        "draft": draft,
+                    })))
+                }
+                other => Err(format!("Unsupported dotwork_take action \"{other}\".")),
+            }
+        }
+        "dotwork_kit" => {
+            let action = str_arg("action")?;
+            match action.as_str() {
+                "list" => {
+                    let items = dotwork_paperclip::kit_primitives();
+                    Ok(ToolReply::json(&json!({ "ok": true, "primitives": items })))
+                }
+                "add" => {
+                    let sid = str_arg("sessionId")?;
+                    let name = str_arg("name")?;
+                    let primitives: Vec<String> = name
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    let target = args
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .unwrap_or("html");
+                    let targets = dotwork_paperclip::KitTarget::parse_list(target)?;
+                    let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+                    let existing_map = store
+                        .list_pc_files(&sid)
+                        .map(|(_, m)| m)
+                        .unwrap_or_default();
+                    let existing_token_file =
+                        dotwork_paperclip::detect_workspace_token_file(&existing_map);
+                    let plan = dotwork_paperclip::plan_kit_install(&dotwork_paperclip::KitInstallRequest {
+                        primitives,
+                        targets,
+                        out_dir: args
+                            .get("dir")
+                            .and_then(Value::as_str)
+                            .unwrap_or("pc/primitives")
+                            .to_string(),
+                        existing_token_file,
+                    })?;
+                    if !dry_run {
+                        for f in &plan.files {
+                            let rel = f.path.trim_start_matches("pc/");
+                            let _ = store.write_pc_file_reconciled(
+                                &sid,
+                                rel,
+                                &f.content,
+                                ctx.actor.clone(),
+                                None,
+                                crate::reconciler::ConflictPolicy::LastWriteWins,
+                            )?;
+                        }
+                    }
+                    Ok(ToolReply::json(&json!({
+                        "ok": true,
+                        "dryRun": dry_run,
+                        "plannedFiles": plan.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
+                    })))
+                }
+                other => Err(format!("Unsupported dotwork_kit action \"{other}\".")),
+            }
+        }
+        "dotwork_import_html" => {
+            let html = args
+                .get("html")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "dotwork_import_html requires `html` in live session mode.".to_string())?;
+            let sid = args.get("sessionId").and_then(Value::as_str);
+            let component_name = args.get("component").and_then(Value::as_str).map(str::to_string);
+            let mut opts = paperclip_html::import::ImportOptions::default();
+            if let Some(c) = component_name {
+                opts.component_name = Some(c);
+            }
+            let imported = paperclip_html::import::import_html_to_pc(html, &opts);
+            let mut written_path: Option<String> = None;
+            if let (Some(sid), Some(out_path)) = (sid, args.get("outPath").and_then(Value::as_str)) {
+                let rel = out_path.trim_start_matches('/').trim_start_matches("pc/");
+                store.write_pc_file_reconciled(
+                    sid,
+                    rel,
+                    &imported.pc_source,
+                    ctx.actor.clone(),
+                    None,
+                    crate::reconciler::ConflictPolicy::LastWriteWins,
+                )?;
+                written_path = Some(rel.to_string());
+            }
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "componentName": imported.component_name,
+                "pcSource": imported.pc_source,
+                "writtenPath": written_path,
+                "snappedTokens": imported.snapped_tokens,
+            })))
+        }
+        "dotwork_point" => {
+            let sid = str_arg("sessionId")?;
+            let stops: Vec<crate::channel::AttentionStop> = if let Some(arr) = args.get("stops") {
+                serde_json::from_value(arr.clone())
+                    .map_err(|e| format!("Invalid dotwork_point stops: {e}"))?
+            } else {
+                let file = args.get("file").and_then(Value::as_str).map(str::to_string);
+                let id = args
+                    .get("nodeId")
+                    .or_else(|| args.get("component"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let target = if let Some(id) = id {
+                    crate::channel::TargetRef::Node {
+                        file,
+                        id,
+                        instance: None,
+                    }
+                } else if let Some(file) = file {
+                    crate::channel::TargetRef::File { file }
+                } else {
+                    return Err("dotwork_point requires `nodeId`, `component`, `file`, or `stops`.".to_string());
+                };
+                vec![crate::channel::AttentionStop {
+                    target,
+                    caption: args.get("label").and_then(Value::as_str).map(str::to_string),
+                    preview: None,
+                    select: Some(true),
+                }]
+            };
+            let mcp_key = conn_id.unwrap_or(&mcp_agent_id);
+            let ch_sid = store.ensure_mcp_channel_session_with_window(
+                &sid,
+                mcp_key,
+                &mcp_client_name,
+                crate::channel::ChannelPolicy::Owner,
+                ctx.principal_kind,
+                ctx.on_behalf_of.as_deref(),
+                ctx.window_id.as_deref(),
+            )?;
+            let res = store.set_channel_pointer(
+                &sid,
+                &ch_sid,
+                stops,
+                crate::channel::PointerIntent::Show,
+                None,
+                None,
+                None,
+            )?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "pointerId": res.pointer.id,
+                "liveTargetWindows": res.live_target_windows,
+                "stops": res.pointer.stops,
+            })))
+        }
+        "dotwork_reply" => {
+            let sid = str_arg("sessionId")?;
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+            match action {
+                "list" => {
+                    let threads = store.list_room_threads(&sid, Some(ThreadStatus::Open))?;
+                    let thread_filter = args.get("threadId").and_then(Value::as_str);
+                    let messages = store.list_room_messages(&sid, thread_filter)?;
+                    Ok(ToolReply::json(&json!({
+                        "ok": true,
+                        "sessionId": sid,
+                        "threads": threads,
+                        "messages": messages,
+                    })))
+                }
+                "post" => {
+                    let thread_id = args.get("threadId").and_then(Value::as_str).unwrap_or("main");
+                    let text = str_arg("text")?;
+                    // Never auto-resolve canvas pins on reply.
+                    let msg = store.post_room_message(
+                        &sid,
+                        thread_id,
+                        ctx.actor.clone(),
+                        text,
+                        None,
+                        None,
+                        Vec::new(),
+                        Vec::new(),
+                    )?;
+                    Ok(ToolReply::json(&json!({
+                        "ok": true,
+                        "sessionId": sid,
+                        "threadId": thread_id,
+                        "message": msg,
+                    })))
+                }
+                "wait" => {
+                    let since_id = args.get("sinceMessageId").and_then(Value::as_str);
+                    let wait_ms = args
+                        .get("waitMs")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(15_000)
+                        .min(18_000);
+                    let res = store.wait_room_update(&sid, since_id, wait_ms).await?;
+                    Ok(ToolReply::json(&res))
+                }
+                other => Err(format!("Unsupported dotwork_reply action \"{other}\".")),
+            }
+        }
         "feedback_submit" => {
             let allow_github = matches!(ctx.policy, ToolPolicy::Owner | ToolPolicy::Editor);
             let input = crate::feedback::SubmitFeedbackInput {
@@ -3774,6 +4399,7 @@ async fn handle_paperclip_verify(
     store: &SessionStore,
     ctx: &CallContext,
     args: Value,
+    read_only: bool,
 ) -> Result<ToolReply, String> {
     let session_id = args
         .get("sessionId")
@@ -3792,14 +4418,15 @@ async fn handle_paperclip_verify(
             return Err(format!("Invalid .pc path \"{p}\"."));
         }
     }
-    let stage_requested = args.get("stage").and_then(Value::as_bool).unwrap_or(false);
+    let stage_requested = !read_only && args.get("stage").and_then(Value::as_bool).unwrap_or(false);
     if stage_requested && session_id.is_none() {
         return Err("paperclip_verify with `stage: true` requires \"sessionId\".".to_string());
     }
     let capture_visual = args
-        .get("captureVisual")
+        .get("visual")
+        .or_else(|| args.get("captureVisual"))
         .and_then(Value::as_bool)
-        .unwrap_or(true);
+        .unwrap_or(!read_only);
 
     // 1. Assemble virtual multi-file workspace (session pc/* + optional inline `files` + candidate `source`).
     let mut workspace_files: std::collections::BTreeMap<String, String> =
@@ -3878,7 +4505,8 @@ async fn handle_paperclip_verify(
             )
         })?,
     };
-    let auto_fix = args.get("autoFix").and_then(Value::as_bool).unwrap_or(false);
+    let auto_fix = args.get("autoFix").and_then(Value::as_bool).unwrap_or(false)
+        || args.get("computeHeal").and_then(Value::as_bool).unwrap_or(false);
     let requested_variants: Vec<String> = args
         .get("variants")
         .and_then(Value::as_array)
@@ -3902,13 +4530,44 @@ async fn handle_paperclip_verify(
         variants: requested_variants,
     });
 
+    let stall_scope = match session_id.as_deref() {
+        Some(sid) => format!("{sid}:{clean_path}"),
+        None => clean_path.clone(),
+    };
+
     if !verified.valid {
+        let diag_sig = verified
+            .diagnostics
+            .iter()
+            .take(3)
+            .map(|d| format!("{}:{}", d.code, d.message))
+            .collect::<Vec<_>>()
+            .join("|");
+        let stall_directive = store.record_verify_failure(&stall_scope, &diag_sig);
+        let receipt = dotwork_mcp_schema::VerificationReceipt::for_source(
+            &clean_path,
+            verified.target.as_deref().unwrap_or("html"),
+            verified.fixed_source.as_deref().unwrap_or(&candidate_source),
+            false,
+            verified.error_count,
+            verified.warning_count,
+            None,
+        );
         let mut err_val = serde_json::to_value(&verified).unwrap_or_else(|_| json!({ "ok": false, "valid": false }));
         if let Some(obj) = err_val.as_object_mut() {
             obj.insert("staged".to_string(), json!(false));
+            obj.insert(
+                "verificationReceipt".to_string(),
+                serde_json::to_value(&receipt).unwrap_or(Value::Null),
+            );
+            if let Some(dir) = stall_directive {
+                obj.insert("stallDirective".to_string(), json!(dir));
+            }
         }
         return Ok(ToolReply::json(&err_val));
     }
+
+    store.record_verify_success(&stall_scope);
 
     let effective_source = verified
         .fixed_source
@@ -3946,6 +4605,20 @@ async fn handle_paperclip_verify(
                 .and_then(Value::as_array)
                 .map(|arr| arr.iter().filter_map(Value::as_f64).map(|v| v as f32).collect())
                 .unwrap_or_default();
+            let mut pc_overrides = std::collections::BTreeMap::new();
+            if candidate_differs_from_committed {
+                pc_overrides.insert(clean_path.clone(), effective_source.clone());
+                if let Some(extra) = args.get("files").and_then(Value::as_object) {
+                    for (k, v) in extra {
+                        if let Some(text) = v.as_str() {
+                            let rel = k.trim_start_matches('/').trim_start_matches("pc/");
+                            if !rel.is_empty() && !rel.contains("..") {
+                                pc_overrides.insert(rel.to_string(), text.to_string());
+                            }
+                        }
+                    }
+                }
+            }
             let plan = if !times.is_empty() {
                 CapturePlan::Filmstrip {
                     times,
@@ -3954,11 +4627,13 @@ async fn handle_paperclip_verify(
                     to_state: None,
                     loop_period_secs: None,
                     preview_patch: None,
+                    pc_overrides,
                 }
             } else {
                 CapturePlan::Single {
                     at_secs: None,
                     preview_patch: None,
+                    pc_overrides,
                 }
             };
             if let Ok(cap) = store
@@ -4068,6 +4743,19 @@ async fn handle_paperclip_verify(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("paperclip_verify")
         .to_string();
+    let receipt = dotwork_mcp_schema::VerificationReceipt::for_source(
+        &clean_path,
+        &target,
+        &effective_source,
+        true,
+        0,
+        warning_count,
+        if capture_visual {
+            Some(captured_png.is_some())
+        } else {
+            None
+        },
+    );
     let trajectory_logged = crate::trajectory::maybe_log_trajectory(
         explicit_traj.as_deref(),
         session_id.clone(),
@@ -4100,8 +4788,10 @@ async fn handle_paperclip_verify(
         "hostUsage": verified.host_usage,
         "lowerSummary": lower_summary,
         "variantEvaluations": variant_evals,
+        "visualAvailable": captured_png.is_some(),
         "imageSource": image_source,
         "captureMetrics": capture_metrics,
+        "verificationReceipt": receipt,
         "staged": staged_variation_id.is_some(),
         "variationId": staged_variation_id,
         "staging": staging_state,

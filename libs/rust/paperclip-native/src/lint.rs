@@ -6,7 +6,7 @@
 //! `paperclip-html::HtmlLinter`.
 
 use paperclip::{
-    ChildNode, ElementNode, Expr, LintContext, RawLintFinding, RuleCategory, TargetLinter,
+    ChildNode, ElementNode, Expr, LintContext, LintFix, RawLintFinding, RuleCategory, TargetLinter,
 };
 use serde_json::json;
 
@@ -108,6 +108,8 @@ fn walk_element(
                 if matches!(key, "width" | "height" | "minWidth" | "minHeight") {
                     if let Some(val) = numeric_dimension(&decl.value) {
                         if val > 0.0 && val < rules.min_touch_pt {
+                            let target_val = format_dimension_expr(&decl.value);
+                            let min_px = format!("{:.0}px", rules.min_touch_pt);
                             out.push(RawLintFinding {
                                 rule_id: "native-target-size",
                                 category: RuleCategory::Architecture,
@@ -123,7 +125,17 @@ fn walk_element(
                                     rules.min_touch_pt
                                 )),
                                 related: Vec::new(),
-                                fix: None,
+                                fix: target_val.map(|tv| LintFix {
+                                    title: format!("Raise `{key}` to `{min_px}`"),
+                                    file: file.to_string(),
+                                    start: 0,
+                                    end: 0,
+                                    line: decl.span.line,
+                                    col: decl.span.col,
+                                    target_text: Some(format!("{key}: {tv}")),
+                                    replacement: format!("{key}: {min_px}"),
+                                    safe: true,
+                                }),
                                 fix_context: Some(json!({
                                     "tag": el.tag,
                                     "property": key,
@@ -178,6 +190,8 @@ fn walk_element(
             if matches!(decl.name.as_str(), "fontSize" | "font-size") {
                 if let Some(val) = numeric_dimension(&decl.value) {
                     if val > 0.0 && val < 11.0 {
+                        let prop_name = decl.name.as_str();
+                        let target_val = format_dimension_expr(&decl.value);
                         out.push(RawLintFinding {
                             rule_id: "native-min-font-size",
                             category: RuleCategory::Architecture,
@@ -193,7 +207,17 @@ fn walk_element(
                                     .to_string(),
                             ),
                             related: Vec::new(),
-                            fix: None,
+                            fix: target_val.map(|tv| LintFix {
+                                title: format!("Raise `{prop_name}` to `11px`"),
+                                file: file.to_string(),
+                                start: 0,
+                                end: 0,
+                                line: decl.span.line,
+                                col: decl.span.col,
+                                target_text: Some(format!("{prop_name}: {tv}")),
+                                replacement: format!("{prop_name}: 11px"),
+                                safe: true,
+                            }),
                             fix_context: Some(json!({
                                 "tag": el.tag,
                                 "fontSize": val,
@@ -250,6 +274,26 @@ fn numeric_dimension(expr: &Expr) -> Option<f64> {
             Some(*value)
         }
         Expr::Number(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn format_dimension_expr(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Measurement { value, unit } => {
+            if value.fract() == 0.0 {
+                Some(format!("{:.0}{unit}", value))
+            } else {
+                Some(format!("{value}{unit}"))
+            }
+        }
+        Expr::Number(n) => {
+            if n.fract() == 0.0 {
+                Some(format!("{:.0}", n))
+            } else {
+                Some(format!("{n}"))
+            }
+        }
         _ => None,
     }
 }

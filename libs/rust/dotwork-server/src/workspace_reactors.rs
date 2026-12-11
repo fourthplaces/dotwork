@@ -134,6 +134,7 @@ impl WorkspaceReactorRegistry {
                         code: "reactor.panic".to_string(),
                         message: format!("Workspace reactor faulted safely: {msg}"),
                         hint: None,
+                        fix: None,
                     });
                 }
             }
@@ -210,6 +211,7 @@ impl WorkspaceReactor for PaperclipSyncReactor {
                             "Ensure schema.json conforms to TargetSchema (e.g. \"type\"/\"options\" for args and \"runtime\"/\"mountable\" fields)."
                                 .to_string(),
                         ),
+                        fix: None,
                     });
                 }
             }
@@ -258,6 +260,7 @@ impl WorkspaceReactor for PaperclipSyncReactor {
                         code: "pc.parse_error".to_string(),
                         message: err,
                         hint: None,
+                        fix: None,
                     });
                 }
             }

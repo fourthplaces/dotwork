@@ -120,6 +120,7 @@ fn graph_diag(
         code: code.to_string(),
         message,
         hint,
+        fix: None,
     }
 }
 

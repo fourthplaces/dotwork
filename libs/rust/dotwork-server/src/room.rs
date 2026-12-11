@@ -56,6 +56,19 @@ pub enum ToolPolicy {
 
 impl ToolPolicy {
     pub fn allows_tool(self, tool_name: &str) -> bool {
+        if let Some(cap) = dotwork_mcp_schema::coding_tool_capability(tool_name) {
+            use dotwork_mcp_schema::ToolCapability;
+            return match self {
+                ToolPolicy::Owner | ToolPolicy::Editor => true,
+                ToolPolicy::Commenter => {
+                    matches!(cap, ToolCapability::Read | ToolCapability::Comment)
+                }
+                ToolPolicy::ScopedAgent => matches!(
+                    cap,
+                    ToolCapability::Read | ToolCapability::Comment | ToolCapability::EditUi
+                ),
+            };
+        }
         match self {
             ToolPolicy::Owner => true,
             ToolPolicy::Editor => !matches!(
@@ -65,7 +78,6 @@ impl ToolPolicy {
             ToolPolicy::Commenter => matches!(
                 tool_name,
                 "dotwork_capabilities"
-                    | "dotwork_commands"
                     | "dotwork_project_config"
                     | "sessions_list"
                     | "feedback_list"
@@ -91,7 +103,6 @@ impl ToolPolicy {
                     | "dotwork_inspect_impact"
                     | "project_list_sources"
                     | "project_conversation_read"
-                    | "project_conversation_append"
                     | "room_thread_list"
                     | "room_thread_create"
                     | "room_message_post"
@@ -157,7 +168,6 @@ impl ToolPolicy {
                     | "dotwork_upsert_ui_slices"
                     | "dotwork_shotgun"
                     | "project_write_pc"
-                    | "project_apply_style"
                     | "dotwork_craft_medium"
                     | "session_paint_asset"
                     // Room & collaboration
@@ -167,7 +177,6 @@ impl ToolPolicy {
                     | "room_thread_claim"
                     | "room_thread_resolve"
                     | "room_wait"
-                    | "project_conversation_append"
             ),
         }
     }
@@ -185,6 +194,8 @@ pub struct CallContext {
     /// Optional stable Studio `windowId` paired with this caller (from `X-Dotwork-Window` or derived
     /// opaquely from `Mcp-Session-Id`) so multi-window steering stays strictly isolated.
     pub window_id: Option<String>,
+    /// Active MCP wire profile (`Coding` default | `Studio` opt-in).
+    pub profile: dotwork_mcp_schema::ToolProfile,
 }
 
 impl CallContext {
@@ -197,6 +208,7 @@ impl CallContext {
             principal_kind: collab_guard::PrincipalKind::Human,
             on_behalf_of: None,
             window_id: None,
+            profile: dotwork_mcp_schema::ToolProfile::Coding,
         }
     }
 
@@ -210,6 +222,7 @@ impl CallContext {
             principal_kind: collab_guard::PrincipalKind::PersonalAgent,
             on_behalf_of: Some("p:local-owner".to_string()),
             window_id: None,
+            profile: dotwork_mcp_schema::ToolProfile::Coding,
         }
     }
 
@@ -229,6 +242,7 @@ impl CallContext {
             principal_kind: collab_guard::PrincipalKind::PersonalAgent,
             on_behalf_of: Some("p:local-owner".to_string()),
             window_id: None,
+            profile: dotwork_mcp_schema::ToolProfile::Coding,
         }
     }
 
@@ -236,6 +250,11 @@ impl CallContext {
         self.window_id = window_id
             .as_deref()
             .and_then(crate::channel::sanitize_window_id);
+        self
+    }
+
+    pub fn with_profile(mut self, profile: dotwork_mcp_schema::ToolProfile) -> Self {
+        self.profile = profile;
         self
     }
 

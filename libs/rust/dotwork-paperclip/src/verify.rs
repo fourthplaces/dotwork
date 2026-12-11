@@ -5,13 +5,13 @@
 //! Pure and zero-I/O: callers supply the candidate source, workspace `.pc` files, discovered
 //! custom engine `engines/*/schema.json` payloads, and resolved [`paperclip::LintConfig`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use paperclip::{
-    apply_safe_fixes, diagnose_parse_error_hint, evaluate_component, host_call_sites_for_document,
-    normalize_llm_pc_draft, parse_document, validate_graph_with_lint, DesignSystemReport,
-    Diagnostic, DiagnosticAltitude, DiagnosticSeverity, EvalContext, HostCallSite, LintConfig,
-    LintFinding, MemoryFileLoader, NormalizedSlip, PcGraph,
+    apply_safe_fixes, check_multi_target_parity, diagnose_parse_error_hint, evaluate_component,
+    host_call_sites_for_document, normalize_llm_pc_draft, parse_document, validate_graph_with_lint,
+    DesignSystemReport, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, EvalContext,
+    HostCallSite, LintConfig, LintFinding, MemoryFileLoader, NormalizedSlip, PcGraph, TextEdit,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -173,6 +173,7 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
                     code: "pc.invalid_path".to_string(),
                     message: msg,
                     hint: Some("Pass a workspace-relative `.pc` path without `..`.".to_string()),
+                    fix: None,
                 }],
                 lint_findings: Vec::new(),
                 report_card: None,
@@ -200,6 +201,7 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
                     "Ensure `engines/<name>/schema.json` conforms to Paperclip `TargetSchema` (see `docs/ENGINE_SPEC.md`)."
                         .to_string(),
                 ),
+                fix: None,
             });
         }
     }
@@ -218,9 +220,13 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
         }
     }
 
-    let mut did_lint_auto_fix = false;
+    let mut visited_sources: HashSet<String> = HashSet::new();
+    visited_sources.insert(active_source.clone());
+    let mut fix_passes = 0usize;
+    const MAX_FIX_PASSES: usize = 3;
 
-    // 3. Bounded loop: initial pass + at most 1 re-validate pass after safe lint auto-fixes.
+    // 3. Multi-pass fix convergence loop (max 3 passes, guarded by `visited_sources` to prevent
+    //    oscillation) applying both safe `LintFix`es and structured `Diagnostic.fix` `TextEdit`s.
     let (parsed_doc, graph, report) = loop {
         let mut loader = MemoryFileLoader::default();
         let mut sibling_paths: Vec<String> = Vec::new();
@@ -249,6 +255,7 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
                     code: "pc.syntax_error".to_string(),
                     message: err.message,
                     hint: Some(hint),
+                    fix: None,
                 });
                 return VerifyResult {
                     ok: false,
@@ -299,6 +306,7 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
                         "Check relative `import` paths and ensure imported `.pc` files exist in the workspace or `files` map."
                             .to_string(),
                     ),
+                    fix: None,
                 });
                 return VerifyResult {
                     ok: false,
@@ -353,14 +361,20 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
         // 3c. Full multi-altitude semantic, TargetSchema, and project-configured lint validation.
         let report = validate_graph_with_lint(&graph, &registry, &linters, &req.lint_config);
 
-        // 3d. Bounded single-pass safe lint auto-fix on the entry file.
-        if req.auto_fix && !did_lint_auto_fix {
-            did_lint_auto_fix = true;
-            let (patched, count) =
+        // 3d. Multi-pass safe auto-fix (LintFix + Diagnostic.fix) guarded by `visited_sources` + `MAX_FIX_PASSES`.
+        if req.auto_fix && fix_passes < MAX_FIX_PASSES {
+            fix_passes += 1;
+            let (after_lint, lint_count) =
                 apply_safe_fixes(&clean_path, &active_source, &report.lint.findings);
-            if count > 0 && patched != active_source {
-                active_source = patched;
-                applied_fix_count += count;
+            let (after_diag, diag_count) =
+                apply_diagnostic_text_edits(&clean_path, &after_lint, &report.compiler_diagnostics);
+            let total_applied = lint_count + diag_count;
+            if total_applied > 0
+                && after_diag != active_source
+                && visited_sources.insert(after_diag.clone())
+            {
+                active_source = after_diag;
+                applied_fix_count += total_applied;
                 continue;
             }
         }
@@ -372,6 +386,54 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
     let host_usage = host_call_sites_for_document(&parsed_doc, &clean_path);
     let mut diagnostics = schema_diagnostics;
     diagnostics.extend(report.all_diagnostics());
+
+    // 3e. Multi-target contract parity check when workspace graph spans multiple UI targets.
+    let ui_targets: BTreeSet<&str> = graph
+        .documents
+        .values()
+        .filter_map(|d| d.target.as_deref())
+        .filter(|t| matches!(*t, "html" | "swiftui" | "compose"))
+        .collect();
+    if ui_targets.len() >= 2 {
+        let parity = check_multi_target_parity(&graph, &[], &BTreeMap::new());
+        diagnostics.extend(parity.diagnostics);
+    }
+
+    // 3f. Validate `script(src: ...)` declarations cleanly (catch empty/traversal or broken paths).
+    for comp in &parsed_doc.components {
+        for script in &comp.scripts {
+            let src_val = script.args.iter().find_map(|(k, v)| {
+                if k == "src" {
+                    match v {
+                        paperclip::Expr::Str(s) => Some(s.as_str()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            });
+            if let Some(src) = src_val {
+                let trimmed = src.trim();
+                if trimmed.is_empty() || trimmed.contains("..") {
+                    diagnostics.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: DiagnosticAltitude::Graph,
+                        file: clean_path.clone(),
+                        line: script.span.line,
+                        col: script.span.col,
+                        code: "pc.missing_script".to_string(),
+                        message: format!(
+                            "Component `{}` has invalid `script(src: \"{}\")` path.",
+                            comp.name, src
+                        ),
+                        hint: Some("Provide a valid relative script path inside the workspace (e.g. `./button.controller.tsx`).".to_string()),
+                        fix: None,
+                    });
+                }
+            }
+        }
+    }
+
     let error_count = diagnostics
         .iter()
         .filter(|d| d.severity == DiagnosticSeverity::Error)
@@ -382,7 +444,11 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
         .count();
     let (mut diagnostics, lint_findings, omitted_warning_count) =
         budget_diagnostics_for_agent(&clean_path, diagnostics, report.lint.findings);
-    let auto_fixable_count = report.lint.summary.safe_fixable_count;
+    let auto_fixable_count = report.lint.summary.safe_fixable_count
+        + diagnostics
+            .iter()
+            .filter(|d| d.file == clean_path && d.fix.is_some())
+            .count();
     let fixed_source = if applied_fix_count > 0 {
         Some(active_source)
     } else {
@@ -406,7 +472,7 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
             diagnostics,
             lint_findings,
             report_card: Some(report.lint.summary),
-            host_usage: Vec::new(),
+            host_usage,
             lower: None,
             variants: Vec::new(),
         };
@@ -518,6 +584,7 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
                 code: "pc.lower_error".to_string(),
                 message: err,
                 hint: Some(hint.to_string()),
+                fix: None,
             });
             return VerifyResult {
                 ok: false,
@@ -589,6 +656,80 @@ pub fn verify_pc_workspace(req: &VerifyRequest) -> VerifyResult {
         host_usage,
         lower: Some(lower_summary),
         variants: variant_evals,
+    }
+}
+
+/// Apply non-overlapping structured [`TextEdit`] patches attached to `Diagnostic.fix` for `entry_path`.
+fn apply_diagnostic_text_edits(
+    entry_path: &str,
+    source: &str,
+    diagnostics: &[Diagnostic],
+) -> (String, usize) {
+    let mut resolved: Vec<(usize, usize, String)> = Vec::new();
+    for d in diagnostics {
+        if d.file != entry_path {
+            continue;
+        }
+        let Some(ref edit) = d.fix else { continue };
+        if let Some((s, e)) = resolve_text_edit_range(source, d.line, edit) {
+            if s < e && e <= source.len() && source.is_char_boundary(s) && source.is_char_boundary(e) {
+                resolved.push((s, e, edit.replacement.clone()));
+            }
+        }
+    }
+    if resolved.is_empty() {
+        return (source.to_string(), 0);
+    }
+    // Sort descending by start_byte and skip overlapping spans cleanly.
+    resolved.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut out = source.to_string();
+    let mut last_start = usize::MAX;
+    let mut count = 0usize;
+    for (s, e, rep) in resolved {
+        if e > last_start {
+            continue;
+        }
+        out.replace_range(s..e, &rep);
+        last_start = s;
+        count += 1;
+    }
+    (out, count)
+}
+
+fn resolve_text_edit_range(source: &str, line: usize, edit: &TextEdit) -> Option<(usize, usize)> {
+    let len = source.len();
+    if let Some(ref needle) = edit.target_text {
+        if needle.is_empty() {
+            return None;
+        }
+        if edit.start_byte < edit.end_byte
+            && edit.end_byte <= len
+            && source.is_char_boundary(edit.start_byte)
+            && source.is_char_boundary(edit.end_byte)
+        {
+            let slice = &source[edit.start_byte..edit.end_byte];
+            if let Some(rel) = slice.find(needle.as_str()) {
+                return Some((edit.start_byte + rel, edit.start_byte + rel + needle.len()));
+            }
+        }
+        if line > 0 {
+            let mut cur_byte = 0usize;
+            for (idx, line_text) in source.split_inclusive('\n').enumerate() {
+                if idx + 1 == line {
+                    if let Some(rel) = line_text.find(needle.as_str()) {
+                        return Some((cur_byte + rel, cur_byte + rel + needle.len()));
+                    }
+                    break;
+                }
+                cur_byte += line_text.len();
+            }
+        }
+        return None;
+    }
+    if edit.start_byte < edit.end_byte && edit.end_byte <= len {
+        Some((edit.start_byte, edit.end_byte))
+    } else {
+        None
     }
 }
 
@@ -732,5 +873,44 @@ public component SmallBtn {
         assert!(!res.valid);
         assert!(res.lint_findings.iter().any(|f| f.rule_id == "native-target-size"));
         assert!(res.lint_findings.iter().any(|f| f.rule_id == "native-a11y-label"));
+        // Preserves host_usage even when validation fails on a clean AST.
+        assert!(!res.host_usage.is_empty());
+        // SwiftUiLinter emits deterministic LintFix for `native-target-size`.
+        assert!(res
+            .lint_findings
+            .iter()
+            .any(|f| f.rule_id == "native-target-size" && f.fix.is_some()));
+    }
+
+    #[test]
+    fn verify_multi_pass_applies_diagnostic_fix_for_misspelled_token() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "tokens.pc".to_string(),
+            "target any\npublic token accent = #6366f1\npublic token surface = #0f172a\n".to_string(),
+        );
+        let typo_src = "\
+target html
+import \"./tokens.pc\" as t
+public component Pill {
+  render div root {
+    style { background: t.surfce; color: t.accnt; padding: 12px }
+    text \"Hi\"
+  }
+}
+";
+        let res = verify_pc_workspace(&VerifyRequest {
+            path: "pill.pc".to_string(),
+            source: typo_src.to_string(),
+            files,
+            extra_schema_jsons: BTreeMap::new(),
+            lint_config: LintConfig::default(),
+            auto_fix: true,
+            variants: Vec::new(),
+        });
+        assert!(res.valid, "multi-pass Diagnostic.fix should heal both token typos: {res:#?}");
+        let fixed = res.fixed_source.expect("fixed_source");
+        assert!(fixed.contains("t.surface"));
+        assert!(fixed.contains("t.accent"));
     }
 }

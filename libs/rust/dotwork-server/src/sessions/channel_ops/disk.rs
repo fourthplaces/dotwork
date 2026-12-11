@@ -382,25 +382,94 @@ impl SessionStore {
                 paperclip::suggest_graph_refactors(&graph_before, clean, &new_doc)
             };
             let id_remap = dedupe_element_names(&mut new_doc);
-            let normalized_text = if id_remap.is_empty() {
+            let mut normalized_text = if id_remap.is_empty() {
                 content.to_string()
             } else {
                 paperclip::serialize_document(&new_doc)
             };
 
-            let lowered_ops = if force_epoch_bump {
+            // Stage 1 — Litmus L7 guard: check `.git/HEAD` changes first (branch switch / checkout).
+            let current_git_head = read_git_head_for_path(
+                s.source_path.as_deref().or(s.project_root.as_deref()),
+            );
+            let git_head_changed = match (&s.last_git_head, &current_git_head) {
+                (Some(prev), Some(curr)) => prev != curr,
+                _ => false,
+            };
+            if git_head_changed {
+                s.last_git_head = current_git_head;
+            }
+
+            let old_doc = old_src
+                .as_deref()
+                .and_then(|src| paperclip::parse_document(src, clean).ok());
+            let mut lowered_ops = if force_epoch_bump || git_head_changed {
                 None
             } else {
-                old_src
-                    .as_deref()
-                    .and_then(|src| paperclip::parse_document(src, clean).ok())
-                    .and_then(|old_doc| {
-                        lower_ast_diff_to_ops(clean, &old_doc, &new_doc)
-                            .or_else(|| lower_component_upserts_to_ops(clean, &old_doc, &new_doc))
-                    })
+                old_doc.as_ref().and_then(|od| {
+                    lower_ast_diff_to_ops(clean, od, &new_doc)
+                        .or_else(|| lower_component_upserts_to_ops(clean, od, &new_doc))
+                })
             };
 
-            let is_gross_rewrite = force_epoch_bump || (old_src.is_some() && lowered_ops.is_none());
+            let is_gross_rewrite =
+                force_epoch_bump || git_head_changed || (old_src.is_some() && lowered_ops.is_none());
+
+            // Stage 2 — Intentional revert guard: if incoming bytes match an earlier recorded
+            // snapshot in `pc_rev_history` (e.g. `git checkout -- app.pc`), honor the revert verbatim
+            // without 3-way merging old Studio edits back on top.
+            let is_intentional_revert = !is_gross_rewrite
+                && s.pc_rev_history.get(clean).is_some_and(|hist| {
+                    let trimmed_inc = normalized_text.trim();
+                    hist.iter().any(|(r, src)| *r < s.rev && src.trim() == trimmed_inc)
+                });
+
+            // Stage 3 — Safe S1 concurrent-edit 3-way merge: when an active `FieldLease` on this
+            // file OR a recent (<15s) non-disk Studio commit `V_k -> V_head` exists and an external
+            // agent wrote a stale-base edit `V_k -> V1'`, algebraically 3-way merge (Studio HEAD
+            // wins exact property ties) and write `merged_doc` back to disk so both converge.
+            const S1_RECENT_COMMIT_WINDOW_MS: u64 = 15_000;
+            let mut merged_with_studio_head = false;
+            if !is_gross_rewrite && !is_intentional_revert {
+                if let (Some(head_doc), Some(head_src)) = (old_doc.as_ref(), old_src.as_deref()) {
+                    let has_active_lease = s.reconciler.active_leases().iter().any(|l| {
+                        l.path.0.first().is_some_and(|seg| seg == "pc")
+                            && l.path.0.get(1).is_some_and(|seg| seg == clean)
+                    });
+                    let pinned_ancestor = s.last_flushed_disk_pc.get(clean).and_then(|snap| {
+                        let recent_flush = snap.flushed_at_ms > 0
+                            && now_ms.saturating_sub(snap.flushed_at_ms) <= S1_RECENT_COMMIT_WINDOW_MS;
+                        if has_active_lease || recent_flush {
+                            snap.prev_source.as_deref()
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(base_src) = pinned_ancestor {
+                        if base_src.trim() != head_src.trim()
+                            && base_src.trim() != normalized_text.trim()
+                            && head_src.trim() != normalized_text.trim()
+                        {
+                            if let Ok(base_doc) = paperclip::parse_document(base_src, clean) {
+                                let mres = paperclip::graft::merge_pc_documents(
+                                    &base_doc, head_doc, &new_doc,
+                                );
+                                let merged_text = paperclip::serialize_document(&mres.merged);
+                                if merged_text.trim() != normalized_text.trim() {
+                                    new_doc = mres.merged;
+                                    normalized_text = merged_text;
+                                    lowered_ops = lower_ast_diff_to_ops(clean, head_doc, &new_doc)
+                                        .or_else(|| {
+                                            lower_component_upserts_to_ops(clean, head_doc, &new_doc)
+                                        });
+                                    merged_with_studio_head = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let mut revoked_lease_count = 0usize;
 
             if is_gross_rewrite {
@@ -427,6 +496,8 @@ impl SessionStore {
 
             let disk_label = if is_gross_rewrite {
                 format!("Disk rewrite: {clean}")
+            } else if merged_with_studio_head {
+                format!("Disk 3-way merge: {clean}")
             } else {
                 format!("Disk edit: {clean}")
             };
@@ -443,10 +514,41 @@ impl SessionStore {
             s.rev = s.rev.saturating_add(1);
             let rev = s.rev;
             let epoch = s.epoch;
-            s.record_pc_rev_snapshot(clean, rev, normalized_text);
+            s.record_pc_rev_snapshot(clean, rev, normalized_text.clone());
 
-            // External disk edit caught up: clear pending self-echo frontier for this file.
-            s.recent_studio_pc_hashes.remove(clean);
+            if merged_with_studio_head {
+                // Push merged hash FIRST so the file watcher suppresses self-echo, then flush
+                // `merged_doc` back to disk so Studio and disk remain 100% converged.
+                let merged_hash = sha256_hex(normalized_text.as_bytes());
+                let hist = s
+                    .recent_studio_pc_hashes
+                    .entry(clean.to_string())
+                    .or_default();
+                hist.push_back(merged_hash);
+                while hist.len() > 16 {
+                    hist.pop_front();
+                }
+                let allowed = self.allowed_roots();
+                s.persist_pc_changes_to_disk(
+                    &[(clean.to_string(), normalized_text.clone())],
+                    &[],
+                    &allowed,
+                );
+            } else {
+                // External disk edit caught up cleanly: clear pending self-echo frontier and
+                // reset pinned disk baseline so later edits do not merge against an old burst.
+                s.recent_studio_pc_hashes.remove(clean);
+                s.last_flushed_disk_pc.insert(
+                    clean.to_string(),
+                    DiskFlushedSnapshot {
+                        rev,
+                        sha256: sha256_hex(normalized_text.as_bytes()),
+                        source: normalized_text,
+                        flushed_at_ms: 0,
+                        prev_source: None,
+                    },
+                );
+            }
 
             // Recompile HTML cache & compute live HMR patches for connected Studio tabs.
             let reactor_report = s.run_reactors(
@@ -479,6 +581,7 @@ impl SessionStore {
                     id_remap,
                     affected_files,
                     revoked_lease_count,
+                    merged_with_studio_head,
                     refactor_suggestions,
                 },
                 is_gross_rewrite,

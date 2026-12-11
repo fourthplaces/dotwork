@@ -165,6 +165,50 @@ pub struct StreamPcBuffer {
     pub updated_at_ms: u64,
 }
 
+/// Pinned per-file Studio flush record (never evicted by the 32-rev `pc_rev_history` ring buffer)
+/// enabling safe 3-way disk merge when an external agent overwrites a file from a stale base while
+/// Studio recently committed & flushed edits.
+#[derive(Debug, Clone)]
+pub struct DiskFlushedSnapshot {
+    pub rev: u64,
+    pub sha256: String,
+    pub source: String,
+    pub flushed_at_ms: u64,
+    /// Pre-burst ancestor source (preserved across rapid <15s drag bursts so stale disk edits
+    /// still 3-way merge cleanly against the snapshot the external agent originally read).
+    pub prev_source: Option<String>,
+}
+
+fn read_git_head_for_path(path: Option<&Path>) -> Option<String> {
+    let mut cur = path?;
+    if cur.is_file() {
+        cur = cur.parent()?;
+    }
+    for _ in 0..8 {
+        let dot_git = cur.join(".git");
+        let head_path = if dot_git.is_dir() {
+            dot_git.join("HEAD")
+        } else if dot_git.is_file() {
+            let raw = std::fs::read_to_string(&dot_git).ok()?;
+            let gitdir = raw.trim().strip_prefix("gitdir:")?.trim();
+            let resolved = if Path::new(gitdir).is_absolute() {
+                PathBuf::from(gitdir)
+            } else {
+                cur.join(gitdir)
+            };
+            resolved.join("HEAD")
+        } else {
+            cur = cur.parent()?;
+            continue;
+        };
+        if let Ok(head) = std::fs::read_to_string(&head_path) {
+            return Some(head.trim().to_string());
+        }
+        return None;
+    }
+    None
+}
+
 #[derive(Debug, Clone)]
 pub struct Session {
     pub id: String,
@@ -214,6 +258,10 @@ pub struct Session {
     /// file), enabling zero-I/O algebraic 3-way AST merges (`paperclip::merge_pc_documents`) when a
     /// stale `base_rev` `StateOp::PcReplace` arrives concurrently with live Studio edits.
     pub pc_rev_history: BTreeMap<String, std::collections::VecDeque<(u64, String)>>,
+    /// Pinned per-file Studio flush record (never evicted by the 32-rev `pc_rev_history` ring buffer).
+    pub last_flushed_disk_pc: BTreeMap<String, DiskFlushedSnapshot>,
+    /// Last observed `.git/HEAD` content for Litmus L7 branch-switch detection.
+    pub last_git_head: Option<String>,
     /// Bounded ring buffer of durable `SessionEvent`s emitted on this workspace for zero-drop
     /// `Hello` cursor replay across brief disconnects.
     pub durable_log: std::collections::VecDeque<SessionEvent>,
@@ -562,6 +610,7 @@ pub struct SessionStore {
     grants: Arc<ChannelGrantRegistry>,
     security: RwLock<ChannelSecurityConfig>,
     rate_limiter: Mutex<RateLimiter>,
+    stall_breaker: Mutex<dotwork_mcp_schema::StallBreaker>,
 }
 
 impl SessionStore {
@@ -612,7 +661,56 @@ impl SessionStore {
             grants: Arc::new(ChannelGrantRegistry::new()),
             security: RwLock::new(ChannelSecurityConfig::default()),
             rate_limiter: Mutex::new(RateLimiter::default()),
+            stall_breaker: Mutex::new(dotwork_mcp_schema::StallBreaker::default()),
         })
+    }
+
+    pub fn record_verify_failure(&self, scope_key: &str, diagnostic_sig: &str) -> Option<String> {
+        self.stall_breaker
+            .lock()
+            .record_failure(scope_key, diagnostic_sig)
+    }
+
+    pub fn record_verify_success(&self, scope_key: &str) {
+        self.stall_breaker.lock().record_success(scope_key);
+    }
+
+    /// Compact `_meta.inbox` summary for MCP responses whenever a session has open Room threads
+    /// whose latest human message has not yet received an agent reply.
+    pub fn unread_room_inbox_summary(&self, session_id: &str) -> Option<Value> {
+        let guard = self.sessions.read();
+        let s = guard.get(session_id)?;
+        let open_threads = s.room.project_threads_with_roster(
+            Some(ThreadStatus::Open),
+            &s.reconciler.active_leases(),
+            Some(&s.roster),
+            now_epoch_ms(),
+        );
+        let mut unread_count = 0usize;
+        let mut latest_msg: Option<RoomMessage> = None;
+        for th in &open_threads {
+            let msgs = s.room.messages_for(Some(&th.id));
+            if let Some(last) = msgs
+                .iter()
+                .rev()
+                .find(|m| matches!(m.kind, crate::room::RoomEntryKind::Message))
+            {
+                if matches!(last.actor.kind, ParticipantKind::Human) {
+                    unread_count += 1;
+                    if latest_msg.as_ref().is_none_or(|prev| last.at_ms >= prev.at_ms) {
+                        latest_msg = Some((*last).clone());
+                    }
+                }
+            }
+        }
+        let latest = latest_msg?;
+        let preview: String = latest.text.trim().chars().take(160).collect();
+        Some(json!({
+            "unreadThreads": unread_count,
+            "latestThreadId": latest.thread_id,
+            "latestMessageId": latest.id,
+            "latestPrompt": preview,
+        }))
     }
 
     pub fn grants(&self) -> &Arc<ChannelGrantRegistry> {
@@ -1583,11 +1681,27 @@ impl SessionStore {
             reconciler: SessionReconciler::new(),
             recent_studio_pc_hashes: BTreeMap::new(),
             pc_rev_history: BTreeMap::new(),
+            last_flushed_disk_pc: BTreeMap::new(),
+            last_git_head: None,
             durable_log: std::collections::VecDeque::new(),
             last_style_id: None,
         };
+        session.last_git_head = read_git_head_for_path(
+            session.source_path.as_deref().or(session.project_root.as_deref()),
+        );
         let initial_pc_files = session.workspace.text_map_under("pc/");
         for (rel, src) in initial_pc_files {
+            let sha = sha256_hex(src.as_bytes());
+            session.last_flushed_disk_pc.insert(
+                rel.clone(),
+                DiskFlushedSnapshot {
+                    rev: session.rev,
+                    sha256: sha,
+                    source: src.clone(),
+                    flushed_at_ms: 0,
+                    prev_source: None,
+                },
+            );
             session.record_pc_rev_snapshot(&rel, session.rev, src);
         }
         let initial_meta = session.capture_meta();
@@ -1682,13 +1796,45 @@ impl Session {
     /// Call ONLY after `workspace.commit` + `recent_studio_pc_hashes` update, and NEVER for
     /// `tool:fs-watch` / `p:filesystem` disk-originated edits.
     pub(crate) fn persist_pc_changes_to_disk(
-        &self,
+        &mut self,
         written: &[(String, String)],
         removed: &[String],
         allowed_roots: &[PathBuf],
     ) {
         if written.is_empty() && removed.is_empty() {
             return;
+        }
+        let now_ms = now_epoch_ms();
+        const BURST_WINDOW_MS: u64 = 15_000;
+        for (clean, content) in written {
+            let prev_source = match self.last_flushed_disk_pc.get(clean) {
+                Some(prev)
+                    if prev.flushed_at_ms > 0
+                        && now_ms.saturating_sub(prev.flushed_at_ms) <= BURST_WINDOW_MS
+                        && prev.prev_source.is_some() =>
+                {
+                    prev.prev_source.clone()
+                }
+                Some(prev) if prev.source != *content => Some(prev.source.clone()),
+                _ => self
+                    .pc_rev_history
+                    .get(clean)
+                    .and_then(|h| h.iter().rev().find(|(r, s)| *r < self.rev && s != content))
+                    .map(|(_, s)| s.clone()),
+            };
+            self.last_flushed_disk_pc.insert(
+                clean.clone(),
+                DiskFlushedSnapshot {
+                    rev: self.rev,
+                    sha256: sha256_hex(content.as_bytes()),
+                    source: content.clone(),
+                    flushed_at_ms: now_ms,
+                    prev_source,
+                },
+            );
+        }
+        for clean in removed {
+            self.last_flushed_disk_pc.remove(clean);
         }
         let Some(ref sp) = self.source_path else {
             return;

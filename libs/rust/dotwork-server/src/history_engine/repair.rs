@@ -168,6 +168,7 @@ pub(super) fn run_bounded_auto_repair(
                     code: "repair.parse_error".to_string(),
                     message: err,
                     hint: None,
+                    fix: None,
                 }],
                 true,
             ),

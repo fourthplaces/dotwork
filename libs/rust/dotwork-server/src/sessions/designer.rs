@@ -2156,6 +2156,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 let plan = CapturePlan::Single {
                     at_secs: None,
                     preview_patch: None,
+                    pc_overrides: BTreeMap::new(),
                 };
                 if let Ok(Ok(cap)) = tokio::time::timeout(
                     std::time::Duration::from_millis(1_500),
@@ -3171,6 +3172,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                             let plan = crate::observe::CapturePlan::Single {
                                                 at_secs: None,
                                                 preview_patch: None,
+                                                pc_overrides: BTreeMap::new(),
                                             };
                                             let cap_res = tokio::select! {
                                                 _ = cancel_notify.notified() => None,
