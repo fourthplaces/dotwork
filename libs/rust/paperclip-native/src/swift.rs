@@ -132,8 +132,9 @@ pub fn compile_swiftui(graph: &PcGraph) -> Result<SwiftUiOutput, String> {
 /// Compile a loaded [`PcGraph`] into a runnable SwiftPM / Xcode SwiftUI App package
 /// (`Package.swift`, `Sources/<AppName>/<AppName>App.swift`, `Sources/<AppName>/Views.swift`, `README.md`).
 pub fn compile_swiftui_app(graph: &PcGraph, entry_path: &str) -> Result<SwiftUiAppOutput, String> {
-    let out = compile_swiftui_with_options(
+    compile_swiftui_app_with_options(
         graph,
+        entry_path,
         &SwiftUiOptions {
             instrument_bounds: false,
             emit_previews: false,
@@ -142,7 +143,22 @@ pub fn compile_swiftui_app(graph: &PcGraph, entry_path: &str) -> Result<SwiftUiA
             dev_provenance_file: None,
             ..Default::default()
         },
-    )?;
+    )
+}
+
+/// Compile a loaded [`PcGraph`] into a runnable SwiftPM / Xcode SwiftUI App package with explicit
+/// [`SwiftUiOptions`] (e.g. `platform_bindings` for `custom/lottie` and native SDK adapters).
+pub fn compile_swiftui_app_with_options(
+    graph: &PcGraph,
+    entry_path: &str,
+    options: &SwiftUiOptions,
+) -> Result<SwiftUiAppOutput, String> {
+    let mut app_opts = options.clone();
+    app_opts.instrument_bounds = false;
+    app_opts.emit_previews = false;
+    app_opts.emit_runtime_shim = true;
+    app_opts.dev_provenance_file = None;
+    let out = compile_swiftui_with_options(graph, &app_opts)?;
 
     let path = std::path::Path::new(entry_path);
     let stem = path
@@ -876,7 +892,9 @@ impl<'a> SwiftCtx<'a> {
             out.push_str(&format!("import {ext_mod}\n"));
         }
         for imp_mod in self.extra_imports.borrow().iter() {
-            if !external_modules.contains(imp_mod) {
+            if !external_modules.contains(imp_mod)
+                && !(self.uses_dotwork_view.get() && imp_mod == "DotworkPlayer")
+            {
                 out.push_str(&format!("#if canImport({imp_mod})\nimport {imp_mod}\n#endif\n"));
             }
         }
@@ -2215,13 +2233,52 @@ impl<'a> SwiftCtx<'a> {
                             .filter(|v| crate::is_valid_native_type_ident(v))
                             .map(|v| v.trim().to_string())
                             .unwrap_or_else(|| sanitize_swift_type_name(&target_comp.name));
-                        let mut bind_args = Vec::new();
+                        let mut raw_args: Vec<(String, String)> = Vec::new();
+                        if let Some(asset_arg) = binding
+                            .asset_arg
+                            .as_deref()
+                            .filter(|a| crate::is_valid_native_type_ident(a))
+                        {
+                            let explicit_asset = el.args.iter().any(|(k, _)| k == asset_arg);
+                            if !explicit_asset {
+                                let bundle_stem = std::path::Path::new(&target_file)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or(&target_comp.name);
+                                let safe_stem = escape_swift_str(bundle_stem);
+                                raw_args.push((
+                                    asset_arg.to_string(),
+                                    format!("\"{safe_stem}\""),
+                                ));
+                            }
+                        }
                         for (k, v) in &el.args {
                             if matches!(k.as_str(), "id" | "class" | "className" | "mode") {
                                 continue;
                             }
                             let val = self.swift_prop_or_expr(file, comp, v, None);
-                            bind_args.push(format!("{}: {val}", escape_swift_ident(k)));
+                            raw_args.push((k.clone(), val));
+                        }
+                        let mut bind_args = Vec::with_capacity(raw_args.len());
+                        if !binding.arg_order.is_empty() {
+                            let mut used = vec![false; raw_args.len()];
+                            for ordered_key in &binding.arg_order {
+                                for (idx, (k, val)) in raw_args.iter().enumerate() {
+                                    if !used[idx] && k == ordered_key {
+                                        bind_args.push(format!("{}: {val}", escape_swift_ident(k)));
+                                        used[idx] = true;
+                                    }
+                                }
+                            }
+                            for (idx, (k, val)) in raw_args.iter().enumerate() {
+                                if !used[idx] {
+                                    bind_args.push(format!("{}: {val}", escape_swift_ident(k)));
+                                }
+                            }
+                        } else {
+                            for (k, val) in &raw_args {
+                                bind_args.push(format!("{}: {val}", escape_swift_ident(k)));
+                            }
                         }
                         if el.children.is_empty() {
                             out.push_str(&format!("{pad}{view_name}({})", bind_args.join(", ")));
@@ -4486,20 +4543,33 @@ impl<'a> SwiftCtx<'a> {
         let target_ty = sanitize_swift_type_name(&target_comp.name);
         let mut args = Vec::new();
 
+        // Swift memberwise / explicit `init(...)` requires arguments in exact declared parameter
+        // order: `ordered_elements`, then `ordered_components`, then `bool_variants`, then
+        // `exclusive_variants`. Index resolved overrides by normalized Swift field name so
+        // multiple overrides on the same instance never emit out of order.
+        let mut elem_by_field: BTreeMap<String, &paperclip::ResolvedNodeOverride> = BTreeMap::new();
         for (field_raw, node_ov) in &resolved.elements {
-            let field = swift_camel_ident(field_raw);
-            if !surface.ordered_elements.contains(&field) {
+            elem_by_field.insert(swift_camel_ident(field_raw), node_ov);
+        }
+        for field in &surface.ordered_elements {
+            let Some(node_ov) = elem_by_field.get(field) else {
                 continue;
-            }
+            };
             if let Some(part_expr) =
                 self.swift_part_override_expr(caller_file, target_comp, node_ov, prop_types)
             {
-                args.push(format!("{}: {part_expr}", escape_swift_ident(&field)));
+                args.push(format!("{}: {part_expr}", escape_swift_ident(field)));
             }
         }
 
+        let mut child_by_field: BTreeMap<String, _> = BTreeMap::new();
         for (field_raw, child_ov) in &resolved.children {
-            let field = swift_camel_ident(field_raw);
+            child_by_field.insert(swift_camel_ident(field_raw), child_ov);
+        }
+        for (field, _) in &surface.ordered_components {
+            let Some(child_ov) = child_by_field.get(field) else {
+                continue;
+            };
             if let Some((_, child_comp)) = self.graph.resolve_component(
                 &child_ov.target_file,
                 None,
@@ -4537,7 +4607,7 @@ impl<'a> SwiftCtx<'a> {
                     &child_resolved,
                     prop_types,
                 ) {
-                    args.push(format!("{}: {child_expr}", escape_swift_ident(&field)));
+                    args.push(format!("{}: {child_expr}", escape_swift_ident(field)));
                 }
             }
         }
@@ -4545,17 +4615,17 @@ impl<'a> SwiftCtx<'a> {
         if !resolved.root_variants.is_empty() {
             let acts =
                 paperclip::resolve_variant_activations(target_comp, &resolved.root_variants);
-            for (vname, is_on) in acts.bool_variants {
-                if let Some(vfield) = surface.bool_variants.get(&vname) {
+            for (vname, vfield) in &surface.bool_variants {
+                if let Some(is_on) = acts.bool_variants.get(vname) {
                     args.push(format!("{}: {is_on}", escape_swift_ident(vfield)));
                 }
             }
-            for (group, state) in acts.exclusive_variants {
-                if let Some((gfield, _)) = surface.exclusive_variants.get(&group) {
+            for (group, (gfield, _)) in &surface.exclusive_variants {
+                if let Some(state) = acts.exclusive_variants.get(group) {
                     args.push(format!(
                         "{}: .{}",
                         escape_swift_ident(gfield),
-                        swift_case_ident(&state)
+                        swift_case_ident(state)
                     ));
                 }
             }
@@ -7814,5 +7884,67 @@ public component PillTag {
         assert!(swift.contains(".padding(.horizontal, CGFloat(16))"), "{swift}");
         assert!(swift.contains(".padding(.vertical, CGFloat(8))"), "{swift}");
         assert!(swift.contains(".padding(.top, CGFloat(4))"), "{swift}");
+    }
+
+    #[test]
+    fn swiftui_emits_multiple_overrides_in_declared_init_order() {
+        let src = r#"
+target swiftui
+
+public component Card {
+  render VStack cardRoot {
+    HStack moreBtn {
+      Text btnLabel {
+        style {
+          fontSize: 11px
+        }
+        text "Go"
+      }
+    }
+  }
+}
+
+public component Screen {
+  render VStack {
+    Card c1 {
+      override btnLabel {
+        style {
+          fontSize: 13px
+        }
+      }
+      override moreBtn {
+        style {
+          fontSize: 15px
+        }
+      }
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("card.pc", src);
+        let graph = PcGraph::load("card.pc", &loader).expect("load card.pc");
+        let out = compile_swiftui_with_options(
+            &graph,
+            &SwiftUiOptions {
+                emit_previews: false,
+                ..Default::default()
+            },
+        )
+        .expect("compile swiftui");
+        let swift = &out.swift;
+        let call_idx = swift
+            .find("CardOverrides(")
+            .expect("expected CardOverrides(...) call");
+        let call_slice = &swift[call_idx..];
+        let more_idx = call_slice
+            .find("moreBtn:")
+            .expect("expected moreBtn override arg");
+        let label_idx = call_slice
+            .find("btnLabel:")
+            .expect("expected btnLabel override arg");
+        assert!(
+            more_idx < label_idx,
+            "SwiftUI Overrides(...) must emit `moreBtn` before `btnLabel` to match init parameter order:\n{call_slice}"
+        );
     }
 }

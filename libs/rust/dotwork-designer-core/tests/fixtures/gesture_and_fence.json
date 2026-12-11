@@ -1,0 +1,92 @@
+{
+  "suite": "gesture_and_fence",
+  "toolTraces": [
+    {
+      "name": "marquee_drag_space_reposition_and_cancel_returns_idle",
+      "steps": [
+        {
+          "event": { "type": "selectDown", "pointerId": 1, "point": { "x": 10, "y": 20 } },
+          "expectMode": "selecting"
+        },
+        {
+          "event": { "type": "marqueeStart", "point": { "x": 10, "y": 20 }, "additive": true, "deep": false },
+          "expectMode": "marquee"
+        },
+        {
+          "event": { "type": "marqueeMove", "point": { "x": 120, "y": 90 }, "spaceHeld": true },
+          "expectMode": "marquee"
+        },
+        {
+          "event": { "type": "cancel" },
+          "expectMode": "idle"
+        }
+      ]
+    },
+    {
+      "name": "drag_blocks_conflicting_resize_until_drag_end",
+      "steps": [
+        {
+          "event": {
+            "type": "dragStart",
+            "kind": "element",
+            "id": "card-1",
+            "label": "Card",
+            "box": { "x": 0, "y": 0, "width": 100, "height": 50 }
+          },
+          "expectMode": "dragging"
+        },
+        {
+          "event": {
+            "type": "resizeStart",
+            "id": "card-1",
+            "handle": "se",
+            "box": { "x": 0, "y": 0, "width": 100, "height": 50 }
+          },
+          "expectMode": "dragging"
+        },
+        {
+          "event": { "type": "dragEnd" },
+          "expectMode": "idle"
+        }
+      ]
+    }
+  ],
+  "fenceCases": [
+    {
+      "name": "exact_match_accepted",
+      "expected": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 10, "requestSeq": 3 },
+      "incoming": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 10, "requestSeq": 3 },
+      "accept": true
+    },
+    {
+      "name": "newer_layout_revision_accepted",
+      "expected": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 10, "requestSeq": 3 },
+      "incoming": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 11, "requestSeq": 3 },
+      "accept": true
+    },
+    {
+      "name": "delayed_commit_rejected_after_new_pointer_down_gesture_generation",
+      "expected": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 6, "layoutRevision": 10, "requestSeq": 3 },
+      "incoming": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 10, "requestSeq": 3 },
+      "accept": false
+    },
+    {
+      "name": "stale_doc_generation_rejected",
+      "expected": { "docGeneration": 3, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 10, "requestSeq": 3 },
+      "incoming": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 10, "requestSeq": 3 },
+      "accept": false
+    },
+    {
+      "name": "different_surface_rejected",
+      "expected": { "docGeneration": 2, "surfaceId": "mount-1", "gestureGeneration": 5, "layoutRevision": 10, "requestSeq": 3 },
+      "incoming": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 10, "requestSeq": 3 },
+      "accept": false
+    },
+    {
+      "name": "older_layout_revision_rejected",
+      "expected": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 12, "requestSeq": 3 },
+      "incoming": { "docGeneration": 2, "surfaceId": "main", "gestureGeneration": 5, "layoutRevision": 10, "requestSeq": 3 },
+      "accept": false
+    }
+  ]
+}

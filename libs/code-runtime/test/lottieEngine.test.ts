@@ -141,9 +141,14 @@ function createMock2DContext() {
 test('Lottie schema.json synthesizes grouped Lego Inspector controls, tokenRef support, AI manifest, and pipeline metadata', () => {
   const raw = JSON.parse(fs.readFileSync(path.join(LOTTIE_DIR, 'schema.json'), 'utf8')) as EngineTargetSchema & {
     pipeline?: { promptGuide?: string; styles?: unknown[]; stages?: unknown[] };
+    platformBindings?: Record<string, { import?: string; view?: string; engine?: string; assetArg?: string }>;
   };
   assert.equal(raw.id, 'custom/lottie');
+  assert.equal(raw.runtime, 'platform-adapter');
   assert.equal(raw.mountable, true);
+  assert.equal(raw.platformBindings?.swiftui?.view, 'DotworkLottieView');
+  assert.equal(raw.platformBindings?.swiftui?.assetArg, 'name');
+  assert.equal(raw.platformBindings?.web?.engine, './engine.ts');
   assert.ok(raw.pipeline?.promptGuide && raw.pipeline.promptGuide.length > 40);
   assert.ok((raw.pipeline?.styles?.length ?? 0) >= 3);
 

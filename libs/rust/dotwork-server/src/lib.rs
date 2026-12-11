@@ -15,6 +15,7 @@ pub mod dotproj;
 mod embedded;
 pub mod engine_catalog;
 pub mod engine_policy;
+pub mod exploration;
 pub mod feedback;
 pub mod filmstrip;
 pub mod history_engine;

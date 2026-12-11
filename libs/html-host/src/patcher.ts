@@ -823,6 +823,13 @@ export class HtmlPatchSurface {
     }
   }
 
+  private markFrameVisible(wrapper: HTMLElement): void {
+    if (this.skippedFrames.has(wrapper)) {
+      this.skippedFrames.delete(wrapper);
+      this.skippedFrameCount = Math.max(0, this.skippedFrameCount - 1);
+    }
+  }
+
   applyPatches(patches: HtmlPatch[]): void {
     if (patches.length === 0) return;
     let cssRulesDirty = false;
@@ -868,10 +875,8 @@ export class HtmlPatchSurface {
             const removed = this.frameEls.splice(patch.index, 1)[0];
             this.frameBounds.splice(patch.index, 1);
             if (removed) {
-              if (this.skippedFrames.has(removed)) {
-                this.skippedFrames.delete(removed);
-                this.skippedFrameCount = Math.max(0, this.skippedFrameCount - 1);
-              }
+              this.markFrameVisible(removed);
+              this.lastFrameRectsByWrapper.delete(removed);
               this.disposeMountsInSubtree(removed);
               removed.remove();
               framesReindexDirty = true;
@@ -882,6 +887,10 @@ export class HtmlPatchSurface {
           case 'updateFrameBounds': {
             if (patch.index >= 0 && patch.index < this.frameEls.length) {
               this.frameBounds[patch.index] = patch.bounds ?? null;
+              const frameEl = this.frameEls[patch.index];
+              if (frameEl) {
+                this.lastFrameRectsByWrapper.delete(frameEl);
+              }
               framesRelayoutDirty = true;
             }
             break;
@@ -989,6 +998,8 @@ export class HtmlPatchSurface {
       this.syncPreviewA11yRules();
     }
     if (framesReindexDirty) {
+      // Frame indices shifted — invalidate cached per-frame `frame:N` rect snapshots.
+      this.lastFrameRectsByWrapper = new WeakMap();
       this.reindexFrames();
     } else if (dirtySubtrees.size > 0) {
       for (const [container, info] of dirtySubtrees) {
@@ -2209,6 +2220,7 @@ export class HtmlPatchSurface {
       wrapper.style.contain = 'layout style';
       wrapper.style.contentVisibility = '';
       wrapper.style.containIntrinsicSize = '';
+      this.markFrameVisible(wrapper);
       return;
     }
 
@@ -2232,6 +2244,7 @@ export class HtmlPatchSurface {
         wrapper.style.contain = 'layout style';
         wrapper.style.contentVisibility = '';
         wrapper.style.containIntrinsicSize = '';
+        this.markFrameVisible(wrapper);
       }
       return;
     }
@@ -2266,6 +2279,7 @@ export class HtmlPatchSurface {
           wrapper.style.contain = 'layout style';
           wrapper.style.contentVisibility = '';
           wrapper.style.containIntrinsicSize = '';
+          this.markFrameVisible(wrapper);
         }
       } else {
         wrapper.style.left = `${unframedCursorX}px`;
@@ -2277,6 +2291,7 @@ export class HtmlPatchSurface {
         wrapper.style.contain = 'layout style';
         wrapper.style.contentVisibility = '';
         wrapper.style.containIntrinsicSize = '';
+        this.markFrameVisible(wrapper);
         unframedCursorX += defaultUnframedWidth + 48;
       }
     });

@@ -435,12 +435,18 @@ pub fn dotwork_mount_codegen_for_graph_with_schemas(
         if matches!(target, "html" | "any" | "swiftui" | "compose") {
             continue;
         }
-        // Direct ESM `<DotworkSurface engine={...}>` codegen for `web-dom` custom engines
-        // so Vite/Next/Webpack bundle and HMR `engines/<name>/engine.ts` with zero export drift!
+        // Direct ESM `<DotworkSurface engine={...}>` codegen for `web-dom` and web-backed
+        // `platform-adapter` custom engines so Vite/Next/Webpack bundle and HMR
+        // `engines/<name>/engine.ts` with zero export drift!
         if let Some(schema) = schemas.get(target) {
-            if schema.runtime == paperclip::TargetRuntimeKind::WebDom
-                && !mc.per_target.contains_key(target)
-            {
+            let uses_web_surface = schema.runtime == paperclip::TargetRuntimeKind::WebDom
+                || (schema.runtime == paperclip::TargetRuntimeKind::PlatformAdapter
+                    && schema
+                        .platform_bindings
+                        .get("web")
+                        .and_then(|b| b.engine.as_deref())
+                        .is_some());
+            if uses_web_surface && !mc.per_target.contains_key(target) {
                 let esm_path = compute_relative_engine_module_import(&graph.entry, file);
                 mc.per_target.insert(
                     target.to_string(),

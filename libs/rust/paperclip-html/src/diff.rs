@@ -381,6 +381,253 @@ fn diff_css_rules(
     }
 }
 
+/// Stable identity key for keyed prefix/suffix frame & child diffing.
+/// Tags by node variant so `SlotStart` and `SlotEnd` with the same `virt_id` never collide.
+fn node_identity_key(node: &HtmlNode) -> Option<(u8, &str)> {
+    match node {
+        HtmlNode::Element {
+            virt_id, source_id, ..
+        } => {
+            let k = if !virt_id.is_empty() {
+                virt_id.as_str()
+            } else if !source_id.is_empty() {
+                source_id.as_str()
+            } else {
+                return None;
+            };
+            Some((0, k))
+        }
+        HtmlNode::Text {
+            virt_id, source_id, ..
+        } => {
+            let k = if !virt_id.is_empty() {
+                virt_id.as_str()
+            } else if !source_id.is_empty() {
+                source_id.as_str()
+            } else {
+                return None;
+            };
+            Some((1, k))
+        }
+        HtmlNode::MountedTarget {
+            virt_id, source_id, ..
+        } => {
+            let k = if !virt_id.is_empty() {
+                virt_id.as_str()
+            } else if !source_id.is_empty() {
+                source_id.as_str()
+            } else {
+                return None;
+            };
+            Some((2, k))
+        }
+        HtmlNode::SlotStart { virt_id, .. } => {
+            if virt_id.is_empty() {
+                None
+            } else {
+                Some((3, virt_id.as_str()))
+            }
+        }
+        HtmlNode::SlotEnd { virt_id, .. } => {
+            if virt_id.is_empty() {
+                None
+            } else {
+                Some((4, virt_id.as_str()))
+            }
+        }
+    }
+}
+
+fn nodes_share_key(a: &HtmlNode, b: &HtmlNode) -> bool {
+    match (node_identity_key(a), node_identity_key(b)) {
+        (Some(ka), Some(kb)) => ka == kb,
+        _ => false,
+    }
+}
+
+/// Keyed prefix/suffix frame diffing: inserting or removing an artboard near the start of a
+/// multi-artboard document emits 1 `AddFrame`/`RemoveFrame` instead of cascading `ReplaceNode`
+/// across all trailing artboards (preserving their DOM & `<Mount>` GPU contexts).
+fn diff_frames(
+    prev: &[(Option<FrameBounds>, HtmlNode)],
+    next: &[(Option<FrameBounds>, HtmlNode)],
+    patches: &mut Vec<HtmlPatch>,
+) {
+    let mut prefix = 0;
+    while prefix < prev.len()
+        && prefix < next.len()
+        && nodes_share_key(&prev[prefix].1, &next[prefix].1)
+    {
+        if prev[prefix].0 != next[prefix].0 {
+            patches.push(HtmlPatch::UpdateFrameBounds {
+                index: prefix,
+                bounds: next[prefix].0.clone(),
+            });
+        }
+        diff_node(prefix, &mut Vec::new(), &prev[prefix].1, &next[prefix].1, patches);
+        prefix += 1;
+    }
+
+    let mut suffix = 0;
+    while suffix < (prev.len() - prefix)
+        && suffix < (next.len() - prefix)
+        && nodes_share_key(
+            &prev[prev.len() - 1 - suffix].1,
+            &next[next.len() - 1 - suffix].1,
+        )
+    {
+        suffix += 1;
+    }
+
+    let prev_mid = &prev[prefix..prev.len() - suffix];
+    let next_mid = &next[prefix..next.len() - suffix];
+
+    if prev_mid.is_empty() {
+        for (offset, (bounds, node)) in next_mid.iter().enumerate() {
+            patches.push(HtmlPatch::AddFrame {
+                index: prefix + offset,
+                bounds: bounds.clone(),
+                node: node.clone(),
+            });
+        }
+    } else if next_mid.is_empty() {
+        for offset in (0..prev_mid.len()).rev() {
+            patches.push(HtmlPatch::RemoveFrame {
+                index: prefix + offset,
+            });
+        }
+    } else {
+        let shared = prev_mid.len().min(next_mid.len());
+        for offset in 0..shared {
+            let idx = prefix + offset;
+            if prev_mid[offset].0 != next_mid[offset].0 {
+                patches.push(HtmlPatch::UpdateFrameBounds {
+                    index: idx,
+                    bounds: next_mid[offset].0.clone(),
+                });
+            }
+            diff_node(idx, &mut Vec::new(), &prev_mid[offset].1, &next_mid[offset].1, patches);
+        }
+        if next_mid.len() > prev_mid.len() {
+            for (offset, (bounds, node)) in next_mid.iter().enumerate().skip(prev_mid.len()) {
+                patches.push(HtmlPatch::AddFrame {
+                    index: prefix + offset,
+                    bounds: bounds.clone(),
+                    node: node.clone(),
+                });
+            }
+        } else if prev_mid.len() > next_mid.len() {
+            for offset in (next_mid.len()..prev_mid.len()).rev() {
+                patches.push(HtmlPatch::RemoveFrame {
+                    index: prefix + offset,
+                });
+            }
+        }
+    }
+
+    // Diff matched suffix frames at their final `next` indices
+    let prev_suffix_start = prev.len() - suffix;
+    let next_suffix_start = next.len() - suffix;
+    for k in 0..suffix {
+        let final_idx = next_suffix_start + k;
+        let p_frame = &prev[prev_suffix_start + k];
+        let n_frame = &next[final_idx];
+        if p_frame.0 != n_frame.0 {
+            patches.push(HtmlPatch::UpdateFrameBounds {
+                index: final_idx,
+                bounds: n_frame.0.clone(),
+            });
+        }
+        diff_node(final_idx, &mut Vec::new(), &p_frame.1, &n_frame.1, patches);
+    }
+}
+
+/// Keyed prefix/suffix child list diffing: inserting or removing a child near the top of a
+/// container emits 1 `InsertChild`/`RemoveChild` instead of shifting & replacing all siblings.
+fn diff_children(
+    frame: usize,
+    path: &mut Vec<usize>,
+    pch: &[HtmlNode],
+    nch: &[HtmlNode],
+    patches: &mut Vec<HtmlPatch>,
+) {
+    let mut prefix = 0;
+    while prefix < pch.len()
+        && prefix < nch.len()
+        && nodes_share_key(&pch[prefix], &nch[prefix])
+    {
+        path.push(prefix);
+        diff_node(frame, path, &pch[prefix], &nch[prefix], patches);
+        path.pop();
+        prefix += 1;
+    }
+
+    let mut suffix = 0;
+    while suffix < (pch.len() - prefix)
+        && suffix < (nch.len() - prefix)
+        && nodes_share_key(&pch[pch.len() - 1 - suffix], &nch[nch.len() - 1 - suffix])
+    {
+        suffix += 1;
+    }
+
+    let prev_mid = &pch[prefix..pch.len() - suffix];
+    let next_mid = &nch[prefix..nch.len() - suffix];
+
+    if prev_mid.is_empty() {
+        for (offset, child) in next_mid.iter().enumerate() {
+            patches.push(HtmlPatch::InsertChild {
+                frame,
+                parent_path: path.clone(),
+                index: prefix + offset,
+                node: child.clone(),
+            });
+        }
+    } else if next_mid.is_empty() {
+        for offset in (0..prev_mid.len()).rev() {
+            patches.push(HtmlPatch::RemoveChild {
+                frame,
+                parent_path: path.clone(),
+                index: prefix + offset,
+            });
+        }
+    } else {
+        let shared = prev_mid.len().min(next_mid.len());
+        for offset in 0..shared {
+            path.push(prefix + offset);
+            diff_node(frame, path, &prev_mid[offset], &next_mid[offset], patches);
+            path.pop();
+        }
+        if next_mid.len() > prev_mid.len() {
+            for (offset, child) in next_mid.iter().enumerate().skip(prev_mid.len()) {
+                patches.push(HtmlPatch::InsertChild {
+                    frame,
+                    parent_path: path.clone(),
+                    index: prefix + offset,
+                    node: child.clone(),
+                });
+            }
+        } else if prev_mid.len() > next_mid.len() {
+            for offset in (next_mid.len()..prev_mid.len()).rev() {
+                patches.push(HtmlPatch::RemoveChild {
+                    frame,
+                    parent_path: path.clone(),
+                    index: prefix + offset,
+                });
+            }
+        }
+    }
+
+    // Diff matched suffix children at their final `next` indices
+    let prev_suffix_start = pch.len() - suffix;
+    let next_suffix_start = nch.len() - suffix;
+    for k in 0..suffix {
+        let final_idx = next_suffix_start + k;
+        path.push(final_idx);
+        diff_node(frame, path, &pch[prev_suffix_start + k], &nch[final_idx], patches);
+        path.pop();
+    }
+}
+
 /// Compute minimal atomic [`HtmlPatch`] operations transforming `prev` into `next`.
 pub fn diff_html(prev: &HtmlCssOutput, next: &HtmlCssOutput) -> Vec<HtmlPatch> {
     let mut patches = Vec::new();
@@ -399,32 +646,10 @@ pub fn diff_html(prev: &HtmlCssOutput, next: &HtmlCssOutput) -> Vec<HtmlPatch> {
     let next_rules = collect_keyed_non_root_css_rules(next);
     diff_css_rules(&prev_rules, &next_rules, &mut patches);
 
-    // 3. Diff rendered artboard frames (fallback to lowered components when frames are empty)
+    // 3. Diff rendered artboard frames with keyed prefix/suffix matching
     let prev_frames = effective_frames(prev);
     let next_frames = effective_frames(next);
-    let shared_frames = prev_frames.len().min(next_frames.len());
-    for i in 0..shared_frames {
-        if prev_frames[i].0 != next_frames[i].0 {
-            patches.push(HtmlPatch::UpdateFrameBounds {
-                index: i,
-                bounds: next_frames[i].0.clone(),
-            });
-        }
-        diff_node(i, &mut Vec::new(), &prev_frames[i].1, &next_frames[i].1, &mut patches);
-    }
-    if next_frames.len() > prev_frames.len() {
-        for (i, (bounds, node)) in next_frames.iter().enumerate().skip(prev_frames.len()) {
-            patches.push(HtmlPatch::AddFrame {
-                index: i,
-                bounds: bounds.clone(),
-                node: node.clone(),
-            });
-        }
-    } else if prev_frames.len() > next_frames.len() {
-        for i in (next_frames.len()..prev_frames.len()).rev() {
-            patches.push(HtmlPatch::RemoveFrame { index: i });
-        }
-    }
+    diff_frames(&prev_frames, &next_frames, &mut patches);
 
     patches
 }
@@ -514,31 +739,8 @@ fn diff_node(
                     });
                 }
             }
-            // Children diff
-            let shared = pch.len().min(nch.len());
-            for i in 0..shared {
-                path.push(i);
-                diff_node(frame, path, &pch[i], &nch[i], patches);
-                path.pop();
-            }
-            if nch.len() > pch.len() {
-                for (i, child) in nch.iter().enumerate().skip(pch.len()) {
-                    patches.push(HtmlPatch::InsertChild {
-                        frame,
-                        parent_path: path.clone(),
-                        index: i,
-                        node: child.clone(),
-                    });
-                }
-            } else if pch.len() > nch.len() {
-                for i in (nch.len()..pch.len()).rev() {
-                    patches.push(HtmlPatch::RemoveChild {
-                        frame,
-                        parent_path: path.clone(),
-                        index: i,
-                    });
-                }
-            }
+            // Keyed prefix/suffix children diff
+            diff_children(frame, path, pch, nch, patches);
         }
         (
             HtmlNode::Text {
@@ -1273,5 +1475,60 @@ mod tests {
         );
         let expected: Vec<String> = next.iter().map(|r| r.css_text.clone()).collect();
         assert_eq!(applied, expected);
+    }
+
+    #[test]
+    fn keyed_frame_and_child_insert_at_index_zero_avoids_cascading_replacements() {
+        let make_div = |id: &str, children: Vec<HtmlNode>| HtmlNode::Element {
+            source_id: id.to_string(),
+            virt_id: id.to_string(),
+            source_file: None,
+            instance_path: Vec::new(),
+            component_ref: None,
+            tag: "div".to_string(),
+            name: None,
+            class_name: format!("c-{id}"),
+            attrs: BTreeMap::new(),
+            attr_props: BTreeMap::new(),
+            react_instance: None,
+            children,
+        };
+
+        // Prepending a new artboard frame at index 0 before 3 existing frames -> 1 AddFrame, 0 ReplaceNode!
+        let prev_frames = vec![
+            (None, make_div("f1", vec![])),
+            (None, make_div("f2", vec![])),
+            (None, make_div("f3", vec![])),
+        ];
+        let next_frames = vec![
+            (None, make_div("f0", vec![])),
+            (None, make_div("f1", vec![])),
+            (None, make_div("f2", vec![])),
+            (None, make_div("f3", vec![])),
+        ];
+        let mut frame_patches = Vec::new();
+        diff_frames(&prev_frames, &next_frames, &mut frame_patches);
+        assert_eq!(frame_patches.len(), 1);
+        assert!(matches!(frame_patches[0], HtmlPatch::AddFrame { index: 0, .. }));
+
+        // Prepending a child at index 0 inside a container -> 1 InsertChild, 0 ReplaceNode!
+        let prev_children = vec![
+            make_div("c1", vec![]),
+            make_div("c2", vec![]),
+            make_div("c3", vec![]),
+        ];
+        let next_children = vec![
+            make_div("c0", vec![]),
+            make_div("c1", vec![]),
+            make_div("c2", vec![]),
+            make_div("c3", vec![]),
+        ];
+        let mut child_patches = Vec::new();
+        diff_children(0, &mut Vec::new(), &prev_children, &next_children, &mut child_patches);
+        assert_eq!(child_patches.len(), 1);
+        assert!(matches!(
+            child_patches[0],
+            HtmlPatch::InsertChild { index: 0, .. }
+        ));
     }
 }

@@ -3,6 +3,11 @@ import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { assignReconciled, assignReconciledKeyed } from '../../app/reconcile.ts';
 import {
+  buildEscapeContext,
+  decideEscapeCore,
+  type EscapeDecision,
+} from '../../app/designerCore.ts';
+import {
   resumeFollow,
   toggleAutoFollow,
   togglePeerFollow,
@@ -13,6 +18,7 @@ export const sessionReducer = (
   draft: DotworkState,
   event: Stamped<DotworkEvent>,
   prev: DotworkState = draft,
+  escapeDecision?: EscapeDecision,
 ): void => {
   const ss = draft.session;
   const prevSs = prev.session;
@@ -110,27 +116,12 @@ export const sessionReducer = (
     case 'ui/escapePressed': {
       if (ss.activeBeacon) ss.activeBeacon = null;
       if (ss.attentionNudge) ss.attentionNudge = null;
-      if (
-        draft.modals.doodle ||
-        draft.modals.newProject ||
-        draft.workspace.previewMode ||
-        draft.canvas.placingComment ||
-        draft.workspace.designPopover
-      ) {
-        return;
-      }
-      if (ss.doodleMode !== 'off') {
+      const decision = escapeDecision ?? decideEscapeCore(buildEscapeContext(prev));
+      if (decision.kind === 'exitDoodleMode') {
         ss.doodleMode = 'off';
         return;
       }
-      // Only cancel Follow Mode if selection/scope had nothing left to unwind
-      if (
-        !draft.selection.draftPin &&
-        !draft.selection.pinId &&
-        !draft.selection.focusedEntityId &&
-        !draft.selection.entityId &&
-        draft.selection.scopeStack.length <= 1
-      ) {
+      if (decision.kind === 'exitFollowMode') {
         if (ss.followingPeerId) ss.followingPeerId = null;
         ss.followMode =
           ss.followMode.kind !== 'off' && ss.followMode.paused

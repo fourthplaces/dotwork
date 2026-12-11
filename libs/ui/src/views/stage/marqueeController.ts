@@ -48,12 +48,20 @@ export type MarqueeControllerEnv = {
   cancelFrame?: (id: number) => void;
 };
 
+export type MarqueeFenceContext = {
+  docGeneration?: number;
+  surfaceId?: string;
+  layoutRevision?: number;
+};
+
 export type MarqueeControllerDeps = {
   isAllowed: () => boolean;
   getTransform: () => Transform;
   getStageElement: () => MarqueeSurfaceTarget | null;
   getInteraction: () => StageInteractionHost | null | undefined;
   getScopeRef: () => NodeRef | null | undefined;
+  /** Optional 5-tuple async hit-test fence metadata (docGeneration, surfaceId, layoutRevision). */
+  getFenceContext?: () => MarqueeFenceContext;
   onLiveMarqueeChange: (state: LiveMarqueeState | null) => void;
   onSelect: (payload: MarqueeSelectEmission) => void;
   onToolEvent?: (event: CanvasToolEvent) => void;
@@ -116,10 +124,20 @@ export function createMarqueeController(deps: MarqueeControllerDeps): MarqueeCon
   let phase: 'idle' | 'armed' | 'active' = 'idle';
   let gesture: ActiveGesture | null = null;
   let reqSeq = 0;
+  let gestureGen = 0;
   let hasEmittedStart = false;
   let panRafId: number | null = null;
   let listenersBound = false;
   let virtualTransform: Transform | null = null;
+
+  const readFence = (): { docGeneration: number; surfaceId: string; layoutRevision: number } => {
+    const raw = deps.getFenceContext?.();
+    return {
+      docGeneration: raw?.docGeneration ?? 0,
+      surfaceId: raw?.surfaceId ?? 'main',
+      layoutRevision: raw?.layoutRevision ?? 0,
+    };
+  };
 
   const currentTransform = (): Transform => virtualTransform ?? deps.getTransform();
 
@@ -156,18 +174,33 @@ export function createMarqueeController(deps: MarqueeControllerDeps): MarqueeCon
     }
 
     const reqId = ++reqSeq;
+    const sentGestureGen = gestureGen;
+    const sentFence = readFence();
     const scopeRef = deps.getScopeRef() ?? null;
     void interaction
       .hitTestBox({
         requestId: reqId,
-        surfaceId: 'main',
+        surfaceId: sentFence.surfaceId,
         start,
         current,
         deep,
         currentScope: scopeRef,
       })
       .then((res) => {
-        if (res.requestId !== reqSeq) return;
+        // 5-tuple async fence validation:
+        // (docGeneration, surfaceId, gestureGeneration, layoutRevision, requestSeq)
+        const curFence = readFence();
+        if (
+          res.requestId !== reqSeq ||
+          gestureGen !== sentGestureGen ||
+          curFence.docGeneration !== sentFence.docGeneration ||
+          curFence.surfaceId !== sentFence.surfaceId
+        ) {
+          return;
+        }
+        if (typeof res.revision === 'number' && res.revision < sentFence.layoutRevision) {
+          return;
+        }
         const resolvedHits: MarqueeResolvedHit[] = res.targets.map((cand) => ({
           id: cand.ref.virtId ?? cand.ref.runtimeId,
           ref: cand.ref,
@@ -331,6 +364,7 @@ export function createMarqueeController(deps: MarqueeControllerDeps): MarqueeCon
     gesture = null;
     hasEmittedStart = false;
     reqSeq += 1;
+    gestureGen += 1;
     detachActiveListeners();
     if (!wasActive) return;
     if (prev) {
@@ -365,6 +399,9 @@ export function createMarqueeController(deps: MarqueeControllerDeps): MarqueeCon
       const rect = target.getBoundingClientRect();
       const startScreen: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
       const startSurface = toSurfacePoint(startScreen, deps.getTransform());
+      // Bump gestureGen immediately so any delayed async commit from a prior pointer-up
+      // cannot survive a subsequent pointer-down!
+      gestureGen += 1;
       phase = 'armed';
       hasEmittedStart = false;
       virtualTransform = null;

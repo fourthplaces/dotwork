@@ -8754,6 +8754,9 @@ pub fn emit_html_matrix_sheet(
           smallTouchTargets: [],
           overflowNodeIds: [],
           smallTouchNodeIds: [],
+          lowContrastNodes: [],
+          missingAccessibleNames: [],
+          complexBgTextNodes: [],
           passed: true
         };
         try {
@@ -8851,6 +8854,95 @@ pub fn emit_html_matrix_sheet(
                 }
                 if (pcId && item.smallTouchNodeIds.indexOf(pcId) === -1 && item.smallTouchNodeIds.length < 32) {
                   item.smallTouchNodeIds.push(pcId);
+                }
+              }
+              if (interactive && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && el.getAttribute('aria-hidden') !== 'true' && r.width > 0 && r.height > 0) {
+                var aName = (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '').trim();
+                if (!aName && (tag === 'input' || tag === 'textarea')) {
+                  aName = (el.getAttribute('placeholder') || '').trim();
+                }
+                if (!aName && item.missingAccessibleNames.length < 5) {
+                  item.missingAccessibleNames.push({ tag: tag, pcId: pcId });
+                }
+              }
+              // Rendered text readability audit (cross-component slots, translucent layers & complex media surfaces)
+              if (r.width > 2 && r.height > 2 && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && el.getAttribute('aria-hidden') !== 'true') {
+                var directText = '';
+                for (var cn = 0; cn < el.childNodes.length; cn++) {
+                  if (el.childNodes[cn].nodeType === 3) directText += el.childNodes[cn].nodeValue || '';
+                }
+                directText = directText.trim();
+                if (directText.length > 0 && (item.lowContrastNodes.length < 8 || item.complexBgTextNodes.length < 16)) {
+                  var parseRgba = function(str) {
+                    var m = (str || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/);
+                    if (!m) return null;
+                    return [parseFloat(m[1]) / 255, parseFloat(m[2]) / 255, parseFloat(m[3]) / 255, m[4] !== undefined ? parseFloat(m[4]) : 1];
+                  };
+                  var over = function(f, b) {
+                    var oa = f[3] + b[3] * (1 - f[3]);
+                    if (oa <= 1e-6) return [0, 0, 0, 0];
+                    return [(f[0]*f[3] + b[0]*b[3]*(1-f[3]))/oa, (f[1]*f[3] + b[1]*b[3]*(1-f[3]))/oa, (f[2]*f[3] + b[2]*b[3]*(1-f[3]))/oa, oa];
+                  };
+                  var fg = parseRgba(cs.color);
+                  if (fg && fg[3] > 0.01) {
+                    var effOpacity = 1;
+                    var layers = [];
+                    var complexBg = false;
+                    var cur = el;
+                    while (cur && cur.nodeType === 1) {
+                      var ccs = doc.defaultView.getComputedStyle(cur);
+                      effOpacity *= parseFloat(ccs.opacity || '1');
+                      if (ccs.backgroundImage && ccs.backgroundImage !== 'none') complexBg = true;
+                      if ((ccs.backdropFilter && ccs.backdropFilter !== 'none') || (ccs.mixBlendMode && ccs.mixBlendMode !== 'normal')) complexBg = true;
+                      var bgc = parseRgba(ccs.backgroundColor);
+                      if (bgc && bgc[3] > 0.005) layers.push(bgc);
+                      if (bgc && bgc[3] >= 0.995) break;
+                      cur = cur.parentElement;
+                    }
+                    if (effOpacity > 0.05) {
+                      var effFg = [fg[0], fg[1], fg[2], fg[3] * effOpacity];
+                      var fpx = parseFloat(cs.fontSize || '14') || 14;
+                      var fw = parseInt(cs.fontWeight || '400', 10) || 400;
+                      if (complexBg) {
+                        if (item.complexBgTextNodes.length < 16) {
+                          var ifr = iframe.getBoundingClientRect();
+                          item.complexBgTextNodes.push({
+                            pcId: pcId,
+                            text: directText.slice(0, 32),
+                            fg: [Math.round(effFg[0]*255), Math.round(effFg[1]*255), Math.round(effFg[2]*255), Math.round(effFg[3]*1000)/1000],
+                            fontSize: Math.round(fpx * 10) / 10,
+                            fontWeight: fw,
+                            rect: {
+                              x: Math.round(ifr.left + r.left),
+                              y: Math.round(ifr.top + r.top),
+                              w: Math.round(r.width),
+                              h: Math.round(r.height)
+                            }
+                          });
+                        }
+                      } else if (layers.length > 0) {
+                        var bgAcc = [1, 1, 1, 1];
+                        for (var li = layers.length - 1; li >= 0; li--) bgAcc = over(layers[li], bgAcc);
+                        var cf = over(effFg, bgAcc);
+                        var lin = function(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+                        var l1 = 0.2126*lin(cf[0]) + 0.7152*lin(cf[1]) + 0.0722*lin(cf[2]);
+                        var l2 = 0.2126*lin(bgAcc[0]) + 0.7152*lin(bgAcc[1]) + 0.0722*lin(bgAcc[2]);
+                        var ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                        var isLarge = fpx >= 18.66 || (fpx >= 14 && fw >= 700);
+                        var minRatio = isLarge ? 3.0 : 4.5;
+                        if (ratio < minRatio && item.lowContrastNodes.length < 8) {
+                          item.lowContrastNodes.push({
+                            pcId: pcId,
+                            text: directText.slice(0, 32),
+                            contrastRatio: Math.round(ratio * 100) / 100,
+                            requiredRatio: minRatio,
+                            fontSize: Math.round(fpx * 10) / 10,
+                            fontWeight: fw
+                          });
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }

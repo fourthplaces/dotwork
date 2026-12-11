@@ -714,6 +714,26 @@ fn collect_engine_platforms_map(
         let platforms = explicit.unwrap_or_else(|| {
             match val.get("runtime").and_then(Value::as_str).unwrap_or("web-dom") {
                 "portable-gpu" => all_platforms.clone(),
+                "platform-adapter" => {
+                    let mut inferred = Vec::new();
+                    if let Some(pb) = val.get("platformBindings").and_then(Value::as_object) {
+                        if pb.contains_key("web") {
+                            inferred.push("web".to_string());
+                        }
+                        if pb.contains_key("swiftui") {
+                            inferred.push("ios".to_string());
+                            inferred.push("macos".to_string());
+                        }
+                        if pb.contains_key("compose") {
+                            inferred.push("android".to_string());
+                        }
+                    }
+                    if inferred.is_empty() {
+                        vec!["web".to_string()]
+                    } else {
+                        inferred
+                    }
+                }
                 _ => vec!["web".to_string()],
             }
         });

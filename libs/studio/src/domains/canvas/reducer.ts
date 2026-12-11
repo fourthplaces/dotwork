@@ -6,6 +6,11 @@ import {
 } from '../../session/peerSelection.ts';
 import { computeSmartFraming } from '../../session/smartFraming.ts';
 import { memoize } from '../../app/memo.ts';
+import {
+  buildEscapeContext,
+  decideEscapeCore,
+  type EscapeDecision,
+} from '../../app/designerCore.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 
@@ -273,6 +278,7 @@ export const canvasReducer = (
   draft: DotworkState,
   event: Stamped<DotworkEvent>,
   prev: DotworkState = draft,
+  escapeDecision?: EscapeDecision,
 ): void => {
   const cv = draft.canvas;
   switch (event.type) {
@@ -509,8 +515,9 @@ export const canvasReducer = (
       return;
     }
     case 'ui/escapePressed': {
-      if (draft.modals.doodle || draft.modals.newProject) return;
-      if (cv.placingComment) {
+      const decision =
+        escapeDecision ?? decideEscapeCore(buildEscapeContext(prev));
+      if (decision.kind === 'exitCommentPlacement' && cv.placingComment) {
         cv.placingComment = false;
       }
       return;

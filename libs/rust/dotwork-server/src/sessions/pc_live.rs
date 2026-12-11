@@ -1362,6 +1362,7 @@ public component {comp_name} {{\n\
             asset_resolver: Some(&resolver),
             extra_fonts: &s.project_fonts,
             global_styles: &global_styles,
+            schema_registry: None,
         };
         let mut compiled = reg.compile_with_mounts(&graph, &compile_ctx)?;
         super::history::attach_view_companions_and_assets(
@@ -1420,6 +1421,18 @@ public component {comp_name} {{\n\
                     }
                 }
             }
+        }
+        if compiled.target_id == "swiftui" && !compiled.mounted_artifacts.is_empty() {
+            let mut extra_assets = s.workspace.bytes_map_under("assets/");
+            for (rel, bytes) in s.workspace.bytes_map_under("engines/") {
+                extra_assets.insert(format!("engines/{rel}"), bytes);
+            }
+            crate::workspace_reactors::enrich_swiftui_mounted_artifacts(
+                &graph,
+                &mut compiled.mounted_artifacts,
+                s.project_root.as_deref(),
+                Some(&extra_assets),
+            );
         }
         crate::engine_policy::stamp_mount_read_only(
             &mut compiled.mounted_artifacts,
@@ -1798,7 +1811,15 @@ public component {comp_name} {{\n\
                 )
             }
             "swiftui-app" | "ios-app" | "xcode" => {
-                let app = dotwork_paperclip::paperclip_native::compile_swiftui_app(&graph, &entry)?;
+                let sw_opts = dotwork_paperclip::paperclip_native::SwiftUiOptions {
+                    platform_bindings: dotwork_paperclip::paperclip_native::collect_platform_bindings(
+                        &schemas, "swiftui",
+                    ),
+                    ..Default::default()
+                };
+                let app = dotwork_paperclip::paperclip_native::compile_swiftui_app_with_options(
+                    &graph, &entry, &sw_opts,
+                )?;
                 let files: Vec<Value> = app
                     .files
                     .into_iter()
@@ -2368,7 +2389,7 @@ public component {comp_name} {{\n\
         };
 
         if !fast_preview || hot_reloaded {
-            self.emit(session_id, "pc_updated", rev, emit_payload);
+            self.emit_ephemeral(session_id, "pc_updated", rev, emit_payload);
         }
         Ok(json!({
             "ok": true,
@@ -2414,19 +2435,17 @@ public component {comp_name} {{\n\
             .unwrap_or_default()
         };
 
-        let mut candidate_html_entries = Vec::new();
-        for entry in s.pc_entries.iter().filter(|e| e.active && e.target == "html") {
-            if !candidate_html_entries.contains(&entry.path) {
-                candidate_html_entries.push(entry.path.clone());
-            }
-        }
-        if target == "html" && !candidate_html_entries.iter().any(|p| p == clean) {
+        // Scope streaming lowering strictly to actively viewed HTML canvases across connected
+        // clients (multi-window safe) so off-screen sibling `.pc` pages are never re-lowered at
+        // 25fps while AI streams! When no clients have reported presence (e.g. headless tests),
+        // also include `clean` if it is itself an HTML document.
+        let mut candidate_html_entries = s.active_viewed_html_canvases(now);
+        let has_live_viewers = !s.unified_presence_list(now).is_empty();
+        if target == "html"
+            && (!has_live_viewers || candidate_html_entries.is_empty())
+            && !candidate_html_entries.iter().any(|p| p == clean)
+        {
             candidate_html_entries.push(clean.to_string());
-        }
-        for entry in &s.pc_entries {
-            if entry.target == "html" && !candidate_html_entries.contains(&entry.path) {
-                candidate_html_entries.push(entry.path.clone());
-            }
         }
         let mut html_entries = s.pc_ast_cache.affected_entries_with_overlays(
             &[clean.to_string()],
@@ -2438,7 +2457,7 @@ public component {comp_name} {{\n\
             .mount_index
             .affected_canvases_for_files(&[clean.to_string()])
         {
-            if !html_entries.contains(&canvas) {
+            if candidate_html_entries.contains(&canvas) && !html_entries.contains(&canvas) {
                 html_entries.push(canvas);
             }
         }

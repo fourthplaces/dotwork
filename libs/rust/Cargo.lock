@@ -689,6 +689,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotwork-designer-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dotwork-designer-wasm"
+version = "0.1.0"
+dependencies = [
+ "dotwork-designer-core",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "dotwork-headless-render"
 version = "0.1.0"
 dependencies = [
@@ -719,6 +737,7 @@ dependencies = [
  "paperclip-native",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

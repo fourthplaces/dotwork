@@ -255,6 +255,7 @@ fn platform_bindings_lower_native_sdk_imports_and_views_on_swiftui_and_compose()
             import: Some("MapKit".to_string()),
             view: Some("NativeMapView".to_string()),
             engine: None,
+            ..Default::default()
         },
     );
     map_schema.platform_bindings.insert(
@@ -263,6 +264,7 @@ fn platform_bindings_lower_native_sdk_imports_and_views_on_swiftui_and_compose()
             import: Some("com.example.maps.NativeMapView".to_string()),
             view: Some("NativeMapView".to_string()),
             engine: None,
+            ..Default::default()
         },
     );
 
@@ -577,6 +579,7 @@ fn injection_payloads_in_platform_bindings_and_scripts_are_neutralized() {
             import: Some("MapKit; import Darwin".to_string()),
             view: Some("Map(); fatalError()".to_string()),
             engine: None,
+            ..Default::default()
         },
     );
     let evil_engine = "target custom/evil\npublic component SafeMap { render Layer { } }\n";
@@ -695,6 +698,7 @@ public component MapCard {
             import: Some("MapKit".to_string()),
             view: Some("NativeMapView".to_string()),
             engine: None,
+            ..Default::default()
         },
     );
     let sg = PcGraph::load("ios.pc", &loader).expect("load ios");
@@ -723,6 +727,7 @@ public component MapCard {
             import: Some("com.example.maps.GoogleMapView".to_string()),
             view: Some("GoogleMapView".to_string()),
             engine: None,
+            ..Default::default()
         },
     );
     let cg = PcGraph::load("android.pc", &loader).expect("load android");

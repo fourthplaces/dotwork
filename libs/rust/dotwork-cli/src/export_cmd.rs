@@ -854,13 +854,187 @@ fn execute_html_web_export(args: &ExportArgs, input: HtmlWebExportInput) -> Resu
     }))
 }
 
+fn execute_swiftui_export(args: &ExportArgs) -> Result<Value, String> {
+    if args.inputs.is_empty() {
+        return Err("SwiftUI / iOS export needs a `target swiftui` `.pc` file or `.dotproj` directory.".to_string());
+    }
+    let input = &args.inputs[0];
+    let (pc_path, project_root) = if input.is_dir() && input.join("project.json").is_file() {
+        let raw = std::fs::read_to_string(input.join("project.json"))
+            .map_err(|e| format!("read project.json: {e}"))?;
+        let val: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("parse project.json: {e}"))?;
+        let entries = val
+            .get("pcEntries")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "project.json missing pcEntries".to_string())?;
+        let active = entries
+            .iter()
+            .find(|e| e.get("active").and_then(Value::as_bool) == Some(true))
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|e| e.get("target").and_then(Value::as_str) == Some("swiftui"))
+            })
+            .or_else(|| entries.first())
+            .ok_or_else(|| "project.json has no pcEntries".to_string())?;
+        let rel = active
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "project.json entry missing path".to_string())?;
+        (
+            input.join("pc").join(rel.trim_start_matches("pc/")),
+            input.to_path_buf(),
+        )
+    } else {
+        let root = input
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        (input.to_path_buf(), root)
+    };
+
+    let graph = paperclip::PcGraph::load_fs(&pc_path)
+        .map_err(|e| format!("failed to load {}: {e}", pc_path.display()))?;
+    let registry = crate::load_project_schema_registry(&project_root);
+    let sw_opts = paperclip_native::SwiftUiOptions {
+        platform_bindings: paperclip_native::collect_platform_bindings(&registry, "swiftui"),
+        ..Default::default()
+    };
+    let entry_str = pc_path.to_string_lossy().into_owned();
+    let app = paperclip_native::compile_swiftui_app_with_options(&graph, &entry_str, &sw_opts)?;
+
+    std::fs::create_dir_all(&args.to)
+        .map_err(|e| format!("create output dir {}: {e}", args.to.display()))?;
+
+    let mut written_files: Vec<String> = Vec::new();
+    let mut compiled_bundles: Vec<String> = Vec::new();
+    let mut baked_lotties: Vec<String> = Vec::new();
+
+    let res_rel_dir = format!("Sources/{}/Resources", app.app_name);
+    let res_abs_dir = args.to.join(&res_rel_dir);
+
+    for (file, doc) in &graph.documents {
+        if file == &graph.entry {
+            continue;
+        }
+        let child_target = doc.effective_target();
+        if !matches!(
+            child_target,
+            "dotwork/brushwork" | "dotwork/skin" | "custom/lottie"
+        ) {
+            continue;
+        }
+        let child_path = PathBuf::from(file);
+        let stem = sanitize_artwork_stem(
+            child_path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or("asset"),
+        );
+        std::fs::create_dir_all(&res_abs_dir)
+            .map_err(|e| format!("create resources dir {}: {e}", res_abs_dir.display()))?;
+
+        match child_target {
+            "custom/lottie" => {
+                let child_graph = paperclip::PcGraph {
+                    entry: file.clone(),
+                    documents: graph.documents.clone(),
+                    resolved_imports: graph.resolved_imports.clone(),
+                    resolved_import_targets: graph.resolved_import_targets.clone(),
+                    file_packages: graph.file_packages.clone(),
+                    file_module_ids: graph.file_module_ids.clone(),
+                };
+                let baked = dotwork_paperclip::bake_lottie_json(
+                    &child_graph,
+                    &dotwork_paperclip::LottieBakeOptions {
+                        asset_stem: Some(&stem),
+                        base_dir: Some(&project_root),
+                        ..Default::default()
+                    },
+                )?;
+                let rel_file = format!("{res_rel_dir}/{}", baked.filename);
+                write_atomic(
+                    &args.to.join(&rel_file),
+                    (baked.json_string + "\n").as_bytes(),
+                )
+                .map_err(|e| format!("write {rel_file}: {e}"))?;
+                baked_lotties.push(baked.filename);
+                written_files.push(rel_file);
+            }
+            "dotwork/brushwork" | "dotwork/skin" => {
+                let bundle_name = format!("{stem}.dotwork");
+                if compiled_bundles.contains(&bundle_name) {
+                    continue;
+                }
+                let packed = load_or_compile_bundle(
+                    &child_path,
+                    vec![Platform::Ios],
+                    args.spices.as_deref(),
+                    &args.remix,
+                )?;
+                let rel_file = format!("{res_rel_dir}/{bundle_name}");
+                let container = if matches!(args.container, Container::Auto)
+                    && child_target == "dotwork/brushwork"
+                {
+                    Container::Zip
+                } else {
+                    args.container
+                };
+                packed
+                    .write_file(&args.to.join(&rel_file), container)
+                    .map_err(|e| format!("write {rel_file}: {e}"))?;
+                compiled_bundles.push(bundle_name);
+                written_files.push(rel_file);
+            }
+            _ => {}
+        }
+    }
+
+    let has_resources = !compiled_bundles.is_empty() || !baked_lotties.is_empty();
+    for f in app.files {
+        let code = if has_resources && f.filename == "Package.swift" {
+            f.code.replace(
+                &format!("path: \"Sources/{}\"", app.app_name),
+                &format!(
+                    "path: \"Sources/{}\",\n            resources: [.process(\"Resources\")]",
+                    app.app_name
+                ),
+            )
+        } else {
+            f.code
+        };
+        let out_path = args.to.join(&f.filename);
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+        }
+        write_atomic(&out_path, code.as_bytes())
+            .map_err(|e| format!("write {}: {e}", f.filename))?;
+        written_files.push(f.filename);
+    }
+
+    Ok(json!({
+        "ok": true,
+        "target": "swiftui",
+        "appName": app.app_name,
+        "to": args.to.display().to_string(),
+        "files": written_files,
+        "bundles": compiled_bundles,
+        "lotties": baked_lotties,
+    }))
+}
+
 pub fn execute_export(args: &ExportArgs) -> Result<Value, String> {
     if args.target == "react" {
         return execute_react_export(args);
     }
+    if matches!(args.target.as_str(), "swiftui" | "ios" | "macos") {
+        return execute_swiftui_export(args);
+    }
     if args.target != "web" {
         return Err(format!(
-            "Unsupported export target \"{}\". Currently supported: web, react.",
+            "Unsupported export target \"{}\". Currently supported: web, react, swiftui, ios.",
             args.target
         ));
     }
@@ -1168,5 +1342,115 @@ mod html_web_export_tests {
         assert!(html.contains("<dotwork-canvas"));
         assert!(html.contains("src=\"./groove-bot.dotwork\""));
         assert!(html.contains("<script type=\"module\" src=\"./app.js\"></script>"));
+    }
+
+    #[test]
+    fn swiftui_export_bundles_apple_dotwork_and_baked_procedural_lottie_json() {
+        let lottie_schema =
+            include_str!("../../../../examples/paperclip/engines/lottie/schema.json");
+        let src_dir = tempfile::tempdir().expect("src tempdir");
+        let out_dir = tempfile::tempdir().expect("out tempdir");
+
+        std::fs::create_dir_all(src_dir.path().join("engines/lottie")).unwrap();
+        std::fs::create_dir_all(src_dir.path().join("lottie")).unwrap();
+        std::fs::create_dir_all(src_dir.path().join("brushwork")).unwrap();
+        std::fs::write(
+            src_dir.path().join("engines/lottie/schema.json"),
+            lottie_schema,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("tokens.pc"),
+            "public token accent = #52ffd8\npublic token ground = #0b1020\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("lottie/breathing-dot.pc"),
+            r#"target custom/lottie
+import "../tokens.pc" as theme
+
+public component BreathingDot {
+  render Lottie comp(src: "procedural", width: 128, height: 128, fps: 60, duration: 1.5) {
+    Ellipse core(x: 64, y: 64, width: 44, height: 44, fill: var(theme.accent), motion: "pulse")
+  }
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("brushwork/alien-orb.pc"),
+            r#"target dotwork/brushwork
+import "../tokens.pc" as theme
+
+public component AlienOrb {
+  render Book b(ground: var(theme.ground)) {
+    Entity orb(shape: "sphere", color: var(theme.accent))
+    Scene main {
+      Hold orb(at: 0.5 0.5, size: 0.4)
+    }
+  }
+}
+"#,
+        )
+        .unwrap();
+        let app_pc = src_dir.path().join("app.pc");
+        std::fs::write(
+            &app_pc,
+            r##"target swiftui
+import "./lottie/breathing-dot.pc" as spinner
+import "./brushwork/alien-orb.pc" as orb
+
+public component HomeScreen {
+  render VStack {
+    spinner.BreathingDot loader(speed: 1.2)
+    orb.AlienOrb hero(accentRole: "#52ffd8")
+  }
+}
+"##,
+        )
+        .unwrap();
+
+        let args = ExportArgs {
+            inputs: vec![app_pc],
+            target: "swiftui".to_string(),
+            to: out_dir.path().to_path_buf(),
+            title: None,
+            name: None,
+            player_js: None,
+            spices: None,
+            container: Container::Auto,
+            remix: Remix::default(),
+        };
+        let summary = execute_export(&args).expect("swiftui export succeeds");
+        assert_eq!(summary["ok"], true);
+        assert_eq!(summary["target"], "swiftui");
+        let app_name = summary["appName"].as_str().unwrap();
+
+        let pkg_swift = std::fs::read_to_string(out_dir.path().join("Package.swift")).unwrap();
+        assert!(pkg_swift.contains("resources: [.process(\"Resources\")]"), "{pkg_swift}");
+
+        let views_swift = std::fs::read_to_string(
+            out_dir.path().join(format!("Sources/{app_name}/Views.swift")),
+        )
+        .unwrap();
+        assert!(
+            views_swift.contains("DotworkLottieView(name: \"breathing-dot\", speed: 1.2)"),
+            "{views_swift}"
+        );
+        assert!(views_swift.contains("DotworkView(\"alien-orb\")"), "{views_swift}");
+
+        let baked_lottie_path = out_dir
+            .path()
+            .join(format!("Sources/{app_name}/Resources/breathing-dot.json"));
+        assert!(baked_lottie_path.is_file());
+        let lottie_val: Value =
+            serde_json::from_str(&std::fs::read_to_string(&baked_lottie_path).unwrap()).unwrap();
+        assert_eq!(lottie_val["v"], "5.12.2");
+        assert_eq!(lottie_val["layers"].as_array().unwrap().len(), 1);
+
+        let bundle_path = out_dir
+            .path()
+            .join(format!("Sources/{app_name}/Resources/alien-orb.dotwork"));
+        assert!(bundle_path.is_file());
     }
 }

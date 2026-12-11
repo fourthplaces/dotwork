@@ -71,12 +71,14 @@ pub use ast::{
     TypeDecl, TypeExpr, TypeField, TypeLiteral, UniversalQuery, VariantDecl, VariantKind,
 };
 pub use lint::{
-    apply_safe_fixes, collect_document_frames, find_preceding_frame_annotation_span,
-    infer_canvas_frame_gap, lint_graph, lookup_rule_meta, next_canvas_append_origin,
-    next_non_overlapping_frame_origin, validate_graph_with_lint, ActiveAllowance, CanvasFrameRect,
-    DesignSystemReport, DiagnosticSpan, LayerRule, LintConfig, LintContext, LintFinding, LintFix,
-    LintLevel, LintPreset, LintReport, LinterRegistry, PathLintOverride, RawLintFinding,
-    RuleCategory, RuleMeta, TargetLinter, ValidationReport, ALL_RULES, DEFAULT_FRAME_GAP_PX,
+    apca_min_lc, apply_safe_fixes, collect_document_frames, evaluate_readability,
+    find_preceding_frame_annotation_span, infer_canvas_frame_gap, lint_graph, lookup_rule_meta,
+    next_canvas_append_origin, next_non_overlapping_frame_origin, solve_minimal_lightness,
+    solve_scrim_opacity, validate_graph_with_lint, ActiveAllowance, AiStandardsConfig,
+    CanvasFrameRect, ContrastPolicy, DesignSystemReport, DiagnosticSpan, LayerRule, LintConfig,
+    LintContext, LintFinding, LintFix, LintLevel, LintPreset, LintReport, LinterRegistry,
+    PathLintOverride, RawLintFinding, ReadabilityVerdict, Rgba, RuleCategory, RuleMeta,
+    TargetLinter, ValidationReport, ALL_RULES, DEFAULT_FRAME_GAP_PX,
 };
 pub use config::{
     AssetPolicy, CssMode, DotworkProjectConfig, ExportProjectConfig, FontConfig, McpProjectConfig,

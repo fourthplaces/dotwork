@@ -1,0 +1,133 @@
+{
+  "suite": "escape_unwind",
+  "cases": [
+    {
+      "name": "blocking_modal_first_matches_reducer_test_168",
+      "ctx": {
+        "modalNewProject": true,
+        "placingComment": true,
+        "hasDraftPin": true,
+        "hasFocusedEntity": true,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "closeBlockingModal" }
+    },
+    {
+      "name": "comment_mode_second_after_modal_cleared",
+      "ctx": {
+        "placingComment": true,
+        "hasDraftPin": true,
+        "hasFocusedEntity": true,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "exitCommentPlacement" }
+    },
+    {
+      "name": "corrected_oracle_popover_does_not_also_close_dock_lens",
+      "correctedOracle": true,
+      "ctx": {
+        "hasDesignPopover": true,
+        "hasActiveDockLens": true,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "closeDesignPopover" }
+    },
+    {
+      "name": "timeline_item_before_dock_lens",
+      "ctx": {
+        "hasSelectedTimelineItem": true,
+        "hasActiveDockLens": true,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "clearTimelineSelection" }
+    },
+    {
+      "name": "dock_lens_before_canvas_selection",
+      "ctx": {
+        "hasActiveDockLens": true,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "closeDockLens" }
+    },
+    {
+      "name": "doodle_mode_exits_without_clearing_selection",
+      "ctx": {
+        "doodleModeActive": true,
+        "hasActiveDockLens": true,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "exitDoodleMode" }
+    },
+    {
+      "name": "active_gesture_wins_over_modal_and_selection",
+      "ctx": {
+        "activeGesture": true,
+        "modalNewProject": true,
+        "selectionCount": 2
+      },
+      "expected": { "kind": "cancelActiveGesture" }
+    },
+    {
+      "name": "selection_unwind_draft_pin_then_focus_then_single",
+      "ctx": {
+        "hasDraftPin": true,
+        "hasFocusedEntity": true,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "unwindSelection", "action": "clearDraftPin" }
+    },
+    {
+      "name": "workshop_isolated_exits_isolation_first",
+      "ctx": {
+        "topScopeIsComponent": true,
+        "topScopeIsIsolated": true,
+        "hasFocusedEntity": true,
+        "selectionCount": 1,
+        "scopeStackLen": 2
+      },
+      "expected": { "kind": "unwindSelection", "action": "exitComponentIsolation" }
+    },
+    {
+      "name": "workshop_child_selected_returns_to_component_root",
+      "ctx": {
+        "topScopeIsComponent": true,
+        "selectionCount": 1,
+        "topComponentVirtIdMatchesSelection": false,
+        "scopeStackLen": 2
+      },
+      "expected": { "kind": "unwindSelection", "action": "selectWorkshopComponentRoot" }
+    },
+    {
+      "name": "workshop_root_selected_pops_component_scope",
+      "ctx": {
+        "topScopeIsComponent": true,
+        "selectionCount": 1,
+        "topComponentVirtIdMatchesSelection": true,
+        "scopeStackLen": 2
+      },
+      "expected": { "kind": "unwindSelection", "action": "popComponentScope" }
+    },
+    {
+      "name": "mount_scope_pops_when_selection_empty",
+      "ctx": {
+        "scopeStackLen": 2,
+        "selectionCount": 0
+      },
+      "expected": { "kind": "unwindSelection", "action": "popMountScope" }
+    },
+    {
+      "name": "follow_mode_exits_only_when_selection_and_scope_clear",
+      "ctx": {
+        "followModeActive": true,
+        "scopeStackLen": 1,
+        "selectionCount": 0
+      },
+      "expected": { "kind": "exitFollowMode" }
+    },
+    {
+      "name": "noop_when_idle_and_empty",
+      "ctx": {},
+      "expected": { "kind": "noop" }
+    }
+  ]
+}

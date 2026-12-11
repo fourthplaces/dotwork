@@ -1479,3 +1479,46 @@ Audit every runtime/agent-generated UI surface currently built or planned in **O
 
 ### Done when
 Every current and planned Omono & Unplug generative UI flow is mapped onto Tier 1 / Tier 2 / Tier 3 with zero unaddressed expressiveness blockers, `dotwork-a2ui` is scoped (or extracted) as the shared Rust core across Web + native SwiftUI + CLI, and progressive JSONL broadsheet streaming is benchmarked against a real model.
+
+---
+
+## T70 — Physical-Media Engine Factory & Composable Medium Physics Kit (Pencil, Watercolor, Oil) `[exploration]`
+**Priority:** Medium (P2) · **Size:** L · **Tags:** `priority: medium`, `engines`, `portable-gpu`, `physics`, `factory` *(Builds on `ENGINE_SPEC.md`, `portable-gpu`, `examples/paperclip/engines/watercolor-sim`, `engines/marker` & `creative-engine-pipeline-homework.md`)*  
+**Scope:** Shared physical-media primitives package (`libs/medium-kit` / reusable WGSL + pure-TS kernels), `dotwork new engine` archetype scaffolding (`libs/rust/dotwork-cli`), standardized medium calibration proof-sheet harness (`dotwork render` / `dotwork preview --metal --diff`), and 3 flagship reference engines (`engines/pencil`, `engines/watercolor`, `engines/oil`)
+
+### Goal
+Turn building a realistic, cross-platform (`portable-gpu`: WebGPU + WebGL2 + native Apple Metal) physical-medium engine in Dotwork from a bespoke multi-week graphics research project into a fast, repeatable **Engine Factory** workflow — combining a composable library of physical-media primitives (substrates, subtractive pigment optics, deposition/transport passes, stylus-aware stroke kernels) with a closed-loop calibration & visual-verification harness.
+
+### Core Hypothesis & Architecture Pillars
+Rather than building one bloated "uber-brush" engine with 200 sliders (which ruins medium-native calm) or rewriting fragile WGSL physics from scratch per engine (which hits `portable-gpu` limits and produces digital-looking RGB blending), split the factory into two clean layers:
+1. **Composable Physical-Media Primitives (`@dotwork/medium-kit` — zero-DOM TS + `portable-gpu`-compliant WGSL modules):**
+   - **Substrate Physics:** Procedural & tileable paper/canvas heightfields (cold-press cotton, hot-press smooth, laid paper, woven linen canvas), absorbency/porosity maps, and directional grain.
+   - **Optical / Pigment Mixing:** Subtractive Kubelka-Munk / spectral-inspired pigment mixing in linear `rgba16float` (so blue + yellow yields natural olive/green instead of muddy RGB gray), glazing translucency, and pigment granulation.
+   - **3 Canonical Transport & Deposition Pass Archetypes (strictly fragment ping-pong `rgba16float`, zero `@compute` / `var<storage>`):**
+     - *Dry Media (Pencil / Charcoal / Pastel):* Contact deposition driven by `pressure × tilt × paper_tooth_height`, broadside shading when tilted, micro-smudge, and lift/erase.
+     - *Wet Capillary Media (Watercolor / Ink Wash):* Multi-buffer shallow-water / semi-Lagrangian pigment advection, capillary wicking into paper grain, evaporation, wet-on-wet bloom, and pigment-ring edge darkening (backruns/cauliflowers).
+     - *Viscous Impasto Media (Oil / Acrylic / Gouache):* Paint heightfield + raking-light normal shading, stateful multi-bristle color pickup/loading and directional smearing, palette-knife scraping, and tunable drying rate.
+   - **Deterministic Stylus & Stroke Geometry Kernels (JSC no-JIT safe, ≤ 2 ms/frame):** Pressure/tilt/velocity resampling from `PointerSample`, ribbon triangulation (`ctx.triangles`), bristle/stamp instance emitters (`ctx.instances`), and seed-deterministic replay so strokes stay live, editable `.pc` scene elements rather than baked pixels.
+2. **Closed-Loop "Engine Factory" Workflow (Spec → Scaffold → Calibrate → Ship):**
+   - **5-Axis Medium Physics Brief:** Standardize a concise physical spec before writing code: *Substrate*, *Pigment Optics*, *Deposition & Transport*, *Gesture/Tool Response*, and *Signature Physical Artifacts / Failure Modes*.
+   - **Archetype Scaffolding:** Extend `dotwork new engine <name> --archetype <dry-media|wet-capillary|viscous-impasto>` to wire up the minimal `schema.json` (with `@sweet` ranges, `doodleSemantics`, and starter `pipeline.styles`), `engine.ts`, and `passes/*.wgsl`.
+   - **Standardized "Proof Sheet" Calibration Harness:** Render a fixed suite of physical benchmark strokes (pressure ramp, tilt ramp, slow vs. fast stroke, cross-hatch, wet-on-wet bleed, glazing overlap, subtractive Blue+Yellow mix) through `dotwork render` + `dotwork preview --metal --diff` (99.9% parity SLO) + `JSC_useJIT=false` timing budget, enabling rapid human + multimodal-agent visual critique against real-world reference photos.
+
+### Requirements
+- [ ] **Design homework & `portable-gpu` physics feasibility spike:**
+  - Validate how dry-media tooth deposition, watercolor multi-buffer advection/evaporation, and oil heightfield + bristle color-pickup fit cleanly inside `portable-gpu` constraints (no `@compute`, no `var<storage>`, linear `rgba16float` ping-pong budgets, ≤ 16 vertex attribs, ≤ 2 ms/frame no-JIT JSC).
+  - Document any minimal `portable-gpu` profile extensions genuinely needed (e.g., multi-target MRT / named feedback pass inputs, WGSL `#include` / module composition in `dotwork-compiler`, or stylus tilt fields on `PointerSample`) — keeping the profile small and Metal/WebGPU/WebGL2 portable.
+- [ ] **Extract `@dotwork/medium-kit` shared primitives (TS + composable WGSL):**
+  - Implement reusable substrate heightfield generators, linear-space subtractive pigment mixing, deterministic stroke/nib resampling kernels, and the 3 canonical `portable-gpu` pass templates (`dry-media`, `wet-capillary`, `viscous-impasto`).
+- [ ] **Build the Medium Calibration Proof-Sheet Harness:**
+  - Create a reusable `.pc` / stroke-fixture testbench that renders a standardized physical calibration sheet per engine via `dotwork render`, enforces cross-backend parity via `dotwork preview --metal --diff`, and measures frame + JSC budgets automatically.
+- [ ] **Prove the factory by shipping 3 canonical reference engines (and timing the 4th):**
+  - **`engines/pencil`** (Dry Media): Graphite tooth skip, pressure/tilt broadside shading, layering/burnishing, subtle smudge.
+  - **`engines/watercolor`** (Wet Capillary — graduating/upgrading `examples/paperclip/engines/watercolor-sim`): Wet-on-wet bleed, capillary paper granulation, pigment-ring drying edges, subtractive glazing.
+  - **`engines/oil`** (Viscous Impasto): Thick-paint relief lighting, bristle ridges, dirty-brush pickup/smearing across strokes, wet-into-wet blending.
+  - **Factory speed test (4th medium):** Use the completed factory workflow to build a 4th medium (e.g., `charcoal`, `sumi-e`, or `gouache`) end-to-end and verify it can go from physical brief → calibrated, Metal-parity engine in hours with zero Rust or Studio core changes.
+- [ ] **Integration with Dotwork's Creative Loop (`creative-engine-pipeline-homework.md`):**
+  - Ensure factory-built medium engines declare clean `doodleSemantics`, starter styles, and stroke/layer `.pc` schemas so they work both for live hand-drawing (mouse / Apple Pencil) and as downstream living craft engines in Brushwork / Doodle-to-Art fan-out.
+
+### Done when
+(1) `@dotwork/medium-kit` provides reusable `portable-gpu`-compliant substrate, subtractive pigment, stroke-kernel, and transport primitives; (2) the automated calibration proof-sheet harness verifies visual physics, `--metal --diff` parity, and ≤ 2 ms JSC performance; and (3) `pencil`, `watercolor`, and `oil` ship as clean, distinct `portable-gpu` engines — plus a 4th medium built through the factory workflow proves the rapid-creation affordance end-to-end.

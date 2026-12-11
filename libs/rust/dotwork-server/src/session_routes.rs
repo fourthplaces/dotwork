@@ -221,6 +221,42 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             get(get_source_file),
         )
         .route("/api/dotwork/sessions/{id}/synthesize", post(synthesize_style))
+        .route(
+            "/api/dotwork/sessions/{id}/explorations/describe",
+            get(get_exploration_describe),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/explorations/start",
+            post(post_exploration_start),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/explorations/taste",
+            get(get_exploration_taste).post(post_exploration_approve_taste),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/explorations/artifacts/{digest}",
+            get(get_exploration_artifact),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/explorations/{exp_id}",
+            get(get_exploration_snapshot),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/explorations/{exp_id}/cancel",
+            post(post_exploration_cancel),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/explorations/{exp_id}/retry",
+            post(post_exploration_retry),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/explorations/{exp_id}/favorite",
+            post(post_exploration_favorite),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/explorations/{exp_id}/promote",
+            post(post_exploration_promote),
+        )
         .route("/api/dotwork/sessions/{id}/pc", get(list_pc_files))
         .route("/api/dotwork/sessions/{id}/pc/outline", get(get_pc_outline))
         .route(
@@ -357,6 +393,14 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             get(|| async { Json(crate::channel_routes::channel_protocol_schema_summary()) }),
         )
         .route("/api/dotwork/sessions/{id}/brief", get(get_session_brief))
+        .route(
+            "/api/dotwork/sessions/{id}/standards",
+            get(get_session_standards).post(update_session_standards),
+        )
+        .route(
+            "/api/dotwork/standards",
+            get(get_workspace_standards).post(update_workspace_standards),
+        )
         .route(
             "/api/dotwork/sessions/{id}/simulate-input",
             post(simulate_session_input),
@@ -2903,7 +2947,21 @@ async fn synthesize_style(
     }
 }
 
-async fn list_pc_files(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ListPcFilesQuery {
+    include_files: Option<String>,
+}
+
+async fn list_pc_files(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(q): Query<ListPcFilesQuery>,
+) -> Response {
+    let omit_files = matches!(
+        q.include_files.as_deref(),
+        Some("0" | "false" | "False" | "FALSE")
+    );
     match store.list_pc_files(&id) {
         Ok((entries, files)) => {
             let index = store.project_pc_index(&id).unwrap_or_else(|_| json!({}));
@@ -2911,7 +2969,7 @@ async fn list_pc_files(State(store): State<Arc<SessionStore>>, Path(id): Path<St
                 "ok": true,
                 "sessionId": id,
                 "entries": entries,
-                "files": files,
+                "files": if omit_files { json!({}) } else { json!(files) },
                 "index": index,
             }))
         }
@@ -3751,7 +3809,13 @@ async fn serve_surface_stream(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let payload = compiled.get("payload").cloned().unwrap_or(Value::Null);
+    let mut payload = compiled.get("payload").cloned().unwrap_or(Value::Null);
+    if let (Some(obj), Some(mounted)) = (
+        payload.as_object_mut(),
+        compiled.get("mountedArtifacts").filter(|v| v.as_object().is_some_and(|m| !m.is_empty())),
+    ) {
+        obj.insert("mountedArtifacts".to_string(), mounted.clone());
+    }
     let pc_path = store.resolve_pc_disk_path(&id, &path);
     let (width, height, scale) =
         crate::native_preview::clamp_dimensions(query.width, query.height, query.scale);
@@ -3814,7 +3878,13 @@ async fn serve_native_preview(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let payload = compiled.get("payload").cloned().unwrap_or(Value::Null);
+    let mut payload = compiled.get("payload").cloned().unwrap_or(Value::Null);
+    if let (Some(obj), Some(mounted)) = (
+        payload.as_object_mut(),
+        compiled.get("mountedArtifacts").filter(|v| v.as_object().is_some_and(|m| !m.is_empty())),
+    ) {
+        obj.insert("mountedArtifacts".to_string(), mounted.clone());
+    }
     let (width, height, scale) =
         crate::native_preview::clamp_dimensions(query.width, query.height, query.scale);
     let color_scheme =
@@ -4228,6 +4298,131 @@ async fn get_session_brief(
             }))
         }
         Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+fn resolve_standards_root(store: &SessionStore, session_id: Option<&str>) -> Option<PathBuf> {
+    if let Some(sid) = session_id {
+        if let Some(root) = store.session_workspace_root(sid) {
+            return Some(root);
+        }
+    }
+    store.allowed_roots().into_iter().next()
+}
+
+fn read_standards_payload(root: &std::path::Path) -> Value {
+    let cfg = paperclip::DotworkProjectConfig::load(root);
+    let standards = paperclip::AiStandardsConfig::from_lint_config(&cfg.paperclip.lint);
+    let toml_path = cfg.config_path.unwrap_or_else(|| root.join("dotwork.toml"));
+    json!({
+        "ok": true,
+        "standards": standards,
+        "tomlSnippet": standards.to_toml_snippet(),
+        "configPath": toml_path.display().to_string(),
+        "exists": toml_path.is_file(),
+    })
+}
+
+/// Format-preserving upsert of `[paperclip.lint]` and `[paperclip.lint.rules]` sections in `dotwork.toml`,
+/// leaving all unrelated sections and comments intact.
+fn upsert_paperclip_lint_toml_section(existing: &str, new_section: &str) -> String {
+    let mut out_lines: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        let no_comment = trimmed.split('#').next().unwrap_or(trimmed).trim();
+        if no_comment.starts_with('[')
+            && !no_comment.starts_with("[[")
+            && no_comment.ends_with(']')
+        {
+            let header = no_comment.trim_start_matches('[').trim_end_matches(']').trim();
+            if header == "paperclip.lint" || header == "paperclip.lint.rules" {
+                skipping = true;
+                continue;
+            } else {
+                skipping = false;
+            }
+        } else if no_comment.starts_with("[[") {
+            skipping = false;
+        }
+        if !skipping {
+            out_lines.push(line);
+        }
+    }
+    while out_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        out_lines.pop();
+    }
+    let mut result = out_lines.join("\n");
+    if !result.is_empty() {
+        result.push_str("\n\n");
+    }
+    result.push_str(new_section.trim());
+    result.push('\n');
+    result
+}
+
+fn write_standards_for_root(root: &std::path::Path, body: &Bytes) -> Response {
+    let standards: paperclip::AiStandardsConfig = match serde_json::from_slice(body) {
+        Ok(s) => s,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid AI Standards JSON: {e}")),
+    };
+    let existing_cfg = paperclip::DotworkProjectConfig::load(root);
+    let toml_path = existing_cfg
+        .config_path
+        .unwrap_or_else(|| root.join("dotwork.toml"));
+    let existing_text = std::fs::read_to_string(&toml_path).unwrap_or_default();
+    let snippet = standards.to_toml_snippet();
+    let updated_text = upsert_paperclip_lint_toml_section(&existing_text, &snippet);
+    if let Err(e) = std::fs::write(&toml_path, &updated_text) {
+        return err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to write {}: {e}", toml_path.display()),
+        );
+    }
+    ok_json(read_standards_payload(root))
+}
+
+async fn get_session_standards(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> Response {
+    match resolve_standards_root(&store, Some(&id)) {
+        Some(root) => ok_json(read_standards_payload(&root)),
+        None => err_json(StatusCode::NOT_FOUND, format!("No workspace root for session `{id}`.")),
+    }
+}
+
+async fn update_session_standards(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    match resolve_standards_root(&store, Some(&id)) {
+        Some(root) => write_standards_for_root(&root, &body),
+        None => err_json(StatusCode::NOT_FOUND, format!("No workspace root for session `{id}`.")),
+    }
+}
+
+async fn get_workspace_standards(State(store): State<Arc<SessionStore>>) -> Response {
+    match resolve_standards_root(&store, None) {
+        Some(root) => ok_json(read_standards_payload(&root)),
+        None => ok_json(json!({
+            "ok": true,
+            "standards": paperclip::AiStandardsConfig::default(),
+            "tomlSnippet": paperclip::AiStandardsConfig::default().to_toml_snippet(),
+            "configPath": "dotwork.toml",
+            "exists": false,
+        })),
+    }
+}
+
+async fn update_workspace_standards(
+    State(store): State<Arc<SessionStore>>,
+    body: Bytes,
+) -> Response {
+    match resolve_standards_root(&store, None) {
+        Some(root) => write_standards_for_root(&root, &body),
+        None => err_json(StatusCode::BAD_REQUEST, "No writable workspace root configured."),
     }
 }
 
@@ -4792,6 +4987,181 @@ async fn delete_runtime_errors(
     }
 }
 
+fn exploration_http_principal(headers: &HeaderMap) -> String {
+    headers
+        .get("x-dotwork-principal")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("local-owner")
+        .to_string()
+}
+
+fn map_exploration_http_err(err: String) -> (StatusCode, Json<Value>) {
+    let status = if err.starts_with("Forbidden") || err.starts_with("Permission denied") {
+        StatusCode::FORBIDDEN
+    } else if err.starts_with("Stale promotion conflict") {
+        StatusCode::CONFLICT
+    } else if err.contains("not found") {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (status, Json(json!({ "error": err })))
+}
+
+async fn get_exploration_describe(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let profiles: Vec<String> = query
+        .get("profiles")
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    match store.exploration_describe(&id, profiles) {
+        Ok(val) => (StatusCode::OK, Json(val)),
+        Err(e) => map_exploration_http_err(e),
+    }
+}
+
+async fn post_exploration_start(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<crate::exploration::StartExplorationRequest>,
+) -> impl IntoResponse {
+    let principal = exploration_http_principal(&headers);
+    match store.exploration_start(&id, &principal, req) {
+        Ok(ack) => (StatusCode::ACCEPTED, Json(serde_json::to_value(&ack).unwrap_or_default())),
+        Err(e) => map_exploration_http_err(e),
+    }
+}
+
+async fn get_exploration_snapshot(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, exp_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let principal = exploration_http_principal(&headers);
+    let after_seq = query.get("afterSequence").and_then(|s| s.parse::<u64>().ok());
+    match store.exploration_get(&id, &principal, &exp_id, after_seq) {
+        Ok(snap) => (StatusCode::OK, Json(serde_json::to_value(&snap).unwrap_or_default())),
+        Err(e) => map_exploration_http_err(e),
+    }
+}
+
+async fn post_exploration_cancel(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, exp_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let principal = exploration_http_principal(&headers);
+    let run_id = body.get("runId").and_then(Value::as_str);
+    let slot = body.get("slot").and_then(Value::as_u64).map(|v| v as usize);
+    match store.exploration_cancel(&id, &principal, &exp_id, run_id, slot) {
+        Ok(cancelled) => (StatusCode::OK, Json(json!({ "ok": true, "cancelled": cancelled }))),
+        Err(e) => map_exploration_http_err(e),
+    }
+}
+
+async fn post_exploration_retry(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, exp_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let principal = exploration_http_principal(&headers);
+    let Some(run_id) = body.get("runId").and_then(Value::as_str) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing runId." })));
+    };
+    let Some(slot) = body.get("slot").and_then(Value::as_u64).map(|v| v as usize) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing slot." })));
+    };
+    match store.exploration_retry(&id, &principal, &exp_id, run_id, slot) {
+        Ok(ack) => (StatusCode::ACCEPTED, Json(serde_json::to_value(&ack).unwrap_or_default())),
+        Err(e) => map_exploration_http_err(e),
+    }
+}
+
+async fn post_exploration_favorite(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, exp_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let principal = exploration_http_principal(&headers);
+    let Some(candidate_id) = body.get("candidateId").and_then(Value::as_str) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing candidateId." })));
+    };
+    let favorited = body.get("favorited").and_then(Value::as_bool).unwrap_or(true);
+    match store.exploration_favorite(&id, &principal, &exp_id, candidate_id, favorited) {
+        Ok(favorites) => (StatusCode::OK, Json(json!({ "ok": true, "favorites": favorites }))),
+        Err(e) => map_exploration_http_err(e),
+    }
+}
+
+async fn post_exploration_promote(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, exp_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(mut req): Json<crate::exploration::PromoteCandidateRequest>,
+) -> impl IntoResponse {
+    let principal = exploration_http_principal(&headers);
+    req.exploration_id = exp_id;
+    match store.exploration_promote(&id, &principal, &principal, req) {
+        Ok(receipt) => (StatusCode::OK, Json(serde_json::to_value(&receipt).unwrap_or_default())),
+        Err(e) => map_exploration_http_err(e),
+    }
+}
+
+async fn get_exploration_taste(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match store.exploration_get_taste(&id) {
+        Ok(taste) => (StatusCode::OK, Json(serde_json::to_value(&taste).unwrap_or_default())),
+        Err(e) => map_exploration_http_err(e),
+    }
+}
+
+async fn post_exploration_approve_taste(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(delta): Json<crate::exploration::TasteDelta>,
+) -> impl IntoResponse {
+    match store.exploration_approve_taste(&id, &delta) {
+        Ok(taste) => (StatusCode::OK, Json(serde_json::to_value(&taste).unwrap_or_default())),
+        Err(e) => map_exploration_http_err(e),
+    }
+}
+
+async fn get_exploration_artifact(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, digest)): Path<(String, String)>,
+) -> Response {
+    match store.exploration_get_artifact(&id, &digest) {
+        Ok((media_type, bytes)) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, media_type),
+                (header::CACHE_CONTROL, "private, immutable, max-age=31536000".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(e) => map_exploration_http_err(e).into_response(),
+    }
+}
+
 #[cfg(test)]
 mod surface_isolation_tests {
     use super::*;
@@ -4881,5 +5251,49 @@ mod surface_isolation_tests {
             .contains("javascript"));
 
         server.abort();
+    }
+
+    #[test]
+    fn upsert_paperclip_lint_toml_section_preserves_unrelated_sections_and_comments() {
+        let existing = r#"# Workspace header comment
+[workspace]
+name = "demo"
+
+[paperclip]
+entry = "src/app.pc"
+
+[paperclip.lint] # old standards
+preset = "relaxed"
+contrast_policy = "off"
+
+[paperclip.lint.rules]
+"no-magic-color" = "off"
+
+[build]
+target = "web"
+"#;
+
+        let next_section = r#"[paperclip.lint]
+preset = "strict"
+contrast_policy = "wcag-aaa"
+
+[paperclip.lint.rules]
+"optical-concentric-radius" = "warn"
+"#;
+
+        let updated = upsert_paperclip_lint_toml_section(existing, next_section);
+        assert!(updated.contains("# Workspace header comment"));
+        assert!(updated.contains("[workspace]\nname = \"demo\""));
+        assert!(updated.contains("[paperclip]\nentry = \"src/app.pc\""));
+        assert!(updated.contains("[build]\ntarget = \"web\""));
+        assert!(!updated.contains("preset = \"relaxed\""));
+        assert!(!updated.contains("contrast_policy = \"off\""));
+        assert!(!updated.contains("\"no-magic-color\" = \"off\""));
+        assert!(updated.contains("preset = \"strict\""));
+        assert!(updated.contains("contrast_policy = \"wcag-aaa\""));
+        assert!(updated.contains("\"optical-concentric-radius\" = \"warn\""));
+        assert_eq!(updated.matches("[paperclip.lint]").count(), 1);
+        assert_eq!(updated.matches("[paperclip.lint.rules]").count(), 1);
+        assert!(updated.ends_with('\n'));
     }
 }

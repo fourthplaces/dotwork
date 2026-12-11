@@ -26,6 +26,12 @@ impl SessionStore {
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         let h = s.workspace.history();
+        let public_refs: std::collections::BTreeMap<_, _> = h
+            .refs()
+            .iter()
+            .filter(|(name, _)| !name.starts_with(super::exploration::EXPLORATION_TAKE_PREFIX))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         Ok(json!({
             "rev": s.rev,
             "liveBeatId": h.live_beat_id(),
@@ -33,7 +39,7 @@ impl SessionStore {
             "undoCursor": h.undo_cursor(),
             "canUndo": h.can_undo(),
             "canRedo": h.can_redo(),
-            "refs": h.refs(),
+            "refs": public_refs,
             "beats": h.beats(),
             "blobCount": h.blob_count(),
             "treeCount": h.tree_count(),
@@ -714,6 +720,7 @@ impl SessionStore {
             asset_resolver: Some(&resolver),
             extra_fonts: &s.project_fonts,
             global_styles: &[],
+            schema_registry: None,
         };
         let mut compiled = reg.compile_with_mounts(&graph, &compile_ctx)?;
         attach_view_companions_and_assets(&mut compiled.payload, &compiled.target_id, view);
@@ -768,6 +775,19 @@ impl SessionStore {
                     }
                 }
             }
+        }
+
+        if compiled.target_id == "swiftui" && !compiled.mounted_artifacts.is_empty() {
+            let mut extra_assets = view.bytes_map_under("assets/");
+            for (rel, bytes) in view.bytes_map_under("engines/") {
+                extra_assets.insert(format!("engines/{rel}"), bytes);
+            }
+            crate::workspace_reactors::enrich_swiftui_mounted_artifacts(
+                &graph,
+                &mut compiled.mounted_artifacts,
+                s.project_root.as_deref(),
+                Some(&extra_assets),
+            );
         }
 
         Ok(json!({

@@ -1,0 +1,23 @@
+[package]
+name = "dotwork-designer-wasm"
+description = "Lean WASM bindings over pure dotwork-designer-core (kept strictly separate from dotwork-wasm / pkg-player)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dotwork-designer-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "=0.2.130"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz", "--converge", "--dce", "--vacuum", "--low-memory-unused", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--strip-debug"]

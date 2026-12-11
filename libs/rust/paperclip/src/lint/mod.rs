@@ -15,10 +15,15 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-pub use color::{is_structural_color_keyword, parse_color_expr, parse_color_str, parse_hex_color, Rgba};
+pub use color::{
+    apca_min_lc, evaluate_readability, is_structural_color_keyword, parse_color_expr,
+    parse_color_str, parse_hex_color, solve_minimal_lightness, solve_scrim_opacity, ContrastPolicy,
+    ReadabilityVerdict, Rgba,
+};
 pub use config::{
-    glob_match, lookup_rule_meta, matches_any_glob, normalize_rule_id, LayerRule, LintConfig,
-    LintLevel, LintPreset, PathLintOverride, RuleCategory, RuleMeta, ALL_RULES,
+    glob_match, lookup_rule_meta, matches_any_glob, normalize_rule_id, AiStandardsConfig,
+    LayerRule, LintConfig, LintLevel, LintPreset, PathLintOverride, RuleCategory, RuleMeta,
+    ALL_RULES,
 };
 pub use index::{
     canonical_expr_str, canonical_prop_key, classify_design_token, extract_px, DesignTokenKind,

@@ -1,14 +1,23 @@
-import type { Recipe } from '@fourthplaces/machine';
+import type { Stamped } from '@fourthplaces/machine';
 import {
   boxArea,
   boxIntersectsPoint,
   getScaledPoint,
   normalizedBoxToStage,
 } from '@dotwork/particle-host/protocol';
-import type { Point } from '@dotwork/particle-host/protocol';
+import type { NodeRef, Point } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
-import type { EditingScope } from './state.ts';
+import {
+  buildEscapeContext,
+  decideEscapeCore,
+  transitionSelectionCore,
+  type CoreMarqueeHit,
+  type CoreSelectionContext,
+  type CoreSelectionEvent,
+  type EscapeDecision,
+} from '../../app/designerCore.ts';
+import type { EditingScope, SelectionState } from './state.ts';
 import {
   buildSelectionNodeRef,
   resolveMarqueeSelection,
@@ -20,25 +29,21 @@ import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
 import { readThreadAnchorTarget } from '../../session/roomAnchors.ts';
 import type { PcLayerNode, PcLayerTree } from '../../session/types.ts';
 
-function containsPcNode(node: PcLayerNode, targetId: string): boolean {
-  if (node.virtId === targetId || (node.sourceId && node.sourceId === targetId)) return true;
-  return (node.children ?? []).some((ch) => containsPcNode(ch, targetId));
+function collectPcSubtreeIds(node: PcLayerNode, out: string[]): void {
+  out.push(node.virtId);
+  if (node.sourceId && node.sourceId !== node.virtId) {
+    out.push(node.sourceId);
+  }
+  for (const ch of node.children ?? []) {
+    collectPcSubtreeIds(ch, out);
+  }
 }
 
-function isTargetInsideComponentScope(
+function collectComponentScopeMembers(
   pcTree: PcLayerTree | null,
-  scope: EditingScope,
-  targetId: string,
-): boolean {
-  if (
-    targetId === scope.componentVirtId ||
-    targetId === scope.componentSourceId ||
-    targetId === scope.instanceVirtId ||
-    (scope.liveInstanceEntityId && targetId === scope.liveInstanceEntityId)
-  ) {
-    return true;
-  }
-  if (!pcTree) return true;
+  scope: EditingScope | undefined,
+): string[] | null {
+  if (!scope || scope.kind !== 'component' || !pcTree) return null;
   const compNode = pcTree.nodes.find(
     (n) =>
       n.kind === 'component' &&
@@ -46,8 +51,64 @@ function isTargetInsideComponentScope(
         (scope.componentSourceId && n.sourceId === scope.componentSourceId) ||
         (scope.componentName && n.label === scope.componentName)),
   );
-  if (!compNode) return false;
-  return containsPcNode(compNode, targetId);
+  if (!compNode) return [];
+  const members: string[] = [];
+  collectPcSubtreeIds(compNode, members);
+  return members;
+}
+
+function buildCanonicalAliases(
+  state: DotworkState,
+  extraIds: readonly (string | null | undefined)[],
+): Record<string, string> | undefined {
+  const pcTree = state.session.pcTree;
+  if (!pcTree) return undefined;
+  const sceneIndex = state.stage.sceneIndex;
+  const aliases: Record<string, string> = {};
+  let hasAny = false;
+  const sel = state.selection;
+  const allIds: (string | null | undefined)[] = [
+    ...sel.entityIds,
+    sel.entityId,
+    ...(sel.marqueeOrigin?.entityIds ?? []),
+    ...extraIds,
+  ];
+  for (const id of allIds) {
+    if (!id || id in aliases) continue;
+    const node = resolvePcNodeByRuntimeId(pcTree, id, sceneIndex);
+    if (!node) continue;
+    if (node.virtId && node.virtId !== id) {
+      aliases[id] = node.virtId;
+      hasAny = true;
+    }
+    if (node.sourceId && node.sourceId !== node.virtId && !(node.sourceId in aliases)) {
+      aliases[node.sourceId] = node.virtId;
+      hasAny = true;
+    }
+  }
+  return hasAny ? aliases : undefined;
+}
+
+function collectValidEntityIds(state: DotworkState): string[] | null {
+  const pcTree = state.session.pcTree;
+  if (pcTree && pcTree.nodes.length > 0) {
+    const ids: string[] = [];
+    for (const root of pcTree.nodes) {
+      collectPcSubtreeIds(root, ids);
+    }
+    for (const rl of state.stage.runtimeLayers) {
+      ids.push(rl.id);
+    }
+    return ids;
+  }
+  if (state.stage.entities.length > 0 || state.stage.runtimeLayers.length > 0) {
+    const ids = state.stage.entities.map((e) => e.id);
+    for (const rl of state.stage.runtimeLayers) {
+      ids.push(rl.id);
+    }
+    return ids;
+  }
+  return null;
 }
 
 function hitTestEntity(state: DotworkState, screenPoint: Point): { id: string; name: string } | null {
@@ -100,133 +161,43 @@ function hitTestEntity(state: DotworkState, screenPoint: Point): { id: string; n
   return { id: best.id, name: best.name };
 }
 
-function setSingleSelection(
-  sel: DotworkState['selection'],
-  id: string | null,
-  ref: DotworkState['selection']['selectedRef'] = null,
-): void {
-  sel.entityId = id;
-  sel.entityIds = id ? [id] : [];
-  sel.selectedRef = id ? ref : null;
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
-function canonicalMatchIndex(
-  ids: readonly string[],
-  targetId: string,
-  pcTree: PcLayerTree | null,
-  sceneIndex: number,
-): number {
-  const exact = ids.indexOf(targetId);
-  if (exact >= 0) return exact;
-  if (!pcTree) return -1;
-  const targetNode = resolvePcNodeByRuntimeId(pcTree, targetId, sceneIndex);
-  if (!targetNode) return -1;
-  return ids.findIndex((existing) => {
-    if (existing === targetNode.virtId || (targetNode.sourceId && existing === targetNode.sourceId)) {
-      return true;
-    }
-    const existingNode = resolvePcNodeByRuntimeId(pcTree, existing, sceneIndex);
-    return Boolean(existingNode && existingNode.virtId === targetNode.virtId);
-  });
-}
-
-function toggleSelectionId(
-  sel: DotworkState['selection'],
-  nextId: string | null,
-  nextRef: DotworkState['selection']['selectedRef'],
-  pcTree: PcLayerTree | null,
-  sceneIndex: number,
-): void {
-  // Shift-clicking bare background preserves the active multi-selection (never wipes on a 2px slip!).
-  if (!nextId) return;
-  const curIds = sel.entityIds.length > 0 ? [...sel.entityIds] : sel.entityId ? [sel.entityId] : [];
-  const existingIdx = canonicalMatchIndex(curIds, nextId, pcTree, sceneIndex);
-  if (existingIdx >= 0) {
-    curIds.splice(existingIdx, 1);
-    sel.entityIds = curIds;
-    sel.entityId = curIds[0] ?? null;
-    if (existingIdx === 0 || curIds.length === 0) {
-      sel.selectedRef = null;
-    }
-  } else {
-    curIds.push(nextId);
-    sel.entityIds = curIds;
-    sel.entityId = curIds[0] ?? null;
-    if (curIds.length === 1) {
-      sel.selectedRef = nextRef;
-    }
+function applySelectionStatePatch(target: SelectionState, next: SelectionState): void {
+  if (target.entityId !== next.entityId) target.entityId = next.entityId;
+  if (!sameStringArray(target.entityIds, next.entityIds)) target.entityIds = next.entityIds;
+  if (JSON.stringify(target.selectedRef) !== JSON.stringify(next.selectedRef)) {
+    target.selectedRef = next.selectedRef;
+  }
+  if (JSON.stringify(target.marqueeOrigin) !== JSON.stringify(next.marqueeOrigin)) {
+    target.marqueeOrigin = next.marqueeOrigin;
+  }
+  if (JSON.stringify(target.scopeStack) !== JSON.stringify(next.scopeStack)) {
+    target.scopeStack = next.scopeStack;
+  }
+  if (target.focusedEntityId !== next.focusedEntityId) target.focusedEntityId = next.focusedEntityId;
+  if (target.hoveredEntityId !== next.hoveredEntityId) target.hoveredEntityId = next.hoveredEntityId;
+  if (target.pinId !== next.pinId) target.pinId = next.pinId;
+  if (JSON.stringify(target.draftPin) !== JSON.stringify(next.draftPin)) {
+    target.draftPin = next.draftPin;
   }
 }
 
-function unwindOneScopeLayer(sel: DotworkState['selection']): void {
-  const top = sel.scopeStack[sel.scopeStack.length - 1];
-  if (sel.draftPin) {
-    sel.draftPin = null;
-  } else if (sel.pinId) {
-    sel.pinId = null;
-  } else if (top?.kind === 'component' && top.viewMode === 'isolated') {
-    top.viewMode = 'context';
-    sel.focusedEntityId = null;
-  } else if (sel.focusedEntityId) {
-    sel.focusedEntityId = null;
-  } else if (sel.entityIds.length > 1) {
-    // Esc from multi-selection clears cleanly back to empty selection in one press.
-    setSingleSelection(sel, null);
-  } else if (top?.kind === 'component') {
-    if (sel.entityId && top.componentVirtId && sel.entityId !== top.componentVirtId) {
-      setSingleSelection(sel, top.componentVirtId);
-    } else {
-      const popped = sel.scopeStack.pop();
-      setSingleSelection(sel, popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null);
-    }
-  } else if (sel.entityId) {
-    setSingleSelection(sel, null);
-  } else if (sel.scopeStack.length > 1) {
-    const popped = sel.scopeStack.pop();
-    setSingleSelection(sel, popped?.instanceVirtId ?? null);
-  }
-}
-
-function applyTargetSelection(
+function runCoreSelection(
   draft: DotworkState,
-  nextId: string | null,
-  nextRef: DotworkState['selection']['selectedRef'],
-  mode: 'replace' | 'toggle' = 'replace',
+  prev: DotworkState,
+  coreEvent: CoreSelectionEvent,
+  ctx?: CoreSelectionContext,
 ): void {
-  const sel = draft.selection;
-  const top = sel.scopeStack[sel.scopeStack.length - 1];
-  if (mode === 'toggle') {
-    if (!nextId) return;
-    if (
-      top?.kind === 'component' &&
-      !isTargetInsideComponentScope(draft.session.pcTree, top, nextId)
-    ) {
-      // Same-scope invariant: toggling an item outside an active Component Workshop exits
-      // workshop cleanly and starts fresh rather than mixing inside + outside workshop IDs.
-      sel.scopeStack.pop();
-      sel.focusedEntityId = null;
-      setSingleSelection(sel, nextId, nextRef);
-    } else {
-      toggleSelectionId(sel, nextId, nextRef, draft.session.pcTree, draft.stage.sceneIndex);
-    }
-  } else {
-    if (
-      top?.kind === 'component' &&
-      (!nextId || !isTargetInsideComponentScope(draft.session.pcTree, top, nextId))
-    ) {
-      sel.scopeStack.pop();
-      sel.focusedEntityId = null;
-    }
-    setSingleSelection(sel, nextId, nextRef);
-  }
-  if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
-    const curTop = sel.scopeStack[sel.scopeStack.length - 1];
-    if (!(curTop?.kind === 'component' && curTop.viewMode === 'isolated')) {
-      sel.focusedEntityId = null;
-    }
-  }
-  sel.pinId = null;
-  sel.draftPin = null;
+  const res = transitionSelectionCore(prev.selection, coreEvent, ctx);
+  if (!res.changed) return;
+  applySelectionStatePatch(draft.selection, res.state);
 }
 
 function buildFlatMarqueeEntities(draft: DotworkState): MarqueeEntityCandidate[] {
@@ -257,405 +228,264 @@ function resolveTargetIdForSelection(draft: DotworkState): string {
   return draft.session.pcTree?.target ?? openProj?.targetId ?? topScope?.targetId ?? 'html';
 }
 
-function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-function applyBatchSelection(
-  draft: DotworkState,
-  hitIds: readonly string[],
-  opts: {
-    additive: boolean;
-    baseIds?: readonly string[];
-    resolvedRefsById?: ReadonlyMap<string, DotworkState['selection']['selectedRef']>;
-  },
-): void {
-  const sel = draft.selection;
-  const pcTree = draft.session.pcTree;
-  const sceneIndex = draft.stage.sceneIndex;
-  const top = sel.scopeStack[sel.scopeStack.length - 1];
-  const baseIds = opts.additive
-    ? opts.baseIds !== undefined
-      ? [...opts.baseIds]
-      : sel.entityIds.length > 0
-        ? [...sel.entityIds]
-        : sel.entityId
-          ? [sel.entityId]
-          : []
-    : [];
-  const merged: string[] = [...baseIds];
-  for (const rawId of hitIds) {
-    if (!rawId) continue;
-    if (canonicalMatchIndex(merged, rawId, pcTree, sceneIndex) < 0) {
-      merged.push(rawId);
-    }
-  }
-
-  let nextRef: DotworkState['selection']['selectedRef'] = null;
-  if (merged.length === 1) {
-    const singleId = merged[0]!;
-    const engineRef = opts.resolvedRefsById?.get(singleId) ?? null;
-    if (engineRef) {
-      nextRef = engineRef;
-    } else {
-      const pcNode = resolvePcNodeByRuntimeId(pcTree, singleId, sceneIndex);
-      const rectMeta = draft.stage.nodeRects[singleId];
-      nextRef = buildSelectionNodeRef({
-        id: singleId,
-        pcNode,
-        rectMeta,
-        targetId: resolveTargetIdForSelection(draft),
-      });
-    }
-  }
-
-  const unchanged =
-    sameStringArray(sel.entityIds, merged) &&
-    sel.entityId === (merged[0] ?? null) &&
-    (sel.selectedRef?.runtimeId ?? null) === (nextRef?.runtimeId ?? null) &&
-    sel.pinId === null &&
-    sel.draftPin === null;
-  if (unchanged) return;
-
-  if (
-    top?.kind === 'component' &&
-    !opts.additive &&
-    merged.length > 0 &&
-    merged.every((id) => !isTargetInsideComponentScope(pcTree, top, id))
-  ) {
-    sel.scopeStack.pop();
-    sel.focusedEntityId = null;
-  }
-  sel.entityIds = merged;
-  sel.entityId = merged[0] ?? null;
-  sel.selectedRef = nextRef;
-  sel.pinId = null;
-  sel.draftPin = null;
-}
-
 function resolveMarqueeEventHits(
   draft: DotworkState,
   event: {
     start: Point;
     current: Point;
     deep: boolean;
-    resolvedHits?: ReadonlyArray<{ id: string; ref?: DotworkState['selection']['selectedRef'] }>;
+    resolvedHits?: ReadonlyArray<{ id: string; ref?: NodeRef | null }>;
   },
 ): {
-  hitIds: string[];
-  resolvedRefsById?: Map<string, DotworkState['selection']['selectedRef']>;
+  hits: CoreMarqueeHit[];
+  fallbackNodeRefs?: Record<string, NodeRef>;
 } {
   if (event.resolvedHits !== undefined) {
-    const hitIds: string[] = [];
-    const resolvedRefsById = new Map<string, DotworkState['selection']['selectedRef']>();
+    const hits: CoreMarqueeHit[] = [];
     for (const h of event.resolvedHits) {
       if (!h.id) continue;
-      hitIds.push(h.id);
-      if (h.ref) resolvedRefsById.set(h.id, h.ref);
+      hits.push(h.ref ? { id: h.id, ref: h.ref } : { id: h.id });
     }
-    return { hitIds, resolvedRefsById };
+    return { hits };
+  }
+  const hitIds = resolveMarqueeSelection({
+    start: event.start,
+    current: event.current,
+    pcTree: draft.session.pcTree,
+    nodeRects: draft.stage.nodeRects,
+    rects: draft.stage.rects,
+    entities: draft.session.pcTree ? undefined : buildFlatMarqueeEntities(draft),
+    scopeStack: draft.selection.scopeStack,
+    deep: event.deep,
+  });
+  const hits: CoreMarqueeHit[] = hitIds.map((id) => ({ id }));
+  const fallbackNodeRefs: Record<string, NodeRef> = {};
+  if (hitIds.length === 1) {
+    const singleId = hitIds[0]!;
+    const pcNode = resolvePcNodeByRuntimeId(draft.session.pcTree, singleId, draft.stage.sceneIndex);
+    const rectMeta = draft.stage.nodeRects[singleId];
+    fallbackNodeRefs[singleId] = buildSelectionNodeRef({
+      id: singleId,
+      pcNode,
+      rectMeta,
+      targetId: resolveTargetIdForSelection(draft),
+    });
   }
   return {
-    hitIds: resolveMarqueeSelection({
-      start: event.start,
-      current: event.current,
-      pcTree: draft.session.pcTree,
-      nodeRects: draft.stage.nodeRects,
-      rects: draft.stage.rects,
-      entities: draft.session.pcTree ? undefined : buildFlatMarqueeEntities(draft),
-      scopeStack: draft.selection.scopeStack,
-      deep: event.deep,
+    hits,
+    fallbackNodeRefs: Object.keys(fallbackNodeRefs).length > 0 ? fallbackNodeRefs : undefined,
+  };
+}
+
+function buildBatchFallbackRefs(
+  draft: DotworkState,
+  hits: readonly CoreMarqueeHit[],
+  baseIds: readonly string[],
+): Record<string, NodeRef> | undefined {
+  const candidates = new Set<string>([...baseIds, ...hits.map((h) => h.id)]);
+  if (candidates.size !== 1) return undefined;
+  const singleId = [...candidates][0]!;
+  if (hits.some((h) => h.id === singleId && h.ref)) return undefined;
+  const pcNode = resolvePcNodeByRuntimeId(draft.session.pcTree, singleId, draft.stage.sceneIndex);
+  const rectMeta = draft.stage.nodeRects[singleId];
+  return {
+    [singleId]: buildSelectionNodeRef({
+      id: singleId,
+      pcNode,
+      rectMeta,
+      targetId: resolveTargetIdForSelection(draft),
     }),
   };
 }
 
-export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+export const selectionReducer = (
+  draft: DotworkState,
+  event: Stamped<DotworkEvent>,
+  prev: DotworkState = draft,
+  escapeDecision?: EscapeDecision,
+): void => {
   const sel = draft.selection;
+  const top = prev.selection.scopeStack[prev.selection.scopeStack.length - 1];
+
   switch (event.type) {
     case 'ui/projectOpened':
     case 'ui/homePressed':
     case 'ui/variationPicked':
     case 'ui/newProjectSubmitted': {
-      setSingleSelection(sel, null);
-      sel.marqueeOrigin = null;
-      sel.scopeStack = [];
-      sel.focusedEntityId = null;
-      sel.hoveredEntityId = null;
-      sel.pinId = null;
-      sel.draftPin = null;
+      runCoreSelection(draft, prev, { type: 'resetAll' });
       return;
     }
     case 'ui/scopePushed': {
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (
-        !top ||
-        top.instanceVirtId !== event.scope.instanceVirtId ||
-        top.sourceFile !== event.scope.sourceFile
-      ) {
-        const scopeToPush: EditingScope = {
-          kind: event.scope.kind ?? (event.scope.artifactKey ? 'mount' : 'document'),
-          ...event.scope,
-        };
-        // Snapshot call-site args from the currently inspected mount node so override badges survive entityId=null
-        if (
-          scopeToPush.kind === 'mount' &&
-          !scopeToPush.callSiteArgs &&
-          draft.stage.pcInspectedNode?.args &&
-          Object.keys(draft.stage.pcInspectedNode.args).length > 0
-        ) {
-          scopeToPush.callSiteArgs = { ...draft.stage.pcInspectedNode.args };
-        }
-        sel.scopeStack.push(scopeToPush);
-      }
-      setSingleSelection(sel, null);
-      sel.focusedEntityId = null;
-      sel.pinId = null;
-      sel.draftPin = null;
+      const inspectedArgs =
+        draft.stage.pcInspectedNode?.args &&
+        Object.keys(draft.stage.pcInspectedNode.args).length > 0
+          ? { ...draft.stage.pcInspectedNode.args }
+          : undefined;
+      runCoreSelection(
+        draft,
+        prev,
+        { type: 'scopePushed', scope: event.scope },
+        inspectedArgs ? { inspectedMountArgs: inspectedArgs } : undefined,
+      );
       return;
     }
     case 'ui/componentScopeEntered': {
-      if (sel.scopeStack.length === 0 && event.root) {
-        sel.scopeStack.push({ kind: 'document', ...event.root });
-      }
-      const nextScope: EditingScope = {
-        ...event.scope,
-        kind: 'component',
-        viewMode: event.scope.viewMode ?? 'context',
-        activeVariants: event.scope.activeVariants ? [...event.scope.activeVariants] : [],
-      };
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (top && top.kind === 'component') {
-        // Switching directly between components replaces the top component workshop frame cleanly
-        sel.scopeStack[sel.scopeStack.length - 1] = nextScope;
-      } else {
-        sel.scopeStack.push(nextScope);
-      }
-      setSingleSelection(sel, nextScope.componentVirtId ?? nextScope.instanceVirtId ?? null);
-      sel.focusedEntityId = null;
-      sel.pinId = null;
-      sel.draftPin = null;
+      runCoreSelection(draft, prev, {
+        type: 'componentScopeEntered',
+        root: event.root ?? null,
+        scope: event.scope,
+      });
       return;
     }
     case 'ui/componentScopeViewModeChanged': {
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (!top || top.kind !== 'component') return;
-      top.viewMode = event.viewMode;
-      if (event.viewMode === 'isolated' && top.liveInstanceEntityId) {
-        sel.focusedEntityId = top.liveInstanceEntityId;
-      } else {
-        sel.focusedEntityId = null;
-      }
+      runCoreSelection(draft, prev, {
+        type: 'componentScopeViewModeChanged',
+        viewMode: event.viewMode,
+      });
       return;
     }
     case 'ui/componentVariantToggled': {
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (!top || top.kind !== 'component') return;
-      const name = event.name.trim();
-      if (!name) return;
-      const cur = [...(top.activeVariants ?? [])];
-      if (event.exclusiveGroupStates && event.exclusiveGroupStates.length > 0) {
-        const groupSet = new Set(event.exclusiveGroupStates);
-        const filtered = cur.filter((v) => !groupSet.has(v));
-        const wasActive = cur.includes(name);
-        if (!wasActive || event.exclusiveGroupStates[0] !== name) {
-          filtered.push(name);
-        }
-        top.activeVariants = filtered;
-        return;
-      }
-      if (event.stack) {
-        const idx = cur.indexOf(name);
-        if (idx >= 0) cur.splice(idx, 1);
-        else cur.push(name);
-        top.activeVariants = cur;
-        return;
-      }
-      // Single-click boolean flag: focus solely on this variant (clicking the sole active flag returns to Base)
-      if (cur.length === 1 && cur[0] === name) {
-        top.activeVariants = [];
-      } else {
-        top.activeVariants = [name];
-      }
+      runCoreSelection(draft, prev, {
+        type: 'componentVariantToggled',
+        name: event.name,
+        exclusiveGroupStates: event.exclusiveGroupStates,
+        stack: event.stack,
+      });
       return;
     }
     case 'ui/componentVariantsReset': {
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (!top || top.kind !== 'component') return;
-      top.activeVariants = [];
+      runCoreSelection(draft, prev, { type: 'componentVariantsReset' });
       return;
     }
     case 'ui/scopePopped': {
-      if (sel.scopeStack.length > 1) {
-        const popped = sel.scopeStack.pop();
-        if (popped?.kind === 'component') {
-          setSingleSelection(sel, popped.returnEntityId ?? popped.liveInstanceEntityId ?? null);
-        } else {
-          setSingleSelection(sel, popped?.instanceVirtId ?? null);
-        }
-        sel.focusedEntityId = null;
-      } else if (sel.scopeStack.length === 1 && sel.scopeStack[0]?.kind === 'component') {
-        const popped = sel.scopeStack.pop();
-        setSingleSelection(sel, popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null);
-        sel.focusedEntityId = null;
-      }
+      runCoreSelection(draft, prev, { type: 'scopePopped' });
       return;
     }
     case 'ui/scopeReset': {
-      sel.scopeStack = event.root ? [{ kind: 'document', ...event.root }] : [];
+      runCoreSelection(draft, prev, { type: 'scopeReset', root: event.root ?? null });
       return;
     }
     case 'session/activePcPathChanged': {
-      sel.scopeStack = [];
-      setSingleSelection(sel, null);
-      sel.focusedEntityId = null;
+      runCoreSelection(draft, prev, { type: 'resetActivePath' });
       return;
     }
     case 'ui/scopeRemapped': {
-      const validSet = event.validVirtIds ? new Set(event.validVirtIds) : null;
-      for (let i = 0; i < sel.scopeStack.length; i++) {
-        const sc = sel.scopeStack[i]!;
-        if (sc.componentVirtId && event.idRemap[sc.componentVirtId]) {
-          sc.componentVirtId = event.idRemap[sc.componentVirtId];
-        }
-        if (!sc.instanceVirtId) continue;
-        const mapped = event.idRemap[sc.instanceVirtId];
-        if (mapped) {
-          sc.instanceVirtId = mapped;
-        }
-        // Auto-pop cleanly if the mounted instance or component was deleted while drilled in!
-        if (
-          validSet &&
-          !validSet.has(sc.instanceVirtId) &&
-          (!sc.componentVirtId || !validSet.has(sc.componentVirtId))
-        ) {
-          sel.scopeStack.splice(i);
-          setSingleSelection(sel, null);
-          sel.focusedEntityId = null;
-          break;
-        }
-      }
-      const remapScopedId = (id: string | null | undefined): string | null => {
-        if (!id) return null;
-        if (event.idRemap[id]) return event.idRemap[id]!;
-        const scopeIdx = id.indexOf('::');
-        const prefix = scopeIdx >= 0 ? id.slice(0, scopeIdx + 2) : '';
-        const rest = scopeIdx >= 0 ? id.slice(scopeIdx + 2) : id;
-        const suffixMatch = rest.match(/(@\d+)$/);
-        const suffix = suffixMatch ? suffixMatch[1]! : '';
-        const base = suffix ? rest.slice(0, -suffix.length) : rest;
-        const mappedBase = event.idRemap[base];
-        return mappedBase ? `${prefix}${mappedBase}${suffix}` : null;
-      };
-      const prevIds = sel.entityIds.length > 0 ? sel.entityIds : sel.entityId ? [sel.entityId] : [];
-      if (prevIds.length > 0) {
-        const nextIds: string[] = [];
-        for (const rawId of prevIds) {
-          const mapped = remapScopedId(rawId) ?? rawId;
-          if (validSet && !validSet.has(mapped)) continue;
-          if (!nextIds.includes(mapped)) nextIds.push(mapped);
-        }
-        sel.entityIds = nextIds;
-        sel.entityId = nextIds[0] ?? null;
-        if (!sel.entityId) sel.selectedRef = null;
-      }
-      const remappedFocused = remapScopedId(sel.focusedEntityId);
-      if (remappedFocused) {
-        sel.focusedEntityId = remappedFocused;
-      }
-      if (sel.selectedRef) {
-        const nextRuntimeId = remapScopedId(sel.selectedRef.runtimeId) ?? sel.selectedRef.runtimeId;
-        const nextVirtId = sel.selectedRef.virtId
-          ? (remapScopedId(sel.selectedRef.virtId) ?? sel.selectedRef.virtId)
-          : undefined;
-        const nextSourceId = sel.selectedRef.sourceId
-          ? (remapScopedId(sel.selectedRef.sourceId) ?? sel.selectedRef.sourceId)
-          : undefined;
-        if (
-          nextRuntimeId !== sel.selectedRef.runtimeId ||
-          nextVirtId !== sel.selectedRef.virtId ||
-          nextSourceId !== sel.selectedRef.sourceId
-        ) {
-          sel.selectedRef = {
-            ...sel.selectedRef,
-            runtimeId: nextRuntimeId,
-            ...(nextVirtId !== undefined ? { virtId: nextVirtId } : {}),
-            ...(nextSourceId !== undefined ? { sourceId: nextSourceId } : {}),
-          };
-        }
-      }
+      runCoreSelection(draft, prev, {
+        type: 'scopeRemapped',
+        idRemap: event.idRemap,
+        validVirtIds: event.validVirtIds ?? null,
+      });
       return;
     }
     case 'ui/entityHovered': {
       // Hover NEVER touches selection.entityId!
-      sel.hoveredEntityId = event.entityId;
+      runCoreSelection(draft, prev, { type: 'entityHovered', entityId: event.entityId });
       return;
     }
     case 'ui/entitySelected': {
       const resolvedId = event.entityId ?? (event.ref ? (event.ref.virtId ?? event.ref.runtimeId) : null);
-      applyTargetSelection(draft, resolvedId, event.ref ?? null, event.mode ?? 'replace');
+      const canonicalAliases = buildCanonicalAliases(prev, [resolvedId]);
+      const componentScopeMembers = collectComponentScopeMembers(prev.session.pcTree, top);
+      runCoreSelection(
+        draft,
+        prev,
+        {
+          type: 'entitySelected',
+          entityId: resolvedId,
+          ref: event.ref ?? null,
+          mode: event.mode ?? 'replace',
+        },
+        canonicalAliases || componentScopeMembers !== null
+          ? { canonicalAliases, componentScopeMembers }
+          : undefined,
+      );
       return;
     }
     case 'ui/marqueeStarted': {
+      const { hits, fallbackNodeRefs } = resolveMarqueeEventHits(draft, event);
       const baseIds =
-        sel.entityIds.length > 0 ? [...sel.entityIds] : sel.entityId ? [sel.entityId] : [];
-      sel.marqueeOrigin = {
-        entityIds: baseIds,
-        selectedRef: sel.selectedRef,
-      };
-      const { hitIds, resolvedRefsById } = resolveMarqueeEventHits(draft, event);
-      applyBatchSelection(draft, hitIds, {
-        additive: event.additive,
-        baseIds,
-        resolvedRefsById,
-      });
+        prev.selection.entityIds.length > 0
+          ? prev.selection.entityIds
+          : prev.selection.entityId
+            ? [prev.selection.entityId]
+            : [];
+      const mergedFallback =
+        fallbackNodeRefs ?? buildBatchFallbackRefs(draft, hits, event.additive ? baseIds : []);
+      const canonicalAliases = buildCanonicalAliases(prev, hits.map((h) => h.id));
+      const componentScopeMembers = collectComponentScopeMembers(prev.session.pcTree, top);
+      runCoreSelection(
+        draft,
+        prev,
+        { type: 'marqueeStarted', additive: event.additive, hits },
+        {
+          canonicalAliases,
+          componentScopeMembers,
+          fallbackNodeRefs: mergedFallback,
+        },
+      );
       return;
     }
     case 'ui/marqueeUpdated': {
-      const baseIds = sel.marqueeOrigin?.entityIds ?? [];
-      const { hitIds, resolvedRefsById } = resolveMarqueeEventHits(draft, event);
-      applyBatchSelection(draft, hitIds, {
-        additive: event.additive,
-        baseIds,
-        resolvedRefsById,
-      });
+      const { hits, fallbackNodeRefs } = resolveMarqueeEventHits(draft, event);
+      const baseIds = prev.selection.marqueeOrigin?.entityIds ?? [];
+      const mergedFallback =
+        fallbackNodeRefs ?? buildBatchFallbackRefs(draft, hits, event.additive ? baseIds : []);
+      const canonicalAliases = buildCanonicalAliases(prev, hits.map((h) => h.id));
+      const componentScopeMembers = collectComponentScopeMembers(prev.session.pcTree, top);
+      runCoreSelection(
+        draft,
+        prev,
+        { type: 'marqueeUpdated', additive: event.additive, hits },
+        {
+          canonicalAliases,
+          componentScopeMembers,
+          fallbackNodeRefs: mergedFallback,
+        },
+      );
       return;
     }
     case 'ui/marqueeCommitted': {
-      const baseIds = sel.marqueeOrigin?.entityIds ?? [];
-      sel.marqueeOrigin = null;
-      const { hitIds, resolvedRefsById } = resolveMarqueeEventHits(draft, event);
-      applyBatchSelection(draft, hitIds, {
-        additive: event.additive,
-        baseIds,
-        resolvedRefsById,
-      });
+      const { hits, fallbackNodeRefs } = resolveMarqueeEventHits(draft, event);
+      const baseIds = prev.selection.marqueeOrigin?.entityIds ?? [];
+      const mergedFallback =
+        fallbackNodeRefs ?? buildBatchFallbackRefs(draft, hits, event.additive ? baseIds : []);
+      const canonicalAliases = buildCanonicalAliases(prev, hits.map((h) => h.id));
+      const componentScopeMembers = collectComponentScopeMembers(prev.session.pcTree, top);
+      runCoreSelection(
+        draft,
+        prev,
+        { type: 'marqueeCommitted', additive: event.additive, hits },
+        {
+          canonicalAliases,
+          componentScopeMembers,
+          fallbackNodeRefs: mergedFallback,
+        },
+      );
       return;
     }
     case 'ui/marqueeCancelled': {
-      const origin = sel.marqueeOrigin;
-      sel.marqueeOrigin = null;
-      if (!origin) return;
-      sel.entityIds = [...origin.entityIds];
-      sel.entityId = origin.entityIds[0] ?? null;
-      sel.selectedRef = origin.entityIds.length === 1 ? origin.selectedRef : null;
-      sel.pinId = null;
-      sel.draftPin = null;
+      const validEntityIds = collectValidEntityIds(prev);
+      runCoreSelection(
+        draft,
+        prev,
+        { type: 'marqueeCancelled' },
+        validEntityIds ? { validEntityIds } : undefined,
+      );
       return;
     }
     case 'ui/selectAllRequested': {
-      sel.marqueeOrigin = null;
       const currentIds =
-        sel.entityIds.length > 0 ? sel.entityIds : sel.entityId ? [sel.entityId] : [];
+        prev.selection.entityIds.length > 0
+          ? prev.selection.entityIds
+          : prev.selection.entityId
+            ? [prev.selection.entityId]
+            : [];
       const pid = draft.workspace.openProjectId;
       const hidden = new Set(pid ? draft.stage.overridesByProject[pid]?.hiddenEntityIds ?? [] : []);
       const ids = resolveSelectAllIds({
         pcTree: draft.session.pcTree,
         selectedEntityIds: currentIds,
-        scopeStack: sel.scopeStack,
+        scopeStack: prev.selection.scopeStack,
         entities: draft.session.pcTree
           ? undefined
           : draft.stage.entities.map((e) => ({
@@ -664,75 +494,64 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
               isBackdrop: e.isBackdrop,
             })),
       });
-      if (ids.length === 0) return;
-      applyBatchSelection(draft, ids, { additive: false });
+      if (ids.length === 0) {
+        if (sel.marqueeOrigin !== null) sel.marqueeOrigin = null;
+        return;
+      }
+      const hits: CoreMarqueeHit[] = ids.map((id) => ({ id }));
+      const fallbackNodeRefs = buildBatchFallbackRefs(draft, hits, []);
+      const canonicalAliases = buildCanonicalAliases(prev, ids);
+      const componentScopeMembers = collectComponentScopeMembers(prev.session.pcTree, top);
+      runCoreSelection(
+        draft,
+        prev,
+        { type: 'batchSelected', additive: false, hits },
+        { canonicalAliases, componentScopeMembers, fallbackNodeRefs },
+      );
       return;
     }
     case 'ui/entitySelectionRemoved': {
-      const curIds = sel.entityIds.length > 0 ? [...sel.entityIds] : sel.entityId ? [sel.entityId] : [];
-      const idx = canonicalMatchIndex(curIds, event.entityId, draft.session.pcTree, draft.stage.sceneIndex);
-      if (idx >= 0) {
-        curIds.splice(idx, 1);
-        sel.entityIds = curIds;
-        sel.entityId = curIds[0] ?? null;
-        if (idx === 0 || curIds.length === 0) {
-          sel.selectedRef = null;
-        }
-      }
+      const canonicalAliases = buildCanonicalAliases(prev, [event.entityId]);
+      runCoreSelection(
+        draft,
+        prev,
+        { type: 'entitySelectionRemoved', entityId: event.entityId },
+        canonicalAliases ? { canonicalAliases } : undefined,
+      );
       return;
     }
     case 'ui/canvasSelected': {
-      // Selecting a canvas exits any component workshop scope and deselects individual child layers
-      while (sel.scopeStack.length > 0 && sel.scopeStack[sel.scopeStack.length - 1]?.kind === 'component') {
-        sel.scopeStack.pop();
-      }
-      setSingleSelection(sel, null);
-      sel.focusedEntityId = null;
-      sel.pinId = null;
-      sel.draftPin = null;
+      runCoreSelection(draft, prev, { type: 'canvasSelected' });
       return;
     }
     case 'ui/entityFocusToggled': {
-      const next = sel.focusedEntityId === event.entityId ? null : event.entityId;
-      sel.focusedEntityId = next;
-      if (next && !event.preserveSelection) setSingleSelection(sel, next);
-      sel.pinId = null;
-      sel.draftPin = null;
+      runCoreSelection(draft, prev, {
+        type: 'entityFocusToggled',
+        entityId: event.entityId,
+        preserveSelection: event.preserveSelection,
+      });
       return;
     }
     case 'ui/entityFocusExited': {
-      sel.focusedEntityId = null;
+      runCoreSelection(draft, prev, { type: 'entityFocusExited' });
       return;
     }
     case 'ui/entityIsolateStarted': {
-      if (sel.entityId) {
-        sel.focusedEntityId = sel.entityId;
-      }
+      runCoreSelection(draft, prev, { type: 'entityIsolateStarted' });
       return;
     }
     case 'ui/entityIsolateEnded': {
-      sel.focusedEntityId = null;
+      runCoreSelection(draft, prev, { type: 'entityIsolateEnded' });
       return;
     }
     case 'ui/entityDeleted': {
-      const curIds = sel.entityIds.length > 0 ? [...sel.entityIds] : sel.entityId ? [sel.entityId] : [];
-      const idx = curIds.indexOf(event.entityId);
-      if (idx >= 0) {
-        curIds.splice(idx, 1);
-        sel.entityIds = curIds;
-        sel.entityId = curIds[0] ?? null;
-        if (idx === 0 || curIds.length === 0) {
-          sel.selectedRef = null;
-        }
-      } else if (sel.entityId === event.entityId) {
-        setSingleSelection(sel, null);
-      }
-      if (sel.focusedEntityId === event.entityId) sel.focusedEntityId = null;
-      if (sel.hoveredEntityId === event.entityId) sel.hoveredEntityId = null;
-      const scopeIdx = sel.scopeStack.findIndex((s) => s.instanceVirtId === event.entityId);
-      if (scopeIdx > 0) {
-        sel.scopeStack.splice(scopeIdx);
-      }
+      const canonicalAliases = buildCanonicalAliases(prev, [event.entityId]);
+      runCoreSelection(
+        draft,
+        prev,
+        { type: 'entityDeleted', entityId: event.entityId },
+        canonicalAliases ? { canonicalAliases } : undefined,
+      );
       return;
     }
     case 'ui/pinSelected': {
@@ -742,7 +561,9 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         const pin = draft.notes.items.find((n) => n.id === event.pinId);
         const targetId = pin?.entityId ?? readThreadAnchorTarget(pin?.anchor)?.entityId ?? null;
         if (targetId) {
-          setSingleSelection(sel, targetId);
+          sel.entityId = targetId;
+          sel.entityIds = [targetId];
+          sel.selectedRef = null;
         }
       }
       return;
@@ -754,16 +575,10 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       }
       return;
     }
-    case 'ui/previewToggled': {
-      sel.draftPin = null;
-      return;
-    }
-    case 'ui/draftPinDismissed': {
-      sel.draftPin = null;
-      return;
-    }
+    case 'ui/previewToggled':
+    case 'ui/draftPinDismissed':
     case 'ui/pinSubmitted': {
-      sel.draftPin = null;
+      runCoreSelection(draft, prev, { type: 'draftPinDismissed' });
       return;
     }
     case 'ui/canvasClicked': {
@@ -813,9 +628,9 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
           targetRef: hitTarget?.ref ?? null,
           targetBox,
         };
-        // Immediately select the clicked element so it stays highlighted on stage while composing
-        // and StudioFocus / AI observe reflect the exact element the comment is attached to.
-        setSingleSelection(sel, entityId, hitTarget?.ref ?? null);
+        sel.entityId = entityId;
+        sel.entityIds = entityId ? [entityId] : [];
+        sel.selectedRef = entityId ? (hitTarget?.ref ?? null) : null;
         sel.hoveredEntityId = null;
         sel.pinId = null;
         return;
@@ -829,44 +644,50 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         sel.pinId = null;
         return;
       }
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
+
       if (hit) {
         if (event.shiftKey) {
-          if (top?.kind === 'component' && !(top.liveInstanceEntityId && hit.id === top.liveInstanceEntityId)) {
-            sel.scopeStack.pop();
-            sel.focusedEntityId = null;
-            setSingleSelection(sel, hit.id);
-          } else {
-            toggleSelectionId(sel, hit.id, null, draft.session.pcTree, draft.stage.sceneIndex);
-          }
-          if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
-            sel.focusedEntityId = null;
-          }
+          const canonicalAliases = buildCanonicalAliases(prev, [hit.id]);
+          const componentScopeMembers =
+            top?.kind === 'component'
+              ? top.liveInstanceEntityId
+                ? [top.liveInstanceEntityId]
+                : []
+              : null;
+          runCoreSelection(
+            draft,
+            prev,
+            { type: 'entitySelected', entityId: hit.id, mode: 'toggle' },
+            { canonicalAliases, componentScopeMembers },
+          );
           return;
         }
-        if (top?.kind === 'component') {
-          if (top.liveInstanceEntityId && hit.id === top.liveInstanceEntityId) {
-            // Clicking the active component's live instance keeps the Component Workshop focused
-            setSingleSelection(sel, top.componentVirtId ?? sel.entityId);
-            return;
-          }
-          sel.scopeStack.pop();
-          sel.focusedEntityId = null;
+        if (top?.kind === 'component' && top.liveInstanceEntityId && hit.id === top.liveInstanceEntityId) {
+          // Clicking the active component's live instance keeps the Component Workshop focused
+          const nextId = top.componentVirtId ?? sel.entityId;
+          sel.entityId = nextId;
+          sel.entityIds = nextId ? [nextId] : [];
+          sel.selectedRef = null;
+          return;
         }
-        setSingleSelection(sel, hit.id);
-        if (sel.focusedEntityId && sel.focusedEntityId !== hit.id) {
-          sel.focusedEntityId = null;
-        }
+        const componentScopeMembers =
+          top?.kind === 'component'
+            ? top.liveInstanceEntityId
+              ? [top.liveInstanceEntityId]
+              : []
+            : null;
+        runCoreSelection(
+          draft,
+          prev,
+          { type: 'entitySelected', entityId: hit.id, mode: 'replace' },
+          componentScopeMembers !== null ? { componentScopeMembers } : undefined,
+        );
         return;
       }
+
       // Shift-clicking empty background preserves multi-selection cleanly!
       if (event.shiftKey) return;
-      // Clicking empty space always exits Component Workshop, deselects the active layer & exits isolation
-      if (top?.kind === 'component') {
-        sel.scopeStack.pop();
-      }
-      setSingleSelection(sel, null);
-      sel.focusedEntityId = null;
+      runCoreSelection(draft, prev, { type: 'entitySelected', entityId: null, mode: 'replace' });
       return;
     }
     case 'canvas/targetFocused': {
@@ -881,36 +702,26 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         stageSize: draft.canvas.size,
       });
       if (resolved?.entityId) {
-        const top = sel.scopeStack[sel.scopeStack.length - 1];
-        if (
-          top?.kind === 'component' &&
-          !isTargetInsideComponentScope(draft.session.pcTree, top, resolved.entityId)
-        ) {
-          sel.scopeStack.pop();
-        }
-        setSingleSelection(sel, resolved.entityId);
+        const componentScopeMembers = collectComponentScopeMembers(prev.session.pcTree, top);
+        runCoreSelection(
+          draft,
+          prev,
+          { type: 'entitySelected', entityId: resolved.entityId, mode: 'replace' },
+          componentScopeMembers !== null ? { componentScopeMembers } : undefined,
+        );
         sel.focusedEntityId = null;
       }
       return;
     }
     case 'ui/scopeBackPressed': {
-      unwindOneScopeLayer(sel);
+      runCoreSelection(draft, prev, { type: 'unwindOneLayer' });
       return;
     }
     case 'ui/escapePressed': {
-      if (
-        draft.modals.doodle ||
-        draft.modals.newProject ||
-        draft.workspace.previewMode ||
-        draft.canvas.placingComment ||
-        draft.workspace.designPopover ||
-        draft.session.doodleMode !== 'off' ||
-        draft.stage.selectedTimelineItem !== null ||
-        draft.stage.activeDockLens !== null
-      ) {
-        return;
+      const decision = escapeDecision ?? decideEscapeCore(buildEscapeContext(prev));
+      if (decision.kind === 'unwindSelection') {
+        runCoreSelection(draft, prev, { type: 'unwindOneLayer' });
       }
-      unwindOneScopeLayer(sel);
       return;
     }
   }

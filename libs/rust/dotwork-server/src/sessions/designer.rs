@@ -2668,7 +2668,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                         .get(session_id)
                                         .map(|s| s.rev)
                                         .unwrap_or(0);
-                                    self.emit(
+                                    self.emit_ephemeral(
                                         session_id,
                                         "chat_delta",
                                         cur_rev,
@@ -2734,7 +2734,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                             .get(session_id)
                                             .map(|s| s.rev)
                                             .unwrap_or(0);
-                                        self.emit(
+                                        self.emit_ephemeral(
                                             session_id,
                                             "chat_delta",
                                             cur_rev,
@@ -3006,7 +3006,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                     } else {
                         fl.reply
                     };
-                    self.emit(
+                    self.emit_ephemeral(
                         session_id,
                         "chat_delta",
                         cur_rev,

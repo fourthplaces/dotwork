@@ -2578,6 +2578,59 @@ style rollCardDusk {
   overflow: hidden
 }
 
+style cardCornerActs {
+  position: absolute
+  top: -26px
+  right: 0
+  display: inline-flex
+  alignItems: center
+  gap: kt.space1
+}
+
+style cornerBtnIdle {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  gap: kt.space1
+  height: 20px
+  padding: { x: kt.space2, y: 0 }
+  radius: kt.radiusXs
+  background: kt.bgWellHover
+  border: { width: 1px, style: solid, color: kt.border }
+  color: kt.inkSecondary
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 500 }
+}
+
+style cornerBtnPick {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  gap: kt.space1
+  height: 20px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusXs
+  background: kt.accent
+  color: kt.inkOnSolid
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 600 }
+}
+
+style exploreRows {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: kt.space6
+  width: 100%
+}
+
+style branchStem {
+  width: 1.5px
+  height: 18px
+  background: kt.accentBorder
+  marginTop: -12px
+  marginBottom: -12px
+}
+
 style refInlineRow {
   display: flex
   alignItems: center
@@ -2590,11 +2643,11 @@ style refInlineRow {
 }
 
 // ============================================================================
-// VIEW 07 · FULL 1440 x 900 STUDIO — ROLL (`Subtle ↔ Wild`), INFLUENCE & GUT-PICK
+// VIEW 07 · FULL 1440 x 900 STUDIO — ON-CANVAS EXPLORE MODE (DIRECT ✓ PICK & ↻ ROLL)
 // ============================================================================
 
 /**
- * 07 · Full 1440 × 900 Studio — Roll (Subtle ↔ Wild), Reference Pull (--sw) & Pairwise Gut-Pick Learning
+ * 07 · Full 1440 × 900 Studio — Explore Mode: Subtle/Balanced/Wild Spread + Direct On-Canvas ✓ Pick & ↻ Roll Branching
  * @frame(x: 40, y: 1120, width: 1440, height: 900)
  */
 public component W10_07_FullStudio_RollAndInfluence {
@@ -2648,7 +2701,7 @@ public component W10_07_FullStudio_RollAndInfluence {
             kit.KitTreeRow(state: "selected") {
               insert icon { i.IconFile(size: "xs") }
               insert label { text "VesperNotes.pc" }
-              insert meta { a.KitBadge(tone: "accent") { text "Roll #4" } }
+              insert meta { a.KitBadge(tone: "accent") { text "6 takes" } }
             }
             kit.KitTreeRow {
               insert icon { i.IconFile(size: "xs") }
@@ -2672,154 +2725,327 @@ public component W10_07_FullStudio_RollAndInfluence {
         }
       }
 
-      // ---- CENTER LIVE CANVAS · MORPHED ROLL MODE BAR (STRICT 2-BAR LAW · ONE HOME FOR ROLL!) ----
+      // ---- CENTER LIVE CANVAS · FAMILIAR 4-MODE BAR (EXPLORE ACTIVE — ZERO CONFUSING "DONE"!) ----
       div center {
         style extends stageCol
 
         kit.KitFloatingPill {
-          a.KitButton(size: "xs", tone: "ghost", shape: "pill") {
-            i.IconArrowLeft(size: "xs")
-            text "Done"
+          div modes {
+            style extends a.row { gap: kt.space1 }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconLayout(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "active") { i.IconSparkles(size: "sm") }
           }
           div sep { style extends barSep }
-          div rBar {
-            style extends rollBarGroup
-            span r1 { style extends rollSegIdle
-                text "Subtle" }
-            span r2 { style extends rollSegActive
-                text "Balanced" }
-            span r3 { style extends rollSegIdle
-                text "Wild" }
-          }
-          a.KitButton(size: "xs", tone: "subtle", shape: "pill") {
-            i.IconRepeat(size: "xs")
-            text "Roll 3"
-          }
-          a.KitButton(size: "xs", tone: "solid", shape: "pill") {
-            text "Keep #2"
-          }
+          a.KitText(role: "small", tone: "secondary", weight: "medium") { text "Explore · 6 takes" }
         }
 
         div area {
           style extends stageCenter
 
-          div fan {
-            style extends rollFan
+          div rows {
+            style extends exploreRows
 
-            // Roll 1 · Quiet Mist (Subtle)
-            div wrap1 {
-              style extends selWrap
-              span t1 {
-                style extends mutedArtTag
-                text "1 · Cool Mist"
-              }
-              div card1 {
-                style extends rollCardMist
-                div top1 {
-                  style extends zenTop
-                  text "Vesper"
-                  span { style extends zenBtnPrimary
-                text "+" }
+            // ---- ROW 1: AUTOMATIC SPECTRUM SPREAD DIRECTLY ON CANVAS (Subtle · Balanced · Wild) ----
+            div fan1 {
+              style extends rollFan
+
+              // Subtle
+              div wrap1 {
+                style extends selWrap
+                span t1 {
+                  style extends mutedArtTag
+                  text "Subtle · Cool Mist"
                 }
-                div body1 {
-                  style extends zenMain { padding: kt.space4; gap: kt.space2 }
-                  span { style extends zenTitle { fontSize: kt.textBody }
-                text "North Pavilion" }
-                  span { style extends zenCopy
-                text "Cooler sky-mist canvas with restrained hairline chrome." }
-                  div s1 {
-                    style extends zenSegBar
-                    span { style extends zenSegActive
-                text "study" }
-                    span { style extends zenSegIdle
-                text "light" }
+                div acts1 {
+                  style extends cardCornerActs
+                  span r1 {
+                    style extends cornerBtnIdle
+                    i.IconRepeat(size: "xs")
+                  }
+                  span k1 {
+                    style extends cornerBtnIdle
+                    i.IconCheck(size: "xs")
                   }
                 }
-                div f1 {
-                  style extends zenFoot { background: "rgba(180, 198, 210, 0.35)" }
-                  text "00:52 / 02:14"
-                }
-              }
-            }
-
-            // Roll 2 · Warm Cedar (Picked Winner!)
-            div wrap2 {
-              style extends selWrap
-              div card2 {
-                style extends rollCardCedar
-                div top2 {
-                  style extends zenTop
-                  text "Vesper Notes"
-                  span { style extends zenBtnPrimary
-                text "+ New" }
-                }
-                div mid2 {
-                  style extends zenMid
-                  div rail2 {
-                    style extends zenRail { width: 72px; padding: kt.space3 }
-                    div ra2 { style extends zenRailActive
-                text "Pavilion" }
-                    span { style extends zenRailItem
-                text "Slate" }
-                    span { style extends zenRailItem
-                text "Moss" }
+                div card1 {
+                  style extends rollCardMist { width: 214px; height: 184px }
+                  div top1 {
+                    style extends zenTop
+                    text "Vesper"
+                    span {
+                      style extends zenBtnPrimary
+                      text "+"
+                    }
                   }
-                  div main2 {
+                  div body1 {
                     style extends zenMain { padding: kt.space4; gap: kt.space2 }
-                    span { style extends zenTitle
-                text "North Pavilion" }
-                    span { style extends zenCopy
-                text "Warm sunlit cedar highlight with soft cotton paper grain." }
-                    div cd2 {
-                      style extends zenCedarCard
-                      text "Zen Washi · 38%"
+                    span {
+                      style extends zenTitle { fontSize: kt.textBody }
+                      text "North Pavilion"
+                    }
+                    span {
+                      style extends zenCopy
+                      text "Closest to current — cooler mist paper."
+                    }
+                  }
+                  div f1 {
+                    style extends zenFoot { background: "rgba(180, 198, 210, 0.35)" }
+                    text "00:52 / 02:14"
+                  }
+                }
+              }
+
+              // Balanced (Branched Parent — user clicked ↻ here to roll 3 more below!)
+              div wrap2 {
+                style extends selWrap
+                span t2 {
+                  style extends mutedArtTag { color: kt.accent; background: kt.accentSoft }
+                  text "Balanced · Warm Cedar"
+                }
+                div acts2 {
+                  style extends cardCornerActs
+                  span r2 {
+                    style extends cornerBtnIdle { border: { width: 1px, style: solid, color: kt.accentBorder }; color: kt.accent }
+                    i.IconRepeat(size: "xs")
+                    text "3"
+                  }
+                  span k2 {
+                    style extends cornerBtnIdle
+                    i.IconCheck(size: "xs")
+                  }
+                }
+                div card2 {
+                  style extends rollCardCedar { width: 224px; height: 184px }
+                  div top2 {
+                    style extends zenTop
+                    text "Vesper Notes"
+                    span {
+                      style extends zenBtnPrimary
+                      text "+ New"
+                    }
+                  }
+                  div body2 {
+                    style extends zenMain { padding: kt.space4; gap: kt.space2 }
+                    span {
+                      style extends zenTitle { fontSize: kt.textBody }
+                      text "North Pavilion"
+                    }
+                    span {
+                      style extends zenCopy
+                      text "Warm cedar accent over cotton paper."
+                    }
+                  }
+                  div f2 {
+                    style extends zenFoot
+                    text "Wind · 02:14"
+                  }
+                }
+              }
+
+              // Wild
+              div wrap3 {
+                style extends selWrap
+                span t3 {
+                  style extends mutedArtTag
+                  text "Wild · Deep Dusk"
+                }
+                div acts3 {
+                  style extends cardCornerActs
+                  span r3 {
+                    style extends cornerBtnIdle
+                    i.IconRepeat(size: "xs")
+                  }
+                  span k3 {
+                    style extends cornerBtnIdle
+                    i.IconCheck(size: "xs")
+                  }
+                }
+                div card3 {
+                  style extends rollCardDusk { width: 214px; height: 184px }
+                  div top3 {
+                    style extends darkTop
+                    text "Vesper"
+                    span { text "+" }
+                  }
+                  div main3 {
+                    style extends darkMain { padding: kt.space4 }
+                    span {
+                      style { fontFamily: "Georgia", serif; fontSize: kt.textBody; color: #EAD49F }
+                      text "North Pavilion"
+                    }
+                    span {
+                      style extends darkLine
+                      text "Wild twilight departure in slate & pine."
                     }
                   }
                 }
-                div f2 {
-                  style extends zenFoot
-                  text "Wind · 02:14"
-                  div tr2 {
-                    style extends zenScrubTrack
-                    div fl2 { style extends zenScrubFill }
-                  }
-                }
               }
-              div box2 { style extends selBox }
-              span t2 {
-                style extends selTag
-                i.IconCheck(size: "xs")
-                text "2 · Warm Cedar (Picked)"
-              }
-              span h1 { style extends hDot { top: -4px; left: -4px } }
-              span h2 { style extends hDot { top: -4px; right: -4px } }
-              span h3 { style extends hDot { bottom: -4px; left: -4px } }
-              span h4 { style extends hDot { bottom: -4px; right: -4px } }
             }
 
-            // Roll 3 · Deep Dusk (Wilder pull)
-            div wrap3 {
-              style extends selWrap
-              span t3 {
-                style extends mutedArtTag
-                text "3 · Deep Dusk"
-              }
-              div card3 {
-                style extends rollCardDusk
-                div top3 {
-                  style extends darkTop
-                  text "Vesper"
-                  span { text "+" }
+            // Subtle vertical connector linking Balanced -> its 3 branched variations on the same canvas
+            div stem { style extends branchStem }
+
+            // ---- ROW 2: 3 BRANCHED VARIATIONS OF "WARM CEDAR" ON THE SAME CANVAS ----
+            div fan2 {
+              style extends rollFan
+
+              // 2a · Airy Paper
+              div bWrap1 {
+                style extends selWrap
+                span bt1 {
+                  style extends mutedArtTag
+                  text "2a · Airy Paper"
                 }
-                div main3 {
-                  style extends darkMain { padding: kt.space4 }
-                  span {
-                    style { fontFamily: "Georgia", serif; fontSize: kt.textBody; color: #EAD49F }
-                    text "North Pavilion"
+                div ba1 {
+                  style extends cardCornerActs
+                  span br1 {
+                    style extends cornerBtnIdle
+                    i.IconRepeat(size: "xs")
                   }
-                  span {
-                    style extends darkLine
-                    text "Higher dusk-painting contrast with twilight slate and pine shadows."
+                  span bk1 {
+                    style extends cornerBtnIdle
+                    i.IconCheck(size: "xs")
+                  }
+                }
+                div bCard1 {
+                  style extends rollCardCedar { width: 214px; height: 192px; opacity: 0.78 }
+                  div btop1 {
+                    style extends zenTop
+                    text "Vesper Notes"
+                  }
+                  div bmain1 {
+                    style extends zenMain { padding: kt.space4; gap: kt.space2 }
+                    span {
+                      style extends zenTitle { fontSize: kt.textBody }
+                      text "North Pavilion"
+                    }
+                    span {
+                      style extends zenCopy
+                      text "Extra open margins with whisper hairlines."
+                    }
+                  }
+                  div bf1 {
+                    style extends zenFoot
+                    text "00:52 / 02:14"
+                  }
+                }
+              }
+
+              // 2b · Tactile Cedar (SELECTED DIRECTLY ON CANVAS WITH TOP-RIGHT ✓ PICK & ↻ MORE!)
+              div bWrap2 {
+                style extends selWrap
+                div bCard2 {
+                  style extends rollCardCedar { width: 244px; height: 204px }
+                  div btop2 {
+                    style extends zenTop
+                    text "Vesper Notes"
+                    span {
+                      style extends zenBtnPrimary
+                      text "+ New"
+                    }
+                  }
+                  div bmid2 {
+                    style extends zenMid
+                    div brail2 {
+                      style extends zenRail { width: 68px; padding: kt.space3 }
+                      div bra2 {
+                        style extends zenRailActive
+                        text "Pavilion"
+                      }
+                      span {
+                        style extends zenRailItem
+                        text "Slate"
+                      }
+                      span {
+                        style extends zenRailItem
+                        text "Moss"
+                      }
+                    }
+                    div bmain2 {
+                      style extends zenMain { padding: kt.space3; gap: kt.space2 }
+                      span {
+                        style extends zenTitle { fontSize: kt.textBody }
+                        text "North Pavilion"
+                      }
+                      span {
+                        style extends zenCopy
+                        text "Sunlit cedar trim & tactile paper grain."
+                      }
+                      div bcd2 {
+                        style extends zenCedarCard
+                        text "Zen Washi"
+                      }
+                    }
+                  }
+                  div bf2 {
+                    style extends zenFoot
+                    text "Wind · 02:14"
+                    div btr2 {
+                      style extends zenScrubTrack
+                      div bfl2 { style extends zenScrubFill }
+                    }
+                  }
+                }
+                div box2 { style extends selBox }
+                span bt2 {
+                  style extends selTag
+                  text "2b · Tactile Cedar"
+                }
+                div ba2 {
+                  style extends cardCornerActs
+                  span br2 {
+                    style extends cornerBtnIdle
+                    i.IconRepeat(size: "xs")
+                    text "More"
+                  }
+                  span bk2 {
+                    style extends cornerBtnPick
+                    i.IconCheck(size: "xs")
+                    text "Pick"
+                  }
+                }
+              }
+
+              // 2c · Quiet Serif
+              div bWrap3 {
+                style extends selWrap
+                span bt3 {
+                  style extends mutedArtTag
+                  text "2c · Quiet Serif"
+                }
+                div ba3 {
+                  style extends cardCornerActs
+                  span br3 {
+                    style extends cornerBtnIdle
+                    i.IconRepeat(size: "xs")
+                  }
+                  span bk3 {
+                    style extends cornerBtnIdle
+                    i.IconCheck(size: "xs")
+                  }
+                }
+                div bCard3 {
+                  style extends rollCardCedar { width: 214px; height: 192px; opacity: 0.78 }
+                  div btop3 {
+                    style extends zenTop
+                    text "Vesper Notes"
+                  }
+                  div bmain3 {
+                    style extends zenMain { padding: kt.space4; gap: kt.space2 }
+                    span {
+                      style extends zenTitle { fontSize: kt.textBody }
+                      text "North Pavilion"
+                    }
+                    span {
+                      style extends zenCopy
+                      text "Editorial serif body & softer clay strip."
+                    }
+                  }
+                  div bf3 {
+                    style extends zenFoot
+                    text "00:52 / 02:14"
                   }
                 }
               }
@@ -2830,7 +3056,7 @@ public component W10_07_FullStudio_RollAndInfluence {
         kit.KitBottomDock
       }
 
-      // ---- RIGHT PANEL · ROLL CONTROLS, INFLUENCE (--sw) & GUT-PICK LEARNING (--p) ----
+      // ---- RIGHT PANEL · ULTRA-CALM CHAT (CANVAS CARRIES ALL ROLL & PICK ACTIONS!) ----
       div right {
         style extends rightRailCol
         kit.KitPanel {
@@ -2845,7 +3071,7 @@ public component W10_07_FullStudio_RollAndInfluence {
             insert left {
               div th {
                 style extends a.row { gap: kt.space2 }
-                a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Explore · Roll #4" }
+                a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Explore · VesperNotes" }
                 i.IconChevronDown(size: "xs")
               }
             }
@@ -2865,41 +3091,24 @@ public component W10_07_FullStudio_RollAndInfluence {
           }
 
           chat.KitChatStream {
-            // 1. Clean conversational roll thread — ZERO duplicate Drift slider or Roll button!
-            chat.KitAgentMessage {
-              text "Rolled 3 balanced takes on stage from VesperNotes. Pick your favorite, switch to Wild for a surprise, or scope the next roll:"
-              insert widget {
-                chat.KitChatCard {
-                  // Only the one thing the Top Roll Bar doesn't have: Scope (Whole screen vs Selection only)
-                  div scSeg {
-                    style extends splitSegRow
-                    span sWhole { style extends splitSegActive
-                text "Whole screen" }
-                    span sPart { style extends splitSegIdle
-                text "Selection only" }
-                  }
-
-                  // Clean reference anchor (click to adjust Influence inside Taste Drawer)
-                  div refRow {
-                    style extends refInlineRow
-                    div rL {
-                      style extends a.row { gap: kt.space2 }
-                      PaintingThumb(size: "sm")
-                      div rTxt {
-                        style extends a.col { gap: kt.space1 }
-                        a.KitText(role: "small", tone: "primary", weight: "medium") { text "Zen Washi" }
-                        a.KitText(role: "small", tone: "muted") { text "Hint-level pull · Edit in Taste" }
-                      }
-                    }
-                    a.KitText(role: "small", tone: "accent", weight: "medium") { text "Tune" }
-                  }
-                }
-              }
+            chat.KitUserMessage {
+              text "Show me a few directions for VesperNotes."
             }
 
-            // 2. Pairwise Gut-Pick Learning (--p) — clicking winners trains Taste Memory effortlessly
             chat.KitAgentMessage {
-              text "You picked Warm Cedar twice — want to remember that lean for future screens?"
+              text "Switched to Explore and laid out Subtle, Balanced, and Wild on the canvas. Click ↻ on any card for more like it, or ✓ to pick your winner."
+            }
+
+            div logBranch {
+              style extends whisperLog
+              span l1 { style extends whisperLine }
+              a.KitText(role: "small", tone: "faint") { text "Branched 3 from Balanced · Warm Cedar" }
+              span l2 { style extends whisperLine }
+            }
+
+            // Pairwise Gut-Pick Learning (--p)
+            chat.KitAgentMessage {
+              text "You leaned into Warm Cedar twice — save that preference to Taste Memory when you pick 2b?"
               insert widget {
                 chat.KitChatCard {
                   a.KitText(role: "small", tone: "primary", weight: "medium") {
@@ -2909,7 +3118,7 @@ public component W10_07_FullStudio_RollAndInfluence {
                     chat.KitChatCardFooter {
                       div fRow2 {
                         style extends a.rowBetween { width: 100% }
-                        a.KitButton(size: "xs", tone: "ghost") { text "Dismiss" }
+                        a.KitButton(size: "xs", tone: "ghost") { text "Skip" }
                         a.KitButton(size: "xs", tone: "accent") { text "Save to Taste" }
                       }
                     }
@@ -2919,7 +3128,6 @@ public component W10_07_FullStudio_RollAndInfluence {
             }
           }
 
-          // Unified Composer — ZERO redundant Roll chip or 38% noise!
           div comp {
             style extends unifiedComposer
             div strip {
@@ -2927,7 +3135,7 @@ public component W10_07_FullStudio_RollAndInfluence {
               span cSel {
                 style extends ctxChip
                 i.IconComponent(size: "xs")
-                text "VesperNotes"
+                text "2b · Tactile Cedar"
               }
               span cTaste {
                 style extends ctxChip
@@ -2940,7 +3148,7 @@ public component W10_07_FullStudio_RollAndInfluence {
                 text "Zen Washi"
               }
             }
-            a.KitText(role: "caption", tone: "faint") { text "Steer the next roll in words, or click Keep #2…" }
+            a.KitText(role: "caption", tone: "faint") { text "Ask for more like 2b, or click ✓ Pick on canvas…" }
             div cBar {
               style extends a.rowBetween
               div cTools {

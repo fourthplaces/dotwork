@@ -3,6 +3,11 @@ import { DEFAULT_STYLE_KNOBS } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { getInspectorAdapter } from '../../app/inspector.ts';
+import {
+  buildEscapeContext,
+  decideEscapeCore,
+  type EscapeDecision,
+} from '../../app/designerCore.ts';
 import { assignReconciled, assignReconciledKeyed } from '../../app/reconcile.ts';
 import type { OpEntry, PatchOp, ProjectOverrides, VariationBranch } from './state.ts';
 import { prettyEntityName, projectBook, resolveBranchStateAtCursor } from './projectBook.ts';
@@ -133,6 +138,7 @@ export const stageReducer = (
   draft: DotworkState,
   event: Stamped<DotworkEvent>,
   prev: DotworkState = draft,
+  escapeDecision?: EscapeDecision,
 ): void => {
   const st = draft.stage;
   const prevSt = prev.stage;
@@ -550,26 +556,19 @@ export const stageReducer = (
       return;
     }
     case 'ui/escapePressed': {
-      if (
-        draft.modals.doodle ||
-        draft.modals.newProject ||
-        draft.canvas.placingComment ||
-        draft.workspace.designPopover
-      ) {
-        return;
-      }
-      if (draft.session.doodleMode !== 'off') {
+      const decision = escapeDecision ?? decideEscapeCore(buildEscapeContext(prev));
+      if (decision.kind === 'exitDoodleMode') {
         // Exiting doodle pen via Esc also collapses the auto-opened Direct dock lens cleanly
         if (st.activeDockLens === 'direct') {
           st.activeDockLens = null;
         }
         return;
       }
-      if (st.selectedTimelineItem !== null) {
+      if (decision.kind === 'clearTimelineSelection') {
         st.selectedTimelineItem = null;
-      } else if (st.activeDockLens !== null) {
+      } else if (decision.kind === 'closeDockLens') {
         st.activeDockLens = null;
-      } else if (st.selectedStyleMixin !== null) {
+      } else if (decision.kind === 'clearStyleMixin') {
         st.selectedStyleMixin = null;
         st.pcInspectedStyleMixin = null;
       }

@@ -23,6 +23,7 @@ pub struct EngineCompileContext<'a> {
     pub asset_resolver: Option<&'a dyn AssetResolver>,
     pub extra_fonts: &'a [FontConfig],
     pub global_styles: &'a [String],
+    pub schema_registry: Option<&'a TargetSchemaRegistry>,
 }
 
 /// Trait implemented by every Paperclip target output engine
@@ -338,7 +339,18 @@ impl EngineRegistry {
         let doc = graph.entry_doc()?;
         let target = doc.effective_target();
         if let Some(engine) = self.engines.get(target) {
-            engine.compile_with_context(graph, ctx)
+            if ctx.schema_registry.is_some() {
+                engine.compile_with_context(graph, ctx)
+            } else {
+                let owned_schemas = self.schema_registry();
+                let enriched = EngineCompileContext {
+                    asset_resolver: ctx.asset_resolver,
+                    extra_fonts: ctx.extra_fonts,
+                    global_styles: ctx.global_styles,
+                    schema_registry: Some(&owned_schemas),
+                };
+                engine.compile_with_context(graph, &enriched)
+            }
         } else {
             lower_generic_json(graph)
         }
@@ -379,12 +391,25 @@ impl EngineRegistry {
         ctx: &EngineCompileContext<'_>,
         visited: &mut BTreeSet<String>,
     ) -> Result<EngineCompileOutput, String> {
-        let mut out = self.compile_with_context(graph, ctx)?;
+        let owned_schemas;
+        let schema_reg = match ctx.schema_registry {
+            Some(r) => r,
+            None => {
+                owned_schemas = self.schema_registry();
+                &owned_schemas
+            }
+        };
+        let enriched_ctx = EngineCompileContext {
+            asset_resolver: ctx.asset_resolver,
+            extra_fonts: ctx.extra_fonts,
+            global_styles: ctx.global_styles,
+            schema_registry: Some(schema_reg),
+        };
+        let mut out = self.compile_with_context(graph, &enriched_ctx)?;
         if !out.capabilities.supports_child_mounts {
             return Ok(out);
         }
 
-        let schema_reg = self.schema_registry();
         let refs = collect_cross_target_refs(graph, &out.target_id);
         for (child_file, comp_name) in refs {
             if !visited.insert(format!("{child_file}::{comp_name}")) {

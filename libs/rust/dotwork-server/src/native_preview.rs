@@ -154,7 +154,8 @@ pub(crate) fn extract_extra_swift_imports(sources: &[&str], excluded_modules: &[
     let mut seen = std::collections::BTreeSet::new();
     let mut out = String::new();
     for src in sources {
-        for line in src.lines() {
+        let lines: Vec<&str> = src.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
             let rest = trimmed
                 .strip_prefix("@_exported import ")
@@ -175,8 +176,17 @@ pub(crate) fn extract_extra_swift_imports(sources: &[&str], excluded_modules: &[
             {
                 continue;
             }
-            if seen.insert(trimmed.to_string()) {
-                out.push_str(trimmed);
+            let guarded_by_can_import = idx > 0
+                && lines[idx - 1]
+                    .trim()
+                    .starts_with(&format!("#if canImport({module_root})"));
+            let emitted = if guarded_by_can_import {
+                format!("#if canImport({module_root})\n{trimmed}\n#endif")
+            } else {
+                trimmed.to_string()
+            };
+            if seen.insert(emitted.clone()) {
+                out.push_str(&emitted);
                 out.push('\n');
             }
         }
@@ -551,6 +561,97 @@ public struct DotworkView: View {{
         let s = raw.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         guard s.count == 6, let n = UInt64(s, radix: 16) else {{ return .accentColor }}
         return Color(red: Double((n >> 16) & 0xFF) / 255.0, green: Double((n >> 8) & 0xFF) / 255.0, blue: Double(n & 0xFF) / 255.0)
+    }}
+}}
+
+public struct DotworkLottieView: View {{
+    public let name: String
+    public let bundle: Bundle
+    private var playing: Bool
+    private var progress: Double?
+    private var speed: Double
+    private var loopMode: String
+    private var direction: String
+    private var marker: String?
+    private var fit: String
+    private var tintColor: Color?
+    private var colorSlots: [String: String]
+
+    public init(
+        name: String,
+        bundle: Bundle = .main,
+        playing: Bool = true,
+        progress: Double? = nil,
+        speed: Double = 1.0,
+        loopMode: String = "loop",
+        direction: String = "forward",
+        marker: String? = nil,
+        fit: String = "contain",
+        color: Color? = nil,
+        colorSlots: [String: String] = [:]
+    ) {{
+        self.name = name
+        self.bundle = bundle
+        self.playing = playing
+        self.progress = progress
+        self.speed = speed
+        self.loopMode = loopMode
+        self.direction = direction
+        self.marker = marker
+        self.fit = fit
+        self.tintColor = color
+        self.colorSlots = colorSlots
+    }}
+
+    public init(
+        name: String,
+        bundle: Bundle = .main,
+        playing: Bool = true,
+        progress: Double? = nil,
+        speed: Double = 1.0,
+        loopMode: String = "loop",
+        direction: String = "forward",
+        marker: String? = nil,
+        fit: String = "contain",
+        color: String,
+        colorSlots: [String: String] = [:]
+    ) {{
+        self.init(
+            name: name,
+            bundle: bundle,
+            playing: playing,
+            progress: progress,
+            speed: speed,
+            loopMode: loopMode,
+            direction: direction,
+            marker: marker,
+            fit: fit,
+            color: nil,
+            colorSlots: colorSlots
+        )
+    }}
+
+    public func playing(_ isPlaying: Bool) -> DotworkLottieView {{ var c = self; c.playing = isPlaying; return c }}
+    public func progress(_ value: Double?) -> DotworkLottieView {{ var c = self; c.progress = value; return c }}
+    public func speed(_ multiplier: Double) -> DotworkLottieView {{ var c = self; c.speed = multiplier; return c }}
+    public func loopMode(_ mode: String) -> DotworkLottieView {{ var c = self; c.loopMode = mode; return c }}
+    public func direction(_ dir: String) -> DotworkLottieView {{ var c = self; c.direction = dir; return c }}
+    public func marker(_ name: String?) -> DotworkLottieView {{ var c = self; c.marker = name; return c }}
+    public func fit(_ mode: String) -> DotworkLottieView {{ var c = self; c.fit = mode; return c }}
+    public func colorSlot(_ match: String, color hex: String) -> DotworkLottieView {{ var c = self; c.colorSlots[match] = hex; return c }}
+
+    public var body: some View {{
+        ZStack {{
+            Circle()
+                .strokeBorder(tintColor ?? .accentColor, lineWidth: 2)
+                .opacity(0.65)
+                .padding(3)
+            Text("\(name) · Lottie")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }}
+        .accessibilityLabel("DotworkLottieView:\(name)")
     }}
 }}
 #endif

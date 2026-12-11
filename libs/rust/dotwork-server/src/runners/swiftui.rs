@@ -38,7 +38,7 @@ pub struct SwiftUiRunnerBackend;
 pub static SWIFTUI_RUNNER_BACKEND: SwiftUiRunnerBackend = SwiftUiRunnerBackend;
 
 #[cfg(target_os = "macos")]
-const HARNESS_VERSION: &str = "dw-swiftui-stream-v4";
+const HARNESS_VERSION: &str = "dw-swiftui-stream-v5";
 #[cfg(target_os = "macos")]
 const MAX_CACHED_RUNNER_BINS: usize = 24;
 #[cfg(target_os = "macos")]
@@ -119,7 +119,7 @@ impl SurfaceRunnerBackend for SwiftUiRunnerBackend {
                     label: "iPhone 17 Pro".to_string(),
                     width: 393,
                     height: 852,
-                    scale: 2.0,
+                    scale: 3.0,
                     corner_radius: 40,
                 },
                 SurfacePresetDescriptor {
@@ -364,14 +364,75 @@ fn prepare_macos_swiftui_runner(
         prune_cached_runner_binaries(&cache_dir, &bin_path);
     }
 
+    let mut env = BTreeMap::new();
+    if let Some(res_dir) = materialize_mounted_preview_resources(&cache_dir, short_hash, &req.compiled_payload) {
+        env.insert(
+            "DOTWORK_PREVIEW_RESOURCES_DIR".to_string(),
+            res_dir.to_string_lossy().to_string(),
+        );
+    }
+
     Ok(PreparedRunner {
         cache_key: format!("swiftui:{short_hash}"),
         program: bin_path,
         args: vec!["{port}".to_string()],
         cwd: None,
-        env: BTreeMap::new(),
+        env,
         uses_stdin_auth: true,
     })
+}
+
+#[cfg(target_os = "macos")]
+fn materialize_mounted_preview_resources(
+    cache_dir: &Path,
+    short_hash: &str,
+    compiled_payload: &Value,
+) -> Option<PathBuf> {
+    let mounted = compiled_payload
+        .get("mountedArtifacts")
+        .and_then(Value::as_object)?;
+    if mounted.is_empty() {
+        return None;
+    }
+    let res_dir = cache_dir.join(format!("resources-{short_hash}"));
+    let mut wrote_any = false;
+    for art in mounted.values() {
+        let Some(payload) = art.get("payload").and_then(Value::as_object) else {
+            continue;
+        };
+        if let Some(lottie_obj) = payload.get("lottieBaked").and_then(Value::as_object) {
+            if let (Some(filename), Some(json_str)) = (
+                lottie_obj.get("filename").and_then(Value::as_str),
+                lottie_obj.get("jsonString").and_then(Value::as_str),
+            ) {
+                if !filename.contains('/') && !filename.contains("..") && filename.ends_with(".json") {
+                    if std::fs::create_dir_all(&res_dir).is_ok()
+                        && std::fs::write(res_dir.join(filename), json_str.as_bytes()).is_ok()
+                    {
+                        wrote_any = true;
+                    }
+                }
+            }
+        }
+        if let Some(bundle_obj) = payload.get("appleBundle").and_then(Value::as_object) {
+            if let (Some(filename), Some(b64)) = (
+                bundle_obj.get("filename").and_then(Value::as_str),
+                bundle_obj.get("bundleBase64").and_then(Value::as_str),
+            ) {
+                if !filename.contains('/') && !filename.contains("..") && filename.ends_with(".dotwork") {
+                    use base64::Engine as _;
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                        if std::fs::create_dir_all(&res_dir).is_ok()
+                            && std::fs::write(res_dir.join(filename), &bytes).is_ok()
+                        {
+                            wrote_any = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    wrote_any.then_some(res_dir)
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

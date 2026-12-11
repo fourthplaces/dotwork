@@ -1062,9 +1062,21 @@ export function createHtmlInteractionHost(opts: {
           );
         if (scopedMount?.host?.interaction?.hitTestBox) {
           const mat = computeElementMatrixToRoot(scopedMount.container, rootEl);
-          const localStart = invertPoint2D(mat, request.start);
-          const localCurrent = invertPoint2D(mat, request.current);
-          if (localStart && localCurrent) {
+          // Inverse-transform all 4 corners of the world-space marquee box so a 45°-rotated
+          // mount never collapses a square marquee onto a zero-width diagonal in child coords.
+          const c0 = invertPoint2D(mat, { x: mx, y: my });
+          const c1 = invertPoint2D(mat, { x: mx + mw, y: my });
+          const c2 = invertPoint2D(mat, { x: mx + mw, y: my + mh });
+          const c3 = invertPoint2D(mat, { x: mx, y: my + mh });
+          if (c0 && c1 && c2 && c3) {
+            const localStart: Point = {
+              x: Math.min(c0.x, c1.x, c2.x, c3.x),
+              y: Math.min(c0.y, c1.y, c2.y, c3.y),
+            };
+            const localCurrent: Point = {
+              x: Math.max(c0.x, c1.x, c2.x, c3.x),
+              y: Math.max(c0.y, c1.y, c2.y, c3.y),
+            };
             const childW =
               typeof scopedMount.container.offsetWidth === 'number' &&
               scopedMount.container.offsetWidth > 0

@@ -8,12 +8,17 @@ use paperclip::{semantic::normalize_path, PcGraph};
 use paperclip::engine::{CompiledMountArtifact, EngineCompileOutput};
 
 pub const TARGET_HTML: &str = "html";
+pub const TARGET_SWIFTUI: &str = "swiftui";
 pub const TARGET_SKIN: &str = "dotwork/skin";
 pub const TARGET_BRUSHWORK: &str = "dotwork/brushwork";
 pub const TARGET_ANY: &str = "any";
 
 pub fn is_html_target(target: &str) -> bool {
     target == TARGET_HTML
+}
+
+pub fn is_swiftui_target(target: &str) -> bool {
+    target == TARGET_SWIFTUI
 }
 
 pub fn is_brushwork_target(target: &str) -> bool {
@@ -115,6 +120,11 @@ pub struct MountDependencyIndex {
 }
 
 impl MountDependencyIndex {
+    pub fn clear_canvas(&mut self, canvas_path: &str) {
+        let canvas_key = normalize_path(canvas_path);
+        self.canvas_mounts.remove(&canvas_key);
+    }
+
     pub fn record_canvas_compile(
         &mut self,
         canvas_path: &str,

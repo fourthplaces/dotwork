@@ -1,0 +1,15 @@
+[package]
+name = "dotwork-designer-core"
+description = "Pure, zero-I/O portable designer interaction core (canonical NodeRef identity, scoped selection, marquee, tool statechart, and Escape/cancellation arbitration)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.80"
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

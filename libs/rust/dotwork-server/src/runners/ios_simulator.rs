@@ -25,7 +25,7 @@ use crate::native_preview::{
     NativePreviewResult,
 };
 
-const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v4";
+const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v5";
 /// Fixed bundle ID serialized per UDID by `sim_device_lock` so CoreSimulator never accumulates
 /// hundreds of orphaned preview apps across iterative `.pc` edits.
 const IOS_SIM_BUNDLE_ID: &str = "com.fourthplaces.dotwork.preview";
@@ -499,6 +499,97 @@ public struct DotworkView: View {
             green: Double((rgb >> 8) & 0xFF) / 255.0,
             blue: Double(rgb & 0xFF) / 255.0
         )
+    }
+}
+
+public struct DotworkLottieView: View {
+    public let name: String
+    public let bundle: Bundle
+    private var playing: Bool
+    private var progress: Double?
+    private var speed: Double
+    private var loopMode: String
+    private var direction: String
+    private var marker: String?
+    private var fit: String
+    private var tintColor: Color?
+    private var colorSlots: [String: String]
+
+    public init(
+        name: String,
+        bundle: Bundle = .main,
+        playing: Bool = true,
+        progress: Double? = nil,
+        speed: Double = 1.0,
+        loopMode: String = "loop",
+        direction: String = "forward",
+        marker: String? = nil,
+        fit: String = "contain",
+        color: Color? = nil,
+        colorSlots: [String: String] = [:]
+    ) {
+        self.name = name
+        self.bundle = bundle
+        self.playing = playing
+        self.progress = progress
+        self.speed = speed
+        self.loopMode = loopMode
+        self.direction = direction
+        self.marker = marker
+        self.fit = fit
+        self.tintColor = color
+        self.colorSlots = colorSlots
+    }
+
+    public init(
+        name: String,
+        bundle: Bundle = .main,
+        playing: Bool = true,
+        progress: Double? = nil,
+        speed: Double = 1.0,
+        loopMode: String = "loop",
+        direction: String = "forward",
+        marker: String? = nil,
+        fit: String = "contain",
+        color: String,
+        colorSlots: [String: String] = [:]
+    ) {
+        self.init(
+            name: name,
+            bundle: bundle,
+            playing: playing,
+            progress: progress,
+            speed: speed,
+            loopMode: loopMode,
+            direction: direction,
+            marker: marker,
+            fit: fit,
+            color: nil,
+            colorSlots: colorSlots
+        )
+    }
+
+    public func playing(_ isPlaying: Bool) -> DotworkLottieView { var c = self; c.playing = isPlaying; return c }
+    public func progress(_ value: Double?) -> DotworkLottieView { var c = self; c.progress = value; return c }
+    public func speed(_ multiplier: Double) -> DotworkLottieView { var c = self; c.speed = multiplier; return c }
+    public func loopMode(_ mode: String) -> DotworkLottieView { var c = self; c.loopMode = mode; return c }
+    public func direction(_ dir: String) -> DotworkLottieView { var c = self; c.direction = dir; return c }
+    public func marker(_ name: String?) -> DotworkLottieView { var c = self; c.marker = name; return c }
+    public func fit(_ mode: String) -> DotworkLottieView { var c = self; c.fit = mode; return c }
+    public func colorSlot(_ match: String, color hex: String) -> DotworkLottieView { var c = self; c.colorSlots[match] = hex; return c }
+
+    public var body: some View {
+        ZStack {
+            Circle()
+                .strokeBorder(tintColor ?? .accentColor, lineWidth: 2)
+                .opacity(0.65)
+                .padding(3)
+            Text("\(name) · Lottie")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityLabel("DotworkLottieView:\(name)")
     }
 }
 "##

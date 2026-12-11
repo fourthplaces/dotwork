@@ -1,0 +1,247 @@
+{
+  "suite": "selection_and_marquee",
+  "traces": [
+    {
+      "name": "single_select_shift_toggle_and_bare_background_preserve",
+      "steps": [
+        {
+          "event": { "type": "entitySelected", "entityId": "card-1", "mode": "replace" },
+          "expectEntityIds": ["card-1"],
+          "expectPrimary": "card-1"
+        },
+        {
+          "event": { "type": "entitySelected", "entityId": "card-2", "mode": "toggle" },
+          "expectEntityIds": ["card-1", "card-2"],
+          "expectPrimary": "card-1"
+        },
+        {
+          "event": { "type": "entitySelected", "entityId": null, "mode": "toggle" },
+          "expectEntityIds": ["card-1", "card-2"],
+          "expectPrimary": "card-1"
+        },
+        {
+          "event": { "type": "entitySelected", "entityId": "card-1", "mode": "toggle" },
+          "expectEntityIds": ["card-2"],
+          "expectPrimary": "card-2"
+        }
+      ]
+    },
+    {
+      "name": "repeated_instances_canonical_alias_toggle_and_mount_path_preservation",
+      "ctx": {
+        "canonicalAliases": {
+          "inst-a::btn-src": "virt-inst-a-btn",
+          "inst-b::btn-src": "virt-inst-b-btn"
+        }
+      },
+      "steps": [
+        {
+          "event": {
+            "type": "entitySelected",
+            "entityId": "virt-inst-a-btn",
+            "ref": {
+              "targetId": "html",
+              "surfaceId": "main",
+              "mountPath": ["mount-hero"],
+              "runtimeId": "inst-a::btn-src",
+              "virtId": "virt-inst-a-btn",
+              "sourceId": "btn-src",
+              "instancePath": ["inst-a"]
+            },
+            "mode": "replace"
+          },
+          "expectEntityIds": ["virt-inst-a-btn"],
+          "expectPrimary": "virt-inst-a-btn",
+          "expectSelectedRefMountPath": ["mount-hero"]
+        },
+        {
+          "event": {
+            "type": "entitySelected",
+            "entityId": "virt-inst-b-btn",
+            "ref": {
+              "targetId": "html",
+              "surfaceId": "main",
+              "mountPath": ["mount-hero"],
+              "runtimeId": "inst-b::btn-src",
+              "virtId": "virt-inst-b-btn",
+              "sourceId": "btn-src",
+              "instancePath": ["inst-b"]
+            },
+            "mode": "toggle"
+          },
+          "expectEntityIds": ["virt-inst-a-btn", "virt-inst-b-btn"],
+          "expectPrimary": "virt-inst-a-btn"
+        },
+        {
+          "event": {
+            "type": "entitySelected",
+            "entityId": "inst-a::btn-src",
+            "mode": "toggle"
+          },
+          "expectEntityIds": ["virt-inst-b-btn"],
+          "expectPrimary": "virt-inst-b-btn"
+        }
+      ]
+    },
+    {
+      "name": "additive_marquee_grow_shrink_and_commit",
+      "steps": [
+        {
+          "event": { "type": "entitySelected", "entityId": "A", "mode": "replace" },
+          "expectEntityIds": ["A"],
+          "expectPrimary": "A"
+        },
+        {
+          "event": {
+            "type": "marqueeStarted",
+            "additive": true,
+            "hits": [{ "id": "B" }, { "id": "C" }]
+          },
+          "expectEntityIds": ["A", "B", "C"],
+          "expectPrimary": "A"
+        },
+        {
+          "event": {
+            "type": "marqueeUpdated",
+            "additive": true,
+            "hits": [{ "id": "B" }]
+          },
+          "expectEntityIds": ["A", "B"],
+          "expectPrimary": "A"
+        },
+        {
+          "event": {
+            "type": "marqueeCommitted",
+            "additive": true,
+            "hits": [{ "id": "B" }]
+          },
+          "expectEntityIds": ["A", "B"],
+          "expectPrimary": "A",
+          "expectMarqueeOriginEmpty": true
+        }
+      ]
+    },
+    {
+      "name": "corrected_oracle_marquee_cancel_never_resurrects_deleted_entity",
+      "correctedOracle": true,
+      "steps": [
+        {
+          "event": { "type": "entitySelected", "entityId": "A", "mode": "replace" },
+          "expectEntityIds": ["A"],
+          "expectPrimary": "A"
+        },
+        {
+          "event": {
+            "type": "marqueeStarted",
+            "additive": true,
+            "hits": [{ "id": "B" }]
+          },
+          "expectEntityIds": ["A", "B"],
+          "expectPrimary": "A"
+        },
+        {
+          "event": { "type": "entityDeleted", "entityId": "A" },
+          "expectEntityIds": ["B"],
+          "expectPrimary": "B"
+        },
+        {
+          "event": { "type": "marqueeCancelled" },
+          "expectEntityIds": [],
+          "expectPrimary": null,
+          "expectMarqueeOriginEmpty": true
+        }
+      ]
+    },
+    {
+      "name": "scope_remapped_updates_selection_and_marquee_origin_and_prunes_deleted",
+      "steps": [
+        {
+          "event": { "type": "entitySelected", "entityId": "old-a", "mode": "replace" },
+          "expectEntityIds": ["old-a"],
+          "expectPrimary": "old-a"
+        },
+        {
+          "event": {
+            "type": "marqueeStarted",
+            "additive": true,
+            "hits": [{ "id": "old-b" }]
+          },
+          "expectEntityIds": ["old-a", "old-b"],
+          "expectPrimary": "old-a"
+        },
+        {
+          "event": {
+            "type": "scopeRemapped",
+            "idRemap": { "old-a": "new-a", "old-b": "new-b" },
+            "validVirtIds": ["new-a"]
+          },
+          "expectEntityIds": ["new-a"],
+          "expectPrimary": "new-a"
+        },
+        {
+          "event": { "type": "marqueeCancelled" },
+          "expectEntityIds": ["new-a"],
+          "expectPrimary": "new-a",
+          "expectMarqueeOriginEmpty": true
+        }
+      ]
+    },
+    {
+      "name": "component_workshop_scope_enter_isolate_and_unwind",
+      "ctx": {
+        "componentScopeMembers": ["comp-btn", "comp-btn-label"]
+      },
+      "steps": [
+        {
+          "event": {
+            "type": "componentScopeEntered",
+            "root": {
+              "instanceVirtId": null,
+              "artifactKey": null,
+              "targetId": "html",
+              "label": "App",
+              "sourceFile": "app.pc",
+              "readOnly": false,
+              "usageCount": 1
+            },
+            "scope": {
+              "kind": "component",
+              "instanceVirtId": "comp-btn",
+              "artifactKey": null,
+              "targetId": "html",
+              "label": "Button",
+              "sourceFile": "ui.pc",
+              "readOnly": false,
+              "usageCount": 3,
+              "componentName": "Button",
+              "componentVirtId": "comp-btn",
+              "returnEntityId": "inst-btn-1",
+              "liveInstanceEntityId": "inst-btn-1"
+            }
+          },
+          "expectEntityIds": ["comp-btn"],
+          "expectPrimary": "comp-btn",
+          "expectScopeDepth": 2
+        },
+        {
+          "event": { "type": "entitySelected", "entityId": "comp-btn-label", "mode": "replace" },
+          "expectEntityIds": ["comp-btn-label"],
+          "expectPrimary": "comp-btn-label",
+          "expectScopeDepth": 2
+        },
+        {
+          "event": { "type": "unwindOneLayer" },
+          "expectEntityIds": ["comp-btn"],
+          "expectPrimary": "comp-btn",
+          "expectScopeDepth": 2
+        },
+        {
+          "event": { "type": "unwindOneLayer" },
+          "expectEntityIds": ["inst-btn-1"],
+          "expectPrimary": "inst-btn-1",
+          "expectScopeDepth": 1
+        }
+      ]
+    }
+  ]
+}

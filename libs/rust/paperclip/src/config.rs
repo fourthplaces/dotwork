@@ -603,6 +603,13 @@ impl DotworkProjectConfig {
                             "check_wcag_contrast" | "checkWcagContrast" => {
                                 self.paperclip.lint.check_wcag_contrast = val.trim() == "true";
                             }
+                            "contrast_policy" | "contrastPolicy" => {
+                                if let Some(s) = parse_opt_string(&val) {
+                                    if let Some(p) = crate::lint::ContrastPolicy::parse(&s) {
+                                        self.paperclip.lint.contrast_policy = p;
+                                    }
+                                }
+                            }
                             _ => {}
                         },
                         ActiveTable::PaperclipLintRules => {

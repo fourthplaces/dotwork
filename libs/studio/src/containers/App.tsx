@@ -4,15 +4,11 @@ import {
   HistoryTopBanner,
   HomeLibrary,
   ImpactGalleryDrawer,
-  QuickFindModal,
-  SpotlightPropertiesPane,
-  SpotlightStandardsPane,
   StudioWorkspace,
   type HistoryReelBeatItem,
   type LeftEngineOption,
   type LeftPcPageEntry,
   type LeftPcSearchSymbol,
-  type QuickFindItem,
   type SaveColorTokenRequest,
   type SaveColorTokenResult,
 } from '@dotwork/ui';
@@ -25,11 +21,7 @@ import type {
 } from '@dotwork/stage-protocol';
 import { useAiStandards } from '../session/useAiStandards.ts';
 import type { UseHistoryReelResult } from '../session/useHistoryReel.ts';
-import {
-  resolveComponentInsertPlan,
-  resolveHistoryElementTarget,
-  resolvePcNodeByRuntimeId,
-} from '../session/pcLayerTree.ts';
+import { resolveHistoryElementTarget } from '../session/pcLayerTree.ts';
 import type {
   PcMutationOp,
   PcProjectIndex,
@@ -38,41 +30,12 @@ import type {
 } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import type { DotworkState } from '../app/state.ts';
-import { buildQuickFindCommands, runQuickFindCommand } from './quickFindCommands.ts';
 import { LeftPanel } from './LeftPanel.tsx';
+import { QuickFindHost } from './QuickFindHost.tsx';
 import { RightPanel } from './RightPanel.tsx';
 import { StageTopBar, type SessionOverlayAttentionActions } from './SessionOverlays.tsx';
 import { Stage, StageBottomBar } from './Stage.tsx';
 import { Modals } from './Modals.tsx';
-
-function formatTokenJsonValue(val: unknown): string {
-  if (val == null) return '';
-  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-    return String(val);
-  }
-  if (Array.isArray(val)) {
-    return val.map(formatTokenJsonValue).filter(Boolean).join(', ');
-  }
-  if (typeof val === 'object') {
-    const obj = val as Record<string, unknown>;
-    if (typeof obj.kind === 'string') {
-      const fnName = obj.kind;
-      const args: string[] = [];
-      for (let i = 0; i < 8; i += 1) {
-        const key = `arg${i}`;
-        if (!(key in obj)) break;
-        args.push(formatTokenJsonValue(obj[key]));
-      }
-      if (args.length > 0) return `${fnName}(${args.join(', ')})`;
-    }
-    return Object.entries(obj)
-      .map(([k, v]) => `${k}: ${formatTokenJsonValue(v)}`)
-      .join(', ');
-  }
-  return '';
-}
-
-const EMPTY_QUICK_FIND_ITEMS: QuickFindItem[] = [];
 
 function HomeLibraryHost() {
   const send = useSend();
@@ -150,392 +113,6 @@ function HistoryTopBannerHost(props: {
       placingComment={placingComment}
       onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
       onExit={() => void props.historyReel.actions.exitHistoryMode()}
-    />
-  );
-}
-
-/**
- * Mounted ONLY while QuickFind (`⌘/`) is open so root `App` subscribes to ZERO selection,
- * `pcTree`, `pcInterface`, or `pcProjectIndex` slices during normal canvas work.
- */
-function QuickFindOpenHost(props: {
-  initialQuery?: string;
-  aiStandards: ReturnType<typeof useAiStandards>['standards'];
-  standardsToml?: string | null;
-  standardsSaving?: boolean;
-  standardsSynced?: boolean;
-  onChangeStandards: ReturnType<typeof useAiStandards>['updateStandards'];
-  onOpenSettings: () => void;
-  onToggleOpen: () => void;
-  onClose: () => void;
-  activeEngineId?: string | null;
-  previewProvider?: ComponentPreviewProvider | null;
-  previewRevision?: number;
-  pcPages?: LeftPcPageEntry[];
-  activePcPagePath?: string | null;
-  pcProjectIndex?: PcProjectIndex | null;
-  onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
-  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
-  onComponentDragStart?: (source: DropSource) => void;
-  onComponentDragEnd?: () => void;
-}) {
-  const send = useSend();
-  const openProjectId = useDotwork((s) => s.workspace.openProjectId);
-  const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
-  const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
-  const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const storePcPages = useDotwork((s) => s.session.pcPages);
-  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
-  const storeActivePcPath = useDotwork((s) => s.session.activePcPath);
-  const storePreviewRevision = useDotwork((s) => s.session.previewRevision);
-  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
-
-  const effectivePcPages = props.pcPages ?? storePcPages;
-  const effectivePcIndex = props.pcProjectIndex ?? storePcProjectIndex;
-  const effectiveActivePcPath = props.activePcPagePath ?? storeActivePcPath;
-  const effectivePreviewRevision = props.previewRevision ?? storePreviewRevision;
-  const { aiStandards, onChangeStandards, onOpenSettings } = props;
-
-  const quickFindItems = useMemo<QuickFindItem[]>(() => {
-    const out: QuickFindItem[] = [];
-    const seen = new Set<string>();
-    const pushUnique = (item: QuickFindItem) => {
-      const key = `${item.kind}:${item.id}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      out.push(item);
-    };
-
-    const fileExportsMap = new Map<
-      string,
-      Array<{ kind: 'component' | 'token' | 'style'; name: string; detail?: string }>
-    >();
-    const addFileExport = (
-      path: string,
-      exp: { kind: 'component' | 'token' | 'style'; name: string; detail?: string },
-    ) => {
-      const list = fileExportsMap.get(path) ?? [];
-      list.push(exp);
-      fileExportsMap.set(path, list);
-    };
-
-    for (const c of effectivePcIndex?.canvases ?? []) {
-      for (const compName of c.components ?? []) {
-        addFileExport(c.path, { kind: 'component', name: compName });
-        const baseFile = c.path.split('/').pop() ?? c.path;
-        const usedHits = effectivePcIndex?.componentUsedBy?.[`${c.path}::${compName}`];
-        pushUnique({
-          id: `${c.path}#${compName}`,
-          kind: 'component',
-          name: compName,
-          path: c.path,
-          subtitle: baseFile,
-          target: c.target,
-          usageCount: usedHits ? usedHits.length : undefined,
-        });
-      }
-    }
-
-    for (const tf of effectivePcIndex?.tokenFiles ?? []) {
-      for (const [tokName, tokVal] of Object.entries(tf.tokens ?? {})) {
-        const valStr = formatTokenJsonValue(tokVal);
-        addFileExport(tf.path, { kind: 'token', name: tokName, detail: valStr });
-        pushUnique({
-          id: `${tf.path}#${tokName}`,
-          kind: 'token',
-          name: tokName,
-          path: tf.path,
-          subtitle: valStr,
-          target: 'any',
-          tokenValue: valStr,
-        });
-      }
-    }
-
-    for (const sl of effectivePcIndex?.styleLibraries ?? []) {
-      for (const styleName of sl.styles ?? []) {
-        addFileExport(sl.path, { kind: 'style', name: styleName, detail: 'style' });
-      }
-    }
-
-    const allFilePaths = new Map<string, { target?: string; isTokenFile?: boolean }>();
-    for (const p of effectivePcPages ?? []) {
-      allFilePaths.set(p.path, { target: p.target });
-    }
-    for (const c of effectivePcIndex?.canvases ?? []) {
-      if (!allFilePaths.has(c.path)) allFilePaths.set(c.path, { target: c.target });
-    }
-    for (const tf of effectivePcIndex?.tokenFiles ?? []) {
-      allFilePaths.set(tf.path, { target: 'any', isTokenFile: true });
-    }
-
-    const folderMap = new Map<
-      string,
-      Array<{ name: string; path: string; isTokenFile?: boolean; countLabel?: string }>
-    >();
-
-    for (const [filePath, info] of allFilePaths.entries()) {
-      const parts = filePath.split('/');
-      const fileName = parts[parts.length - 1] ?? filePath;
-      const folderPath = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
-      const exportsList = fileExportsMap.get(filePath) ?? [];
-
-      pushUnique({
-        id: filePath,
-        kind: 'file',
-        name: fileName,
-        path: filePath,
-        subtitle: folderPath ? `${folderPath}/` : info.isTokenFile ? 'tokens' : undefined,
-        target: info.target,
-        fileExports: exportsList,
-      });
-
-      if (folderPath) {
-        const list = folderMap.get(folderPath) ?? [];
-        const compCount = exportsList.filter((e) => e.kind === 'component').length;
-        const tokCount = exportsList.filter((e) => e.kind === 'token').length;
-        list.push({
-          name: fileName,
-          path: filePath,
-          isTokenFile: info.isTokenFile,
-          countLabel:
-            compCount > 0
-              ? `${compCount} ${compCount === 1 ? 'comp' : 'comps'}`
-              : tokCount > 0
-                ? `${tokCount} tokens`
-                : undefined,
-        });
-        folderMap.set(folderPath, list);
-      }
-    }
-
-    for (const [folderPath, children] of folderMap.entries()) {
-      pushUnique({
-        id: `folder:${folderPath}`,
-        kind: 'folder',
-        name: folderPath,
-        path: folderPath,
-        subtitle: `${children.length} ${children.length === 1 ? 'file' : 'files'}`,
-        folderChildren: children.sort((a, b) => a.name.localeCompare(b.name)),
-      });
-    }
-
-    for (const cmd of buildQuickFindCommands({
-      standards: aiStandards,
-      leftPanelOpen,
-      rightPanelOpen,
-    })) {
-      pushUnique(cmd);
-    }
-
-    return out;
-  }, [aiStandards, effectivePcIndex, effectivePcPages, leftPanelOpen, rightPanelOpen]);
-
-  const handleQuickFindGoToSource = useCallback(
-    (item: QuickFindItem) => {
-      if (item.kind === 'command') {
-        runQuickFindCommand(item.id, aiStandards, {
-          onOpenSettings,
-          onChangeStandards,
-          onOpenPropertiesInspector: () => {
-            if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
-            send({ type: 'ui/rightTabSelected', tab: 'design' });
-          },
-          onToggleLeftPanel: () => send({ type: 'ui/panelToggled', side: 'left' }),
-          onOpenAiChat: () => {
-            if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
-            send({ type: 'ui/rightTabSelected', tab: 'chat' });
-          },
-        });
-        return;
-      }
-      if (item.kind === 'component') {
-        props.onSelectPcPage?.(item.path, item.name);
-        return;
-      }
-      if (item.kind === 'file' || item.kind === 'token') {
-        props.onSelectPcPage?.(item.path);
-        return;
-      }
-      if (item.kind === 'folder') {
-        if (!leftPanelOpen) send({ type: 'ui/panelToggled', side: 'left' });
-      }
-    },
-    [aiStandards, leftPanelOpen, onChangeStandards, onOpenSettings, props, rightPanelOpen, send],
-  );
-
-  const selectedPcNode = useMemo(
-    () =>
-      selectedEntityId
-        ? resolvePcNodeByRuntimeId(pcTree, selectedEntityId, activeSceneIndex)
-        : null,
-    [activeSceneIndex, pcTree, selectedEntityId],
-  );
-
-  const handleQuickFindUseItem = useCallback(
-    (item: QuickFindItem) => {
-      if (item.kind === 'component') {
-        if (props.onPcLayerMutate) {
-          const plan = resolveComponentInsertPlan(
-            item.name,
-            pcInterface,
-            pcTree?.entry ?? effectiveActivePcPath,
-            item.path,
-          );
-          const parentId =
-            selectedPcNode?.sourceId ??
-            pcTree?.nodes?.[0]?.sourceId ??
-            undefined;
-          if (parentId) {
-            const ops: PcMutationOp[] = [];
-            if (plan.ensureImport) ops.push(plan.ensureImport);
-            ops.push({
-              op: 'insertChildElement',
-              parentId,
-              element: {
-                id: `${item.name.toLowerCase()}-${Math.random().toString(36).slice(2, 8)}`,
-                ...(plan.namespace ? { namespace: plan.namespace } : {}),
-                tag: plan.tag,
-                name: null,
-                args: [],
-                styles: [],
-                overrides: [],
-                children: [],
-              },
-            });
-            props.onPcLayerMutate(ops, `Insert ${item.name}`);
-            return;
-          }
-        }
-        send({ type: 'ui/pcComponentInserted', componentName: item.name });
-        return;
-      }
-      if (item.kind === 'token') {
-        const isColor = Boolean(
-          item.tokenValue &&
-            /^(#|rgb|hsl|oklch)/i.test(item.tokenValue.trim()),
-        );
-        if (isColor && selectedPcNode?.sourceId && props.onPcLayerMutate) {
-          props.onPcLayerMutate(
-            {
-              op: 'setElementStyleDecl',
-              elementId: selectedPcNode.sourceId,
-              property: selectedPcNode.kind === 'text' ? 'color' : 'background',
-              value: { kind: 'raw', value: item.tokenValue ?? item.name },
-            },
-            `Apply ${item.name}`,
-          );
-          return;
-        }
-        if (typeof navigator !== 'undefined' && navigator.clipboard) {
-          void navigator.clipboard.writeText(item.name).catch(() => {});
-        }
-      }
-    },
-    [effectiveActivePcPath, pcInterface, pcTree, props, selectedPcNode, send],
-  );
-
-  const handleQuickFindAskAi = useCallback(
-    (promptText: string) => {
-      const trimmed = promptText.trim();
-      if (!trimmed) return;
-      if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
-      send({ type: 'ui/rightTabSelected', tab: 'chat' });
-      if (openProjectId) {
-        send({
-          type: 'ui/messageSubmitted',
-          projectId: openProjectId,
-          text: trimmed,
-          isRule: false,
-          entityId: selectedEntityId ?? null,
-          pinId: null,
-          attachments: [],
-        });
-      }
-    },
-    [openProjectId, rightPanelOpen, selectedEntityId, send],
-  );
-
-  const tokenQuickFindItems = useMemo(
-    () => quickFindItems.filter((item) => item.kind === 'token'),
-    [quickFindItems],
-  );
-
-  const renderCommandPreview = useCallback(
-    (item: QuickFindItem, query: string) => {
-      const knobKeyById: Record<string, string | null> = {
-        'cmd:project-settings': null,
-        'cmd:a11y-standards': null,
-        'cmd:readability': null,
-        'cmd:media-scrims': 'mediaScrims',
-        'cmd:focus-ergonomics': 'focusErgonomics',
-        'cmd:optical-craft': 'opticalCraft',
-        'cmd:tokens-restraint': 'tokensAndRestraint',
-        'cmd:rtl-stress': 'rtlAndStress',
-      };
-      if (item.id in knobKeyById) {
-        return (
-          <SpotlightStandardsPane
-            scope={item.id === 'cmd:a11y-standards' ? 'a11y' : 'all'}
-            filterQuery={query}
-            focusedKnobKey={knobKeyById[item.id] ?? null}
-            standards={aiStandards}
-            tomlSnippet={props.standardsToml}
-            saving={props.standardsSaving}
-            syncedToDisk={props.standardsSynced}
-            onChangeStandards={onChangeStandards}
-          />
-        );
-      }
-      if (item.id === 'cmd:toggle-properties') {
-        return (
-          <SpotlightPropertiesPane
-            filterQuery={query}
-            tokenItems={tokenQuickFindItems}
-            onSelectToken={(tok) => {
-              handleQuickFindGoToSource(tok);
-              props.onClose();
-            }}
-            onOpenInspector={() => {
-              if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
-              send({ type: 'ui/rightTabSelected', tab: 'design' });
-              props.onClose();
-            }}
-          />
-        );
-      }
-      return undefined;
-    },
-    [
-      aiStandards,
-      handleQuickFindGoToSource,
-      onChangeStandards,
-      props,
-      rightPanelOpen,
-      send,
-      tokenQuickFindItems,
-    ],
-  );
-
-  return (
-    <QuickFindModal
-      open
-      initialQuery={props.initialQuery}
-      items={quickFindItems}
-      previewProvider={props.previewProvider}
-      previewRevision={effectivePreviewRevision}
-      defaultTargetId={props.activeEngineId ?? pcTree?.target ?? 'html'}
-      onToggleOpen={props.onToggleOpen}
-      onOpenSettingsShortcut={props.onOpenSettings}
-      onClose={props.onClose}
-      onGoToSource={handleQuickFindGoToSource}
-      onUseItem={handleQuickFindUseItem}
-      onDragStartItem={props.onComponentDragStart}
-      onDragEndItem={props.onComponentDragEnd}
-      onAskAi={handleQuickFindAskAi}
-      renderCommandPreview={renderCommandPreview}
     />
   );
 }
@@ -848,39 +425,28 @@ export function App(props: {
         />
       )}
 
-      {quickFindOpen ? (
-        <QuickFindOpenHost
-          initialQuery={quickFindInitialQuery}
-          aiStandards={aiStandards}
-          standardsToml={standardsToml}
-          standardsSaving={standardsSaving}
-          standardsSynced={standardsSynced}
-          onChangeStandards={handleChangeStandards}
-          onOpenSettings={handleOpenSettings}
-          onToggleOpen={handleToggleQuickFind}
-          onClose={handleCloseQuickFind}
-          activeEngineId={props.activeEngineId}
-          previewProvider={props.previewProvider}
-          previewRevision={props.previewRevision}
-          pcPages={props.pcPages}
-          activePcPagePath={props.activePcPagePath}
-          pcProjectIndex={props.pcProjectIndex}
-          onSelectPcPage={props.onSelectPcPage}
-          onPcLayerMutate={props.onPcLayerMutate}
-          onComponentDragStart={props.onComponentDragStart}
-          onComponentDragEnd={props.onComponentDragEnd}
-        />
-      ) : (
-        <QuickFindModal
-          open={false}
-          items={EMPTY_QUICK_FIND_ITEMS}
-          onToggleOpen={handleToggleQuickFind}
-          onOpenSettingsShortcut={handleOpenSettings}
-          onClose={handleCloseQuickFind}
-          onGoToSource={() => {}}
-          onUseItem={() => {}}
-        />
-      )}
+      <QuickFindHost
+        open={quickFindOpen}
+        initialQuery={quickFindInitialQuery}
+        aiStandards={aiStandards}
+        standardsToml={standardsToml}
+        standardsSaving={standardsSaving}
+        standardsSynced={standardsSynced}
+        onChangeStandards={handleChangeStandards}
+        onOpenSettings={handleOpenSettings}
+        onToggleOpen={handleToggleQuickFind}
+        onClose={handleCloseQuickFind}
+        activeEngineId={props.activeEngineId}
+        previewProvider={props.previewProvider}
+        previewRevision={props.previewRevision}
+        pcPages={props.pcPages}
+        activePcPagePath={props.activePcPagePath}
+        pcProjectIndex={props.pcProjectIndex}
+        onSelectPcPage={props.onSelectPcPage}
+        onPcLayerMutate={props.onPcLayerMutate}
+        onComponentDragStart={props.onComponentDragStart}
+        onComponentDragEnd={props.onComponentDragEnd}
+      />
 
       <Modals />
     </>

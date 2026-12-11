@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use paperclip::ast::{ChildNode, DocComment, ElementNode, Expr};
 use paperclip::engine::{
-    ClockModel, EngineCapabilities, EngineCompileOutput, EngineInteractionCapabilities,
-    EngineModeSpec, EngineSurfaceKind, PaperclipTargetEngine, RenderedNode,
+    ClockModel, EngineCapabilities, EngineCompileContext, EngineCompileOutput,
+    EngineCompositionCapabilities, EngineInteractionCapabilities, EngineModeSpec,
+    EngineSurfaceKind, PaperclipTargetEngine, RenderedNode,
 };
-use paperclip::{PcGraph, TargetSchema, TargetStyleModel};
+use paperclip::{PcGraph, TargetSchema, TargetSchemaRegistry, TargetStyleModel};
 use serde_json::{json, Value};
 
 fn collect_literal_text_node_ids(graph: &PcGraph) -> Vec<String> {
@@ -58,6 +59,61 @@ fn collect_literal_text_node_ids(graph: &PcGraph) -> Vec<String> {
         }
     }
     ids
+}
+
+fn collect_node_labels(graph: &PcGraph) -> BTreeMap<String, String> {
+    fn format_text_label(name: Option<&str>, value: &Expr) -> String {
+        if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+            return n.to_string();
+        }
+        if let Expr::Str(raw) = value {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let snippet: String = trimmed.chars().take(24).collect();
+                let suffix = if trimmed.chars().count() > 24 { "…" } else { "" };
+                return format!("Text \"{snippet}{suffix}\"");
+            }
+        }
+        "Text".to_string()
+    }
+
+    fn walk(el: &ElementNode, out: &mut BTreeMap<String, String>) {
+        if !el.id.is_empty() {
+            let label = if let Some(name) = el.name.as_deref().filter(|s| !s.trim().is_empty()) {
+                name.to_string()
+            } else if el.tag == "Text" && el.children.len() == 1 {
+                if let ChildNode::Text { name, value, .. } = &el.children[0] {
+                    format_text_label(name.as_deref(), value)
+                } else {
+                    el.tag.clone()
+                }
+            } else {
+                el.tag.clone()
+            };
+            out.insert(el.id.clone(), label);
+        }
+        for ch in &el.children {
+            match ch {
+                ChildNode::Element(child_el) => walk(child_el, out),
+                ChildNode::Text {
+                    id, name, value, ..
+                } if !id.is_empty() => {
+                    out.insert(id.clone(), format_text_label(name.as_deref(), value));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut labels = BTreeMap::new();
+    for doc in graph.documents.values() {
+        for comp in &doc.components {
+            if let Some(ref render) = comp.render {
+                walk(render, &mut labels);
+            }
+        }
+    }
+    labels
 }
 
 fn extract_native_frames(graph: &PcGraph, previewable_components: &[String]) -> Vec<Value> {
@@ -107,9 +163,10 @@ fn extract_native_frames(graph: &PcGraph, previewable_components: &[String]) -> 
     frames
 }
 
-use crate::compose::compile_compose;
+use crate::compose::{compile_compose_with_options, ComposeOptions};
 use crate::schema::{compose_schema, swiftui_schema};
-use crate::swift::{compile_swiftui, compile_swiftui_with_options, SwiftUiOptions};
+use crate::swift::{compile_swiftui_with_options, SwiftUiOptions};
+use crate::collect_platform_bindings;
 
 pub fn swiftui_capabilities() -> EngineCapabilities {
     EngineCapabilities {
@@ -142,7 +199,11 @@ pub fn swiftui_capabilities() -> EngineCapabilities {
             measurements: vec![],
             drop_placements: vec![],
         }),
-        composition: None,
+        composition: Some(EngineCompositionCapabilities {
+            mountable: true,
+            accepts_child_targets: Vec::new(),
+            intrinsic_aspect: None,
+        }),
         preview_policy: None,
         supports_node_rects: true,
         supports_computed_props: false,
@@ -154,21 +215,42 @@ pub fn swiftui_capabilities() -> EngineCapabilities {
         supports_roll_sweep: false,
         supports_cutout: false,
         supports_multi_surface: false,
-        supports_child_mounts: false,
+        supports_child_mounts: true,
         supports_bundle_export: false,
     }
 }
 
-fn element_to_rendered_node(el: &ElementNode) -> RenderedNode {
+fn element_to_rendered_node(
+    graph: &PcGraph,
+    file: &str,
+    entry_target: &str,
+    el: &ElementNode,
+) -> RenderedNode {
     let label = el
         .name
         .as_deref()
         .map(|n| format!("{} ({n})", el.tag))
         .unwrap_or_else(|| el.tag.clone());
+    let mount_target = graph
+        .resolve_component(file, el.namespace.as_deref(), &el.tag)
+        .and_then(|(target_file, _)| graph.documents.get(&target_file))
+        .map(|doc| doc.effective_target())
+        .filter(|t| *t != "any" && *t != entry_target)
+        .map(str::to_string);
     let mut children = Vec::new();
     for ch in &el.children {
         match ch {
-            ChildNode::Element(child_el) => children.push(element_to_rendered_node(child_el)),
+            ChildNode::Element(child_el) => {
+                children.push(element_to_rendered_node(graph, file, entry_target, child_el));
+            }
+            ChildNode::Slot { children: slot_children, .. }
+            | ChildNode::Insert { children: slot_children, .. } => {
+                for sc in slot_children {
+                    if let ChildNode::Element(child_el) = sc {
+                        children.push(element_to_rendered_node(graph, file, entry_target, child_el));
+                    }
+                }
+            }
             ChildNode::Text { id, name, .. } if !id.is_empty() => {
                 children.push(RenderedNode {
                     id: id.clone(),
@@ -192,13 +274,86 @@ fn element_to_rendered_node(el: &ElementNode) -> RenderedNode {
         instance_id: None,
         label,
         kind: el.tag.clone(),
-        mount_target: None,
+        mount_target,
         children,
     }
 }
 
 /// First-party [`PaperclipTargetEngine`] for `target swiftui`.
 pub struct SwiftUiTargetEngine;
+
+impl SwiftUiTargetEngine {
+    /// Compile a `target swiftui` graph using an explicit [`TargetSchemaRegistry`] so
+    /// `platform_bindings` (e.g. `custom/lottie` -> `DotworkLottieView`) are emitted in both
+    /// `swift` and `instrumentedSwift`.
+    pub fn compile_with_registry(
+        &self,
+        graph: &PcGraph,
+        registry: &TargetSchemaRegistry,
+    ) -> Result<EngineCompileOutput, String> {
+        let ctx = EngineCompileContext {
+            schema_registry: Some(registry),
+            ..EngineCompileContext::default()
+        };
+        self.compile_with_context(graph, &ctx)
+    }
+
+    fn compile_inner(
+        &self,
+        graph: &PcGraph,
+        platform_bindings: BTreeMap<String, paperclip::PlatformAdapterBinding>,
+    ) -> Result<EngineCompileOutput, String> {
+        let compiled = compile_swiftui_with_options(
+            graph,
+            &SwiftUiOptions {
+                platform_bindings: platform_bindings.clone(),
+                ..Default::default()
+            },
+        )?;
+        let instrumented = compile_swiftui_with_options(
+            graph,
+            &SwiftUiOptions {
+                instrument_bounds: true,
+                emit_previews: false,
+                platform_bindings,
+                ..Default::default()
+            },
+        )?;
+        let mut nodes = Vec::new();
+        if let Ok(entry_doc) = graph.entry_doc() {
+            for comp in &entry_doc.components {
+                if let Some(ref render) = comp.render {
+                    nodes.push(element_to_rendered_node(graph, &graph.entry, "swiftui", render));
+                }
+            }
+        }
+        let default_component = compiled
+            .previewable_components
+            .last()
+            .cloned()
+            .or_else(|| compiled.emitted_components.last().cloned());
+        let frames = extract_native_frames(graph, &compiled.previewable_components);
+        let text_node_ids = collect_literal_text_node_ids(graph);
+        let node_labels = collect_node_labels(graph);
+        Ok(EngineCompileOutput {
+            target_id: "swiftui".to_string(),
+            capabilities: swiftui_capabilities(),
+            nodes,
+            payload: json!({
+                "swift": compiled.swift,
+                "instrumentedSwift": instrumented.swift,
+                "emittedComponents": compiled.emitted_components,
+                "previewableComponents": compiled.previewable_components,
+                "emittedTypes": compiled.emitted_types,
+                "defaultComponent": default_component,
+                "frames": frames,
+                "textNodeIds": text_node_ids,
+                "nodeLabels": node_labels,
+            }),
+            mounted_artifacts: BTreeMap::new(),
+        })
+    }
+}
 
 impl PaperclipTargetEngine for SwiftUiTargetEngine {
     fn target_id(&self) -> &str {
@@ -218,46 +373,19 @@ impl PaperclipTargetEngine for SwiftUiTargetEngine {
     }
 
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
-        let compiled = compile_swiftui(graph)?;
-        let instrumented = compile_swiftui_with_options(
-            graph,
-            &SwiftUiOptions {
-                instrument_bounds: true,
-                emit_previews: false,
-                ..Default::default()
-            },
-        )?;
-        let mut nodes = Vec::new();
-        if let Ok(entry_doc) = graph.entry_doc() {
-            for comp in &entry_doc.components {
-                if let Some(ref render) = comp.render {
-                    nodes.push(element_to_rendered_node(render));
-                }
-            }
-        }
-        let default_component = compiled
-            .previewable_components
-            .last()
-            .cloned()
-            .or_else(|| compiled.emitted_components.last().cloned());
-        let frames = extract_native_frames(graph, &compiled.previewable_components);
-        let text_node_ids = collect_literal_text_node_ids(graph);
-        Ok(EngineCompileOutput {
-            target_id: "swiftui".to_string(),
-            capabilities: swiftui_capabilities(),
-            nodes,
-            payload: json!({
-                "swift": compiled.swift,
-                "instrumentedSwift": instrumented.swift,
-                "emittedComponents": compiled.emitted_components,
-                "previewableComponents": compiled.previewable_components,
-                "emittedTypes": compiled.emitted_types,
-                "defaultComponent": default_component,
-                "frames": frames,
-                "textNodeIds": text_node_ids,
-            }),
-            mounted_artifacts: BTreeMap::new(),
-        })
+        self.compile_inner(graph, BTreeMap::new())
+    }
+
+    fn compile_with_context(
+        &self,
+        graph: &PcGraph,
+        ctx: &EngineCompileContext<'_>,
+    ) -> Result<EngineCompileOutput, String> {
+        let bindings = ctx
+            .schema_registry
+            .map(|reg| collect_platform_bindings(reg, "swiftui"))
+            .unwrap_or_default();
+        self.compile_inner(graph, bindings)
     }
 }
 
@@ -330,18 +458,37 @@ impl PaperclipTargetEngine for ComposeTargetEngine {
     }
 
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
-        let compiled = compile_compose(graph)?;
+        self.compile_with_context(graph, &EngineCompileContext::default())
+    }
+
+    fn compile_with_context(
+        &self,
+        graph: &PcGraph,
+        ctx: &EngineCompileContext<'_>,
+    ) -> Result<EngineCompileOutput, String> {
+        let platform_bindings = ctx
+            .schema_registry
+            .map(|reg| collect_platform_bindings(reg, "compose"))
+            .unwrap_or_default();
+        let compiled = compile_compose_with_options(
+            graph,
+            &ComposeOptions {
+                platform_bindings,
+                ..Default::default()
+            },
+        )?;
         let mut nodes = Vec::new();
         if let Ok(entry_doc) = graph.entry_doc() {
             for comp in &entry_doc.components {
                 if let Some(ref render) = comp.render {
-                    nodes.push(element_to_rendered_node(render));
+                    nodes.push(element_to_rendered_node(graph, &graph.entry, "compose", render));
                 }
             }
         }
         let default_component = compiled.emitted_components.last().cloned();
         let frames = extract_native_frames(graph, &compiled.emitted_components);
         let text_node_ids = collect_literal_text_node_ids(graph);
+        let node_labels = collect_node_labels(graph);
         Ok(EngineCompileOutput {
             target_id: "compose".to_string(),
             capabilities: compose_capabilities(),
@@ -354,6 +501,7 @@ impl PaperclipTargetEngine for ComposeTargetEngine {
                 "defaultComponent": default_component,
                 "frames": frames,
                 "textNodeIds": text_node_ids,
+                "nodeLabels": node_labels,
             }),
             mounted_artifacts: BTreeMap::new(),
         })
@@ -512,5 +660,126 @@ public component FeedScreen {
         assert_eq!(cframes[0]["y"].as_f64(), Some(40.0));
         assert_eq!(cframes[0]["width"].as_f64(), Some(412.0));
         assert_eq!(cframes[0]["height"].as_f64(), Some(915.0));
+    }
+
+    #[test]
+    fn swiftui_target_engine_mounts_brushwork_and_lottie_with_registry() {
+        use paperclip::engine::EngineRegistry;
+
+        let lottie_schema_json =
+            include_str!("../../../../examples/paperclip/engines/lottie/schema.json");
+        let brushwork_schema_json = r#"{
+            "id": "dotwork/brushwork",
+            "label": "Brushwork",
+            "description": "Portable GPU brushwork",
+            "runtime": "portable-gpu",
+            "mountable": true,
+            "allowUnknownElements": true
+        }"#;
+
+        let mut reg = EngineRegistry::new();
+        reg.register(Box::new(SwiftUiTargetEngine));
+        reg.register_json_schema(lottie_schema_json)
+            .expect("register lottie schema");
+        reg.register_json_schema(brushwork_schema_json)
+            .expect("register brushwork schema");
+
+        let loader = MemoryFileLoader::default()
+            .with_file(
+                "lottie/breathing-dot.pc",
+                r##"
+target custom/lottie
+public component BreathingDot {
+  render Lottie comp(src: "procedural", width: 128, height: 128) {
+    Ellipse core(x: 64, y: 64, width: 48, height: 48, fill: "#52ffd8", motion: "pulse")
+  }
+}
+"##,
+            )
+            .with_file(
+                "brushwork/alien-orb.pc",
+                r##"
+target dotwork/brushwork
+public component AlienOrb {
+  render Book b {}
+}
+"##,
+            )
+            .with_file(
+                "app.pc",
+                r##"
+target swiftui
+import "./lottie/breathing-dot.pc" as spinner
+import "./brushwork/alien-orb.pc" as orb
+
+public component HomeScreen {
+  render VStack {
+    spinner.BreathingDot loader(speed: 1.5, playing: true)
+    orb.AlienOrb hero(accentRole: "#52ffd8")
+  }
+}
+"##,
+            );
+
+        let graph = PcGraph::load("app.pc", &loader).expect("load swiftui app.pc");
+        let diags = paperclip::validate_graph(&graph, &reg.schema_registry());
+        let errors: Vec<_> = diags
+            .iter()
+            .filter(|d| d.severity == paperclip::DiagnosticSeverity::Error)
+            .collect();
+        assert!(errors.is_empty(), "expected 0 validation errors, got: {errors:#?}");
+
+        let out = reg
+            .compile_with_mounts(&graph, &EngineCompileContext::default())
+            .expect("compile_with_mounts for swiftui");
+        assert!(out.capabilities.supports_child_mounts);
+        assert_eq!(out.mounted_artifacts.len(), 2, "expected both child mounts compiled");
+        assert!(
+            out.mounted_artifacts.values().any(|a| a.target_id == "custom/lottie"),
+            "missing custom/lottie mounted artifact"
+        );
+        assert!(
+            out.mounted_artifacts
+                .values()
+                .any(|a| a.target_id == "dotwork/brushwork"),
+            "missing dotwork/brushwork mounted artifact"
+        );
+
+        // Verify RenderedNode tree carries mount_target on both mounted children
+        fn collect_mount_targets(nodes: &[RenderedNode], out: &mut Vec<String>) {
+            for n in nodes {
+                if let Some(ref mt) = n.mount_target {
+                    out.push(mt.clone());
+                }
+                collect_mount_targets(&n.children, out);
+            }
+        }
+        let mut mount_targets = Vec::new();
+        collect_mount_targets(&out.nodes, &mut mount_targets);
+        assert!(mount_targets.contains(&"custom/lottie".to_string()), "{mount_targets:?}");
+        assert!(
+            mount_targets.contains(&"dotwork/brushwork".to_string()),
+            "{mount_targets:?}"
+        );
+
+        // Verify both `swift` and `instrumentedSwift` emit platform-adapter DotworkLottieView
+        // (with asset stem `name: "breathing-dot"` and Swift init arg order `playing` before `speed`)
+        // AND pure-Metal `DotworkView("alien-orb")`, with deduplicated `DotworkPlayer` import.
+        for key in ["swift", "instrumentedSwift"] {
+            let src = out.payload[key].as_str().unwrap_or("");
+            assert!(
+                src.contains("DotworkLottieView(name: \"breathing-dot\", playing: true, speed: 1.5)"),
+                "{key} missing properly ordered DotworkLottieView:\n{src}"
+            );
+            assert!(
+                src.contains("DotworkView(\"alien-orb\")"),
+                "{key} missing DotworkView(\"alien-orb\"):\n{src}"
+            );
+            assert_eq!(
+                src.matches("import DotworkPlayer").count(),
+                1,
+                "{key} must deduplicate DotworkPlayer import:\n{src}"
+            );
+        }
     }
 }

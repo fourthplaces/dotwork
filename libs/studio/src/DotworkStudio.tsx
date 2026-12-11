@@ -532,9 +532,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const hostRef = useRef<StageHost | null>(null);
     const localCursorRef = useRef<[number, number] | null>(null);
     const lastCursorEmitAtRef = useRef<number>(0);
-    const viewportOriginRef = useRef<{ left: number; top: number; w: number; h: number } | null>(
-      null,
-    );
+    const viewportOriginRef = useRef<{
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+      vpW: number;
+      vpH: number;
+    } | null>(null);
     const schedulePresenceSyncRef = useRef<((forcePreview?: boolean) => void) | null>(null);
     const handleSelectPcPageRef = useRef<
       ((path: string, focusComponent?: string, focusNodeId?: string, opts?: { preserveFollow?: boolean }) => void) | null
@@ -2175,11 +2180,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         className="dw-studio-viewport"
         onPointerEnter={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
+          const sz = machine.getState().canvas.size;
           viewportOriginRef.current = {
             left: rect.left,
             top: rect.top,
-            w: rect.width,
-            h: rect.height,
+            width: rect.width,
+            height: rect.height,
+            vpW: sz.width,
+            vpH: sz.height,
           };
         }}
         onPointerMove={(e) => {
@@ -2187,10 +2195,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           const st = machine.getState();
           // Skip cursor world-coord & presence sync work completely when no human peer is present.
           if (!st.session.collaborators.some((p) => p.kind !== 'agent')) return;
+          const sz = st.canvas.size;
           let origin = viewportOriginRef.current;
-          if (!origin) {
+          if (!origin || origin.vpW !== sz.width || origin.vpH !== sz.height) {
             const rect = e.currentTarget.getBoundingClientRect();
-            origin = { left: rect.left, top: rect.top, w: rect.width, h: rect.height };
+            origin = {
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+              vpW: sz.width,
+              vpH: sz.height,
+            };
             viewportOriginRef.current = origin;
           }
           const { x: tx, y: ty, z } = st.canvas.transform;
@@ -2216,8 +2232,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                   viewport: {
                     x: Math.round(tx),
                     y: Math.round(ty),
-                    width: Math.round(origin.w),
-                    height: Math.round(origin.h),
+                    width: Math.round(origin.width),
+                    height: Math.round(origin.height),
                     zoom: Number(safeZ.toFixed(3)),
                   },
                 });

@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lint::color::ContrastPolicy;
+
 /// Severity level for a lint rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -190,6 +192,9 @@ pub struct LintConfig {
     /// Enforce WCAG AA contrast (default `true` in recommended/strict).
     #[serde(default = "default_true", alias = "check_wcag_contrast")]
     pub check_wcag_contrast: bool,
+    /// Readability standard governing static and rendered text contrast checks.
+    #[serde(default, alias = "contrast_policy")]
+    pub contrast_policy: ContrastPolicy,
     /// Ordered import-layer rules (`[[paperclip.lint.layers]]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<LayerRule>,
@@ -245,6 +250,7 @@ impl Default for LintConfig {
             require_logical_properties: false,
             check_unused_public: false,
             check_wcag_contrast: true,
+            contrast_policy: ContrastPolicy::default(),
             layers: Vec::new(),
             overrides: Vec::new(),
         }
@@ -1103,7 +1109,289 @@ pub const ALL_RULES: &[RuleMeta] = &[
         strict: LintLevel::Error,
         description: "Flag explicit native font sizes smaller than 11pt/11sp that impair legibility.",
     },
+    // ── 8. Rendered Accessibility, Optical Craft & Taste Steering Wheel ────────
+    RuleMeta {
+        id: "a11y-rendered-contrast",
+        category: RuleCategory::Tokens,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Verify ground-truth rendered text readability over gradients, frosted glass, images, and shaders.",
+    },
+    RuleMeta {
+        id: "a11y-nontext-contrast",
+        category: RuleCategory::Html,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Require standalone icons, control borders, and interactive cues to achieve >= 3:1 rendered contrast.",
+    },
+    RuleMeta {
+        id: "a11y-focus-ring-visible",
+        category: RuleCategory::Html,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Verify `:focus-visible` renders an unclipped, >= 3:1 visible indicator on interactive controls.",
+    },
+    RuleMeta {
+        id: "a11y-accessible-name",
+        category: RuleCategory::Html,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Require every rendered interactive control to expose a non-empty computed accessible name.",
+    },
+    RuleMeta {
+        id: "a11y-reduced-motion",
+        category: RuleCategory::State,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Off,
+        strict: LintLevel::Warn,
+        description: "Encourage reduced-motion awareness when authoring continuous or large-scale animations.",
+    },
+    RuleMeta {
+        id: "optical-concentric-radius",
+        category: RuleCategory::Css,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Off,
+        strict: LintLevel::Warn,
+        description: "Encourage optically concentric nested border radii (`innerRadius ~= outerRadius - padding`).",
+    },
+    RuleMeta {
+        id: "taste-no-emoji-icons",
+        category: RuleCategory::Html,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Off,
+        strict: LintLevel::Warn,
+        description: "Prefer vector icons over raw emoji characters inside UI chrome and interactive buttons.",
+    },
+    RuleMeta {
+        id: "visual-horizontal-overflow",
+        category: RuleCategory::Css,
+        relaxed: LintLevel::Warn,
+        recommended: LintLevel::Error,
+        strict: LintLevel::Error,
+        description: "Disallow horizontal viewport overflow in rendered mobile and desktop layout checks.",
+    },
+    RuleMeta {
+        id: "visual-text-clipping",
+        category: RuleCategory::Css,
+        relaxed: LintLevel::Warn,
+        recommended: LintLevel::Error,
+        strict: LintLevel::Error,
+        description: "Disallow silent text truncation or clipping inside fixed-size containers.",
+    },
+    RuleMeta {
+        id: "visual-touch-target",
+        category: RuleCategory::Html,
+        relaxed: LintLevel::Off,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Verify interactive controls meet rendered touch/pointer target dimensions.",
+    },
 ];
+
+/// Flat, human-friendly AI Standards view synced bidirectionally with `[paperclip.lint]` in
+/// `dotwork.toml` and surfaced in Dotwork Studio `Project Settings` (`⌘,`) and `⌘/` Spotlight.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStandardsConfig {
+    /// `"freeform"` (relaxed) | `"crafted"` (recommended) | `"strict"`.
+    pub posture: String,
+    /// Active contrast standard (`off` | `wcag-aa` | `wcag-aa+apca` | `apca` | `wcag-aaa`).
+    pub readability: ContrastPolicy,
+    /// Auto-protect text over gradients, frosted glass, images, and shaders (`a11y-rendered-contrast`).
+    pub media_scrims: bool,
+    /// Visible focus rings, accessible names & 44px touch targets.
+    pub focus_ergonomics: bool,
+    /// Concentric border radii & typography ergonomics.
+    pub optical_craft: bool,
+    /// Strict token reuse, mixin discipline & no raw emoji icons.
+    pub tokens_and_restraint: bool,
+    /// Narrow 320px / RTL logical properties & long-text resilience.
+    pub rtl_and_stress: bool,
+}
+
+impl Default for AiStandardsConfig {
+    fn default() -> Self {
+        Self::from_lint_config(&LintConfig::default())
+    }
+}
+
+impl AiStandardsConfig {
+    /// Project a [`LintConfig`] into the flat AI Standards knobs.
+    pub fn from_lint_config(cfg: &LintConfig) -> Self {
+        let posture = match cfg.preset {
+            LintPreset::Off | LintPreset::Relaxed => "freeform",
+            LintPreset::Recommended => "crafted",
+            LintPreset::Strict => "strict",
+        }
+        .to_string();
+
+        let readability = if !cfg.check_wcag_contrast
+            || cfg.effective_level("wcag-contrast", "app.pc") == LintLevel::Off
+        {
+            ContrastPolicy::Off
+        } else {
+            cfg.contrast_policy
+        };
+
+        let on = |rule: &str| cfg.effective_level(rule, "app.pc") != LintLevel::Off;
+
+        Self {
+            posture,
+            readability,
+            media_scrims: on("a11y-rendered-contrast"),
+            focus_ergonomics: on("html-focus-visible")
+                || on("a11y-focus-ring-visible")
+                || on("html-icon-button-label"),
+            optical_craft: on("optical-concentric-radius"),
+            tokens_and_restraint: on("no-magic-color") || on("taste-no-emoji-icons"),
+            rtl_and_stress: cfg.require_logical_properties || on("css-logical-properties"),
+        }
+    }
+
+    /// Apply this flat AI Standards configuration onto a [`LintConfig`], preserving unrelated
+    /// project architecture settings (`layers`, `overrides`, `locked_rules`, etc.).
+    pub fn apply_to_lint_config(&self, cfg: &mut LintConfig) {
+        cfg.preset = match self.posture.trim().to_ascii_lowercase().as_str() {
+            "freeform" | "relaxed" => LintPreset::Relaxed,
+            "strict" => LintPreset::Strict,
+            _ => LintPreset::Recommended,
+        };
+        let enforce = if cfg.preset == LintPreset::Strict {
+            LintLevel::Error
+        } else {
+            LintLevel::Warn
+        };
+
+        cfg.contrast_policy = self.readability;
+        cfg.check_wcag_contrast = self.readability != ContrastPolicy::Off;
+        set_or_clear_rule(
+            cfg,
+            "wcag-contrast",
+            if self.readability == ContrastPolicy::Off {
+                LintLevel::Off
+            } else {
+                enforce
+            },
+        );
+        set_or_clear_rule(
+            cfg,
+            "a11y-rendered-contrast",
+            if self.media_scrims && self.readability != ContrastPolicy::Off {
+                enforce
+            } else {
+                LintLevel::Off
+            },
+        );
+        for rule in [
+            "html-focus-visible",
+            "html-icon-button-label",
+            "a11y-focus-ring-visible",
+            "a11y-accessible-name",
+            "a11y-nontext-contrast",
+            "visual-touch-target",
+        ] {
+            set_or_clear_rule(
+                cfg,
+                rule,
+                if self.focus_ergonomics {
+                    enforce
+                } else {
+                    LintLevel::Off
+                },
+            );
+        }
+        set_or_clear_rule(
+            cfg,
+            "optical-concentric-radius",
+            if self.optical_craft {
+                LintLevel::Warn
+            } else {
+                LintLevel::Off
+            },
+        );
+        for rule in ["no-magic-color", "no-magic-spacing", "prefer-mixin"] {
+            set_or_clear_rule(
+                cfg,
+                rule,
+                if self.tokens_and_restraint {
+                    enforce
+                } else {
+                    LintLevel::Off
+                },
+            );
+        }
+        set_or_clear_rule(
+            cfg,
+            "taste-no-emoji-icons",
+            if self.tokens_and_restraint {
+                LintLevel::Warn
+            } else {
+                LintLevel::Off
+            },
+        );
+        cfg.require_logical_properties = self.rtl_and_stress;
+        set_or_clear_rule(
+            cfg,
+            "css-logical-properties",
+            if self.rtl_and_stress {
+                LintLevel::Warn
+            } else {
+                LintLevel::Off
+            },
+        );
+    }
+
+    /// Render the minimal `[paperclip.lint]` TOML section representing this configuration.
+    pub fn to_toml_snippet(&self) -> String {
+        let mut cfg = LintConfig::default();
+        self.apply_to_lint_config(&mut cfg);
+        let preset_str = match cfg.preset {
+            LintPreset::Off => "off",
+            LintPreset::Relaxed => "relaxed",
+            LintPreset::Recommended => "recommended",
+            LintPreset::Strict => "strict",
+        };
+        let mut lines = vec![
+            "[paperclip.lint]".to_string(),
+            format!("preset = \"{preset_str}\""),
+            format!("contrast_policy = \"{}\"", cfg.contrast_policy.as_str()),
+        ];
+        if !cfg.check_wcag_contrast {
+            lines.push("check_wcag_contrast = false".to_string());
+        }
+        if cfg.require_logical_properties {
+            lines.push("require_logical_properties = true".to_string());
+        }
+        if !cfg.rules.is_empty() {
+            lines.push(String::new());
+            lines.push("[paperclip.lint.rules]".to_string());
+            for (k, v) in &cfg.rules {
+                lines.push(format!("\"{k}\" = \"{}\"", v.as_str()));
+            }
+        }
+        lines.join("\n")
+    }
+}
+
+fn set_or_clear_rule(cfg: &mut LintConfig, rule_id: &str, desired: LintLevel) {
+    let default_level = lookup_rule_meta(rule_id)
+        .map(|m| match cfg.preset {
+            LintPreset::Off => LintLevel::Off,
+            LintPreset::Relaxed => m.relaxed,
+            LintPreset::Recommended => m.recommended,
+            LintPreset::Strict => m.strict,
+        })
+        .unwrap_or(LintLevel::Off);
+    if desired == default_level {
+        cfg.rules.remove(rule_id);
+    } else {
+        cfg.rules.insert(rule_id.to_string(), desired);
+    }
+}
 
 pub fn lookup_rule_meta(rule_id: &str) -> Option<&'static RuleMeta> {
     let bare = normalize_rule_id(rule_id);

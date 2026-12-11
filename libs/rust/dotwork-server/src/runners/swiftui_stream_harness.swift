@@ -213,6 +213,245 @@ public struct DotworkView: View {
         return Color(red: r, green: g, blue: b)
     }
 }
+
+public struct DotworkLottieView: View {
+    public let name: String
+    public let bundle: Bundle
+    private var playing: Bool
+    private var progress: Double?
+    private var speed: Double
+    private var loopMode: String
+    private var direction: String
+    private var marker: String?
+    private var fit: String
+    private var tintColor: Color?
+    private var tintHex: String?
+    private var colorSlots: [String: String]
+
+    public init(
+        name: String,
+        bundle: Bundle = .main,
+        playing: Bool = true,
+        progress: Double? = nil,
+        speed: Double = 1.0,
+        loopMode: String = "loop",
+        direction: String = "forward",
+        marker: String? = nil,
+        fit: String = "contain",
+        color: Color? = nil,
+        colorSlots: [String: String] = [:]
+    ) {
+        self.name = name
+        self.bundle = bundle
+        self.playing = playing
+        self.progress = progress
+        self.speed = speed
+        self.loopMode = loopMode
+        self.direction = direction
+        self.marker = marker
+        self.fit = fit
+        self.tintColor = color
+        self.tintHex = nil
+        self.colorSlots = colorSlots
+    }
+
+    public init(
+        name: String,
+        bundle: Bundle = .main,
+        playing: Bool = true,
+        progress: Double? = nil,
+        speed: Double = 1.0,
+        loopMode: String = "loop",
+        direction: String = "forward",
+        marker: String? = nil,
+        fit: String = "contain",
+        color: String,
+        colorSlots: [String: String] = [:]
+    ) {
+        self.name = name
+        self.bundle = bundle
+        self.playing = playing
+        self.progress = progress
+        self.speed = speed
+        self.loopMode = loopMode
+        self.direction = direction
+        self.marker = marker
+        self.fit = fit
+        self.tintColor = nil
+        self.tintHex = color
+        self.colorSlots = colorSlots
+    }
+
+    public func playing(_ isPlaying: Bool) -> DotworkLottieView { var c = self; c.playing = isPlaying; return c }
+    public func progress(_ value: Double?) -> DotworkLottieView { var c = self; c.progress = value; return c }
+    public func speed(_ multiplier: Double) -> DotworkLottieView { var c = self; c.speed = multiplier; return c }
+    public func loopMode(_ mode: String) -> DotworkLottieView { var c = self; c.loopMode = mode; return c }
+    public func direction(_ dir: String) -> DotworkLottieView { var c = self; c.direction = dir; return c }
+    public func marker(_ name: String?) -> DotworkLottieView { var c = self; c.marker = name; return c }
+    public func fit(_ mode: String) -> DotworkLottieView { var c = self; c.fit = mode; return c }
+    public func colorSlot(_ match: String, color hex: String) -> DotworkLottieView { var c = self; c.colorSlots[match] = hex; return c }
+
+    public var body: some View {
+        let parsed = Self.loadDoc(name: name, bundle: bundle)
+        Group {
+            if let doc = parsed {
+                Canvas { context, size in
+                    Self.draw(doc: doc, into: &context, size: size, progress: progress ?? 0.25, fit: fit, tintColor: tintColor, tintHex: tintHex, colorSlots: colorSlots)
+                }
+            } else {
+                ZStack {
+                    Circle()
+                        .strokeBorder(tintColor ?? .accentColor, lineWidth: 2)
+                        .opacity(0.65)
+                        .padding(3)
+                    Text("\(name) · Lottie")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .accessibilityLabel("DotworkLottieView:\(name)")
+    }
+
+    private static func loadDoc(name: String, bundle: Bundle) -> [String: Any]? {
+        if let dir = ProcessInfo.processInfo.environment["DOTWORK_PREVIEW_RESOURCES_DIR"], !dir.isEmpty {
+            let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).json")
+            if let data = try? Data(contentsOf: url),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            {
+                return obj
+            }
+        }
+        if let url = bundle.url(forResource: name, withExtension: "json"),
+           let data = try? Data(contentsOf: url),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            return obj
+        }
+        return nil
+    }
+
+    private static func numVal(_ raw: Any?, _ fallback: Double) -> Double {
+        (raw as? NSNumber)?.doubleValue ?? fallback
+    }
+
+    private static func vecVal(_ raw: Any?, _ fallback: [Double]) -> [Double] {
+        guard let dict = raw as? [String: Any] else { return fallback }
+        if let nums = dict["k"] as? [NSNumber] { return nums.map { $0.doubleValue } }
+        if let kfs = dict["k"] as? [[String: Any]], let first = kfs.first, let s = first["s"] as? [NSNumber] {
+            return s.map { $0.doubleValue }
+        }
+        return fallback
+    }
+
+    private static func scalarVal(_ raw: Any?, _ fallback: Double) -> Double {
+        guard let dict = raw as? [String: Any] else { return fallback }
+        if let n = dict["k"] as? NSNumber { return n.doubleValue }
+        if let kfs = dict["k"] as? [[String: Any]], let first = kfs.first, let s = first["s"] as? [NSNumber], let v = s.first {
+            return v.doubleValue
+        }
+        return fallback
+    }
+
+    private static func parseHex(_ raw: String) -> Color {
+        let s = raw.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard s.count >= 6, let n = UInt64(s.prefix(6), radix: 16) else { return .accentColor }
+        return Color(red: Double((n >> 16) & 0xFF) / 255.0, green: Double((n >> 8) & 0xFF) / 255.0, blue: Double(n & 0xFF) / 255.0)
+    }
+
+    private static func draw(
+        doc: [String: Any],
+        into context: inout GraphicsContext,
+        size: CGSize,
+        progress: Double,
+        fit: String,
+        tintColor: Color?,
+        tintHex: String?,
+        colorSlots: [String: String]
+    ) {
+        let w = max(1, numVal(doc["w"], 512))
+        let h = max(1, numVal(doc["h"], 512))
+        guard size.width > 0, size.height > 0 else { return }
+        let sc = fit.lowercased() == "cover" ? max(size.width / w, size.height / h) : min(size.width / w, size.height / h)
+        let sx = fit.lowercased() == "fill" ? size.width / w : sc
+        let sy = fit.lowercased() == "fill" ? size.height / h : sc
+        let ox = (size.width - w * sx) * 0.5
+        let oy = (size.height - h * sy) * 0.5
+        let layers = (doc["layers"] as? [[String: Any]]) ?? []
+        for layer in layers.reversed() {
+            if (layer["hd"] as? Bool) == true { continue }
+            guard (layer["ty"] as? NSNumber)?.intValue == 4 else { continue }
+            let nm = layer["nm"] as? String ?? ""
+            let ks = (layer["ks"] as? [String: Any]) ?? [:]
+            let pos = vecVal(ks["p"], [w * 0.5, h * 0.5])
+            let lsc = vecVal(ks["s"], [100, 100])
+            let rot = scalarVal(ks["r"], 0)
+            let opa = max(0, min(1, scalarVal(ks["o"], 100) / 100.0))
+            let overrideHex = colorSlots[nm] ?? colorSlots["*"] ?? tintHex
+            let ovColor = overrideHex.map { parseHex($0) } ?? tintColor
+            context.drawLayer { lctx in
+                lctx.opacity = opa
+                lctx.translateBy(x: ox + pos[0] * sx, y: oy + pos[1] * sy)
+                lctx.scaleBy(x: sx * (lsc[0] / 100.0), y: sy * ((lsc.count > 1 ? lsc[1] : lsc[0]) / 100.0))
+                lctx.rotate(by: .degrees(rot))
+                let groups = (layer["shapes"] as? [[String: Any]]) ?? []
+                for gr in groups {
+                    guard (gr["ty"] as? String) == "gr", let items = gr["it"] as? [[String: Any]] else { continue }
+                    var path: Path?
+                    var fillCol: Color?
+                    var strokeCol: Color?
+                    var strokeW: Double = 0
+                    var trimEnd: Double?
+                    for it in items {
+                        switch it["ty"] as? String ?? "" {
+                        case "rc":
+                            let sz = vecVal(it["s"], [100, 100])
+                            let r = scalarVal(it["r"], 0)
+                            path = Path(roundedRect: CGRect(x: -sz[0] * 0.5, y: -sz[1] * 0.5, width: sz[0], height: sz[1]), cornerRadius: min(r, min(sz[0], sz[1]) * 0.5))
+                        case "el":
+                            let sz = vecVal(it["s"], [100, 100])
+                            path = Path(ellipseIn: CGRect(x: -sz[0] * 0.5, y: -sz[1] * 0.5, width: sz[0], height: sz[1]))
+                        case "sr":
+                            let isStar = ((it["sy"] as? NSNumber)?.intValue ?? 1) == 1
+                            let pts = max(3, Int(scalarVal(it["pt"], 5).rounded()))
+                            let orVal = scalarVal(it["or"], 40)
+                            let irVal = scalarVal(it["ir"], orVal * 0.46)
+                            var p = Path()
+                            let total = isStar ? pts * 2 : pts
+                            for i in 0..<total {
+                                let a = -Double.pi * 0.5 + Double(i) * 2.0 * Double.pi / Double(total)
+                                let rr = (isStar && i % 2 == 1) ? irVal : orVal
+                                let pt = CGPoint(x: cos(a) * rr, y: sin(a) * rr)
+                                if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+                            }
+                            p.closeSubpath()
+                            path = p
+                        case "fl":
+                            let c = vecVal(it["c"], [0.5, 0.25, 0.9, 1])
+                            fillCol = Color(red: c[0], green: c.count > 1 ? c[1] : 1, blue: c.count > 2 ? c[2] : 1, opacity: c.count > 3 ? c[3] : 1)
+                        case "st":
+                            let c = vecVal(it["c"], [0.32, 1.0, 0.85, 1])
+                            strokeCol = Color(red: c[0], green: c.count > 1 ? c[1] : 1, blue: c.count > 2 ? c[2] : 1, opacity: c.count > 3 ? c[3] : 1)
+                            strokeW = scalarVal(it["w"], 4)
+                        case "tm":
+                            trimEnd = max(0.05, min(1.0, scalarVal(it["e"], 100) / 100.0))
+                        default:
+                            break
+                        }
+                    }
+                    if var p = path {
+                        if let te = trimEnd { p = p.trimmedPath(from: 0, to: max(te, progress)) }
+                        if let fc = ovColor ?? fillCol { lctx.fill(p, with: .color(fc)) }
+                        if let sc = ovColor ?? strokeCol, strokeW > 0 {
+                            lctx.stroke(p, with: .color(sc), style: StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 #endif
 
 // --- Generated Paperclip SwiftUI Source ---

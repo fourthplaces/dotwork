@@ -1523,3 +1523,119 @@ test('HtmlPatchSurface.measureNodeRects skips getComputedStyle for unrotated ele
 
   surface.dispose();
 });
+
+test('HtmlPatchSurface preserves off-screen content-visibility:auto frame bounds without querying skipped descendants and invalidates on updateFrameBounds/addFrame', () => {
+  const doc = new MockDocument();
+  const host = doc.createElement('div');
+  let visibilityChanges = 0;
+
+  const surface = new HtmlPatchSurface(host as unknown as HTMLElement, {
+    registry: new RenderEngineRegistry(),
+    doc: doc as unknown as Document,
+    useShadowDom: false,
+    onFrameVisibilityChanged: () => {
+      visibilityChanges += 1;
+    },
+  });
+
+  // Track `contentvisibilityautostatechange` listeners registered on frame wrappers.
+  const listenersByEl = new WeakMap<MockElement, Array<(ev: { skipped: boolean }) => void>>();
+  const origCreateElement = doc.createElement.bind(doc);
+  doc.createElement = (tag: string) => {
+    const el = origCreateElement(tag);
+    (el as unknown as { addEventListener?: (type: string, fn: (ev: { skipped: boolean }) => void) => void }).addEventListener = (
+      type,
+      fn,
+    ) => {
+      if (type === 'contentvisibilityautostatechange') {
+        const list = listenersByEl.get(el) ?? [];
+        list.push(fn);
+        listenersByEl.set(el, list);
+      }
+    };
+    return el;
+  };
+
+  surface.renderInitial({
+    components: [
+      {
+        name: 'ScreenA',
+        isPublic: true,
+        variants: [],
+        frame: { x: 0, y: 0, width: 320, height: 640 },
+        rootClass: 'a_0',
+        root: { kind: 'element', sourceId: 'a-root', tag: 'div', className: 'a_0', children: [] },
+      },
+      {
+        name: 'ScreenB',
+        isPublic: true,
+        variants: [],
+        frame: { x: 5000, y: 0, width: 360, height: 720 },
+        rootClass: 'b_0',
+        root: {
+          kind: 'element',
+          sourceId: 'b-root',
+          tag: 'div',
+          className: 'b_0',
+          children: [
+            { kind: 'element', sourceId: 'b-child', tag: 'span', className: '', children: [] },
+          ],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  });
+
+  const rootEl = surface.getRootElement() as unknown as MockElement;
+  const frameWrappers = rootEl.childNodes.filter(
+    (n): n is MockElement =>
+      n instanceof MockElement && n.getAttribute('data-pc-frame-index') !== null,
+  );
+  assert.equal(frameWrappers.length, 2);
+  assert.equal(frameWrappers[1]!.style.contentVisibility, 'auto');
+
+  // Mark frame 1 skipped (off-screen) via native `contentvisibilityautostatechange`.
+  for (const fn of listenersByEl.get(frameWrappers[1]!) ?? []) {
+    fn({ skipped: true });
+  }
+  let skippedChildRectReads = 0;
+  const skippedChild = frameWrappers[1]!.querySelectorAll('[data-pc-node-id]')[0]!;
+  skippedChild.getBoundingClientRect = () => {
+    skippedChildRectReads += 1;
+    return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+  };
+
+  // Measure rects: off-screen frame 1 must NOT read descendant DOM rects, yet must preserve exact `@frame` bounds!
+  const m1 = surface.measureNodeRects();
+  assert.equal(skippedChildRectReads, 0);
+  assert.deepEqual(m1.boxes['frame:1'], { x: 5000, y: 0, width: 360, height: 720 });
+  assert.equal(surface.getVisibleNodeElements().length, 1);
+
+  // Updating off-screen frame bounds invalidates its cached rect immediately.
+  surface.applyPatches([
+    { op: 'updateFrameBounds', index: 1, bounds: { x: 6400, y: 120, width: 420, height: 800 } },
+  ]);
+  const m2 = surface.measureNodeRects();
+  assert.equal(skippedChildRectReads, 0);
+  assert.deepEqual(m2.boxes['frame:1'], { x: 6400, y: 120, width: 420, height: 800 });
+
+  // Un-skipping frame 1 when scrolled into view notifies `onFrameVisibilityChanged`.
+  for (const fn of listenersByEl.get(frameWrappers[1]!) ?? []) {
+    fn({ skipped: false });
+  }
+  assert.equal(visibilityChanges, 1);
+  assert.equal(surface.getVisibleNodeElements().length, 3);
+
+  // Switching to Preview mode clears `content-visibility: auto` and resets skipped state cleanly.
+  for (const fn of listenersByEl.get(frameWrappers[1]!) ?? []) {
+    fn({ skipped: true });
+  }
+  surface.setRenderMode('preview');
+  assert.equal(frameWrappers[1]!.style.contentVisibility, '');
+  assert.equal(surface.getVisibleNodeElements().length, 3);
+
+  surface.dispose();
+});

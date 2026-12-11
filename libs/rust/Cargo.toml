@@ -29,6 +29,10 @@ members = [
     "dotwork-mcp-schema",
     # Paperclip (.pc) Language Server Protocol (LSP) server (`pc-lsp`) for IDE DX.
     "paperclip-lsp",
+    # Pure, zero-I/O portable designer interaction core (selection, scopes, gestures, cancellation).
+    "dotwork-designer-core",
+    # Lean WASM bindings over dotwork-designer-core (kept strictly separate from `dotwork-wasm` / `pkg-player`).
+    "dotwork-designer-wasm",
     # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`).
     "dotwork-server",
 ]
@@ -62,6 +66,7 @@ naga = { version = "24", features = ["wgsl-in", "msl-out", "glsl-out", "spv-out"
 bytemuck = { version = "1.21", features = ["derive"] }
 
 dotwork-runtime = { path = "dotwork-runtime", default-features = false }
+dotwork-designer-core = { path = "dotwork-designer-core" }
 dotwork-compiler = { path = "dotwork-compiler" }
 dotwork-headless-render = { path = "dotwork-headless-render", default-features = false }
 dotwork-player-ffi = { path = "dotwork-player-ffi" }

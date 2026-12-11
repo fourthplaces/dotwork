@@ -2,9 +2,21 @@
   "id": "custom/lottie",
   "label": "Lottie Motion",
   "description": "Full Bodymovin Lottie (.json / .lottie) rendering, live layer & token-color editing, and declarative vibe-coded Lottie authoring engine.",
-  "runtime": "web-dom",
+  "runtime": "platform-adapter",
   "mountable": true,
   "embedModes": ["layer"],
+  "platforms": ["web", "ios", "macos"],
+  "platformBindings": {
+    "web": {
+      "engine": "./engine.ts"
+    },
+    "swiftui": {
+      "import": "DotworkPlayer",
+      "view": "DotworkLottieView",
+      "assetArg": "name",
+      "argOrder": ["name", "playing", "progress", "speed", "loopMode", "direction", "marker", "fit", "color", "colorSlots"]
+    }
+  },
   "allowUnknownElements": false,
   "elements": [
     {

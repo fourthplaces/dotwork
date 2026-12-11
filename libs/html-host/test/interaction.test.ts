@@ -131,6 +131,8 @@ class FakeDoc {
       marginLeft: '0px',
       display: 'flex',
       flexDirection: 'column',
+      transform: el.style.transform ?? 'none',
+      transformOrigin: el.style.transformOrigin ?? '0px 0px',
     }),
   };
 
@@ -1153,4 +1155,91 @@ test('HtmlStageHost interaction.hitTestBox resolves artboards, excludes enclosin
   );
 
   host.dispose();
+});
+
+test('HtmlInteractionHost.hitTestBox inverse-transforms all 4 corners for a 45-degree rotated mount (no line collapse)', async () => {
+  const { createHtmlInteractionHost } = await import('../src/interaction.ts');
+  const doc = new FakeDoc();
+  const rootEl = doc.createElement('div');
+  rootEl.offsetWidth = 800;
+  rootEl.offsetHeight = 600;
+  rootEl.rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
+
+  const mountEl = doc.createElement('div');
+  mountEl.offsetWidth = 300;
+  mountEl.offsetHeight = 300;
+  mountEl.setAttribute('data-pc-source-id', 'mount_rot');
+  // 45-degree rotation: cos(45)=sin(45)=0.7071067811865476
+  const s = Math.SQRT1_2;
+  mountEl.style.transform = `matrix(${s}, ${s}, ${-s}, ${s}, 0, 0)`;
+  rootEl.appendChild(mountEl);
+
+  let receivedChildStart: { x: number; y: number } | null = null;
+  let receivedChildCurrent: { x: number; y: number } | null = null;
+
+  const fakeChildMount = {
+    virtId: 'mount_rot',
+    nodeId: 'mount_rot',
+    container: mountEl,
+    host: {
+      interaction: {
+        async hitTestBox(req: { requestId: number; start: { x: number; y: number }; current: { x: number; y: number } }) {
+          receivedChildStart = req.start;
+          receivedChildCurrent = req.current;
+          return {
+            requestId: req.requestId,
+            revision: 1,
+            targets: [
+              {
+                ref: {
+                  targetId: 'dotwork/brushwork',
+                  surfaceId: 'mount_rot',
+                  mountPath: [],
+                  runtimeId: 'bird-1',
+                  virtId: 'bird-1',
+                },
+                label: 'Bird',
+                role: 'object',
+                selectable: true,
+                drillable: false,
+                overlays: [],
+              },
+            ],
+          };
+        },
+      },
+    },
+  };
+
+  const fakeSurface = {
+    getRootElement: () => rootEl as unknown as HTMLElement,
+    getMountManager: () => ({
+      getByVirtId: (id: string) => (id === 'mount_rot' ? fakeChildMount : undefined),
+    }),
+    getChildMounts: () => new Map([['mount_rot', fakeChildMount]]),
+  };
+
+  const interaction = createHtmlInteractionHost({
+    surfaces: new Map([['main', fakeSurface as never]]),
+    registry: new RenderEngineRegistry(),
+    getRevision: () => 1,
+    getActiveMountScope: () => 'mount_rot',
+  });
+
+  // Square marquee whose two opposite corners (100,100) and (200,200) lie on the exact 45° diagonal.
+  // Inverse-transforming only 2 corners collapses height to 0; inverse-transforming all 4 corners yields a ~141x141 AABB!
+  const res = await interaction.hitTestBox({
+    requestId: 7,
+    surfaceId: 'main',
+    start: { x: 100, y: 100 },
+    current: { x: 200, y: 200 },
+  });
+
+  assert.ok(receivedChildStart && receivedChildCurrent, 'child mount hitTestBox should be called');
+  const childW = Math.abs(receivedChildCurrent!.x - receivedChildStart!.x);
+  const childH = Math.abs(receivedChildCurrent!.y - receivedChildStart!.y);
+  assert.ok(childW > 130, `expected non-collapsed rotated marquee width (~141), got ${childW}`);
+  assert.ok(childH > 130, `expected non-collapsed rotated marquee height (~141), got ${childH}`);
+  assert.equal(res.targets.length, 1);
+  assert.deepEqual(res.targets[0]?.ref.mountPath, ['mount_rot']);
 });

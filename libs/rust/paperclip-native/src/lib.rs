@@ -32,9 +32,9 @@ pub use style_model::{
     SWIFTUI_INHERITABLE_PROPS,
 };
 pub use swift::{
-    compile_swiftui, compile_swiftui_app, compile_swiftui_with_options,
-    swift_paperclip_provenance_runtime, swift_paperclip_runtime, SwiftUiAppFile, SwiftUiAppOutput,
-    SwiftUiOptions, SwiftUiOutput,
+    compile_swiftui, compile_swiftui_app, compile_swiftui_app_with_options,
+    compile_swiftui_with_options, swift_paperclip_provenance_runtime, swift_paperclip_runtime,
+    SwiftUiAppFile, SwiftUiAppOutput, SwiftUiOptions, SwiftUiOutput,
 };
 
 /// Extract all `platform_bindings` entries for a given native platform key (`"swiftui"` or

@@ -249,4 +249,129 @@ describe('createMarqueeController (pure DOM gesture controller)', () => {
     );
     ctrl.dispose();
   });
+
+  it('enforces 5-tuple async hitTestBox fence (pointer-up -> new pointer-down -> delayed commit rejected, doc/surface/rev fenced)', async () => {
+    const fake = createFakeEnv();
+    const target = makeTarget({ left: 0, top: 0, width: 800, height: 600 });
+    const selections: MarqueeSelectEmission[] = [];
+    let fence = { docGeneration: 1, surfaceId: 'main', layoutRevision: 5 };
+
+    const pending: Array<{ req: HitTestBoxRequest; resolve: (r: HitTestBoxResult) => void }> = [];
+    const interaction: StageInteractionHost = {
+      async hitTest() {
+        return { requestId: 0, revision: 5, target: null, path: [] };
+      },
+      hitTestBox(req) {
+        return new Promise<HitTestBoxResult>((resolve) => {
+          pending.push({ req, resolve });
+        });
+      },
+    };
+
+    const ctrl = createMarqueeController({
+      isAllowed: () => true,
+      getTransform: () => ({ x: 0, y: 0, z: 1 }),
+      getStageElement: () => target,
+      getInteraction: () => interaction,
+      getScopeRef: () => null,
+      getFenceContext: () => fence,
+      onLiveMarqueeChange: () => {},
+      onSelect: (p) => selections.push(p),
+      env: fake.env,
+    });
+
+    // Gesture #1: pointerDown -> pointerMove -> pointerUp (queues async commit req #2)
+    ctrl.handlePointerDown(pt({ clientX: 50, clientY: 50 }), target);
+    ctrl.handlePointerMove(pt({ clientX: 120, clientY: 120 }), target);
+    ctrl.handlePointerUp(pt({ clientX: 150, clientY: 150 }), target);
+    assert.equal(pending.length, 2);
+
+    // Before commit req #2 resolves, user starts Gesture #2 (pointerDown bumps gestureGen!)
+    ctrl.handlePointerDown(pt({ pointerId: 2, clientX: 300, clientY: 300 }), target);
+
+    // Delayed commit response from Gesture #1 arrives now -> MUST be rejected!
+    pending[1]!.resolve({
+      requestId: pending[1]!.req.requestId,
+      revision: 5,
+      targets: [
+        {
+          ref: { targetId: 'html', surfaceId: 'main', mountPath: [], runtimeId: 'stale-1', virtId: 'stale-1' },
+          label: 'Stale',
+          role: 'object',
+          selectable: true,
+          drillable: false,
+          overlays: [],
+        },
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(selections.length, 0, 'delayed commit from Gesture #1 must be rejected after Gesture #2 pointerDown');
+
+    // Gesture #2 drags and enqueues req #3, then docGeneration changes before it resolves -> rejected!
+    ctrl.handlePointerMove(pt({ pointerId: 2, clientX: 360, clientY: 360 }), target);
+    assert.equal(pending.length, 3);
+    fence = { ...fence, docGeneration: 2 };
+    pending[2]!.resolve({
+      requestId: pending[2]!.req.requestId,
+      revision: 5,
+      targets: [
+        {
+          ref: { targetId: 'html', surfaceId: 'main', mountPath: [], runtimeId: 'doc1-node', virtId: 'doc1-node' },
+          label: 'Doc1',
+          role: 'object',
+          selectable: true,
+          drillable: false,
+          overlays: [],
+        },
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(selections.length, 0, 'response from prior docGeneration must be rejected');
+
+    // Gesture #2 moves again on docGeneration 2, but response arrives with older layoutRevision -> rejected!
+    ctrl.handlePointerMove(pt({ pointerId: 2, clientX: 390, clientY: 390 }), target);
+    assert.equal(pending.length, 4);
+    pending[3]!.resolve({
+      requestId: pending[3]!.req.requestId,
+      revision: 4, // older than layoutRevision 5!
+      targets: [
+        {
+          ref: { targetId: 'html', surfaceId: 'main', mountPath: [], runtimeId: 'old-rev', virtId: 'old-rev' },
+          label: 'OldRev',
+          role: 'object',
+          selectable: true,
+          drillable: false,
+          overlays: [],
+        },
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(selections.length, 0, 'response with stale layoutRevision must be rejected');
+
+    // Valid response with matching 5-tuple succeeds cleanly
+    ctrl.handlePointerMove(pt({ pointerId: 2, clientX: 410, clientY: 410 }), target);
+    assert.equal(pending.length, 5);
+    pending[4]!.resolve({
+      requestId: pending[4]!.req.requestId,
+      revision: 6,
+      targets: [
+        {
+          ref: { targetId: 'html', surfaceId: 'main', mountPath: [], runtimeId: 'fresh-node', virtId: 'fresh-node' },
+          label: 'Fresh',
+          role: 'object',
+          selectable: true,
+          drillable: false,
+          overlays: [],
+        },
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(selections.length, 1);
+    assert.deepEqual(selections[0]?.resolvedHits?.map((h) => h.id), ['fresh-node']);
+    ctrl.dispose();
+  });
 });

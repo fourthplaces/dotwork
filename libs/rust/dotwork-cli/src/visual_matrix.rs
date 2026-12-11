@@ -51,6 +51,12 @@ pub struct TileLayoutAudit {
     pub overflow_node_ids: Vec<String>,
     #[serde(default)]
     pub small_touch_node_ids: Vec<String>,
+    #[serde(default)]
+    pub low_contrast_nodes: Vec<Value>,
+    #[serde(default)]
+    pub missing_accessible_names: Vec<Value>,
+    #[serde(default)]
+    pub complex_bg_text_nodes: Vec<Value>,
     pub passed: bool,
 }
 
@@ -418,6 +424,14 @@ pub(crate) fn run_visual_matrix_for_file_with_fuzz(
 
     let png_bytes =
         fs::read(&out_png).map_err(|e| format!("Failed to read {}: {e}", out_png.display()))?;
+    let mut layout_report = layout_report;
+    if let Some(ref mut rep) = layout_report {
+        let project_cfg = paperclip::DotworkProjectConfig::load(root);
+        let policy = project_cfg.paperclip.lint.contrast_policy;
+        if policy != paperclip::ContrastPolicy::Off {
+            audit_complex_bg_pixels_on_sheet(&png_bytes, rep, policy);
+        }
+    }
     // Fail closed if the browser layout oracle did not produce a report.
     let dom_layout_passed = layout_report
         .as_ref()
@@ -741,6 +755,141 @@ fn extract_matrix_report_from_dom(dom: &str) -> Option<MatrixLayoutReport> {
     let end = dom[after_open..].find("</script>")? + after_open;
     let raw_json = dom[after_open..end].trim();
     serde_json::from_str::<MatrixLayoutReport>(raw_json).ok()
+}
+
+/// Evaluate rendered pixel readability behind `complexBgTextNodes` (gradients, frosted glass,
+/// images, and mounted shader/brushwork canvases) directly against the captured contact-sheet PNG.
+/// Samples the immediate non-foreground background band around each text box to avoid anti-aliased
+/// glyph contamination, then computes worst-patch WCAG/APCA scores and recommended scrim opacity.
+fn audit_complex_bg_pixels_on_sheet(
+    png_bytes: &[u8],
+    report: &mut MatrixLayoutReport,
+    policy: paperclip::ContrastPolicy,
+) {
+    let Ok(img) = image::load_from_memory(png_bytes).map(|i| i.to_rgba8()) else {
+        return;
+    };
+    let (img_w, img_h) = img.dimensions();
+    if img_w == 0 || img_h == 0 {
+        return;
+    }
+
+    for tile in &mut report.tiles {
+        if tile.complex_bg_text_nodes.is_empty() {
+            continue;
+        }
+        for node in &tile.complex_bg_text_nodes {
+            let Some(rect) = node.get("rect") else { continue };
+            let rx = rect.get("x").and_then(Value::as_i64).unwrap_or(-1);
+            let ry = rect.get("y").and_then(Value::as_i64).unwrap_or(-1);
+            let rw = rect.get("w").and_then(Value::as_i64).unwrap_or(0);
+            let rh = rect.get("h").and_then(Value::as_i64).unwrap_or(0);
+            if rx < 0 || ry < 0 || rw < 4 || rh < 4 {
+                continue;
+            }
+            let Some(fg_arr) = node.get("fg").and_then(Value::as_array) else {
+                continue;
+            };
+            if fg_arr.len() < 4 {
+                continue;
+            }
+            let fg = paperclip::Rgba {
+                r: fg_arr[0].as_f64().unwrap_or(255.0) / 255.0,
+                g: fg_arr[1].as_f64().unwrap_or(255.0) / 255.0,
+                b: fg_arr[2].as_f64().unwrap_or(255.0) / 255.0,
+                a: fg_arr[3].as_f64().unwrap_or(1.0),
+            };
+            let font_px = node.get("fontSize").and_then(Value::as_f64).unwrap_or(14.0);
+            let font_weight = node
+                .get("fontWeight")
+                .and_then(Value::as_u64)
+                .unwrap_or(400) as u16;
+
+            // Sample background pixels along the 2px perimeter ring immediately outside the text
+            // glyph box (filtering pixels close to `fg` to eliminate glyph/AA bleed).
+            let x0 = (rx - 2).clamp(0, (img_w as i64) - 1) as u32;
+            let y0 = (ry - 2).clamp(0, (img_h as i64) - 1) as u32;
+            let x1 = (rx + rw + 1).clamp(0, (img_w as i64) - 1) as u32;
+            let y1 = (ry + rh + 1).clamp(0, (img_h as i64) - 1) as u32;
+
+            let mut samples: Vec<paperclip::Rgba> = Vec::new();
+            let step_x = ((x1 - x0) / 16).max(1);
+            for x in (x0..=x1).step_by(step_x as usize) {
+                for y in [y0, y1] {
+                    let p = img.get_pixel(x, y).0;
+                    let bg = paperclip::Rgba {
+                        r: p[0] as f64 / 255.0,
+                        g: p[1] as f64 / 255.0,
+                        b: p[2] as f64 / 255.0,
+                        a: 1.0,
+                    };
+                    if bg.delta_e(fg) > 10.0 {
+                        samples.push(bg);
+                    }
+                }
+            }
+            if samples.is_empty() {
+                continue;
+            }
+
+            let mut verdicts: Vec<(f64, paperclip::ReadabilityVerdict, paperclip::Rgba)> = samples
+                .iter()
+                .map(|&bg| {
+                    let v = paperclip::evaluate_readability(fg, bg, font_px, font_weight, policy);
+                    (v.wcag_ratio, v, bg)
+                })
+                .collect();
+            verdicts.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+            // Use 5th-percentile worst patch so a single 1px sparkle doesn't false-alarm.
+            let p5_idx = (verdicts.len() / 20).min(verdicts.len() - 1);
+            let (_, ref worst_verdict, worst_bg) = verdicts[p5_idx];
+
+            if !worst_verdict.passed && tile.low_contrast_nodes.len() < 12 {
+                let min_l = samples
+                    .iter()
+                    .map(|c| c.relative_luminance())
+                    .fold(1.0f64, f64::min);
+                let max_l = samples
+                    .iter()
+                    .map(|c| c.relative_luminance())
+                    .fold(0.0f64, f64::max);
+                let high_variance = (max_l - min_l) >= 0.25;
+                let scrim_rgb = if fg.relative_luminance() >= 0.45 {
+                    paperclip::Rgba { r: 0.035, g: 0.043, b: 0.07, a: 1.0 }
+                } else {
+                    paperclip::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+                };
+                let recommended_scrim = paperclip::solve_scrim_opacity(
+                    fg,
+                    &samples,
+                    scrim_rgb,
+                    font_px,
+                    font_weight,
+                    policy,
+                );
+                let suggested_hex = if !high_variance {
+                    paperclip::solve_minimal_lightness(fg, worst_bg, font_px, font_weight, policy)
+                        .map(|c| c.canonical_key())
+                } else {
+                    None
+                };
+
+                tile.low_contrast_nodes.push(json!({
+                    "pcId": node.get("pcId").and_then(Value::as_str).unwrap_or(""),
+                    "text": node.get("text").and_then(Value::as_str).unwrap_or(""),
+                    "surface": "complex-pixel",
+                    "contrastRatio": (worst_verdict.wcag_ratio * 100.0).round() / 100.0,
+                    "requiredRatio": worst_verdict.required_wcag,
+                    "apcaLc": (worst_verdict.apca_lc.abs() * 10.0).round() / 10.0,
+                    "requiredApcaLc": worst_verdict.required_apca_lc,
+                    "highVariance": high_variance,
+                    "recommendedScrimOpacity": recommended_scrim,
+                    "suggestedHex": suggested_hex,
+                }));
+            }
+        }
+    }
 }
 
 /// Compare two PNGs pixel-by-pixel with ±3 channel antialiasing tolerance.

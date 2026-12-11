@@ -12,7 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::json;
 
 use crate::ast::*;
-use crate::lint::color::{is_structural_color_keyword, parse_color_expr};
+use crate::lint::color::{
+    evaluate_readability, is_structural_color_keyword, parse_color_expr, solve_minimal_lightness,
+    ContrastPolicy, Rgba,
+};
 use crate::lint::config::{matches_any_glob, RuleCategory};
 use crate::lint::index::{
     canonical_expr_str, canonical_prop_key, extract_px, DesignTokenKind, ResolvedStyleView,
@@ -1029,6 +1032,10 @@ fn check_static_wcag_contrast(
     inherited_bg: Option<(&str, &Expr)>,
     out: &mut Vec<RawLintFinding>,
 ) {
+    let policy = ctx.config.contrast_policy;
+    if policy == ContrastPolicy::Off {
+        return;
+    }
     let Some((fg_owner, _, fg_expr, fg_span, _)) = base_view.get("color") else {
         return;
     };
@@ -1041,7 +1048,7 @@ fn check_static_wcag_contrast(
         return;
     };
 
-    // Determine large-text threshold (WCAG AA: 3.0 for >= 18px or >= 14px bold, else 4.5).
+    // Determine effective font size (default 14px) and weight (default 400).
     let font_px = base_view
         .get("font-size")
         .and_then(|(o, _, e, _, _)| extract_px(&ctx.graph.resolve_expr(o, e)))
@@ -1056,12 +1063,24 @@ fn check_static_wcag_contrast(
                     None
                 }
             })
-        });
-    let min_ratio = if font_px.is_some_and(|px| px >= 18.0) {
-        3.0
-    } else {
-        4.5
-    };
+        })
+        .unwrap_or(14.0);
+    let font_weight: u16 = base_view
+        .get("font-weight")
+        .and_then(|(o, _, e, _, _)| extract_font_weight(&ctx.graph.resolve_expr(o, e)))
+        .or_else(|| {
+            base_view.get("font").and_then(|(o, _, e, _, _)| {
+                if let Expr::Map(entries) = e {
+                    entries
+                        .iter()
+                        .find(|(k, _)| k == "weight")
+                        .and_then(|(_, v)| extract_font_weight(&ctx.graph.resolve_expr(o, v)))
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or(400);
 
     let mut variants_to_check: Vec<Option<&str>> = vec![None];
     for v in &ctx.tokens.theme_variants {
@@ -1085,9 +1104,26 @@ fn check_static_wcag_contrast(
         if !bg.is_opaque() {
             continue;
         }
-        let ratio = fg.contrast_ratio_over(bg);
-        if ratio < min_ratio {
+        let verdict = evaluate_readability(fg, bg, font_px, font_weight, policy);
+        if !verdict.passed {
             let mode = var_opt.unwrap_or("base");
+            let passing_tokens =
+                find_nearest_passing_color_tokens(ctx, fg, bg, var_opt, font_px, font_weight, policy);
+            let suggested_hex =
+                solve_minimal_lightness(fg, bg, font_px, font_weight, policy)
+                    .map(|c| c.canonical_key());
+
+            let best_tok_hint = passing_tokens
+                .first()
+                .and_then(|v| v.get("name").and_then(|n| n.as_str()))
+                .map(|n| format!(" Try existing token `{n}`"))
+                .or_else(|| {
+                    suggested_hex
+                        .as_ref()
+                        .map(|h| format!(" Or adjust lightness toward `{h}`"))
+                })
+                .unwrap_or_default();
+
             out.push(RawLintFinding {
                 rule_id: "wcag-contrast",
                 category: RuleCategory::Tokens,
@@ -1095,30 +1131,106 @@ fn check_static_wcag_contrast(
                 line: fg_span.line,
                 col: fg_span.col,
                 message: format!(
-                    "Low text contrast in `{mode}` theme: `{}` ({}) on `{}` ({}) has WCAG ratio {:.2}:1 (< {:.1}:1 AA).",
+                    "Low text readability in `{mode}` theme: `{}` ({}) on `{}` ({}) scores {:.2}:1 WCAG / Lc {:.0} APCA (policy `{}`).",
                     format_expr(fg_expr),
                     fg.canonical_key(),
                     format_expr(bg_expr),
                     bg.canonical_key(),
-                    ratio,
-                    min_ratio
+                    verdict.wcag_ratio,
+                    verdict.apca_lc.abs(),
+                    policy.as_str(),
                 ),
                 hint: Some(format!(
-                    "Choose a higher-contrast foreground or surface token for `{mode}` theme (target >= {:.1}:1).",
-                    min_ratio
+                    "Choose a higher-contrast foreground or surface token for `{mode}` theme (target >= {:.1}:1 / |Lc| >= {:.0}).{best_tok_hint}",
+                    verdict.required_wcag,
+                    verdict.required_apca_lc,
                 )),
                 related: Vec::new(),
                 fix: None,
                 fix_context: Some(json!({
                     "themeVariant": mode,
+                    "policy": policy.as_str(),
                     "fg": fg.canonical_key(),
                     "bg": bg.canonical_key(),
-                    "contrastRatio": (ratio * 100.0).round() / 100.0,
-                    "requiredRatio": min_ratio,
+                    "contrastRatio": (verdict.wcag_ratio * 100.0).round() / 100.0,
+                    "requiredRatio": verdict.required_wcag,
+                    "apcaLc": (verdict.apca_lc * 10.0).round() / 10.0,
+                    "requiredApcaLc": verdict.required_apca_lc,
+                    "disagreement": verdict.disagreement,
+                    "passingTokens": passing_tokens,
+                    "suggestedHex": suggested_hex,
                 })),
             });
         }
     }
+}
+
+fn extract_font_weight(expr: &Expr) -> Option<u16> {
+    match expr {
+        Expr::Number(n) => Some((*n).round().clamp(100.0, 900.0) as u16),
+        Expr::Keyword(k) | Expr::Str(k) => match k.trim().to_ascii_lowercase().as_str() {
+            "thin" => Some(100),
+            "extralight" => Some(200),
+            "light" => Some(300),
+            "normal" | "regular" => Some(400),
+            "medium" => Some(500),
+            "semibold" => Some(600),
+            "bold" => Some(700),
+            "extrabold" => Some(800),
+            "black" => Some(900),
+            other => other.parse::<u16>().ok(),
+        },
+        _ => None,
+    }
+}
+
+/// Find up to 3 closest workspace color tokens that satisfy `policy` over `bg` in `var_opt`.
+fn find_nearest_passing_color_tokens(
+    ctx: &LintContext<'_>,
+    fg: Rgba,
+    bg: Rgba,
+    var_opt: Option<&str>,
+    font_px: f64,
+    font_weight: u16,
+    policy: ContrastPolicy,
+) -> Vec<serde_json::Value> {
+    let mut cands: Vec<(f64, String, String, f64, f64)> = Vec::new();
+    for tok in &ctx.tokens.tokens {
+        if tok.kind != DesignTokenKind::Color || !tok.is_public {
+            continue;
+        }
+        let Some(rgba) = var_opt
+            .and_then(|v| tok.variant_rgba.get(v).copied())
+            .or(tok.rgba)
+        else {
+            continue;
+        };
+        let v = evaluate_readability(rgba, bg, font_px, font_weight, policy);
+        if v.passed {
+            let de = fg.delta_e(rgba);
+            cands.push((
+                de,
+                tok.name.clone(),
+                rgba.canonical_key(),
+                (v.wcag_ratio * 100.0).round() / 100.0,
+                (v.apca_lc.abs() * 10.0).round() / 10.0,
+            ));
+        }
+    }
+    cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cands
+        .into_iter()
+        .take(3)
+        .map(|(de, name, hex, ratio, lc)| {
+            json!({
+                "name": name,
+                "hex": hex,
+                "deltaE": (de * 10.0).round() / 10.0,
+                "contrastRatio": ratio,
+                "apcaLc": lc,
+            })
+        })
+        .collect()
 }
 
 fn check_style_block(

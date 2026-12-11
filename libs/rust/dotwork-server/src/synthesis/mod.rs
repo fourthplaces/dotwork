@@ -224,6 +224,26 @@ pub fn parse_custom_engine_pipeline(schema_json: &str) -> Option<EnginePipelineS
                 "android".to_string(),
                 "macos".to_string(),
             ],
+            "platform-adapter" => {
+                let mut inferred = Vec::new();
+                if let Some(pb) = val.get("platformBindings").and_then(Value::as_object) {
+                    if pb.contains_key("web") {
+                        inferred.push("web".to_string());
+                    }
+                    if pb.contains_key("swiftui") {
+                        inferred.push("ios".to_string());
+                        inferred.push("macos".to_string());
+                    }
+                    if pb.contains_key("compose") {
+                        inferred.push("android".to_string());
+                    }
+                }
+                if inferred.is_empty() {
+                    vec!["web".to_string()]
+                } else {
+                    inferred
+                }
+            }
             "native-ui" => vec!["ios".to_string(), "android".to_string()],
             _ => vec!["web".to_string()],
         }

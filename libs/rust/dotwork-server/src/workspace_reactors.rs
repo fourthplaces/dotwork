@@ -8,15 +8,16 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
 use crate::code_bundler::{bundle_code_entry, BundleTarget, CodeDiagnostic};
 use crate::dotproj::PcEntrypoint;
 use crate::engine_policy::{
-    is_brushwork_target, is_html_target, is_token_only_target, stamp_mount_read_only,
-    MountDependencyIndex, TARGET_ANY, TARGET_BRUSHWORK, TARGET_HTML, TARGET_SKIN,
+    is_brushwork_target, is_html_target, is_swiftui_target, is_token_only_target,
+    stamp_mount_read_only, MountDependencyIndex, TARGET_ANY, TARGET_BRUSHWORK, TARGET_HTML,
+    TARGET_SKIN, TARGET_SWIFTUI,
 };
 use crate::workspace_store::{WorkspaceDocumentStore, WorkspaceReader};
 
@@ -93,6 +94,7 @@ impl WorkspaceReactorRegistry {
             reactors: vec![
                 Box::new(PaperclipSyncReactor),
                 Box::new(HtmlReactor),
+                Box::new(SwiftUiMountReactor),
                 Box::new(BrushworkReactor),
                 Box::new(SkinTokenReactor),
                 Box::new(CodeBundlerReactor),
@@ -321,32 +323,25 @@ pub fn lower_and_diff_html_entries_with_overlays(
             overlays,
         ) {
             if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
-                let file_name = Path::new(html_path)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("component.pc");
-                let css_import = format!("./{file_name}.css");
-                let next_tsx = paperclip_html::emit_react_tsx(&next_out, &css_import);
-                let next_sf = paperclip::live::content_hash_hex(next_tsx.as_bytes());
-                let live_css = paperclip_html::sanitize_live_css(&next_out.css);
-                let style_hash = paperclip::live::content_hash_hex(live_css.as_bytes());
-
                 let (had_cached, tier) = if let Some(prev_out) = html_cache.get(html_path) {
-                    let prev_tsx = paperclip_html::emit_react_tsx(prev_out, &css_import);
-                    let prev_sf = paperclip::live::content_hash_hex(prev_tsx.as_bytes());
-                    let prev_css = paperclip_html::sanitize_live_css(&prev_out.css);
-                    let prev_sh = paperclip::live::content_hash_hex(prev_css.as_bytes());
-                    let tier = if prev_sf == next_sf {
-                        if prev_sh == style_hash {
-                            paperclip::live::PatchTier::NoOp
-                        } else {
-                            paperclip::live::PatchTier::StyleOnly
-                        }
+                    let patches = paperclip_html::diff_html(prev_out, &next_out);
+                    let css_changed = prev_out.css != next_out.css;
+                    let tier = if patches.is_empty() && !css_changed {
+                        paperclip::live::PatchTier::NoOp
+                    } else if patches.iter().all(|p| {
+                        matches!(
+                            p,
+                            paperclip_html::HtmlPatch::SetRootTokens { .. }
+                                | paperclip_html::HtmlPatch::InsertCssRule { .. }
+                                | paperclip_html::HtmlPatch::DeleteCssRule { .. }
+                                | paperclip_html::HtmlPatch::ReplaceCssRule { .. }
+                        )
+                    }) {
+                        paperclip::live::PatchTier::StyleOnly
                     } else {
                         paperclip::live::PatchTier::Structural
                     };
 
-                    let patches = paperclip_html::diff_html(prev_out, &next_out);
                     batch.total_patches += patches.len();
                     if batch.html_patches.is_none() {
                         batch.html_patches = Some(patches.clone());
@@ -360,6 +355,8 @@ pub fn lower_and_diff_html_entries_with_overlays(
                 };
 
                 if tier != paperclip::live::PatchTier::NoOp {
+                    let live_css = paperclip_html::sanitize_live_css(&next_out.css);
+                    let style_hash = paperclip::live::content_hash_hex(live_css.as_bytes());
                     batch.live_envelopes.push(paperclip::live::LivePatchEnvelope {
                         protocol_version: paperclip::live::LIVE_PROTOCOL_VERSION,
                         target: "html".to_string(),
@@ -368,7 +365,7 @@ pub fn lower_and_diff_html_entries_with_overlays(
                         rev: 1,
                         actor_id: Some("dotwork-server".to_string()),
                         tier,
-                        structural_fingerprint: next_sf,
+                        structural_fingerprint: String::new(),
                         style_hash,
                         style_payload: Some(live_css),
                         artifacts: BTreeMap::new(),
@@ -418,12 +415,10 @@ pub fn compile_mounted_artifacts_for_canvases(
     project_root: Option<&Path>,
     mut mount_index: Option<&mut MountDependencyIndex>,
 ) -> BTreeMap<String, paperclip::engine::CompiledMountArtifact> {
-    let mut reg = dotwork_paperclip::dotwork_engine_registry();
-    for (path, content) in engine_files {
-        if path.ends_with("schema.json") {
-            let _ = reg.register_json_schema(content);
-        }
+    if canvases.is_empty() {
+        return BTreeMap::new();
     }
+    let mut reg: Option<paperclip::engine::EngineRegistry> = None;
     let ctx = paperclip::engine::EngineCompileContext::default();
     let mut updated = BTreeMap::new();
 
@@ -436,9 +431,44 @@ pub fn compile_mounted_artifacts_for_canvases(
         ) else {
             continue;
         };
-        let Ok(mut compiled) = reg.compile_with_mounts(&graph, &ctx) else {
+        // Fast path: pure-HTML (or single-target) graphs with zero cross-target imported docs
+        // cannot contain any cross-target `<Mount>` artifacts — skip the redundant full
+        // `compile_with_mounts` pass (which would otherwise re-lower the entire HTML tree).
+        let entry_target = graph
+            .documents
+            .get(&graph.entry)
+            .map(|d| d.effective_target())
+            .unwrap_or("html");
+        let has_cross_target_doc = graph.documents.values().any(|d| {
+            let t = d.effective_target();
+            t != "any" && t != entry_target
+        });
+        if !has_cross_target_doc {
+            if let Some(ref mut idx) = mount_index {
+                idx.clear_canvas(canvas_path);
+            }
+            continue;
+        }
+        let reg_ref = reg.get_or_insert_with(|| {
+            let mut r = dotwork_paperclip::dotwork_engine_registry();
+            for (path, content) in engine_files {
+                if path.ends_with("schema.json") {
+                    let _ = r.register_json_schema(content);
+                }
+            }
+            r
+        });
+        let Ok(mut compiled) = reg_ref.compile_with_mounts(&graph, &ctx) else {
             continue;
         };
+        if is_swiftui_target(entry_target) && !compiled.mounted_artifacts.is_empty() {
+            enrich_swiftui_mounted_artifacts(
+                &graph,
+                &mut compiled.mounted_artifacts,
+                project_root,
+                None,
+            );
+        }
         stamp_mount_read_only(
             &mut compiled.mounted_artifacts,
             workspace_pc_files,
@@ -464,6 +494,268 @@ pub fn compile_mounted_artifacts_for_canvases(
         }
     }
     updated
+}
+
+/// Enrich cross-target child artifacts mounted inside a `target swiftui` canvas with their
+/// native Apple runtime assets:
+/// - `dotwork/brushwork` & `dotwork/skin` -> compiled `.dotwork` bundle targeting Apple Metal
+///   (`Platform::Ios` -> `ShaderTarget::MetalMsl`, shared by iOS & macOS via `DotworkPlayer`).
+/// - `custom/lottie` -> deterministic standard Bodymovin `.json` asset (procedural or external
+///   with Paperclip tokens & `<ColorSlot>` overrides resolved for `lottie-ios`).
+pub fn enrich_swiftui_mounted_artifacts(
+    parent_graph: &paperclip::PcGraph,
+    mounted_artifacts: &mut BTreeMap<String, paperclip::engine::CompiledMountArtifact>,
+    project_root: Option<&Path>,
+    extra_files: Option<&BTreeMap<String, Vec<u8>>>,
+) {
+    use base64::Engine as _;
+    use dotwork_compiler::export::{
+        bundle_for_book, bundle_from_skin_source_with_remix, BuildOptions, Container, ExportError,
+        Remix, Runners,
+    };
+    use dotwork_runtime::schema::skin::SKIN_FILE;
+    use dotwork_runtime::schema::Platform;
+
+    for artifact in mounted_artifacts.values_mut() {
+        if artifact.error.is_some() {
+            continue;
+        }
+        let child_file = &artifact.artifact_key.source_file;
+        let comp_name = &artifact.artifact_key.component_name;
+        let stem = Path::new(child_file)
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .unwrap_or(comp_name)
+            .to_string();
+        let child_graph = paperclip::PcGraph {
+            entry: child_file.clone(),
+            documents: parent_graph.documents.clone(),
+            resolved_imports: parent_graph.resolved_imports.clone(),
+            resolved_import_targets: parent_graph.resolved_import_targets.clone(),
+            file_packages: parent_graph.file_packages.clone(),
+            file_module_ids: parent_graph.file_module_ids.clone(),
+        };
+
+        match artifact.target_id.as_str() {
+            TARGET_BRUSHWORK => {
+                if let Ok(book) = serde_json::from_value::<dotwork_runtime::schema::book::BookDocument>(
+                    artifact.payload.clone(),
+                ) {
+                    let opts = BuildOptions {
+                        platforms: vec![Platform::Ios],
+                        ..BuildOptions::default()
+                    };
+                    if let Ok(packed) = bundle_for_book(&book, &stem, &opts) {
+                        if let Ok(bytes) = packed.to_bytes(Container::Zip) {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                            if let Some(obj) = artifact.payload.as_object_mut() {
+                                obj.insert(
+                                    "appleBundle".to_string(),
+                                    json!({
+                                        "stem": stem,
+                                        "filename": format!("{stem}.dotwork"),
+                                        "platforms": ["ios", "macos"],
+                                        "shaderTargets": ["metal-msl"],
+                                        "byteLength": bytes.len(),
+                                        "bundleBase64": b64,
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            TARGET_SKIN => {
+                if let Ok(skin) = dotwork_paperclip::lower_skin(&child_graph, None) {
+                    let base_dir = project_root
+                        .map(Path::to_path_buf)
+                        .or_else(|| Path::new(child_file).parent().map(Path::to_path_buf))
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    let (virtual_skin, remapped) =
+                        dotwork_paperclip::prepare_virtual_skin_entries(&base_dir, &skin);
+                    if let Ok(skin_json) = serde_json::to_vec(&virtual_skin) {
+                        let virtual_skin_path = base_dir.join(SKIN_FILE);
+                        let read = |path: &Path| {
+                            if path == virtual_skin_path {
+                                Ok(skin_json.clone())
+                            } else {
+                                let target_path = remapped.get(path).map(PathBuf::as_path).unwrap_or(path);
+                                std::fs::read(target_path).map_err(|e| ExportError::Io {
+                                    path: target_path.to_path_buf(),
+                                    message: e.to_string(),
+                                })
+                            }
+                        };
+                        let opts = BuildOptions {
+                            platforms: vec![Platform::Ios],
+                            ..BuildOptions::default()
+                        };
+                        let remix = Remix {
+                            platforms: Some(vec![Platform::Ios]),
+                            ..Remix::default()
+                        };
+                        if let Ok((packed, _)) = bundle_from_skin_source_with_remix(
+                            &base_dir,
+                            &read,
+                            None,
+                            &opts,
+                            &remix,
+                            Runners::new(),
+                        ) {
+                            if let Ok(bytes) = packed.to_bytes(Container::Auto) {
+                                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                                if let Some(obj) = artifact.payload.as_object_mut() {
+                                    obj.insert(
+                                        "appleBundle".to_string(),
+                                        json!({
+                                            "stem": stem,
+                                            "filename": format!("{stem}.dotwork"),
+                                            "platforms": ["ios", "macos"],
+                                            "shaderTargets": ["metal-msl"],
+                                            "skinHash": packed.bundle.skin_hash,
+                                            "byteLength": bytes.len(),
+                                            "bundleBase64": b64,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "custom/lottie" => {
+                let bake_opts = dotwork_paperclip::LottieBakeOptions {
+                    component: Some(comp_name.as_str()),
+                    asset_stem: Some(stem.as_str()),
+                    base_dir: project_root,
+                    extra_files,
+                };
+                if let Ok(baked) = dotwork_paperclip::bake_lottie_json(&child_graph, &bake_opts) {
+                    if let Some(obj) = artifact.payload.as_object_mut() {
+                        obj.insert(
+                            "lottieBaked".to_string(),
+                            serde_json::to_value(&baked).unwrap_or(Value::Null),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// SwiftUI Mounted Artifact Reactor: compiles imported `dotwork/brushwork`, `dotwork/skin`, and
+/// `custom/lottie` child mounts for affected `target swiftui` canvases whenever a `.pc` file or
+/// engine `schema.json` changes.
+struct SwiftUiMountReactor;
+
+impl WorkspaceReactor for SwiftUiMountReactor {
+    fn id(&self) -> &str {
+        TARGET_SWIFTUI
+    }
+
+    fn interests(&self, changed_paths: &[String]) -> bool {
+        changed_paths.iter().any(|p| {
+            (p.starts_with("pc/") && p.ends_with(".pc"))
+                || (p.starts_with("engines/") && p.ends_with("schema.json"))
+        })
+    }
+
+    fn react(
+        &self,
+        ctx: &mut ReactorContext<'_>,
+        changed_paths: &[String],
+        report: &mut ReactorReport,
+    ) {
+        let schema_changed = changed_paths
+            .iter()
+            .any(|p| p.starts_with("engines/") && p.ends_with("schema.json"));
+        let mut rels = changed_pc_rel_paths(changed_paths);
+        if schema_changed {
+            for rel in ctx.workspace.text_map_under("pc/").keys() {
+                if rel.ends_with(".pc") && !rels.contains(rel) {
+                    rels.push(rel.clone());
+                }
+            }
+            rels.sort();
+        }
+        if rels.is_empty() {
+            return;
+        }
+
+        let mut candidate_swiftui_entries = Vec::new();
+        for entry in ctx
+            .pc_entries
+            .iter()
+            .filter(|e| e.active && is_swiftui_target(&e.target))
+        {
+            if !candidate_swiftui_entries.contains(&entry.path) {
+                candidate_swiftui_entries.push(entry.path.clone());
+            }
+        }
+        for entry in ctx.pc_entries.iter() {
+            if is_swiftui_target(&entry.target) && !candidate_swiftui_entries.contains(&entry.path) {
+                candidate_swiftui_entries.push(entry.path.clone());
+            }
+        }
+        if candidate_swiftui_entries.is_empty() {
+            return;
+        }
+
+        let mem = pc_loader_from_workspace(ctx.workspace);
+        let workspace_pc_files = ctx.workspace.text_map_under("pc/");
+        let engine_files = ctx.workspace.text_map_under("engines/");
+
+        let mut swiftui_entries = ctx
+            .pc_ast_cache
+            .affected_entries(&rels, &candidate_swiftui_entries, &mem);
+        for canvas in ctx.mount_index.affected_canvases_for_files(&rels) {
+            if candidate_swiftui_entries.contains(&canvas) && !swiftui_entries.contains(&canvas) {
+                swiftui_entries.push(canvas);
+            }
+        }
+        if swiftui_entries.is_empty() {
+            return;
+        }
+
+        let mounted_updated = compile_mounted_artifacts_for_canvases(
+            &mem,
+            &swiftui_entries,
+            &rels,
+            ctx.pc_ast_cache,
+            &BTreeMap::new(),
+            &engine_files,
+            &workspace_pc_files,
+            ctx.project_root,
+            Some(ctx.mount_index),
+        );
+        if !mounted_updated.is_empty() {
+            for (k, v) in mounted_updated {
+                report.mounted_artifacts_updated.insert(k, v);
+            }
+            report.hot_reloaded = true;
+            report.outputs.insert(
+                self.id().to_string(),
+                json!({
+                    "affectedCanvases": swiftui_entries.len(),
+                    "mountedArtifactsUpdated": report.mounted_artifacts_updated.len(),
+                }),
+            );
+            // Update any already-emitted `pc_updated` event payload so subscribers see the
+            // newly compiled SwiftUI child artifacts atomically!
+            for ev in &mut report.events {
+                if ev.event_type == "pc_updated" {
+                    if let Some(obj) = ev.payload.as_object_mut() {
+                        obj.insert("hotReloaded".to_string(), Value::Bool(true));
+                        obj.insert(
+                            "mountedArtifactsUpdated".to_string(),
+                            json!(report.mounted_artifacts_updated),
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct HtmlReactor;
@@ -648,7 +940,11 @@ impl WorkspaceReactor for HtmlReactor {
                     "diagnostics": report.pc_diagnostics,
                     "htmlOutput": report.html_output,
                     "htmlOutputsByCanvas": report.html_outputs_by_canvas,
-                    "htmlPatches": report.html_patches,
+                    "htmlPatches": if report.html_patches_by_canvas.is_empty() {
+                        json!(report.html_patches)
+                    } else {
+                        Value::Null
+                    },
                     "htmlPatchesByCanvas": report.html_patches_by_canvas,
                     "mountedArtifactsUpdated": report.mounted_artifacts_updated,
                     "liveEnvelopes": report.live_envelopes,

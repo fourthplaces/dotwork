@@ -94,6 +94,9 @@ fn event_topic(event_type: &str) -> Option<FeedTopic> {
         | "doodle_stroke_erased"
         | "doodle_cleared"
         | "synthesis_progress"
+        | "exploration_event"
+        | "exploration_promoted"
+        | "taste_memory_updated"
         | "export_progress"
         | "session_opened"
         | "session_restored" => Some(FeedTopic::Docs),
@@ -740,8 +743,10 @@ async fn handle_channel_command(
     params: &Value,
 ) -> Result<Value, (StatusCode, String)> {
     let map_err = |err: String| {
-        let code = if err.starts_with("Permission denied") {
+        let code = if err.starts_with("Permission denied") || err.starts_with("Forbidden") {
             StatusCode::FORBIDDEN
+        } else if err.starts_with("Stale promotion conflict") {
+            StatusCode::CONFLICT
         } else if err.starts_with("Rate limit") {
             StatusCode::TOO_MANY_REQUESTS
         } else {
@@ -1379,6 +1384,191 @@ async fn handle_channel_command(
             store
                 .describe_session_pipelines(workspace_id)
                 .map_err(map_err)
+        }
+        "exploration.describe" => {
+            let profiles: Vec<String> = params
+                .get("outputProfiles")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            store
+                .exploration_describe(workspace_id, profiles)
+                .map_err(map_err)
+        }
+        "exploration.start" => {
+            let sess = store
+                .list_channel_roster(workspace_id)
+                .map_err(map_err)?
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            let req: crate::exploration::StartExplorationRequest =
+                serde_json::from_value(params.clone()).map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("Invalid exploration.start payload: {e}"),
+                    )
+                })?;
+            let ack = store
+                .exploration_start(workspace_id, &sess.principal.id, req)
+                .map_err(map_err)?;
+            serde_json::to_value(&ack)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+        "exploration.cancel" => {
+            let sess = store
+                .list_channel_roster(workspace_id)
+                .map_err(map_err)?
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            let exploration_id = params
+                .get("explorationId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing explorationId.".to_string()))?;
+            let run_id = params.get("runId").and_then(Value::as_str);
+            let slot = params
+                .get("slot")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            let cancelled = store
+                .exploration_cancel(workspace_id, &sess.principal.id, exploration_id, run_id, slot)
+                .map_err(map_err)?;
+            Ok(json!({ "ok": true, "cancelled": cancelled }))
+        }
+        "exploration.retry" => {
+            let sess = store
+                .list_channel_roster(workspace_id)
+                .map_err(map_err)?
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            let exploration_id = params
+                .get("explorationId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing explorationId.".to_string()))?;
+            let run_id = params
+                .get("runId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing runId.".to_string()))?;
+            let slot = params
+                .get("slot")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing slot.".to_string()))?
+                as usize;
+            let ack = store
+                .exploration_retry(workspace_id, &sess.principal.id, exploration_id, run_id, slot)
+                .map_err(map_err)?;
+            serde_json::to_value(&ack)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+        "exploration.get" => {
+            let sess = store
+                .list_channel_roster(workspace_id)
+                .map_err(map_err)?
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            let exploration_id = params
+                .get("explorationId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing explorationId.".to_string()))?;
+            let after_seq = params.get("afterSequence").and_then(Value::as_u64);
+            let snap = store
+                .exploration_get(workspace_id, &sess.principal.id, exploration_id, after_seq)
+                .map_err(map_err)?;
+            serde_json::to_value(&snap)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+        "exploration.favorite" => {
+            let sess = store
+                .list_channel_roster(workspace_id)
+                .map_err(map_err)?
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            let exploration_id = params
+                .get("explorationId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing explorationId.".to_string()))?;
+            let candidate_id = params
+                .get("candidateId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing candidateId.".to_string()))?;
+            let favorited = params
+                .get("favorited")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let favorites = store
+                .exploration_favorite(
+                    workspace_id,
+                    &sess.principal.id,
+                    exploration_id,
+                    candidate_id,
+                    favorited,
+                )
+                .map_err(map_err)?;
+            Ok(json!({ "ok": true, "favorites": favorites }))
+        }
+        "exploration.promote" => {
+            let sess = store
+                .list_channel_roster(workspace_id)
+                .map_err(map_err)?
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::DocMutate,
+            )
+            .map_err(map_err)?;
+            let req: crate::exploration::PromoteCandidateRequest =
+                serde_json::from_value(params.clone()).map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("Invalid exploration.promote payload: {e}"),
+                    )
+                })?;
+            let receipt = store
+                .exploration_promote(workspace_id, &sess.principal.id, &sess.name, req)
+                .map_err(map_err)?;
+            serde_json::to_value(&receipt)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+        "exploration.taste.get" => {
+            let taste = store.exploration_get_taste(workspace_id).map_err(map_err)?;
+            serde_json::to_value(&taste)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+        "exploration.taste.approve" => {
+            let sess = store
+                .list_channel_roster(workspace_id)
+                .map_err(map_err)?
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::DocMutate,
+            )
+            .map_err(map_err)?;
+            let delta: crate::exploration::TasteDelta =
+                serde_json::from_value(params.clone()).map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("Invalid exploration.taste.approve payload: {e}"),
+                    )
+                })?;
+            let taste = store
+                .exploration_approve_taste(workspace_id, &delta)
+                .map_err(map_err)?;
+            serde_json::to_value(&taste)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
         }
         "pipeline.progress" => {
             let progress: crate::synthesis::SynthesisProgress =

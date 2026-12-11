@@ -318,8 +318,41 @@ for (const f of all) {
       }
     }
   }
-  if (f.rel === 'libs/rust/dotwork-wasm/Cargo.toml' && /^\s*dotwork-player-ffi\b/m.test(f.text)) {
-    fail(15, f, 'dotwork-wasm depends on dotwork-player-ffi (must depend on dotwork-runtime directly)');
+  if (f.rel === 'libs/rust/dotwork-wasm/Cargo.toml') {
+    if (/^\s*dotwork-player-ffi\b/m.test(f.text)) {
+      fail(15, f, 'dotwork-wasm depends on dotwork-player-ffi (must depend on dotwork-runtime directly)');
+    }
+    if (/^\s*dotwork-designer-core\b/m.test(f.text)) {
+      fail(15, f, 'dotwork-wasm depends on dotwork-designer-core (designer WASM must stay separate in dotwork-designer-wasm)');
+    }
+  }
+  // Wall 15c (Portable Designer Core): libs/rust/dotwork-designer-core stays pure & zero-I/O,
+  // and dotwork-designer-wasm stays strictly isolated from server/GPU/player-ffi crates.
+  if (f.rel.startsWith('libs/rust/dotwork-designer-core/')) {
+    if (f.rel.endsWith('Cargo.toml')) {
+      for (const bad of ['dotwork-server', 'dotwork-compiler', 'dotwork-headless-render', 'dotwork-player-ffi', 'paperclip-html', 'naga', 'wgpu', 'winit', 'tokio', 'reqwest']) {
+        if (new RegExp(`^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])`, 'm').test(f.text)) {
+          fail(15, f, `dotwork-designer-core Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
+        }
+      }
+    } else if (f.rel.startsWith('libs/rust/dotwork-designer-core/src/') && f.rel.endsWith('.rs')) {
+      for (const [label, re] of [
+        ['std::fs', /\bstd::(?:fs\b|\{[^}]*\bfs\b)/],
+        ['std::net', /\bstd::(?:net\b|\{[^}]*\bnet\b)/],
+        ['std::process', /\bstd::(?:process\b|\{[^}]*\bprocess\b)/],
+        ['tokio', /\btokio(?:::|\b\s*;)/],
+        ['wgpu', /\bwgpu(?:::|\b\s*;)/],
+      ]) {
+        if (re.test(f.code)) fail(15, f, `dotwork-designer-core/src uses ${label} (must stay pure zero-I/O)`);
+      }
+    }
+  }
+  if (f.rel === 'libs/rust/dotwork-designer-wasm/Cargo.toml') {
+    for (const bad of ['dotwork-player-ffi', 'dotwork-server', 'dotwork-compiler', 'wgpu', 'tokio']) {
+      if (new RegExp(`^\\s*${bad}\\b`, 'm').test(f.text)) {
+        fail(15, f, `dotwork-designer-wasm depends on ${bad} (must wrap dotwork-designer-core only)`);
+      }
+    }
   }
   // Wall 15b (Wave 5): Swift `DotworkPlayer` stays 100% pure Metal + lazy JavaScriptCore (zero WebKit).
   if (f.rel.startsWith('libs/swift/Sources/DotworkPlayer/') && f.rel.endsWith('.swift')) {

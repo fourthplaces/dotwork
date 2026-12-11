@@ -178,6 +178,14 @@ pub struct PlatformAdapterBinding {
     pub view: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// Optional argument label used to pass the mounted child `.pc` file's asset stem
+    /// (e.g. `"name"` -> `DotworkLottieView(name: "breathing-dot", ...)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_arg: Option<String>,
+    /// Optional ordered parameter list matching the native view initializer's parameter order
+    /// (prevents Swift/Kotlin argument-order errors when `.pc` call sites pass args in any order).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arg_order: Vec<String>,
 }
 
 /// Ordered renderer capability fallback tier for mounted visual engines

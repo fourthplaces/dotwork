@@ -66,6 +66,7 @@ use crate::workspace_store::{
 mod channel_ops;
 mod coordination;
 mod designer;
+mod exploration;
 mod export;
 mod helpers;
 mod history;
@@ -338,6 +339,34 @@ impl Session {
     /// directly from the single unified `SessionRoster`.
     pub fn unified_presence_list(&self, now_ms: u64) -> Vec<ParticipantPresence> {
         self.roster.to_participant_presences(now_ms)
+    }
+
+    /// Return all `target html` canvas entry paths actively viewed by at least one connected
+    /// participant (`focus.active_pc_path`) OR marked `active` in `pc_entries`.
+    /// Multi-window safe: every open window's active canvas is included while untouched off-screen
+    /// sibling canvases are excluded during high-frequency streaming previews.
+    pub fn active_viewed_html_canvases(&self, now_ms: u64) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in self.unified_presence_list(now_ms) {
+            if let Some(raw) = p.focus.as_ref().and_then(|f| f.active_pc_path.as_deref()) {
+                let norm = raw.trim_start_matches('/').trim_start_matches("pc/");
+                if !norm.is_empty()
+                    && !out.iter().any(|x| x == norm)
+                    && self
+                        .pc_entries
+                        .iter()
+                        .any(|e| e.path == norm && e.target == "html")
+                {
+                    out.push(norm.to_string());
+                }
+            }
+        }
+        for entry in self.pc_entries.iter().filter(|e| e.active && e.target == "html") {
+            if !out.iter().any(|x| x == &entry.path) {
+                out.push(entry.path.clone());
+            }
+        }
+        out
     }
 }
 
@@ -624,6 +653,7 @@ pub struct SessionStore {
     designer: Arc<dyn DesignerProvider>,
     vision: Arc<dyn VisionProvider>,
     synthesizers: Arc<crate::synthesis::SynthesisRegistry>,
+    exploration: Arc<crate::exploration::ExplorationService>,
     reactors: Arc<WorkspaceReactorRegistry>,
     live_bridge: Arc<LiveStudioBridge>,
     fallback_renderer: Option<Arc<dyn FrameRenderer>>,
@@ -677,6 +707,7 @@ impl SessionStore {
             designer,
             vision,
             synthesizers: Arc::new(crate::synthesis::SynthesisRegistry::with_builtins()),
+            exploration: Arc::new(crate::exploration::ExplorationService::default()),
             reactors: Arc::new(WorkspaceReactorRegistry::with_builtins()),
             live_bridge: shared_live_bridge(),
             fallback_renderer,
@@ -2586,12 +2617,18 @@ impl Session {
                         .cloned()
                         .unwrap_or_default(),
                 };
-                if !patches.is_empty() {
-                    if first_patches.is_none() {
-                        first_patches = Some(patches.clone());
-                    }
-                    bridged_by_canvas.insert(canvas.clone(), patches);
+                if !patches.is_empty() && first_patches.is_none() {
+                    first_patches = Some(patches.clone());
                 }
+                // Always record the bridged canvas key (even when `patches` is empty `[]`) and
+                // strip any stale cold `html_outputs_by_canvas` entry so Studio knows the client
+                // DOM is already in exact sync and does NOT fall back to HTTP `compilePcFile` +
+                // full Shadow DOM teardown!
+                bridged_by_canvas.insert(canvas.clone(), patches);
+                report.html_outputs_by_canvas.remove(canvas);
+            }
+            if report.html_outputs_by_canvas.is_empty() {
+                report.html_output = None;
             }
             report.html_patches = first_patches;
             report.html_patches_by_canvas = bridged_by_canvas;

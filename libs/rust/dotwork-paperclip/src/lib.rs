@@ -18,6 +18,7 @@ pub mod agent_context;
 pub mod book;
 pub mod engine;
 pub mod kit;
+pub mod lottie;
 pub mod scaffold;
 pub mod schema;
 pub mod skin;
@@ -43,6 +44,10 @@ pub use kit::{
     detect_workspace_token_file, find_kit_primitive, kit_primitives, plan_kit_install,
     relative_pc_import, KitInstallPlan, KitInstallRequest, KitPrimitiveSpec, KitTarget,
     KitTokenBinding,
+};
+pub use lottie::{
+    bake_lottie_json, parse_svg_path_to_lottie_bezier, BakedLottieAsset, LottieBakeOptions,
+    LottieColorSlotSpec, LottiePlaybackSpec,
 };
 pub use scaffold::{
     app_starters, component_name_from_title, find_app_starter, sanitize_slug, scaffold_app_files,

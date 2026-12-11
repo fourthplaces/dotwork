@@ -1,9 +1,14 @@
-import type { Recipe } from '@fourthplaces/machine';
+import type { Stamped } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { buildEscapeContext, decideEscapeCore, type EscapeDecision } from '../../app/designerCore.ts';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from './state.ts';
 
-export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+export const workspaceReducer = (
+  draft: DotworkState,
+  event: Stamped<DotworkEvent>,
+  escapeDecision?: EscapeDecision,
+): void => {
   const ws = draft.workspace;
   switch (event.type) {
     case 'ui/appOpened': {
@@ -78,8 +83,8 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/escapePressed': {
-      if (draft.modals.doodle || draft.modals.newProject || draft.canvas.placingComment) return;
-      if (ws.previewMode) {
+      const decision = escapeDecision ?? decideEscapeCore(buildEscapeContext(draft));
+      if (decision.kind === 'exitPreviewMode') {
         ws.previewMode = false;
         if (ws.prePreviewPanels) {
           ws.leftPanelOpen = ws.prePreviewPanels.left;
@@ -88,7 +93,7 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         }
         return;
       }
-      if (ws.designPopover !== null) {
+      if (decision.kind === 'closeDesignPopover') {
         ws.designPopover = null;
       }
       return;

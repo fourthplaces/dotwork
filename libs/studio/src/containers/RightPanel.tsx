@@ -345,8 +345,11 @@ type RightPanelProps = {
 };
 
 /**
- * Outer visibility gate: when the Right panel is collapsed or in Preview mode, subscribes to ZERO
- * of the 56 inspector, notes, collaborator, playtest, or `pcInspectedNode` slices!
+ * Outer visibility & active-tab gate:
+ * - Collapsed / Preview: subscribes to ZERO of the 56 inspector or chat slices.
+ * - Chat tab: mounts `RightPanelChat` with ZERO inspector/computed/rect subscriptions.
+ * - Design / Properties tabs: mounts `RightPanelInspector` with ZERO chat/notes/turn/collaborator
+ *   subscriptions, so streaming AI chat tokens never re-render the inspector.
  */
 export function RightPanel(props: RightPanelProps = {}) {
   const send = useSend();
@@ -355,6 +358,7 @@ export function RightPanel(props: RightPanelProps = {}) {
   );
   const open = useDotwork((s) => s.workspace.rightPanelOpen);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const rawTab = useDotwork((s) => s.workspace.rightPanelTab);
 
   if (!hasProjectAndScope || previewMode) return null;
 
@@ -376,25 +380,34 @@ export function RightPanel(props: RightPanelProps = {}) {
     );
   }
 
-  return <RightPanelOpen {...props} />;
+  const effectiveTab = props.hideChat && rawTab === 'chat' ? 'design' : rawTab;
+  if (effectiveTab === 'chat') {
+    return <RightPanelChat {...props} />;
+  }
+  return <RightPanelInspector {...props} activeTab={effectiveTab} />;
 }
 
-function RightPanelOpen(props: RightPanelProps) {
+const EMPTY_INSPECTOR_SECTIONS: import('@dotwork/stage-protocol').InspectorSection[] = [];
+const EMPTY_MESSAGES: import('@dotwork/ui').ThreadMessage[] = [];
+const EMPTY_ATTACHMENTS: import('@dotwork/ui').ChatAttachmentItem[] = [];
+const NOOP_INSPECTOR_CHANGE = () => {};
+
+/**
+ * Isolated Chat-tab container: subscribes ONLY to Room/Chat/Swarm/Staging/Doodle slices —
+ * ZERO subscriptions to `inspectorSections`, `pcInspectedNode`, `computedByVirtId`, `stage.rects`,
+ * `playtest`, or `pcTree`!
+ */
+function RightPanelChat(props: RightPanelProps) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
-  const open = true;
   const width = useDotwork((s) => s.workspace.rightPanelWidth);
-  const previewMode = false;
-  const activeTab = useDotwork((s) => s.workspace.rightPanelTab);
-  const designPopover = useDotwork((s) => s.workspace.designPopover);
   const sessionSources = useDotwork((s) => s.stage.sessionSources);
   const staging = useDotwork((s) => s.session.staging);
   const liveAgentSteps = useDotwork((s) => s.session.liveAgentSteps);
   const activeSwarm = useDotwork((s) => s.session.activeSwarm);
   const scope = useDotwork(selectActiveScope);
   const notes = useDotwork(selectScopedNotes);
-  const inspectorSections = useDotwork(selectInspectorSections);
   const attachments = useDotwork((s) => s.notes.attachments);
   const turn = useDotwork((s) => s.designer.turn);
   const responderMode = useDotwork((s) => s.designer.responderMode);
@@ -408,37 +421,13 @@ function RightPanelOpen(props: RightPanelProps) {
   const doodleColor = useDotwork((s) => s.session.doodleColor);
   const doodlesDimmed = useDotwork((s) => s.session.doodlesDimmed);
   const activePcPath = useDotwork((s) => s.session.activePcPath);
-  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
-  const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
-  const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
-  const isMultiSelect = selectedEntityIds.length > 1;
-  const multiSelectedItems = useDotwork(selectMultiSelectedItems);
+  const selectedEntityCount = useDotwork((s) => s.selection.entityIds.length);
+  const isMultiSelect = selectedEntityCount > 1;
   const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
   const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
-  const playtest = useDotwork((s) => s.stage.playtest);
-  const rollMode = useDotwork((s) => s.stage.rollMode);
-  const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
-  const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
-  const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
-  const computedByVirtId = useDotwork((s) => s.stage.computedByVirtId);
-  const computedSelectionRev = useDotwork((s) => s.stage.computedSelectionRev);
-  const selectedStyleMixin = useDotwork((s) => s.stage.selectedStyleMixin);
-  const pcInspectedStyleMixin = useDotwork((s) => s.stage.pcInspectedStyleMixin);
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const pcPages = useDotwork((s) => s.session.pcPages);
-  const stageRects = useDotwork((s) => s.stage.rects);
-  const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
-  const previewViewportWidth = useDotwork((s) => s.stage.previewViewportWidth);
-  const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
-  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
-  const entityRows = useDotwork(selectEntityRows);
-  const activeCompScope = useDotwork(selectActiveComponentScope);
-  const variantComboForEdit = useDotwork(selectActiveVariantCombo);
   const selectedDisplayLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
 
-  if (!project || !scope || previewMode) return null;
+  if (!project || !scope) return null;
 
   const syncedNotes = notes.map((n) =>
     n.isSeed
@@ -475,6 +464,416 @@ function RightPanelOpen(props: RightPanelProps) {
         : null;
 
   const pinId = scope.kind === 'pin' ? scope.pin.id : null;
+
+  const liveOptions: LiveChatOptionsProps | null =
+    staging.proposals.length > 0
+      ? {
+          items: staging.proposals.map((p) => ({
+            id: p.id,
+            label: p.label,
+            rationale: p.rationale,
+            badges: summarizeVariationChanges(p),
+          })),
+          activeId: staging.previewingId ?? null,
+          onToggle: (id) => props.onPreviewVariation?.(id),
+          onKeep: (id) => {
+            const keptProp = staging.proposals.find((p) => p.id === id);
+            props.onKeepVariation?.(id, keptProp?.label ?? id);
+          },
+          onDismiss: () => props.onDismissVariations?.(),
+        }
+      : null;
+
+  const pinnedThreadView =
+    scope.kind === 'pin'
+      ? (() => {
+          const pin = scope.pin;
+          const activePeers: ThreadViewActivePeer[] = [
+            ...(pin.activeParticipants ?? []).map((p) => ({
+              id: p.sessionId,
+              name: p.name,
+              color: p.color,
+              status: p.status,
+              label: p.label ?? null,
+            })),
+          ];
+          const entries: ThreadViewEntry[] = (pin.replies ?? []).map((r): ThreadViewEntry => ({
+            id: r.id,
+            author: r.author,
+            authorName: r.authorName ?? (r.author === 'user' ? 'You' : 'Designer'),
+            kind: r.kind ?? 'message',
+            text: r.text,
+            rev: r.rev ?? null,
+            txId: r.txId ?? null,
+            txGroupId: r.txGroupId ?? null,
+            streaming: r.streaming,
+            step: r.step
+              ? {
+                  id: r.id,
+                  action: r.step.action,
+                  summary: r.step.summary,
+                  detail: r.step.detail ?? null,
+                  status: r.step.status,
+                }
+              : null,
+            quickReplies: r.quickReplies?.map((q) => ({ label: q.label, prompt: q.prompt })),
+            attachments: r.attachments,
+            blocks: r.blocks,
+            reactions: r.reactions,
+          }));
+          const workingLabel =
+            activePeers[0]?.label ??
+            activePeers[0]?.status ??
+            (turn?.pinId === pin.id ? (turn.phase === 'watching' ? 'Watching…' : 'Working…') : null);
+          return (
+            <ThreadView
+              variant="panel"
+              threadId={pin.id}
+              title={pin.text}
+              rootText={pin.text}
+              rootAuthorName="You"
+              resolved={Boolean(pin.resolved)}
+              claimedBy={pin.activeClaim?.holder ?? null}
+              entries={entries}
+              activePeers={activePeers}
+              workingLabel={workingLabel}
+              resolveBlobUrl={props.resolveBlobUrl}
+              onReply={(text) =>
+                send({
+                  type: 'ui/messageSubmitted',
+                  projectId: project.id,
+                  text,
+                  isRule: false,
+                  entityId: targetEntityId,
+                  pinId: pin.id,
+                  attachments: [],
+                })
+              }
+              onTypingChange={(typing) =>
+                send({ type: 'ui/typingChanged', threadId: pin.id, typing })
+              }
+              onToggleResolve={() =>
+                send({
+                  type: 'ui/pinResolved',
+                  threadId: pin.id,
+                  resolved: !pin.resolved,
+                })
+              }
+              onCancelActive={() => {
+                send({ type: 'ui/turnCancelled' });
+                send({ type: 'ui/pinCancelRequested', threadId: pin.id });
+              }}
+              onRevertTx={(txId, txGroupId) =>
+                send({ type: 'ui/pinRevertRequested', txId, txGroupId })
+              }
+              onAnswerPrompt={(entryId, promptId, answer) =>
+                send({
+                  type: 'ui/promptAnswered',
+                  entryId,
+                  promptId,
+                  selectedIds: answer.selectedIds,
+                  value: answer.value,
+                  note: answer.note,
+                })
+              }
+              onSelectGallery={(entryId, galleryId, itemId) =>
+                send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
+              }
+              onReact={(entryId, emoji) =>
+                send({ type: 'ui/entryReacted', entryId, emoji })
+              }
+              seenBy={Object.keys(readCursorsByThread[pin.id] ?? {})
+                .map(
+                  (pid) =>
+                    collaborators.find((c) => c.id === pid || c.principalId === pid)?.name ?? null,
+                )
+                .filter((n): n is string => Boolean(n))}
+              onUploadFile={(file) =>
+                send({ type: 'ui/threadFileUploadRequested', threadId: pin.id, file })
+              }
+            />
+          );
+        })()
+      : undefined;
+
+  const activeThreadTypingLabels = collaborators
+    .filter((c) => c.typingThreadId === (pinId ?? 'main'))
+    .map((c) => `${c.name} is typing…`);
+  const activeThreadSeenBy = Object.keys(readCursorsByThread[pinId ?? 'main'] ?? {})
+    .map(
+      (pid) =>
+        collaborators.find((c) => c.id === pid || c.principalId === pid)?.name ?? null,
+    )
+    .filter((n): n is string => Boolean(n));
+
+  return (
+    <RightDesignerPanel
+      open
+      width={width}
+      onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'right', width: nextWidth })}
+      belowPanel={<RightRailMinimap engineRegistry={props.engineRegistry} />}
+      activeTab="chat"
+      hideChat={props.hideChat}
+      scopeTitle={isMultiSelect ? `${selectedEntityCount} items selected` : scopeTitle}
+      canStepBack={isMultiSelect || scope.kind !== 'project'}
+      messages={syncedNotes}
+      pinnedThreadView={pinnedThreadView}
+      typingLabels={activeThreadTypingLabels}
+      seenBy={activeThreadSeenBy}
+      onUploadFile={(file) =>
+        send({ type: 'ui/threadFileUploadRequested', threadId: pinId ?? 'main', file })
+      }
+      onComposerTyping={(typing) =>
+        send({ type: 'ui/typingChanged', threadId: pinId ?? 'main', typing })
+      }
+      doodleStrokeCount={filterDoodleStrokesForDoc(doodleStrokes, activePcPath).length}
+      doodleColor={doodleColor}
+      doodlesDimmed={doodlesDimmed}
+      selectedLayerLabel={
+        isMultiSelect
+          ? `${selectedEntityCount} items selected`
+          : scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity'
+            ? scopeTitle
+            : selectedDisplayLabel
+      }
+      onClearSelectedLayer={() => send({ type: 'ui/entitySelected', entityId: null })}
+      onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
+      onToggleDoodlesDimmed={() => send({ type: 'ui/doodlesDimmedToggled' })}
+      canUndoEdit={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
+      onUndoEdit={() => send({ type: 'ui/historyUndone' })}
+      resolveBlobUrl={props.resolveBlobUrl}
+      onAnswerPrompt={(entryId, promptId, answer) =>
+        send({
+          type: 'ui/promptAnswered',
+          entryId,
+          promptId,
+          selectedIds: answer.selectedIds,
+          value: answer.value,
+          note: answer.note,
+        })
+      }
+      onSelectGallery={(entryId, galleryId, itemId) =>
+        send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
+      }
+      onReact={(entryId, emoji) =>
+        send({ type: 'ui/entryReacted', entryId, emoji })
+      }
+      pendingAttachments={attachments}
+      projectSources={sessionSources}
+      liveOptions={liveOptions}
+      liveAgentSteps={liveAgentSteps}
+      onSendFeedback={props.onSendFeedback}
+      workingPhase={turn?.phase ?? null}
+      agentBusy={
+        Boolean(turn) ||
+        collaborators.some(
+          (c) =>
+            c.kind === 'agent' &&
+            (c.activity?.status === 'thinking' || c.activity?.status === 'proposing'),
+        )
+      }
+      queuedMessages={queuedMessages
+        .filter((m) => m.projectId === project.id && m.pinId === pinId)
+        .map((m) => ({
+          id: m.id,
+          text: m.text,
+          attachmentCount: m.attachments.length,
+        }))}
+      onQueueMessage={(text) =>
+        send({
+          type: 'ui/messageQueued',
+          projectId: project.id,
+          entityId: targetEntityId,
+          pinId,
+          text,
+          attachments,
+        })
+      }
+      onRemoveQueuedMessage={(queueId) => send({ type: 'ui/queuedMessageRemoved', queueId })}
+      onSteerQueuedMessage={(queueId) => {
+        const item = queuedMessages.find((m) => m.id === queueId);
+        if (!item) return;
+        send({
+          type: 'ui/queuedMessageSteered',
+          queueId,
+          projectId: item.projectId,
+          entityId: item.entityId,
+          pinId: item.pinId,
+          text: item.text,
+          attachments: item.attachments,
+        });
+      }}
+      onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
+      activeSwarm={activeSwarm}
+      onCancelSwarmWorker={(runId, workerId) =>
+        send({ type: 'ui/swarmWorkerCancelled', runId, workerId })
+      }
+      runSettings={runSettings}
+      availableModels={availableModels}
+      onUpdateRunSettings={(patch) => send({ type: 'ui/swarmSettingsUpdated', patch })}
+      responderMode={responderMode}
+      responderStatusLabel={(() => {
+        const liveAgent = collaborators.find((c) => c.kind === 'agent');
+        if (responderMode === 'built-in') {
+          return designerReady ? 'Built-in Fast · ready' : 'Built-in Fast · offline';
+        }
+        if (responderMode === 'external-agent') {
+          return liveAgent ? `${liveAgent.name} · live-push` : 'External Agent · queued in Room';
+        }
+        if (responderMode === 'room-only') {
+          return 'Room Thread · note only';
+        }
+        return liveAgent
+          ? `Auto → ${liveAgent.name} · live-push`
+          : designerReady
+            ? 'Auto → Built-in Fast'
+            : 'Auto → Room · queued';
+      })()}
+      onSelectResponderMode={(mode) => send({ type: 'ui/responderModeSelected', mode })}
+      inspectorSections={EMPTY_INSPECTOR_SECTIONS}
+      propertiesSections={EMPTY_INSPECTOR_SECTIONS}
+      diagnosticsBanner={null}
+      onSelectTab={(tab) => send({ type: 'ui/rightTabSelected', tab })}
+      onInspectorChange={NOOP_INSPECTOR_CHANGE}
+      onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'right' })}
+      onStepBack={() => send({ type: 'ui/scopeBackPressed' })}
+      pinResolveAction={
+        scope.kind === 'pin'
+          ? {
+              resolved: Boolean(scope.pin.resolved),
+              claimedBy: scope.pin.activeClaim?.holder ?? null,
+              onToggle: () =>
+                send({
+                  type: 'ui/pinResolved',
+                  threadId: scope.pin.id,
+                  resolved: !scope.pin.resolved,
+                }),
+            }
+          : null
+      }
+      onSendMessage={(text) =>
+        send({
+          type: 'ui/messageSubmitted',
+          projectId: project.id,
+          text,
+          isRule: false,
+          entityId: targetEntityId,
+          pinId,
+          attachments,
+        })
+      }
+      onSendQuickReply={(text) =>
+        send({
+          type: 'ui/messageSubmitted',
+          projectId: project.id,
+          text,
+          isRule: false,
+          entityId: null,
+          pinId: null,
+          attachments,
+        })
+      }
+      onResynthesizeFromSources={(text) =>
+        send({
+          type: 'ui/messageSubmitted',
+          projectId: project.id,
+          text,
+          isRule: false,
+          entityId: null,
+          pinId: null,
+          attachments,
+        })
+      }
+      onAddAttachment={(file) =>
+        send({ type: 'ui/attachmentAdded', name: file.name, url: file.url, kind: file.kind })
+      }
+      onRemoveAttachment={(attachmentId) => send({ type: 'ui/attachmentRemoved', attachmentId })}
+      onPickChoice={(noteId, replyId, choiceId) => {
+        const note = notes.find((n) => n.id === noteId);
+        const reply = note?.replies.find((r) => r.id === replyId);
+        const choice = reply?.choices?.find((c) => c.id === choiceId);
+        send({
+          type: 'ui/variationPicked',
+          noteId,
+          replyId,
+          choiceId,
+          choiceLabel: choice?.label,
+          choiceUrl: choice?.url,
+        });
+      }}
+      onFlagRefinement={(text) =>
+        send({
+          type: 'ui/refinementFlagged',
+          projectId: project.id,
+          projectTitle: project.title,
+          entityId: targetEntityId,
+          title: text.slice(0, 80),
+          userRequest: text,
+          whyBlocked: `Flagged from ${scopeTitle}.`,
+        })
+      }
+    />
+  );
+}
+
+/**
+ * Isolated Design / Properties inspector container: subscribes ONLY to styling, Paperclip AST,
+ * playtest, and layout slices — ZERO subscriptions to Chat messages, AI turn/swarm streams,
+ * collaborators, or doodles!
+ */
+function RightPanelInspector(props: RightPanelProps & { activeTab: 'design' | 'properties' }) {
+  const send = useSend();
+  const project = useDotwork(selectActiveProject);
+  const width = useDotwork((s) => s.workspace.rightPanelWidth);
+  const activeTab = props.activeTab;
+  const designPopover = useDotwork((s) => s.workspace.designPopover);
+  const scope = useDotwork(selectActiveScope);
+  const inspectorSections = useDotwork(selectInspectorSections);
+  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
+  const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
+  const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
+  const isMultiSelect = selectedEntityIds.length > 1;
+  const multiSelectedItems = useDotwork(selectMultiSelectedItems);
+  const playtest = useDotwork((s) => s.stage.playtest);
+  const rollMode = useDotwork((s) => s.stage.rollMode);
+  const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
+  const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
+  const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
+  const computedByVirtId = useDotwork((s) => s.stage.computedByVirtId);
+  const computedSelectionRev = useDotwork((s) => s.stage.computedSelectionRev);
+  const selectedStyleMixin = useDotwork((s) => s.stage.selectedStyleMixin);
+  const pcInspectedStyleMixin = useDotwork((s) => s.stage.pcInspectedStyleMixin);
+  const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const pcTree = useDotwork((s) => s.session.pcTree);
+  const pcPages = useDotwork((s) => s.session.pcPages);
+  const stageRects = useDotwork((s) => s.stage.rects);
+  const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
+  const previewViewportWidth = useDotwork((s) => s.stage.previewViewportWidth);
+  const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
+  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
+  const entityRows = useDotwork(selectEntityRows);
+  const activeCompScope = useDotwork(selectActiveComponentScope);
+  const variantComboForEdit = useDotwork(selectActiveVariantCombo);
+  const selectedDisplayLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
+
+  if (!project || !scope) return null;
+
+  const scopeTitle =
+    scope.kind === 'pin'
+      ? scope.entityName
+        ? `Pin · ${scope.entityName}`
+        : 'Pin'
+      : scope.kind === 'focusedEntity' || scope.kind === 'selectedEntity'
+        ? scope.entity.name
+        : selectedDisplayLabel ?? scope.project.title;
+
+  const targetEntityId =
+    scope.kind === 'pin'
+      ? scope.pin.entityId ?? null
+      : scope.kind === 'focusedEntity' || scope.kind === 'selectedEntity'
+        ? scope.entity.id
+        : null;
 
   const handleInspectorChange = (
     targetId: string | null,
@@ -965,25 +1364,6 @@ function RightPanelOpen(props: RightPanelProps) {
         onInspectorChange={handleInspectorChange}
       />
     ) : null;
-
-  const liveOptions: LiveChatOptionsProps | null =
-    staging.proposals.length > 0
-      ? {
-          items: staging.proposals.map((p) => ({
-            id: p.id,
-            label: p.label,
-            rationale: p.rationale,
-            badges: summarizeVariationChanges(p),
-          })),
-          activeId: staging.previewingId ?? null,
-          onToggle: (id) => props.onPreviewVariation?.(id),
-          onKeep: (id) => {
-            const keptProp = staging.proposals.find((p) => p.id === id);
-            props.onKeepVariation?.(id, keptProp?.label ?? id);
-          },
-          onDismiss: () => props.onDismissVariations?.(),
-        }
-      : null;
 
   const canonicalColorTarget = resolveCanonicalColorTokenTarget(
     pcInterface,
@@ -1775,128 +2155,6 @@ function RightPanelOpen(props: RightPanelProps) {
       </>
     ) : undefined;
 
-  const pinnedThreadView =
-    scope.kind === 'pin'
-      ? (() => {
-          const pin = scope.pin;
-          const activePeers: ThreadViewActivePeer[] = [
-            ...(pin.activeParticipants ?? []).map((p) => ({
-              id: p.sessionId,
-              name: p.name,
-              color: p.color,
-              status: p.status,
-              label: p.label ?? null,
-            })),
-          ];
-          const entries: ThreadViewEntry[] = (pin.replies ?? []).map((r): ThreadViewEntry => ({
-            id: r.id,
-            author: r.author,
-            authorName: r.authorName ?? (r.author === 'user' ? 'You' : 'Designer'),
-            kind: r.kind ?? 'message',
-            text: r.text,
-            rev: r.rev ?? null,
-            txId: r.txId ?? null,
-            txGroupId: r.txGroupId ?? null,
-            streaming: r.streaming,
-            step: r.step
-              ? {
-                  id: r.id,
-                  action: r.step.action,
-                  summary: r.step.summary,
-                  detail: r.step.detail ?? null,
-                  status: r.step.status,
-                }
-              : null,
-            quickReplies: r.quickReplies?.map((q) => ({ label: q.label, prompt: q.prompt })),
-            attachments: r.attachments,
-            blocks: r.blocks,
-            reactions: r.reactions,
-          }));
-          const workingLabel =
-            activePeers[0]?.label ??
-            activePeers[0]?.status ??
-            (turn?.pinId === pin.id ? (turn.phase === 'watching' ? 'Watching…' : 'Working…') : null);
-          return (
-            <ThreadView
-              variant="panel"
-              threadId={pin.id}
-              title={pin.text}
-              rootText={pin.text}
-              rootAuthorName="You"
-              resolved={Boolean(pin.resolved)}
-              claimedBy={pin.activeClaim?.holder ?? null}
-              entries={entries}
-              activePeers={activePeers}
-              workingLabel={workingLabel}
-              resolveBlobUrl={props.resolveBlobUrl}
-              onReply={(text) =>
-                send({
-                  type: 'ui/messageSubmitted',
-                  projectId: project.id,
-                  text,
-                  isRule: false,
-                  entityId: targetEntityId,
-                  pinId: pin.id,
-                  attachments: [],
-                })
-              }
-              onTypingChange={(typing) =>
-                send({ type: 'ui/typingChanged', threadId: pin.id, typing })
-              }
-              onToggleResolve={() =>
-                send({
-                  type: 'ui/pinResolved',
-                  threadId: pin.id,
-                  resolved: !pin.resolved,
-                })
-              }
-              onCancelActive={() => {
-                send({ type: 'ui/turnCancelled' });
-                send({ type: 'ui/pinCancelRequested', threadId: pin.id });
-              }}
-              onRevertTx={(txId, txGroupId) =>
-                send({ type: 'ui/pinRevertRequested', txId, txGroupId })
-              }
-              onAnswerPrompt={(entryId, promptId, answer) =>
-                send({
-                  type: 'ui/promptAnswered',
-                  entryId,
-                  promptId,
-                  selectedIds: answer.selectedIds,
-                  value: answer.value,
-                  note: answer.note,
-                })
-              }
-              onSelectGallery={(entryId, galleryId, itemId) =>
-                send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
-              }
-              onReact={(entryId, emoji) =>
-                send({ type: 'ui/entryReacted', entryId, emoji })
-              }
-              seenBy={Object.keys(readCursorsByThread[pin.id] ?? {})
-                .map(
-                  (pid) =>
-                    collaborators.find((c) => c.id === pid || c.principalId === pid)?.name ?? null,
-                )
-                .filter((n): n is string => Boolean(n))}
-              onUploadFile={(file) =>
-                send({ type: 'ui/threadFileUploadRequested', threadId: pin.id, file })
-              }
-            />
-          );
-        })()
-      : undefined;
-
-  const activeThreadTypingLabels = collaborators
-    .filter((c) => c.typingThreadId === (pinId ?? 'main'))
-    .map((c) => `${c.name} is typing…`);
-  const activeThreadSeenBy = Object.keys(readCursorsByThread[pinId ?? 'main'] ?? {})
-    .map(
-      (pid) =>
-        collaborators.find((c) => c.id === pid || c.principalId === pid)?.name ?? null,
-    )
-    .filter((n): n is string => Boolean(n));
-
   const batchSummary = isMultiSelect
     ? resolveEditableBatchPcTargets(pcTree, selectedEntityIds, activeSceneIndex)
     : { targets: [], skippedCount: 0 };
@@ -2042,11 +2300,11 @@ function RightPanelOpen(props: RightPanelProps) {
 
   return (
     <RightDesignerPanel
-      open={open}
+      open
       width={width}
       onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'right', width: nextWidth })}
       belowPanel={<RightRailMinimap engineRegistry={props.engineRegistry} />}
-      activeTab={props.hideChat && activeTab === 'chat' ? 'design' : activeTab}
+      activeTab={activeTab}
       hideChat={props.hideChat}
       scopeTitle={
         isMultiSelect
@@ -2056,120 +2314,10 @@ function RightPanelOpen(props: RightPanelProps) {
             : scopeTitle
       }
       canStepBack={isMultiSelect || Boolean(selectedStyleMixin) || scope.kind !== 'project'}
-      messages={syncedNotes}
-      pinnedThreadView={pinnedThreadView}
-      typingLabels={activeThreadTypingLabels}
-      seenBy={activeThreadSeenBy}
-      onUploadFile={(file) =>
-        send({ type: 'ui/threadFileUploadRequested', threadId: pinId ?? 'main', file })
-      }
-      onComposerTyping={(typing) =>
-        send({ type: 'ui/typingChanged', threadId: pinId ?? 'main', typing })
-      }
-      doodleStrokeCount={filterDoodleStrokesForDoc(doodleStrokes, activePcPath).length}
-      doodleColor={doodleColor}
-      doodlesDimmed={doodlesDimmed}
-      selectedLayerLabel={
-        isMultiSelect
-          ? `${selectedEntityIds.length} items selected`
-          : scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity'
-            ? scopeTitle
-            : selectedDisplayLabel
-      }
-      onClearSelectedLayer={() => send({ type: 'ui/entitySelected', entityId: null })}
-      onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
-      onToggleDoodlesDimmed={() => send({ type: 'ui/doodlesDimmedToggled' })}
-      canUndoEdit={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
-      onUndoEdit={() => send({ type: 'ui/historyUndone' })}
-      resolveBlobUrl={props.resolveBlobUrl}
-      onAnswerPrompt={(entryId, promptId, answer) =>
-        send({
-          type: 'ui/promptAnswered',
-          entryId,
-          promptId,
-          selectedIds: answer.selectedIds,
-          value: answer.value,
-          note: answer.note,
-        })
-      }
-      onSelectGallery={(entryId, galleryId, itemId) =>
-        send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
-      }
-      onReact={(entryId, emoji) =>
-        send({ type: 'ui/entryReacted', entryId, emoji })
-      }
-      pendingAttachments={attachments}
-      projectSources={sessionSources}
-      liveOptions={liveOptions}
-      liveAgentSteps={liveAgentSteps}
+      messages={EMPTY_MESSAGES}
+      pendingAttachments={EMPTY_ATTACHMENTS}
+      workingPhase={null}
       onSendFeedback={props.onSendFeedback}
-      workingPhase={turn?.phase ?? null}
-      agentBusy={
-        Boolean(turn) ||
-        collaborators.some(
-          (c) =>
-            c.kind === 'agent' &&
-            (c.activity?.status === 'thinking' || c.activity?.status === 'proposing'),
-        )
-      }
-      queuedMessages={queuedMessages
-        .filter((m) => m.projectId === project.id && m.pinId === pinId)
-        .map((m) => ({
-          id: m.id,
-          text: m.text,
-          attachmentCount: m.attachments.length,
-        }))}
-      onQueueMessage={(text) =>
-        send({
-          type: 'ui/messageQueued',
-          projectId: project.id,
-          entityId: targetEntityId,
-          pinId,
-          text,
-          attachments,
-        })
-      }
-      onRemoveQueuedMessage={(queueId) => send({ type: 'ui/queuedMessageRemoved', queueId })}
-      onSteerQueuedMessage={(queueId) => {
-        const item = queuedMessages.find((m) => m.id === queueId);
-        if (!item) return;
-        send({
-          type: 'ui/queuedMessageSteered',
-          queueId,
-          projectId: item.projectId,
-          entityId: item.entityId,
-          pinId: item.pinId,
-          text: item.text,
-          attachments: item.attachments,
-        });
-      }}
-      onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
-      activeSwarm={activeSwarm}
-      onCancelSwarmWorker={(runId, workerId) =>
-        send({ type: 'ui/swarmWorkerCancelled', runId, workerId })
-      }
-      runSettings={runSettings}
-      availableModels={availableModels}
-      onUpdateRunSettings={(patch) => send({ type: 'ui/swarmSettingsUpdated', patch })}
-      responderMode={responderMode}
-      responderStatusLabel={(() => {
-        const liveAgent = collaborators.find((c) => c.kind === 'agent');
-        if (responderMode === 'built-in') {
-          return designerReady ? 'Built-in Fast · ready' : 'Built-in Fast · offline';
-        }
-        if (responderMode === 'external-agent') {
-          return liveAgent ? `${liveAgent.name} · live-push` : 'External Agent · queued in Room';
-        }
-        if (responderMode === 'room-only') {
-          return 'Room Thread · note only';
-        }
-        return liveAgent
-          ? `Auto → ${liveAgent.name} · live-push`
-          : designerReady
-            ? 'Auto → Built-in Fast'
-            : 'Auto → Room · queued';
-      })()}
-      onSelectResponderMode={(mode) => send({ type: 'ui/responderModeSelected', mode })}
       inspectorSections={isMultiSelect || styleMixinInspectorNode ? [] : designSections}
       propertiesSections={isMultiSelect || styleMixinInspectorNode ? [] : propertiesSections}
       diagnosticsBanner={null}
@@ -2212,81 +2360,11 @@ function RightPanelOpen(props: RightPanelProps) {
           send({ type: 'ui/scopeBackPressed' });
         }
       }}
-      pinResolveAction={
-        scope.kind === 'pin'
-          ? {
-              resolved: Boolean(scope.pin.resolved),
-              claimedBy: scope.pin.activeClaim?.holder ?? null,
-              onToggle: () =>
-                send({
-                  type: 'ui/pinResolved',
-                  threadId: scope.pin.id,
-                  resolved: !scope.pin.resolved,
-                }),
-            }
-          : null
-      }
-      onSendMessage={(text) =>
-        send({
-          type: 'ui/messageSubmitted',
-          projectId: project.id,
-          text,
-          isRule: false,
-          entityId: targetEntityId,
-          pinId,
-          attachments,
-        })
-      }
-      onSendQuickReply={(text) =>
-        send({
-          type: 'ui/messageSubmitted',
-          projectId: project.id,
-          text,
-          isRule: false,
-          entityId: null,
-          pinId: null,
-          attachments,
-        })
-      }
-      onResynthesizeFromSources={(text) =>
-        send({
-          type: 'ui/messageSubmitted',
-          projectId: project.id,
-          text,
-          isRule: false,
-          entityId: null,
-          pinId: null,
-          attachments,
-        })
-      }
-      onAddAttachment={(file) =>
-        send({ type: 'ui/attachmentAdded', name: file.name, url: file.url, kind: file.kind })
-      }
-      onRemoveAttachment={(attachmentId) => send({ type: 'ui/attachmentRemoved', attachmentId })}
-      onPickChoice={(noteId, replyId, choiceId) => {
-        const note = notes.find((n) => n.id === noteId);
-        const reply = note?.replies.find((r) => r.id === replyId);
-        const choice = reply?.choices?.find((c) => c.id === choiceId);
-        send({
-          type: 'ui/variationPicked',
-          noteId,
-          replyId,
-          choiceId,
-          choiceLabel: choice?.label,
-          choiceUrl: choice?.url,
-        });
-      }}
-      onFlagRefinement={(text) =>
-        send({
-          type: 'ui/refinementFlagged',
-          projectId: project.id,
-          projectTitle: project.title,
-          entityId: targetEntityId,
-          title: text.slice(0, 80),
-          userRequest: text,
-          whyBlocked: `Flagged from ${scopeTitle}.`,
-        })
-      }
+      onSendMessage={NOOP_INSPECTOR_CHANGE}
+      onAddAttachment={NOOP_INSPECTOR_CHANGE}
+      onRemoveAttachment={NOOP_INSPECTOR_CHANGE}
+      onPickChoice={NOOP_INSPECTOR_CHANGE}
+      onFlagRefinement={NOOP_INSPECTOR_CHANGE}
     />
   );
 }
