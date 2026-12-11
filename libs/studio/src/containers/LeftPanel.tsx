@@ -5,6 +5,9 @@ import type {
   RenderEngineRegistry,
 } from '@dotwork/stage-protocol';
 import {
+  IconButton,
+  IconHome,
+  IconPanelLeft,
   LeftEntitiesPanel,
   type LeftEngineOption,
   type LeftFileDeletePolicy,
@@ -39,38 +42,74 @@ function nextElementId(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function LeftPanel(
-  props: {
-    onBackHome?: () => void;
-    hideHome?: boolean;
-    engines?: LeftEngineOption[];
-    activeEngineId?: string | null;
-    engineRegistry?: RenderEngineRegistry;
-    previewProvider?: ComponentPreviewProvider | null;
-    previewRevision?: number;
-    onComponentDragStart?: (source: DropSource) => void;
-    onComponentDragEnd?: () => void;
-    onSelectEngine?: (engineId: string) => void;
-    onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
-    onPcRefactor?: (
-      op: Record<string, unknown>,
-      options?: { dryRun?: boolean },
-    ) => Promise<PcRefactorResult | null>;
-    pcPages?: LeftPcPageEntry[];
-    activePcPagePath?: string | null;
-    pcSearchSymbols?: LeftPcSearchSymbol[];
-    focusFilesSearchNonce?: number;
-    onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
-    onCreatePcPage?: (relPath: string) => void;
-    onOpenQuickFind?: () => void;
-  } = {},
-) {
+type LeftPanelProps = {
+  onBackHome?: () => void;
+  hideHome?: boolean;
+  engines?: LeftEngineOption[];
+  activeEngineId?: string | null;
+  engineRegistry?: RenderEngineRegistry;
+  previewProvider?: ComponentPreviewProvider | null;
+  previewRevision?: number;
+  onComponentDragStart?: (source: DropSource) => void;
+  onComponentDragEnd?: () => void;
+  onSelectEngine?: (engineId: string) => void;
+  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
+  onPcRefactor?: (
+    op: Record<string, unknown>,
+    options?: { dryRun?: boolean },
+  ) => Promise<PcRefactorResult | null>;
+  pcPages?: LeftPcPageEntry[];
+  activePcPagePath?: string | null;
+  pcSearchSymbols?: LeftPcSearchSymbol[];
+  focusFilesSearchNonce?: number;
+  onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
+  onCreatePcPage?: (relPath: string) => void;
+  onOpenQuickFind?: () => void;
+};
+
+/**
+ * Outer visibility gate: when the Left panel is collapsed or in Preview mode, subscribes to ZERO
+ * `pcTree`, `entities`, `stage.rects`, or `runtimeLayers` slices and skips `splitPcLayerTree`.
+ */
+export function LeftPanel(props: LeftPanelProps = {}) {
+  const send = useSend();
+  const hasProject = useDotwork((s) => Boolean(selectActiveProject(s)));
+  const open = useDotwork((s) => s.workspace.leftPanelOpen);
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
+
+  if (!hasProject || previewMode) return null;
+
+  if (!open) {
+    const backHome =
+      props.onBackHome ??
+      (props.hideHome ? undefined : () => send({ type: 'ui/homePressed' }));
+    return (
+      <div className="dw-panel-reveal dw-panel-reveal--left">
+        {backHome ? (
+          <IconButton title="Home" onClick={backHome}>
+            <IconHome />
+          </IconButton>
+        ) : null}
+        <IconButton
+          title="Show layers (⌘[)"
+          onClick={() => send({ type: 'ui/panelToggled', side: 'left' })}
+        >
+          <IconPanelLeft />
+        </IconButton>
+      </div>
+    );
+  }
+
+  return <LeftPanelOpen {...props} />;
+}
+
+function LeftPanelOpen(props: LeftPanelProps) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const activeCompScope = useDotwork(selectActiveComponentScope);
-  const open = useDotwork((s) => s.workspace.leftPanelOpen);
+  const open = true;
   const width = useDotwork((s) => s.workspace.leftPanelWidth);
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const previewMode = false;
   const entities = useDotwork(selectEntityRows);
   const focused = useDotwork(selectFocusedEntity);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
@@ -235,17 +274,21 @@ export function LeftPanel(
     hiddenLayerTags,
   ]);
 
-  const acceptsChildTargets = activeTargetCaps?.supportsChildMounts
-    ? activeTargetCaps.composition?.acceptsChildTargets?.length
-      ? activeTargetCaps.composition.acceptsChildTargets
-      : props.engineRegistry
-          ?.capabilities()
-          .filter(
-            (c) =>
-              c.targetId !== activeTargetForPalette && Boolean(c.composition?.mountable),
-          )
-          .map((c) => c.targetId)
-    : undefined;
+  const acceptsChildTargets = useMemo(
+    () =>
+      activeTargetCaps?.supportsChildMounts
+        ? activeTargetCaps.composition?.acceptsChildTargets?.length
+          ? activeTargetCaps.composition.acceptsChildTargets
+          : props.engineRegistry
+              ?.capabilities()
+              .filter(
+                (c) =>
+                  c.targetId !== activeTargetForPalette && Boolean(c.composition?.mountable),
+              )
+              .map((c) => c.targetId)
+        : undefined,
+    [activeTargetCaps, activeTargetForPalette, props.engineRegistry],
+  );
 
   const availableComponents = useMemo(
     () => listAvailableComponents(pcTree, pcInterface, acceptsChildTargets),

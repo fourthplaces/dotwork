@@ -12,7 +12,7 @@ import type { StudioFocus } from '../../session/types.ts';
 export type SessionEngineDeps = {
   sessionClient?: DotworkSessionClient | null;
   getFallbackPcPath?: () => string | null;
-  buildFocusContext?: (state: DotworkState) => StudioFocus;
+  buildFocusContext?: (state: DotworkState, opts?: { includeLiveUi?: boolean }) => StudioFocus;
   capturePresencePng?: (state: DotworkState) => Promise<string | null> | string | null;
   registerPresenceSync?: (fn: ((forcePreview?: boolean) => void) | null) => void;
   onFollowSwitchPcPage?: (path: string, targetNodeId?: string) => void;
@@ -41,14 +41,14 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
     }
   };
 
-  const signalStream =
+  const makeTopicSignalStream = (topics: readonly ('pc' | 'staging' | 'room')[]) =>
     typeof client.onLiveSignal === 'function'
-      ? (notify: () => void) => client.onLiveSignal(notify)
+      ? (notify: () => void) => client.onLiveSignal(notify, topics)
       : undefined;
 
-  // 1. LiveView: Staging proposals stream
+  // 1. LiveView: Staging proposals stream (wakes ONLY on staging/variation events)
   const unsubStaging = watchLiveView(client.stagingLiveView(), {}, {
-    signalStream,
+    signalStream: makeTopicSignalStream(['staging']),
     onSnapshot: (snap) => {
       if (disposed) return;
       const val = snap.value;
@@ -62,7 +62,7 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
     },
   });
 
-  // 2. LiveView: Paperclip Layer Tree stream (auto-resubscribes when activePcPath changes)
+  // 2. LiveView: Paperclip Layer Tree stream (wakes ONLY on committed pc/reconcile events)
   const syncPcTreeSubscription = (state: DotworkState) => {
     if (disposed) return;
     const entry = state.session.activePcPath ?? deps.getFallbackPcPath?.() ?? undefined;
@@ -74,7 +74,7 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
       client.pcTreeLiveView(),
       entry ? { entry } : {},
       {
-        signalStream,
+        signalStream: makeTopicSignalStream(['pc']),
         onSnapshot: (snap) => {
           if (disposed) return;
           dispatch({
@@ -86,10 +86,10 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
     );
   };
 
-  // 3. Multi-file `.pc` pages & project index refresh
+  // 3. Multi-file `.pc` pages & project index refresh (metadata only — omit raw file text)
   const refreshPcPages = () => {
     void client
-      .listPcFiles()
+      .listPcFiles({ includeFiles: false })
       .then((listing) => {
         if (disposed || !listing) return;
         dispatch({
@@ -109,9 +109,11 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
       syncTimer = null;
     }
     const st = getState();
-    const focus = deps.buildFocusContext(st);
+    const focus = deps.buildFocusContext(st, { includeLiveUi: forcePreview });
     const now = Date.now();
-    const wantPreview = forcePreview || now - lastPreviewAt > 2500;
+    // Only perform expensive canvas PNG readback on explicit preview/prompt captures (or periodic
+    // non-cursor syncs when forced), never during pointer moves or 120Hz camera pans/zooms.
+    const wantPreview = forcePreview && now - lastPreviewAt > 250;
     if (!wantPreview || !deps.capturePresencePng) {
       void client
         .syncContext(focus, null)
@@ -178,34 +180,55 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
 
       switch (event.type) {
         case 'session/activePcPathChanged':
+          syncPcTreeSubscription(state);
+          schedulePresenceSync(false, 120);
+          return;
         case 'session/pcPagesLoaded':
           syncPcTreeSubscription(state);
-          break;
+          return;
         case 'session/pcPagesRefreshRequested':
         case 'session/previewRevisionBumped':
           refreshPcPages();
-          break;
+          return;
         case 'session/collaboratorsUpdated':
         case 'session/followPeerToggled':
           syncFollowMode(state);
-          break;
+          return;
         case 'ui/entitySelected':
         case 'ui/entitySelectionRemoved':
           // Defer out of the click frame so element selection paints in <16ms without waiting on focus serialization.
           schedulePresenceSync(false, 40);
           return;
-        case 'ui/typingChanged':
-          // Typing presence is routed via roomEngine; never rebuild full StudioFocus per typing pulse.
-          return;
         case 'ui/messageSubmitted':
         case 'ui/pinSubmitted':
           flushPresenceSync(true);
           return;
+        case 'ui/canvasPanned':
+        case 'ui/canvasZoomStepped':
+        case 'ui/canvasZoomReset':
+        case 'canvas/transformSet':
+          // Sync settled viewport only when collaborators are present (for Follow Mode) and only after motion stops.
+          if (state.session.collaborators.length > 0) {
+            schedulePresenceSync(false, 450);
+          }
+          return;
+        case 'ui/canvasSelected':
+        case 'ui/projectOpened':
+        case 'stage/boardSynced':
+        case 'ui/docVariantToggled':
+        case 'stage/playtestSynced':
+        case 'ui/rightTabSelected':
+        case 'ui/previewToggled':
+        case 'ui/playToggled':
+        case 'ui/doodleStrokeCommitted':
+        case 'session/doodleStrokeErased':
+        case 'session/doodleCleared':
+        case 'ui/pinSelected':
+          schedulePresenceSync(false, 160);
+          return;
         default:
-          break;
+          return;
       }
-
-      schedulePresenceSync(false);
     },
     dispose() {
       disposed = true;

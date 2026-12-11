@@ -105,6 +105,7 @@ fn event_topic(event_type: &str) -> Option<FeedTopic> {
         | "room_thread_cancel_requested"
         | "room_anchors_updated"
         | "agent_step"
+        | "chat_delta"
         | "lease_acquired"
         | "lease_released" => Some(FeedTopic::Threads),
         "participant_joined"
@@ -450,6 +451,17 @@ async fn drive_workspace_channel(
                 match vev {
                     Ok(event) if event.session_id == workspace_id => {
                         if subscribed_topics.contains(&FeedTopic::Presence) {
+                            // Never echo a subscriber's own volatile cursor/presence frame back to itself.
+                            if event.event_type == "presence_volatile"
+                                && event
+                                    .payload
+                                    .get("frame")
+                                    .and_then(|f| f.get("sessionId"))
+                                    .and_then(Value::as_str)
+                                    == Some(session_id.as_str())
+                            {
+                                continue;
+                            }
                             let safe_payload = crate::channel::sanitize_volatile_payload_for_subscriber(
                                 &event.payload,
                                 &principal.id,

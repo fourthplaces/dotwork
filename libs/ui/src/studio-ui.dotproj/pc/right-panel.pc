@@ -154,7 +154,11 @@ public component DeclProvenancePill {
       display: inline-flex
       alignItems: center
       gap: 4px
-      maxWidth: 112px
+      width: 96px
+      minWidth: 96px
+      maxWidth: 96px
+      flexShrink: 0
+      boxSizing: border-box
       padding: { top: 2px, right: 6px, bottom: 2px, left: 6px }
       border: none
       radius: 4px

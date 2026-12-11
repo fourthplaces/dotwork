@@ -498,6 +498,81 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     assert.equal(disposed, true);
   });
 
+  it('channelEngine never leaks self presence by sessionId, same windowId, or legacy HTTP fallback IDs', async () => {
+    const { channelEngine } = await import('../src/domains/session/channelEngine.ts');
+    let capturedOpts: any = null;
+    const fakeChannel: any = {
+      currentSessionId: 'sess-current',
+      connect() {},
+      dispose() {},
+      follow: async () => ({}),
+    };
+    const fakeSessionClient: any = {
+      workspaceChannelUrl: () => 'ws://127.0.0.1:18691/api/dotwork/workspaces/ws-1/channel',
+      workspaceId: () => 'ws-1',
+      bindChannel: () => () => {},
+    };
+
+    const m = createMachine<DotworkState, DotworkEvent, any>({
+      reducer: rootReducer,
+      engines: [channelEngine],
+      initialState,
+      deps: {
+        sessionClient: fakeSessionClient,
+        windowId: 'tab_self_abc',
+        createChannelClient: (opts: any) => {
+          capturedOpts = opts;
+          return fakeChannel;
+        },
+      },
+    });
+
+    capturedOpts.onWelcome({
+      roster: [
+        { sessionId: 'sess-current', windowId: 'tab_self_abc', name: 'Designer', principal: { id: 'p:local', badge: 'local' } },
+        { sessionId: 'sess-zombie-same-tab', windowId: 'tab_self_abc', name: 'Designer', principal: { id: 'p:local', badge: 'local' } },
+        { sessionId: 'human:designer', name: 'Designer', principal: { id: 'human:designer', badge: 'local' } },
+        { sessionId: 'human:local', name: 'Designer', principal: { id: 'human:local', badge: 'local' } },
+        {
+          sessionId: 'sess-peer-remote',
+          windowId: 'tab_other_xyz',
+          name: 'Maya',
+          principal: { id: 'p:maya', badge: 'local' },
+          presence: { cursor: { x: 120, y: 240, visible: true }, updatedAtMs: 10 },
+        },
+      ],
+    });
+
+    assert.deepEqual(
+      m.getState().session.collaborators.map((c) => c.id),
+      ['sess-peer-remote'],
+    );
+    assert.deepEqual(m.getState().session.collaborators[0]?.focus?.cursor, [120, 240]);
+
+    // Volatile cursor updates from self, same-tab zombie, or legacy human:designer are ignored
+    capturedOpts.onVolatileEvent({
+      eventType: 'presence_volatile',
+      payload: { frame: { sessionId: 'sess-zombie-same-tab', cursor: { x: 10, y: 20, visible: true } } },
+    });
+    capturedOpts.onVolatileEvent({
+      eventType: 'presence_volatile',
+      payload: { frame: { sessionId: 'human:designer', cursor: { x: 30, y: 40, visible: true } } },
+    });
+    assert.deepEqual(
+      m.getState().session.collaborators.map((c) => c.id),
+      ['sess-peer-remote'],
+    );
+
+    // Remote peer volatile cursor update applies cleanly
+    capturedOpts.onVolatileEvent({
+      eventType: 'presence_volatile',
+      payload: { frame: { sessionId: 'sess-peer-remote', cursor: { x: 333, y: 444, visible: true }, updatedAtMs: 20 } },
+    });
+    assert.deepEqual(m.getState().session.collaborators[0]?.focus?.cursor, [333, 444]);
+
+    m.dispose();
+  });
+
   it('keeps doodle strokes across Comment/Pen mode switches, auto-dims after AI reply, and un-dims on draw or toggle', () => {
     const m = makeMachine();
 

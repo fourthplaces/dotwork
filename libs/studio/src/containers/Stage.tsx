@@ -32,6 +32,7 @@ import {
   type PreviewCanvasOption,
   type StageFrameHeader,
   type StageMarqueeSelectPayload,
+  type StagePixelGridSpec,
   type StageWheelPayload,
 } from '@dotwork/ui';
 import {
@@ -42,7 +43,7 @@ import {
   resolveActiveBarCapabilities,
   translateTimelineEditToPcOp,
 } from '../domains/stage/barCapabilities.ts';
-import { extractColorTokenSwatches } from '../session/pcExpr.ts';
+import { evaluatedValueToPcExpr, extractColorTokenSwatches } from '../session/pcExpr.ts';
 import {
   bareComponentName,
   findMountedArtifactEntry,
@@ -142,6 +143,7 @@ function StageCameraViewport(props: {
   rightPanelOpen: boolean;
   previewViewport: 'fill' | '16:9' | 'desktop' | 'mobile';
   smoothCamera: boolean;
+  pixelGrid?: StagePixelGridSpec | null;
   onWheel?: (payload: StageWheelPayload) => void;
   onDoubleTapZoomFit?: () => void;
   onBackgroundClick?: () => void;
@@ -162,6 +164,7 @@ function StageCameraViewport(props: {
       previewMode={props.previewMode}
       previewViewport={props.previewViewport}
       smoothCamera={props.smoothCamera}
+      pixelGrid={props.pixelGrid}
       onWheel={props.onWheel}
       onDoubleTapZoomFit={props.onDoubleTapZoomFit}
       onBackgroundClick={props.onBackgroundClick}
@@ -696,6 +699,55 @@ export function Stage(props: {
     const selSet = new Set(selectedEntityIds);
     return base.map((fh) => (selSet.has(fh.id) && !fh.selected ? { ...fh, selected: true } : fh));
   }, [rootPlugin, stageRects, pcInterface, pcTree, selectedEntityId, selectedEntityIds]);
+
+  const pixelGrid: StagePixelGridSpec = useMemo(() => {
+    const anchor =
+      frameHeaders.find((fh) => fh.selected && fh.pixelWidth && fh.pixelHeight) ??
+      frameHeaders.find((fh) => fh.pixelWidth && fh.pixelHeight);
+    if (anchor && anchor.pixelWidth && anchor.pixelHeight && anchor.box.width > 0 && anchor.box.height > 0) {
+      return {
+        unitX: anchor.box.width / anchor.pixelWidth,
+        unitY: anchor.box.height / anchor.pixelHeight,
+        originX: anchor.box.x,
+        originY: anchor.box.y,
+      };
+    }
+    return { unitX: 1, unitY: 1, originX: 0, originY: 0 };
+  }, [frameHeaders]);
+
+  const resolveOverlayLabel = useCallback(
+    (id: string, fallback?: string | null): string | null => {
+      const node =
+        resolvePcNodeByRuntimeId(pcTree, id, activeSceneIndex) ??
+        (fallback && fallback !== id
+          ? resolvePcNodeByRuntimeId(pcTree, fallback, activeSceneIndex)
+          : null);
+      if (node) {
+        if (node.kind === 'insert') {
+          return `slot ${node.slotName ?? node.label}${node.slotState === 'fallback' ? ' (default)' : ''}`;
+        }
+        if (node.label) return node.label;
+      }
+      // For drilled-in shadow children of imported components (not present in entry `pcTree`),
+      // resolve human name/tag from the live `pcInspectedNode` response.
+      if (pcInspectedNode) {
+        const afterScope = id.includes('::') ? id.slice(id.indexOf('::') + 2) : id;
+        const dotted = afterScope.replace(/\//g, '.').replace(/@\d+(?=\.|$)/g, '');
+        const leaf = dotted.includes('.') ? dotted.slice(dotted.lastIndexOf('.') + 1) : dotted;
+        if (
+          pcInspectedNode.virtId === id ||
+          pcInspectedNode.virtId === dotted ||
+          (pcInspectedNode.sourceId &&
+            (pcInspectedNode.sourceId === leaf || pcInspectedNode.sourceId === fallback))
+        ) {
+          if (pcInspectedNode.name) return pcInspectedNode.name;
+          if (pcInspectedNode.tag) return pcInspectedNode.tag;
+        }
+      }
+      return fallback ?? id;
+    },
+    [pcTree, activeSceneIndex, pcInspectedNode],
+  );
   const pinItems = visiblePins.map((n, idx) => {
     const activePeers = [
       ...(n.activeParticipants ?? []).map((p) => ({
@@ -955,6 +1007,7 @@ export function Stage(props: {
       previewMode={previewMode}
       previewViewport={previewViewport}
       smoothCamera={followingPeer && !previewMode}
+      pixelGrid={pixelGrid}
       onWheel={previewMode ? undefined : handleStageWheel}
       onDoubleTapZoomFit={previewMode ? undefined : handleStageDoubleTapZoomFit}
       onBackgroundClick={previewMode ? undefined : handleStageBackgroundClick}
@@ -1081,6 +1134,7 @@ export function Stage(props: {
             interaction={canvases.length === 0 ? props.stageHost?.interaction ?? null : null}
             observeSelection={observeCanvasSelection}
             selectedRef={selectedRef}
+            resolveOverlayLabel={resolveOverlayLabel}
             frameHeaders={frameHeaders}
             activeDragSource={props.activeDragSource ?? null}
             selected={
@@ -1377,52 +1431,11 @@ export function Stage(props: {
                 return;
               }
 
-              // Framer-style double-click on a same-target Component Instance -> enter Component Workshop!
-              if (!activeCompScope) {
-                if (
-                  ref.componentRef?.name &&
-                  enterComponentWorkshopByName(ref.componentRef.name, {
-                    componentFile: ref.componentRef.file ?? null,
-                    returnEntityId: mountLookupId,
-                    activeVariants:
-                      pcInspectedNode?.virtId === mountLookupId &&
-                      pcInspectedNode.activeVariants?.length
-                        ? pcInspectedNode.activeVariants
-                        : undefined,
-                  })
-                ) {
-                  return;
-                }
-                if (
-                  enterComponentWorkshopForNode(mountLookupId) ||
-                  (ref.sourceId &&
-                    ref.sourceId !== mountLookupId &&
-                    enterComponentWorkshopForNode(ref.sourceId))
-                ) {
-                  return;
-                }
-                // Double-clicking an internal shadow child of a component instance (either a nested
-                // instance like `Card heroCard` or a wrapper root like `Density01_Current { render DensityColumn(...) }`)
-                // enters Component Workshop for the owning instance's defining component.
-                const ownerInstanceId =
-                  ref.instancePath && ref.instancePath.length > 0 ? ref.instancePath[0]! : null;
-                if (ownerInstanceId && enterComponentWorkshopForNode(ownerInstanceId)) {
-                  return;
-                }
-                // Fallback for engines without `instancePath` that address artboard children via `frame:N/...`
-                const isDirectEditableText = Boolean(
-                  node &&
-                    !node.isFallbackPreview &&
-                    (node.kind === 'text' ||
-                      (node.children?.length === 1 && node.children[0]?.kind === 'text')) &&
-                    node.sourceId,
-                );
-                const frameRootId =
-                  !node && ref.runtimeId ? (ref.runtimeId.match(/^(frame:\d+)\//)?.[1] ?? null) : null;
-                if (!isDirectEditableText && frameRootId && enterComponentWorkshopForNode(frameRootId)) {
-                  return;
-                }
-              }
+              // Figma-style double-click on a same-target Component Instance drills into the
+              // instance's children in-place (handled by `interaction.hitTest({ intent: 'drill-in' })`),
+              // so designers can click into nested elements and override styles directly without
+              // being yanked out to Component Workshop. Use right-click -> "Go to Component" (or
+              // the right-panel "Main ↗" button) to edit the main component definition.
 
               if (!props.onPcLayerMutate || !pcTree) return;
               if (!node || node.isFallbackPreview) return;
@@ -1464,7 +1477,7 @@ export function Stage(props: {
             }}
             onCancelInlineText={() => setInlineTextEdit(null)}
             onContextMenuRef={(ref, clientPt) => {
-              const menuW = 216;
+              const menuW = 290;
               const menuH = 220;
               const x = Math.max(8, Math.min(clientPt.x, window.innerWidth - menuW));
               const y = Math.max(8, Math.min(clientPt.y, window.innerHeight - menuH));
@@ -1491,10 +1504,23 @@ export function Stage(props: {
                 )
                   .replace(/^\/+/, '')
                   .replace(/^pc\//, '');
-                const shadowOwnerMenuNode =
-                  !menuNode && canvasMenu.ref?.instancePath?.length
-                    ? resolvePcNodeByRuntimeId(pcTree, canvasMenu.ref.instancePath[0]!, activeSceneIndex)
-                    : null;
+                const menuRuntimeId =
+                  canvasMenu.ref?.runtimeId ?? canvasMenu.ref?.virtId ?? selectedEntityId ?? '';
+                const menuAfterScope = menuRuntimeId.includes('::')
+                  ? menuRuntimeId.slice(menuRuntimeId.indexOf('::') + 2)
+                  : menuRuntimeId;
+                const menuShadowOwnerId =
+                  canvasMenu.ref?.instancePath?.[0] ??
+                  (menuAfterScope.includes('/')
+                    ? menuAfterScope.split('/')[0]!.replace(/@\d+$/, '')
+                    : menuAfterScope.includes('.')
+                      ? menuAfterScope.split('.')[0]!.replace(/@\d+$/, '')
+                      : null) ??
+                  pcInspectedNode?.ownerInstanceSourceId ??
+                  null;
+                const shadowOwnerMenuNode = menuShadowOwnerId
+                  ? resolvePcNodeByRuntimeId(pcTree, menuShadowOwnerId, activeSceneIndex)
+                  : null;
                 const effectiveMenuInstanceNode =
                   menuNode && (menuNode.kind === 'instance' || menuNode.kind === 'component') && menuNode.componentRef
                     ? menuNode
@@ -1518,6 +1544,22 @@ export function Stage(props: {
                 const canGoToComponent = Boolean(
                   instanceCompDef &&
                     (instanceCompDef.name || menuNode?.componentSourceId),
+                );
+                // Detect caller-side style overrides on the inspected shadow child so the designer
+                // can commit them back to the main component or reset them from the right-click menu.
+                const inspectedOverrideDecls =
+                  pcInspectedNode &&
+                  pcInspectedNode.ownerInstanceSourceId &&
+                  pcInspectedNode.sourceId
+                    ? Object.entries(pcInspectedNode.styles ?? {}).filter(
+                        ([, val]) => val.origin.kind === 'override',
+                      )
+                    : [];
+                const canPushOrResetOverrides = Boolean(
+                  props.onPcLayerMutate &&
+                    pcInspectedNode?.ownerInstanceSourceId &&
+                    pcInspectedNode?.sourceId &&
+                    inspectedOverrideDecls.length > 0,
                 );
                 return (
                   <>
@@ -1549,6 +1591,9 @@ export function Stage(props: {
                       style={{
                         left: `${canvasMenu.x}px`,
                         top: `${canvasMenu.y}px`,
+                        width: 'max-content',
+                        minWidth: '240px',
+                        maxWidth: '340px',
                         zIndex: 60,
                         pointerEvents: 'auto',
                         outline: 'none',
@@ -1656,7 +1701,10 @@ export function Stage(props: {
                               selectedEntityId ??
                               null;
                             enterComponentWorkshopByName(instanceCompDef.name, {
-                              componentSourceId: menuNode?.componentSourceId ?? null,
+                              componentSourceId:
+                                effectiveMenuInstanceNode?.componentSourceId ??
+                                menuNode?.componentSourceId ??
+                                null,
                               componentFile: instanceCompDef.file ?? null,
                               returnEntityId: returnId,
                             });
@@ -1666,6 +1714,71 @@ export function Stage(props: {
                       >
                         Go to Component ({instanceCompDef.name})
                       </MenuRow>
+                    ) : null}
+
+                    {canPushOrResetOverrides && pcInspectedNode ? (
+                      <>
+                        <MenuRow
+                          root={{
+                            role: 'menuitem',
+                            'data-testid': 'canvas-ctx-push-overrides',
+                            onClick: () => {
+                              const ownerInstId = pcInspectedNode.ownerInstanceSourceId!;
+                              const mainElemId = pcInspectedNode.sourceId!;
+                              const ops: PcMutationOp[] = [];
+                              for (const [property, val] of inspectedOverrideDecls) {
+                                if (val.origin.kind !== 'override') continue;
+                                ops.push({
+                                  op: 'setElementStyleDecl',
+                                  elementId: mainElemId,
+                                  property,
+                                  value: evaluatedValueToPcExpr(val),
+                                });
+                                ops.push({
+                                  op: 'removeOverrideStyleDecl',
+                                  instanceId: ownerInstId,
+                                  path: val.origin.path,
+                                  property,
+                                });
+                              }
+                              if (ops.length > 0) {
+                                props.onPcLayerMutate!(
+                                  ops,
+                                  `Push ${inspectedOverrideDecls.length} ${inspectedOverrideDecls.length === 1 ? 'override' : 'overrides'} to ${instanceCompDef?.name ?? 'main component'}`,
+                                );
+                              }
+                              setCanvasMenu(null);
+                            },
+                          }}
+                        >
+                          Push Overrides to Main ({inspectedOverrideDecls.length})
+                        </MenuRow>
+                        <MenuRow
+                          root={{
+                            role: 'menuitem',
+                            'data-testid': 'canvas-ctx-reset-overrides',
+                            onClick: () => {
+                              const ownerInstId = pcInspectedNode.ownerInstanceSourceId!;
+                              const ops: PcMutationOp[] = [];
+                              for (const [property, val] of inspectedOverrideDecls) {
+                                if (val.origin.kind !== 'override') continue;
+                                ops.push({
+                                  op: 'removeOverrideStyleDecl',
+                                  instanceId: ownerInstId,
+                                  path: val.origin.path,
+                                  property,
+                                });
+                              }
+                              if (ops.length > 0) {
+                                props.onPcLayerMutate!(ops, 'Reset instance overrides');
+                              }
+                              setCanvasMenu(null);
+                            },
+                          }}
+                        >
+                          Reset Overrides
+                        </MenuRow>
+                      </>
                     ) : null}
 
                     {menuNode &&
@@ -2069,12 +2182,7 @@ export function Stage(props: {
   );
 }
 
-/**
- * Bottom stage toolbar mounted inside `StudioWorkspace`'s `bottomDock` slot (`centerHud`),
- * so it automatically stays equidistantly centered between the left and right sidebars
- * as they open, close, or resize.
- */
-export function StageBottomBar(props: {
+type StageBottomBarProps = {
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
   engineRegistry?: RenderEngineRegistry;
@@ -2086,20 +2194,33 @@ export function StageBottomBar(props: {
   selectedCanvasToolId?: string;
   onSelectCanvasTool?: (toolId: string) => void;
   canMutateCanvas?: boolean;
-}) {
+};
+
+/**
+ * Bottom stage toolbar mounted inside `StudioWorkspace`'s `bottomDock` slot (`centerHud`),
+ * so it automatically stays equidistantly centered between the left and right sidebars
+ * as they open, close, or resize.
+ * Outer visibility gate ensures ZERO subscriptions (and zero 60fps telemetry wakes) in Preview
+ * or Follow mode.
+ */
+export function StageBottomBar(props: StageBottomBarProps) {
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const isActivelyFollowing = useDotwork((s) =>
+    Boolean(s.session.followingPeerId || (s.session.followMode.kind === 'auto' && !s.session.followMode.paused)),
+  );
+  if (previewMode || isActivelyFollowing) return null;
+  return <StageBottomBarOpen {...props} />;
+}
+
+function StageBottomBarOpen(props: StageBottomBarProps) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
-  const followingPeerId = useDotwork((s) => s.session.followingPeerId);
-  const followMode = useDotwork((s) => s.session.followMode);
   const staging = useDotwork((s) => s.session.staging);
   const synthesisProgress = useDotwork((s) => s.session.synthesisProgress);
   const playing = useDotwork((s) => s.stage.playing);
   const { fps, dotCount } = useStageTelemetry();
   const playtest = useDotwork((s) => s.stage.playtest);
-  const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
-  const entities = useDotwork((s) => s.stage.entities);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
   const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
   const isMultiSelect = selectedEntityIds.length > 1;
@@ -2224,12 +2345,6 @@ export function StageBottomBar(props: {
 
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(barCaps.resolved.simulation?.canReset);
-  const isActivelyFollowing = Boolean(
-    followingPeerId || (followMode.kind === 'auto' && !followMode.paused),
-  );
-
-  // Hide the bottom edit dock in Preview mode or while actively watching/following a collaborator.
-  if (previewMode || isActivelyFollowing) return null;
 
   const visibleProposals = staging.proposals.filter((p) => !p.private);
   const dockedTrayContent =

@@ -6,6 +6,8 @@ export type StageFrameHeader = {
   label: string;
   box: Box;
   selected?: boolean;
+  pixelWidth?: number;
+  pixelHeight?: number;
 };
 
 export type DraggingFrameState = {

@@ -255,9 +255,18 @@ export function selectNodeDisplayLabel(
   if (ent?.name) return ent.name;
 
   const inspected = s.stage.pcInspectedNode;
-  if (inspected && (inspected.virtId === targetId || inspected.sourceId === targetId)) {
-    if (inspected.name) return inspected.name;
-    if (inspected.tag) return inspected.tag;
+  if (inspected) {
+    const afterScope = targetId.includes('::') ? targetId.slice(targetId.indexOf('::') + 2) : targetId;
+    const dotted = afterScope.replace(/\//g, '.').replace(/@\d+(?=\.|$)/g, '');
+    const leaf = dotted.includes('.') ? dotted.slice(dotted.lastIndexOf('.') + 1) : dotted;
+    if (
+      inspected.virtId === targetId ||
+      inspected.virtId === dotted ||
+      (inspected.sourceId && (inspected.sourceId === targetId || inspected.sourceId === leaf))
+    ) {
+      if (inspected.name) return inspected.name;
+      if (inspected.tag) return inspected.tag;
+    }
   }
 
   const rectLabel = s.stage.nodeRects[targetId]?.label;

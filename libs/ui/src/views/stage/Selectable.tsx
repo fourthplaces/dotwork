@@ -192,9 +192,15 @@ export function Selectable({
     };
   }, []);
 
+  const onNudgeRef = useRef(onNudge);
+  onNudgeRef.current = onNudge;
+  const hasNudge = Boolean(onNudge);
+
   useEffect(() => {
-    if (variant !== 'selected' || !interactive || !onNudge) return;
+    if (variant !== 'selected' || !interactive || !hasNudge) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const nudge = onNudgeRef.current;
+      if (!nudge) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -208,21 +214,21 @@ export function Selectable({
       const stepPx = e.shiftKey ? 10 : 1;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        onNudge(-stepPx, 0);
+        nudge(-stepPx, 0);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        onNudge(stepPx, 0);
+        nudge(stepPx, 0);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        onNudge(0, -stepPx);
+        nudge(0, -stepPx);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        onNudge(0, stepPx);
+        nudge(0, stepPx);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [variant, interactive, onNudge]);
+  }, [variant, interactive, hasNudge]);
 
   const activeBox = previewBox ?? box;
   const activeRotationDeg = previewRotationDeg ?? (Number.isFinite(rotationDeg) ? rotationDeg : 0);
@@ -493,16 +499,15 @@ export function Selectable({
       }
       data-rotation-deg={Math.round(activeRotationDeg * 10) / 10}
       style={{
-        left: `${screenLeft}px`,
-        top: `${screenTop}px`,
+        left: '0px',
+        top: '0px',
         width: `${screenWidth}px`,
         height: `${screenHeight}px`,
-        ...(Math.abs(activeRotationDeg) > 1e-3
-          ? {
-              transform: `rotate(${activeRotationDeg}deg)`,
-              transformOrigin: 'center center',
-            }
-          : null),
+        transform:
+          Math.abs(activeRotationDeg) > 1e-3
+            ? `translate3d(${screenLeft}px, ${screenTop}px, 0) rotate(${activeRotationDeg}deg)`
+            : `translate3d(${screenLeft}px, ${screenTop}px, 0)`,
+        transformOrigin: 'center center',
         ...(variant === 'peer' && accentColor
           ? {
               borderColor: accentColor.stroke,

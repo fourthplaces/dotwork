@@ -5,6 +5,8 @@ import {
   HomeLibrary,
   ImpactGalleryDrawer,
   QuickFindModal,
+  SpotlightPropertiesPane,
+  SpotlightStandardsPane,
   StudioWorkspace,
   type HistoryReelBeatItem,
   type LeftEngineOption,
@@ -21,6 +23,7 @@ import type {
   RenderEngineRegistry,
   StageHost,
 } from '@dotwork/stage-protocol';
+import { useAiStandards } from '../session/useAiStandards.ts';
 import type { UseHistoryReelResult } from '../session/useHistoryReel.ts';
 import {
   resolveComponentInsertPlan,
@@ -34,6 +37,8 @@ import type {
   StudioRecentEdit,
 } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
+import type { DotworkState } from '../app/state.ts';
+import { buildQuickFindCommands, runQuickFindCommand } from './quickFindCommands.ts';
 import { LeftPanel } from './LeftPanel.tsx';
 import { RightPanel } from './RightPanel.tsx';
 import { StageTopBar, type SessionOverlayAttentionActions } from './SessionOverlays.tsx';
@@ -67,68 +72,117 @@ function formatTokenJsonValue(val: unknown): string {
   return '';
 }
 
-export function App(props: {
-  hideChat?: boolean;
-  onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
-  onSurfaceMount?: (el: HTMLElement | null) => void;
-  onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
-  onBackHome?: () => void;
-  hideHome?: boolean;
-  engines?: LeftEngineOption[];
-  activeEngineId?: string | null;
-  engineRegistry?: RenderEngineRegistry;
-  sessionClient?: import('../session/client.ts').DotworkSessionClient | null;
-  stageHost?: StageHost | null;
-  previewProvider?: ComponentPreviewProvider | null;
-  previewRevision?: number;
-  activeDragSource?: DropSource | null;
-  onComponentDragStart?: (source: DropSource) => void;
-  onComponentDragEnd?: () => void;
-  onDragActiveChange?: (dragging: boolean) => void;
-  onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
-  onSelectEngine?: (engineId: string) => void;
-  onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
-  onPreviewVariation?: (variationId: string | null) => void;
-  onKeepVariation?: (variationId: string, label: string) => void;
-  onDismissVariations?: () => void;
-  onCaptureFilmstrip?: () => void;
-  onScrubFilmstripTime?: (timeSecs: number) => void;
-  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
-  onPcRefactor?: (
-    op: Record<string, unknown>,
-    options?: { dryRun?: boolean },
-  ) => Promise<PcRefactorResult | null>;
-  onOverridePcSlot?: (instanceId: string, slotName: string) => void;
-  pcPages?: LeftPcPageEntry[];
+const EMPTY_QUICK_FIND_ITEMS: QuickFindItem[] = [];
+
+function HomeLibraryHost() {
+  const send = useSend();
+  const projects = useDotwork((s) => s.workspace.projects);
+  const thumbnails = useDotwork((s) => s.workspace.thumbnails);
+  return (
+    <HomeLibrary
+      projects={projects.map((p) => {
+        const thumb = thumbnails[p.id] ?? null;
+        const ill = p.pipeline?.illustration ?? null;
+        const sketch = p.pipeline?.sketch ?? null;
+        const previewUrl = thumb ?? ill ?? sketch;
+        const isSketchPreview = !thumb && !ill && Boolean(sketch);
+        return {
+          id: p.id,
+          title: p.title,
+          collectionTitle: p.collectionTitle,
+          previewUrl,
+          isSketchPreview,
+          engineBadge: p.engineBadge,
+        };
+      })}
+      workspace={[]}
+      workspaceOpening={null}
+      onOpenProject={(projectId) => send({ type: 'ui/projectOpened', projectId })}
+      onOpenWorkspaceCard={() => {}}
+      onNewProject={() => send({ type: 'ui/modalOpened', modal: 'newProject' })}
+    />
+  );
+}
+
+function HistoryTopBannerHost(props: {
+  historyReel: UseHistoryReelResult;
+  availableRefs: string[];
   activePcPagePath?: string | null;
-  pcSearchSymbols?: LeftPcSearchSymbol[];
-  pcProjectIndex?: PcProjectIndex | null;
-  focusFilesSearchNonce?: number;
-  directPromptFocusNonce?: number;
-  onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
-  onCreatePcPage?: (relPath: string) => void;
-  onSaveColorToken?: (
-    req: SaveColorTokenRequest,
-  ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
-  onSendFeedback?: (
-    message: string,
-    options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
-  ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
-  onRecordRecentEdit?: (entry: Omit<StudioRecentEdit, 'at'>) => void;
-  attention?: SessionOverlayAttentionActions;
-  resolveBlobUrl?: (sha256: string) => string;
-  historyReel?: UseHistoryReelResult;
-  onCancelSwarmWorker?: (runId: string, workerId: string) => void;
 }) {
   const send = useSend();
-  const screen = useDotwork((s) => s.workspace.screen);
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const placingComment = useDotwork((s) => s.canvas.placingComment);
+  const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const pcTree = useDotwork((s) => s.session.pcTree);
+  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
+
+  const selectedElementTarget = useMemo(
+    () =>
+      resolveHistoryElementTarget(
+        pcTree,
+        selectedEntityId,
+        props.activePcPagePath ?? props.historyReel.state.canvasPath ?? null,
+        activeSceneIndex,
+      ),
+    [
+      activeSceneIndex,
+      props.activePcPagePath,
+      props.historyReel.state.canvasPath,
+      pcTree,
+      selectedEntityId,
+    ],
+  );
+
+  return (
+    <HistoryTopBanner
+      activeRef={props.historyReel.state.activeRef}
+      availableRefs={props.availableRefs}
+      onSelectRef={(refName) => void props.historyReel.actions.selectTakeRef(refName)}
+      elementScopeLabel={props.historyReel.state.elementScope?.label ?? null}
+      onClearElementScope={() => void props.historyReel.actions.clearElementTimeMachine()}
+      selectedTargetLabel={selectedElementTarget?.label ?? null}
+      onStartElementScope={
+        selectedElementTarget
+          ? () => void props.historyReel.actions.enterElementTimeMachine(selectedElementTarget)
+          : undefined
+      }
+      liveUpdatesBehind={props.historyReel.state.liveUpdatesBehind}
+      onRefreshLive={() => void props.historyReel.actions.refreshLiveBeats()}
+      placingComment={placingComment}
+      onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
+      onExit={() => void props.historyReel.actions.exitHistoryMode()}
+    />
+  );
+}
+
+/**
+ * Mounted ONLY while QuickFind (`⌘/`) is open so root `App` subscribes to ZERO selection,
+ * `pcTree`, `pcInterface`, or `pcProjectIndex` slices during normal canvas work.
+ */
+function QuickFindOpenHost(props: {
+  initialQuery?: string;
+  aiStandards: ReturnType<typeof useAiStandards>['standards'];
+  standardsToml?: string | null;
+  standardsSaving?: boolean;
+  standardsSynced?: boolean;
+  onChangeStandards: ReturnType<typeof useAiStandards>['updateStandards'];
+  onOpenSettings: () => void;
+  onToggleOpen: () => void;
+  onClose: () => void;
+  activeEngineId?: string | null;
+  previewProvider?: ComponentPreviewProvider | null;
+  previewRevision?: number;
+  pcPages?: LeftPcPageEntry[];
+  activePcPagePath?: string | null;
+  pcProjectIndex?: PcProjectIndex | null;
+  onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
+  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
+  onComponentDragStart?: (source: DropSource) => void;
+  onComponentDragEnd?: () => void;
+}) {
+  const send = useSend();
   const openProjectId = useDotwork((s) => s.workspace.openProjectId);
   const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
   const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
-  const projects = useDotwork((s) => s.workspace.projects);
-  const thumbnails = useDotwork((s) => s.workspace.thumbnails);
-  const placingComment = useDotwork((s) => s.canvas.placingComment);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
@@ -137,13 +191,12 @@ export function App(props: {
   const storeActivePcPath = useDotwork((s) => s.session.activePcPath);
   const storePreviewRevision = useDotwork((s) => s.session.previewRevision);
   const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
-  const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
-  const [quickFindOpen, setQuickFindOpen] = useState(false);
 
   const effectivePcPages = props.pcPages ?? storePcPages;
   const effectivePcIndex = props.pcProjectIndex ?? storePcProjectIndex;
   const effectiveActivePcPath = props.activePcPagePath ?? storeActivePcPath;
   const effectivePreviewRevision = props.previewRevision ?? storePreviewRevision;
+  const { aiStandards, onChangeStandards, onOpenSettings } = props;
 
   const quickFindItems = useMemo<QuickFindItem[]>(() => {
     const out: QuickFindItem[] = [];
@@ -207,7 +260,6 @@ export function App(props: {
       }
     }
 
-    // Files & Folders from pcPages + index files
     const allFilePaths = new Map<string, { target?: string; isTokenFile?: boolean }>();
     for (const p of effectivePcPages ?? []) {
       allFilePaths.set(p.path, { target: p.target });
@@ -270,11 +322,35 @@ export function App(props: {
       });
     }
 
+    for (const cmd of buildQuickFindCommands({
+      standards: aiStandards,
+      leftPanelOpen,
+      rightPanelOpen,
+    })) {
+      pushUnique(cmd);
+    }
+
     return out;
-  }, [effectivePcIndex, effectivePcPages]);
+  }, [aiStandards, effectivePcIndex, effectivePcPages, leftPanelOpen, rightPanelOpen]);
 
   const handleQuickFindGoToSource = useCallback(
     (item: QuickFindItem) => {
+      if (item.kind === 'command') {
+        runQuickFindCommand(item.id, aiStandards, {
+          onOpenSettings,
+          onChangeStandards,
+          onOpenPropertiesInspector: () => {
+            if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
+            send({ type: 'ui/rightTabSelected', tab: 'design' });
+          },
+          onToggleLeftPanel: () => send({ type: 'ui/panelToggled', side: 'left' }),
+          onOpenAiChat: () => {
+            if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
+            send({ type: 'ui/rightTabSelected', tab: 'chat' });
+          },
+        });
+        return;
+      }
       if (item.kind === 'component') {
         props.onSelectPcPage?.(item.path, item.name);
         return;
@@ -287,7 +363,7 @@ export function App(props: {
         if (!leftPanelOpen) send({ type: 'ui/panelToggled', side: 'left' });
       }
     },
-    [leftPanelOpen, props, send],
+    [aiStandards, leftPanelOpen, onChangeStandards, onOpenSettings, props, rightPanelOpen, send],
   );
 
   const selectedPcNode = useMemo(
@@ -358,7 +434,7 @@ export function App(props: {
         }
       }
     },
-    [effectiveActivePcPath, pcInterface, pcTree, props, selectedPcNode?.sourceId, send],
+    [effectiveActivePcPath, pcInterface, pcTree, props, selectedPcNode, send],
   );
 
   const handleQuickFindAskAi = useCallback(
@@ -381,6 +457,155 @@ export function App(props: {
     },
     [openProjectId, rightPanelOpen, selectedEntityId, send],
   );
+
+  const tokenQuickFindItems = useMemo(
+    () => quickFindItems.filter((item) => item.kind === 'token'),
+    [quickFindItems],
+  );
+
+  const renderCommandPreview = useCallback(
+    (item: QuickFindItem, query: string) => {
+      const knobKeyById: Record<string, string | null> = {
+        'cmd:project-settings': null,
+        'cmd:a11y-standards': null,
+        'cmd:readability': null,
+        'cmd:media-scrims': 'mediaScrims',
+        'cmd:focus-ergonomics': 'focusErgonomics',
+        'cmd:optical-craft': 'opticalCraft',
+        'cmd:tokens-restraint': 'tokensAndRestraint',
+        'cmd:rtl-stress': 'rtlAndStress',
+      };
+      if (item.id in knobKeyById) {
+        return (
+          <SpotlightStandardsPane
+            scope={item.id === 'cmd:a11y-standards' ? 'a11y' : 'all'}
+            filterQuery={query}
+            focusedKnobKey={knobKeyById[item.id] ?? null}
+            standards={aiStandards}
+            tomlSnippet={props.standardsToml}
+            saving={props.standardsSaving}
+            syncedToDisk={props.standardsSynced}
+            onChangeStandards={onChangeStandards}
+          />
+        );
+      }
+      if (item.id === 'cmd:toggle-properties') {
+        return (
+          <SpotlightPropertiesPane
+            filterQuery={query}
+            tokenItems={tokenQuickFindItems}
+            onSelectToken={(tok) => {
+              handleQuickFindGoToSource(tok);
+              props.onClose();
+            }}
+            onOpenInspector={() => {
+              if (!rightPanelOpen) send({ type: 'ui/panelToggled', side: 'right' });
+              send({ type: 'ui/rightTabSelected', tab: 'design' });
+              props.onClose();
+            }}
+          />
+        );
+      }
+      return undefined;
+    },
+    [
+      aiStandards,
+      handleQuickFindGoToSource,
+      onChangeStandards,
+      props,
+      rightPanelOpen,
+      send,
+      tokenQuickFindItems,
+    ],
+  );
+
+  return (
+    <QuickFindModal
+      open
+      initialQuery={props.initialQuery}
+      items={quickFindItems}
+      previewProvider={props.previewProvider}
+      previewRevision={effectivePreviewRevision}
+      defaultTargetId={props.activeEngineId ?? pcTree?.target ?? 'html'}
+      onToggleOpen={props.onToggleOpen}
+      onOpenSettingsShortcut={props.onOpenSettings}
+      onClose={props.onClose}
+      onGoToSource={handleQuickFindGoToSource}
+      onUseItem={handleQuickFindUseItem}
+      onDragStartItem={props.onComponentDragStart}
+      onDragEndItem={props.onComponentDragEnd}
+      onAskAi={handleQuickFindAskAi}
+      renderCommandPreview={renderCommandPreview}
+    />
+  );
+}
+
+export function App(props: {
+  getState?: () => DotworkState;
+  hideChat?: boolean;
+  onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
+  onSurfaceMount?: (el: HTMLElement | null) => void;
+  onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
+  onBackHome?: () => void;
+  hideHome?: boolean;
+  engines?: LeftEngineOption[];
+  activeEngineId?: string | null;
+  engineRegistry?: RenderEngineRegistry;
+  sessionClient?: import('../session/client.ts').DotworkSessionClient | null;
+  stageHost?: StageHost | null;
+  previewProvider?: ComponentPreviewProvider | null;
+  previewRevision?: number;
+  activeDragSource?: DropSource | null;
+  onComponentDragStart?: (source: DropSource) => void;
+  onComponentDragEnd?: () => void;
+  onDragActiveChange?: (dragging: boolean) => void;
+  onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
+  onSelectEngine?: (engineId: string) => void;
+  onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
+  onPreviewVariation?: (variationId: string | null) => void;
+  onKeepVariation?: (variationId: string, label: string) => void;
+  onDismissVariations?: () => void;
+  onCaptureFilmstrip?: () => void;
+  onScrubFilmstripTime?: (timeSecs: number) => void;
+  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
+  onPcRefactor?: (
+    op: Record<string, unknown>,
+    options?: { dryRun?: boolean },
+  ) => Promise<PcRefactorResult | null>;
+  onOverridePcSlot?: (instanceId: string, slotName: string) => void;
+  pcPages?: LeftPcPageEntry[];
+  activePcPagePath?: string | null;
+  pcSearchSymbols?: LeftPcSearchSymbol[];
+  pcProjectIndex?: PcProjectIndex | null;
+  focusFilesSearchNonce?: number;
+  directPromptFocusNonce?: number;
+  onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
+  onCreatePcPage?: (relPath: string) => void;
+  onSaveColorToken?: (
+    req: SaveColorTokenRequest,
+  ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
+  onSendFeedback?: (
+    message: string,
+    options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
+  ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
+  onRecordRecentEdit?: (entry: Omit<StudioRecentEdit, 'at'>) => void;
+  attention?: SessionOverlayAttentionActions;
+  resolveBlobUrl?: (sha256: string) => string;
+  historyReel?: UseHistoryReelResult;
+  onCancelSwarmWorker?: (runId: string, workerId: string) => void;
+}) {
+  const screen = useDotwork((s) => s.workspace.screen);
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
+  const [quickFindOpen, setQuickFindOpen] = useState(false);
+  const [quickFindInitialQuery, setQuickFindInitialQuery] = useState('');
+  const {
+    standards: aiStandards,
+    tomlSnippet: standardsToml,
+    saving: standardsSaving,
+    syncedToDisk: standardsSynced,
+    updateStandards: handleChangeStandards,
+  } = useAiStandards(quickFindOpen);
 
   const historyReel = props.historyReel;
   const historyActive = Boolean(historyReel?.state.active);
@@ -406,64 +631,48 @@ export function App(props: {
     return keys.sort((a, b) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b)));
   }, [historyReel]);
 
-  const selectedElementTarget = useMemo(
-    () =>
-      resolveHistoryElementTarget(
-        pcTree,
-        selectedEntityId,
-        props.activePcPagePath ?? historyReel?.state.canvasPath ?? null,
-        activeSceneIndex,
-      ),
-    [activeSceneIndex, historyReel?.state.canvasPath, pcTree, props.activePcPagePath, selectedEntityId],
-  );
+  const handleToggleQuickFind = useCallback(() => {
+    setQuickFindInitialQuery('');
+    setQuickFindOpen((prev) => !prev);
+  }, []);
+  const handleCloseQuickFind = useCallback(() => {
+    setQuickFindInitialQuery('');
+    setQuickFindOpen(false);
+  }, []);
+  const handleOpenSettings = useCallback(() => {
+    setQuickFindInitialQuery('AI Standards');
+    setQuickFindOpen(true);
+  }, []);
+
+  const handleEnterHistoryMode = useMemo(() => {
+    if (!props.sessionClient || !historyReel) return undefined;
+    return () => {
+      const st = props.getState?.();
+      const elementTarget = st
+        ? resolveHistoryElementTarget(
+            st.session.pcTree,
+            st.selection.entityId,
+            props.activePcPagePath ?? historyReel.state.canvasPath ?? null,
+            st.stage.sceneIndex,
+          )
+        : null;
+      void historyReel.actions.enterHistoryMode({ elementTarget });
+    };
+  }, [historyReel, props.activePcPagePath, props.getState, props.sessionClient]);
 
   return (
     <>
       {screen === 'home' && !props.hideHome ? (
-        <HomeLibrary
-          projects={projects.map((p) => {
-            const thumb = thumbnails[p.id] ?? null;
-            const ill = p.pipeline?.illustration ?? null;
-            const sketch = p.pipeline?.sketch ?? null;
-            const previewUrl = thumb ?? ill ?? sketch;
-            const isSketchPreview = !thumb && !ill && Boolean(sketch);
-            return {
-              id: p.id,
-              title: p.title,
-              collectionTitle: p.collectionTitle,
-              previewUrl,
-              isSketchPreview,
-              engineBadge: p.engineBadge,
-            };
-          })}
-          workspace={[]}
-          workspaceOpening={null}
-          onOpenProject={(projectId) => send({ type: 'ui/projectOpened', projectId })}
-          onOpenWorkspaceCard={() => {}}
-          onNewProject={() => send({ type: 'ui/modalOpened', modal: 'newProject' })}
-        />
+        <HomeLibraryHost />
       ) : (
         <StudioWorkspace
           previewMode={previewMode}
           topBar={
             historyActive && historyReel ? (
-              <HistoryTopBanner
-                activeRef={historyReel.state.activeRef}
+              <HistoryTopBannerHost
+                historyReel={historyReel}
                 availableRefs={availableRefs}
-                onSelectRef={(refName) => void historyReel.actions.selectTakeRef(refName)}
-                elementScopeLabel={historyReel.state.elementScope?.label ?? null}
-                onClearElementScope={() => void historyReel.actions.clearElementTimeMachine()}
-                selectedTargetLabel={selectedElementTarget?.label ?? null}
-                onStartElementScope={
-                  selectedElementTarget
-                    ? () => void historyReel.actions.enterElementTimeMachine(selectedElementTarget)
-                    : undefined
-                }
-                liveUpdatesBehind={historyReel.state.liveUpdatesBehind}
-                onRefreshLive={() => void historyReel.actions.refreshLiveBeats()}
-                placingComment={placingComment}
-                onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
-                onExit={() => void historyReel.actions.exitHistoryMode()}
+                activePcPagePath={props.activePcPagePath}
               />
             ) : (
               <StageTopBar
@@ -472,14 +681,7 @@ export function App(props: {
                 onSelectPcPage={props.onSelectPcPage}
                 onPcLayerMutate={props.onPcLayerMutate}
                 attention={props.attention}
-                onEnterHistoryMode={
-                  props.sessionClient && historyReel
-                    ? () =>
-                        void historyReel.actions.enterHistoryMode({
-                          elementTarget: selectedElementTarget,
-                        })
-                    : undefined
-                }
+                onEnterHistoryMode={handleEnterHistoryMode}
                 activeTakes={historyReel?.activeTakes}
                 onOpenTake={
                   props.sessionClient && historyReel
@@ -596,6 +798,7 @@ export function App(props: {
             historyActive ? null : (
               <RightPanel
                 hideChat={props.hideChat}
+                engineRegistry={props.engineRegistry}
                 onControlDragStateChange={props.onControlDragStateChange}
                 onPreviewVariation={props.onPreviewVariation}
                 onKeepVariation={props.onKeepVariation}
@@ -645,20 +848,39 @@ export function App(props: {
         />
       )}
 
-      <QuickFindModal
-        open={quickFindOpen}
-        items={quickFindItems}
-        previewProvider={props.previewProvider}
-        previewRevision={effectivePreviewRevision}
-        defaultTargetId={props.activeEngineId ?? pcTree?.target ?? 'html'}
-        onToggleOpen={() => setQuickFindOpen((prev) => !prev)}
-        onClose={() => setQuickFindOpen(false)}
-        onGoToSource={handleQuickFindGoToSource}
-        onUseItem={handleQuickFindUseItem}
-        onDragStartItem={props.onComponentDragStart}
-        onDragEndItem={props.onComponentDragEnd}
-        onAskAi={handleQuickFindAskAi}
-      />
+      {quickFindOpen ? (
+        <QuickFindOpenHost
+          initialQuery={quickFindInitialQuery}
+          aiStandards={aiStandards}
+          standardsToml={standardsToml}
+          standardsSaving={standardsSaving}
+          standardsSynced={standardsSynced}
+          onChangeStandards={handleChangeStandards}
+          onOpenSettings={handleOpenSettings}
+          onToggleOpen={handleToggleQuickFind}
+          onClose={handleCloseQuickFind}
+          activeEngineId={props.activeEngineId}
+          previewProvider={props.previewProvider}
+          previewRevision={props.previewRevision}
+          pcPages={props.pcPages}
+          activePcPagePath={props.activePcPagePath}
+          pcProjectIndex={props.pcProjectIndex}
+          onSelectPcPage={props.onSelectPcPage}
+          onPcLayerMutate={props.onPcLayerMutate}
+          onComponentDragStart={props.onComponentDragStart}
+          onComponentDragEnd={props.onComponentDragEnd}
+        />
+      ) : (
+        <QuickFindModal
+          open={false}
+          items={EMPTY_QUICK_FIND_ITEMS}
+          onToggleOpen={handleToggleQuickFind}
+          onOpenSettingsShortcut={handleOpenSettings}
+          onClose={handleCloseQuickFind}
+          onGoToSource={() => {}}
+          onUseItem={() => {}}
+        />
+      )}
 
       <Modals />
     </>

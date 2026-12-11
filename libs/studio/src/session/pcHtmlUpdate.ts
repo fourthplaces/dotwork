@@ -20,6 +20,44 @@ export function selectMountedArtifactsCommand(
 }
 
 /**
+ * Returns `true` when the server `pc_updated` payload can affect `preferredPc`.
+ * When `dotwork-server` includes dependency-pruned `htmlPatchesByCanvas` / `htmlOutputsByCanvas`
+ * maps and `preferredPc` is absent from both (and not the directly edited `path`, nor accompanied
+ * by updated mounted child artifacts), the edit belongs strictly to an off-screen `.pc` file so
+ * the active canvas can skip recompile, diagnostics churn, and Shadow DOM teardown.
+ */
+export function doesPcUpdateAffectCanvas(
+  payload: Record<string, unknown>,
+  preferredPc?: string,
+): boolean {
+  if (!preferredPc) return true;
+  if (payload.path === preferredPc) return true;
+  const byCanvas = payload.htmlPatchesByCanvas as Record<string, unknown> | undefined;
+  const outputsByCanvas = payload.htmlOutputsByCanvas as Record<string, unknown> | undefined;
+  if (byCanvas && Object.prototype.hasOwnProperty.call(byCanvas, preferredPc)) return true;
+  if (outputsByCanvas && Object.prototype.hasOwnProperty.call(outputsByCanvas, preferredPc)) {
+    return true;
+  }
+  const mounted = payload.mountedArtifactsUpdated as Record<string, unknown> | undefined;
+  if (mounted && typeof mounted === 'object' && Object.keys(mounted).length > 0) return true;
+  if (Array.isArray(payload.liveEnvelopes)) {
+    for (const env of payload.liveEnvelopes) {
+      if (env && typeof env === 'object' && (env as { file?: unknown }).file === preferredPc) {
+        return true;
+      }
+    }
+  }
+  // If the server explicitly emitted canvas maps and `preferredPc` is in neither, it is off-screen.
+  if (
+    Object.prototype.hasOwnProperty.call(payload, 'htmlPatchesByCanvas') ||
+    Object.prototype.hasOwnProperty.call(payload, 'htmlOutputsByCanvas')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Returns `true` when the server explicitly evaluated `preferredPc` and emitted an empty patch
  * array (`htmlPatchesByCanvas[preferredPc] === []`), proving the client DOM is already in exact
  * sync (e.g. final commit matched the last streamed preview) so no full `compilePcFile` fallback

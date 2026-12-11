@@ -7,7 +7,10 @@ import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { selectActiveVariantCombo } from '../../app/selectors.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
-import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
+import {
+  resolvePcNodeByRuntimeId,
+  resolveScopedInspectVirtId,
+} from '../../session/pcLayerTree.ts';
 import type { StudioSessionSnapshot } from '../../session/types.ts';
 
 export type StageSessionSyncDeps = {
@@ -65,6 +68,25 @@ export const stageSessionSyncEngine: EngineCreator<
   let interfaceFetchGen = 0;
   let lastEvalKey = '';
   let lastStyleMixinKey = '';
+  // Slice-reference sentinels so high-frequency non-Paperclip events (120Hz `ui/canvasPanned`,
+  // 60fps `stage/timelineTicked`, `session/collaboratorsUpdated`, `notes/chatDeltaReceived`)
+  // short-circuit in O(1) without walking `pcTree` or allocating arrays.
+  let lastEvalSelection: DotworkState['selection'] | null = null;
+  let lastEvalPcTree: DotworkState['session']['pcTree'] | undefined = undefined;
+  let lastEvalActivePcPath: string | null | undefined = undefined;
+  let lastEvalDocVariants: DotworkState['stage']['activeDocVariants'] | null = null;
+  let lastEvalPlaytest: DotworkState['stage']['playtest'] | undefined = undefined;
+  let lastEvalPcInterface: DotworkState['stage']['pcInterface'] | undefined = undefined;
+  let lastEvalViewportWidth: number | null | undefined = undefined;
+  let lastEvalSceneIndex = -1;
+  let lastEvalHistCursor = -1;
+  let lastEvalHistLen = -1;
+  let lastMixinSel: DotworkState['stage']['selectedStyleMixin'] | undefined = undefined;
+  let lastMixinPcTree: DotworkState['session']['pcTree'] | undefined = undefined;
+  let lastMixinActivePcPath: string | null | undefined = undefined;
+  let lastMixinDocVariants: DotworkState['stage']['activeDocVariants'] | null = null;
+  let lastMixinHistCursor = -1;
+  let lastMixinHistLen = -1;
 
   const logWarn = (label: string, err: unknown) => {
     if (typeof console !== 'undefined' && console.warn) {
@@ -96,13 +118,12 @@ export const stageSessionSyncEngine: EngineCreator<
       deps.getFallbackPcPath?.() ??
       null;
     const rawSelectedId = state.selection.focusedEntityId ?? state.selection.entityId ?? null;
-    const inspectVirtId = rawSelectedId
-      ? rawSelectedId.includes('::')
-        ? rawSelectedId.split('::')[0]!
-        : state.selection.selectedRef?.mountPath.length
-          ? state.selection.selectedRef.mountPath[0]!
-          : rawSelectedId
-      : null;
+    const inspectVirtId = resolveScopedInspectVirtId(
+      state.session.pcTree,
+      rawSelectedId,
+      state.stage.sceneIndex,
+      state.selection.selectedRef?.mountPath,
+    );
     const resolvedNode =
       inspectVirtId && state.session.pcTree
         ? resolvePcNodeByRuntimeId(state.session.pcTree, inspectVirtId, state.stage.sceneIndex)
@@ -110,16 +131,19 @@ export const stageSessionSyncEngine: EngineCreator<
     // Dotted `virtId`s (`<instId>.<shadowChildId>`) represent deep-selected shadow descendants
     // inside a component instance; allow Tier 2 inspection whenever the owning instance exists in `pcTree`.
     const shadowOwnerNode =
-      !resolvedNode && inspectVirtId && inspectVirtId.includes('.') && state.session.pcTree
+      inspectVirtId && inspectVirtId.includes('.') && state.session.pcTree
         ? resolvePcNodeByRuntimeId(
             state.session.pcTree,
             inspectVirtId.split('.')[0]!,
             state.stage.sceneIndex,
           )
         : null;
+    const isShadowPath = Boolean(inspectVirtId && inspectVirtId.includes('.') && shadowOwnerNode);
     const existsInTree =
       !inspectVirtId || !state.session.pcTree || Boolean(resolvedNode) || Boolean(shadowOwnerNode);
-    const canonicalVirtId = resolvedNode?.virtId ?? inspectVirtId;
+    // Preserve dotted `<instId>.<childId>` for shadow children so `/pc/inspect` returns
+    // `ownerInstanceSourceId` + caller-side overrides instead of the bare defining component node!
+    const canonicalVirtId = isShadowPath ? inspectVirtId : (resolvedNode?.virtId ?? inspectVirtId);
     if (!entry || !canonicalVirtId || !existsInTree) {
       if (lastEvalKey !== '') {
         lastEvalKey = '';
@@ -269,8 +293,46 @@ export const stageSessionSyncEngine: EngineCreator<
           fetchPcInterface(entry, rev);
         }
       }
-      syncSelectedEval(state);
-      syncSelectedStyleMixin(state);
+      if (
+        state.selection !== lastEvalSelection ||
+        state.session.pcTree !== lastEvalPcTree ||
+        state.session.activePcPath !== lastEvalActivePcPath ||
+        state.stage.activeDocVariants !== lastEvalDocVariants ||
+        state.stage.playtest !== lastEvalPlaytest ||
+        state.stage.pcInterface !== lastEvalPcInterface ||
+        state.stage.previewViewportWidth !== lastEvalViewportWidth ||
+        state.stage.sceneIndex !== lastEvalSceneIndex ||
+        state.stage.sessionHistoryCursor !== lastEvalHistCursor ||
+        state.stage.sessionHistory.length !== lastEvalHistLen
+      ) {
+        lastEvalSelection = state.selection;
+        lastEvalPcTree = state.session.pcTree;
+        lastEvalActivePcPath = state.session.activePcPath;
+        lastEvalDocVariants = state.stage.activeDocVariants;
+        lastEvalPlaytest = state.stage.playtest;
+        lastEvalPcInterface = state.stage.pcInterface;
+        lastEvalViewportWidth = state.stage.previewViewportWidth;
+        lastEvalSceneIndex = state.stage.sceneIndex;
+        lastEvalHistCursor = state.stage.sessionHistoryCursor;
+        lastEvalHistLen = state.stage.sessionHistory.length;
+        syncSelectedEval(state);
+      }
+      if (
+        state.stage.selectedStyleMixin !== lastMixinSel ||
+        state.session.pcTree !== lastMixinPcTree ||
+        state.session.activePcPath !== lastMixinActivePcPath ||
+        state.stage.activeDocVariants !== lastMixinDocVariants ||
+        state.stage.sessionHistoryCursor !== lastMixinHistCursor ||
+        state.stage.sessionHistory.length !== lastMixinHistLen
+      ) {
+        lastMixinSel = state.stage.selectedStyleMixin;
+        lastMixinPcTree = state.session.pcTree;
+        lastMixinActivePcPath = state.session.activePcPath;
+        lastMixinDocVariants = state.stage.activeDocVariants;
+        lastMixinHistCursor = state.stage.sessionHistoryCursor;
+        lastMixinHistLen = state.stage.sessionHistory.length;
+        syncSelectedStyleMixin(state);
+      }
     },
     dispose() {
       disposed = true;

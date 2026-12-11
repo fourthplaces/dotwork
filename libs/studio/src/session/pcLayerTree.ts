@@ -660,6 +660,54 @@ export function resolvePcNodeByRuntimeId(
 }
 
 /**
+ * Normalize a runtime selection ID into the canonical Paperclip `virtId` expected by `/pc/inspect`.
+ *
+ * - Native multi-screen scoped shadow paths (`MobileBranchTree::instId/childId@0`) become dotted
+ *   Paperclip shadow paths (`instId.childId`) so `/pc/inspect` returns `ownerInstanceSourceId`
+ *   and caller-side `override` provenance.
+ * - Mounted virtual sub-layers (`<mountVirtId>::<subLayerId>`) resolve to `<mountVirtId>` when
+ *   the prefix matches a non-component mount/element node in `tree`.
+ */
+export function resolveScopedInspectVirtId(
+  tree: PcLayerTree | null | undefined,
+  rawId: string | null | undefined,
+  activeSceneIndex?: number | null,
+  mountPath?: readonly string[] | null,
+): string | null {
+  if (!rawId) return null;
+  if (rawId.includes('::')) {
+    const idx = rawId.indexOf('::');
+    const prefix = rawId.slice(0, idx);
+    const suffix = rawId.slice(idx + 2);
+    const prefixNode = tree ? resolvePcNodeByRuntimeId(tree, prefix, activeSceneIndex) : null;
+    const isMountVirtualLayer = Boolean(
+      prefixNode &&
+        prefixNode.kind !== 'component' &&
+        (prefixNode.virtId === prefix || prefixNode.sourceId === prefix) &&
+        !suffix.includes('/'),
+    );
+    if (isMountVirtualLayer) return prefix;
+    const dotted = suffix
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => seg.replace(/@\d+$/, ''))
+      .join('.');
+    return dotted || suffix;
+  }
+  if (mountPath && mountPath.length > 0) {
+    return mountPath[0]!;
+  }
+  if (rawId.includes('/')) {
+    return rawId
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => seg.replace(/@\d+$/, ''))
+      .join('.');
+  }
+  return rawId;
+}
+
+/**
  * Resolve a canonical `virtId` (used directly as the key in `stageRects` by `html-host`).
  */
 export function findRuntimeIdForPcNode(

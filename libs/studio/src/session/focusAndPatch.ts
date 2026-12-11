@@ -70,10 +70,32 @@ export function captureCanvasPngAsync(canvas: HTMLCanvasElement): Promise<string
   }
 }
 
+/** Pure, zero-DOM extraction of currently locked inspector control IDs. */
+export function selectLockedParamSet(s: DotworkState): Set<string> {
+  const locked = new Set<string>();
+  for (const sec of selectInspectorSections(s)) {
+    for (const ctrl of sec.controls) {
+      if ('locked' in ctrl && ctrl.locked) {
+        locked.add(ctrl.id);
+      }
+    }
+  }
+  return locked;
+}
+
 export function buildStudioFocus(
   s: DotworkState,
   recentEdits: StudioRecentEdit[] = [],
-  extras?: { activePcPath?: string | null; cursor?: [number, number] | null },
+  extras?: {
+    activePcPath?: string | null;
+    cursor?: [number, number] | null;
+    /**
+     * When `false`, skips `captureLivePcScreenMap()` (which performs ~72 synchronous
+     * `getBoundingClientRect()` DOM reads). Routine presence ticks pass `false`; explicit
+     * user prompt/pin/feedback captures pass `true`.
+     */
+    includeLiveUi?: boolean;
+  },
 ): StudioFocus {
   const activeCanvas =
     s.stage.canvases.find((c) => c.id === s.stage.activeCanvasId) ?? s.stage.canvases[0] ?? null;
@@ -324,10 +346,12 @@ export function buildStudioFocus(
       return { doodles, gesturePath: latest.points };
     })(),
     ...(recentEdits.length > 0 ? { recentEdits: recentEdits.slice(-12) } : {}),
-    ...(() => {
-      const liveUi = captureLivePcScreenMap();
-      return liveUi.length > 0 ? { liveUi } : {};
-    })(),
+    ...(extras?.includeLiveUi !== false
+      ? (() => {
+          const liveUi = captureLivePcScreenMap();
+          return liveUi.length > 0 ? { liveUi } : {};
+        })()
+      : {}),
   };
 }
 

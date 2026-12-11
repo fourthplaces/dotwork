@@ -119,7 +119,7 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
 
     const signalStream =
       typeof client.onLiveSignal === 'function'
-        ? (notify: () => void) => client.onLiveSignal(notify)
+        ? (notify: () => void) => client.onLiveSignal(notify, ['room'])
         : undefined;
 
     unsubThreads = watchLiveView(client.roomThreadsLiveView(), {}, {

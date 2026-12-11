@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { Transform } from '@dotwork/stage-protocol';
 
 export type StageDoodleStroke = {
@@ -35,6 +36,15 @@ export function buildSmoothInkPath(pts: Array<[number, number]>): string {
   return d;
 }
 
+const worldPathCache = new WeakMap<Array<[number, number]>, string>();
+function getCachedWorldInkPath(pts: Array<[number, number]>): string {
+  const hit = worldPathCache.get(pts);
+  if (hit !== undefined) return hit;
+  const built = buildSmoothInkPath(pts);
+  worldPathCache.set(pts, built);
+  return built;
+}
+
 export type DoodleLayerProps = {
   strokes: StageDoodleStroke[];
   transform: Transform;
@@ -45,10 +55,13 @@ export type DoodleLayerProps = {
 
 /**
  * Pure SVG overlay for freehand canvas doodles.
- * Renders every hand-drawn stroke cleanly as smooth continuous ink in world coordinates.
+ * Renders every hand-drawn stroke in world space under a single `<g transform>` so 120Hz zoom/pan
+ * never recomputes Bezier path strings.
  */
-export function DoodleLayer(props: DoodleLayerProps) {
+export const DoodleLayer = memo(function DoodleLayer(props: DoodleLayerProps) {
   if (!props.visible || props.strokes.length === 0) return null;
+  const safeZ = props.transform.z > 0 ? props.transform.z : 1;
+  const invZ = 1 / safeZ;
 
   return (
     <svg
@@ -66,41 +79,40 @@ export function DoodleLayer(props: DoodleLayerProps) {
       }}
       aria-hidden="true"
     >
-      {props.strokes.map((st) => {
-        if (st.points.length === 0) return null;
-        const screenPts: Array<[number, number]> = st.points.map(([wx, wy]) => [
-          wx * props.transform.z + props.transform.x,
-          wy * props.transform.z + props.transform.y,
-        ]);
-        const smoothPath = buildSmoothInkPath(screenPts);
-        const last = screenPts[screenPts.length - 1]!;
-        const prev = screenPts[Math.max(0, screenPts.length - 2)]!;
-        const angle = Math.atan2(last[1]! - prev[1]!, last[0]! - prev[0]!);
-        const head = 12;
-        const ax1 = last[0]! - head * Math.cos(angle - Math.PI / 6);
-        const ay1 = last[1]! - head * Math.sin(angle - Math.PI / 6);
-        const ax2 = last[0]! - head * Math.cos(angle + Math.PI / 6);
-        const ay2 = last[1]! - head * Math.sin(angle + Math.PI / 6);
-        return (
-          <g key={st.id}>
-            <path
-              d={smoothPath}
-              fill="none"
-              stroke={st.color}
-              strokeWidth={Math.max(2, st.width)}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeDasharray={st.kind === 'arrow' ? '8 5' : undefined}
-            />
-            {st.kind === 'arrow' && screenPts.length >= 2 ? (
-              <polygon
-                points={`${last[0]},${last[1]} ${ax1},${ay1} ${ax2},${ay2}`}
-                fill={st.color}
+      <g transform={`translate(${props.transform.x}, ${props.transform.y}) scale(${safeZ})`}>
+        {props.strokes.map((st) => {
+          if (st.points.length === 0) return null;
+          const smoothPath = getCachedWorldInkPath(st.points);
+          const last = st.points[st.points.length - 1]!;
+          const prev = st.points[Math.max(0, st.points.length - 2)]!;
+          const angle = Math.atan2(last[1]! - prev[1]!, last[0]! - prev[0]!);
+          const head = 12 * invZ;
+          const ax1 = last[0]! - head * Math.cos(angle - Math.PI / 6);
+          const ay1 = last[1]! - head * Math.sin(angle - Math.PI / 6);
+          const ax2 = last[0]! - head * Math.cos(angle + Math.PI / 6);
+          const ay2 = last[1]! - head * Math.sin(angle + Math.PI / 6);
+          return (
+            <g key={st.id}>
+              <path
+                d={smoothPath}
+                fill="none"
+                stroke={st.color}
+                strokeWidth={Math.max(2, st.width)}
+                vectorEffect="non-scaling-stroke"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray={st.kind === 'arrow' ? '8 5' : undefined}
               />
-            ) : null}
-          </g>
-        );
-      })}
+              {st.kind === 'arrow' && st.points.length >= 2 ? (
+                <polygon
+                  points={`${last[0]},${last[1]} ${ax1},${ay1} ${ax2},${ay2}`}
+                  fill={st.color}
+                />
+              ) : null}
+            </g>
+          );
+        })}
+      </g>
     </svg>
   );
-}
+});

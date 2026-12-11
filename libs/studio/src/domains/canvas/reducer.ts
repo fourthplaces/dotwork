@@ -1,15 +1,16 @@
-import type { Recipe } from '@fourthplaces/machine';
+import type { Stamped } from '@fourthplaces/machine';
 import { centerTransformZoom, DEFAULT_TRANSFORM, type Box } from '@dotwork/stage-protocol';
 import {
   isDomSurfaceProject,
   resolveTargetSelectionBox,
 } from '../../session/peerSelection.ts';
 import { computeSmartFraming } from '../../session/smartFraming.ts';
+import { memoize } from '../../app/memo.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 
 const MIN_ZOOM = 0.05;
-const MAX_ZOOM = 6;
+const MAX_ZOOM = 256;
 const ZOOM_EXP_SENSITIVITY = 0.01;
 const ZOOM_STEP = 1.25;
 const FRAME_HEADER_STRIP_HEIGHT = 24;
@@ -84,25 +85,139 @@ function frameBoxIntoCanvas(
   fitBoxIntoCanvas(cv, box, leftOpen, rightOpen, true, leftWidth, rightWidth);
 }
 
-/** Union bounding box of all top-level artboard frames (`frame:N`), including their 24px title strips. */
-function computeAllFramesUnionBox(rects: Record<string, Box>): Box | null {
-  const frameBoxes = Object.entries(rects)
-    .filter(([k, b]) => /^frame:\d+$/.test(k) && b.width > 0 && b.height > 0)
-    .map(([, b]) => b);
-  if (frameBoxes.length === 0) return null;
-
+/** WeakMap-memoized union bounding box of all top-level artboard frames (`frame:N`), including their 24px title strips. */
+const computeAllFramesUnionBox = memoize((rects: Record<string, Box>): Box | null => {
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
-  for (const b of frameBoxes) {
+  let found = false;
+  for (const k of Object.keys(rects)) {
+    if (!/^frame:\d+$/.test(k)) continue;
+    const b = rects[k];
+    if (!b || b.width <= 0 || b.height <= 0) continue;
+    found = true;
     minX = Math.min(minX, b.x);
     minY = Math.min(minY, b.y - FRAME_HEADER_STRIP_HEIGHT);
     maxX = Math.max(maxX, b.x + b.width);
     maxY = Math.max(maxY, b.y + b.height);
   }
-  if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
+  if (!found || !Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+});
+
+/** Fallback WeakMap-memoized union of all pixel rects when no explicit `frame:N` keys exist. */
+const computeAllRectsUnionBox = memoize((rects: Record<string, Box>): Box | null => {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let found = false;
+  for (const k of Object.keys(rects)) {
+    const b = rects[k];
+    if (!b || b.width <= 0 || b.height <= 0) continue;
+    found = true;
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.width);
+    maxY = Math.max(maxY, b.y + b.height);
+  }
+  if (!found || !Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+});
+
+/**
+ * Dynamic world-space bounding box covering all live artboards/screens on the canvas.
+ * Expands automatically as new screens or boards are added so pan clamping scales with content.
+ * Reads `prev.stage.rects` (plain unwrapped state) through WeakMap memoization so 120Hz
+ * zoom/pan ticks allocate ZERO Immer Proxies.
+ */
+export function computeCanvasContentBounds(
+  draft: DotworkState,
+  prev: DotworkState = draft,
+): Box | null {
+  const proj = prev.workspace.projects.find((p) => p.id === prev.workspace.openProjectId);
+  const usesPixelStageRects = !proj || isDomSurfaceProject(proj);
+
+  const plainRects = prev.stage.rects;
+  const htmlUnion = usesPixelStageRects
+    ? (computeAllFramesUnionBox(plainRects) ?? computeAllRectsUnionBox(plainRects))
+    : null;
+  let minX = htmlUnion ? htmlUnion.x : Number.POSITIVE_INFINITY;
+  let minY = htmlUnion ? htmlUnion.y : Number.POSITIVE_INFINITY;
+  let maxX = htmlUnion ? htmlUnion.x + htmlUnion.width : Number.NEGATIVE_INFINITY;
+  let maxY = htmlUnion ? htmlUnion.y + htmlUnion.height : Number.NEGATIVE_INFINITY;
+
+  for (const f of prev.canvas.frames) {
+    if (f.width <= 0 || f.height <= 0) continue;
+    minX = Math.min(minX, f.x);
+    minY = Math.min(minY, f.y);
+    maxX = Math.max(maxX, f.x + f.width);
+    maxY = Math.max(maxY, f.y + f.height);
+  }
+
+  if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+  }
+  const { width, height } = draft.canvas.size;
+  if (width > 0 && height > 0) {
+    return { x: 0, y: 0, width, height };
+  }
+  return null;
+}
+
+/**
+ * Clamp camera pan so at least a comfortable margin of the canvas content always stays
+ * inside the visible viewport — preventing the user from ever getting lost in empty space.
+ */
+export function clampTransformToContent(
+  draft: DotworkState,
+  tf: { x: number; y: number; z: number },
+  prev: DotworkState = draft,
+): { x: number; y: number; z: number } {
+  const z = clampZoom(tf.z);
+  const w = draft.canvas.size.width;
+  const h = draft.canvas.size.height;
+  if (w <= 0 || h <= 0) return { x: tf.x, y: tf.y, z };
+
+  const content = computeCanvasContentBounds(draft, prev);
+  if (!content) return { x: tf.x, y: tf.y, z };
+
+  const leftInset =
+    draft.workspace.leftPanelOpen && w > 720
+      ? (draft.workspace.leftPanelWidth || DEFAULT_SIDEBAR_WIDTH)
+      : 0;
+  const rightInset =
+    draft.workspace.rightPanelOpen && w > 720
+      ? (draft.workspace.rightPanelWidth || DEFAULT_SIDEBAR_WIDTH)
+      : 0;
+  const visLeft = leftInset;
+  const visRight = Math.max(visLeft + 160, w - rightInset);
+  const visW = visRight - visLeft;
+  const visTop = h > 360 ? 48 : 16;
+  const visBottom = Math.max(visTop + 120, h - (h > 360 ? 48 : 16));
+  const visH = visBottom - visTop;
+
+  const contentScreenW = content.width * z;
+  const contentScreenH = content.height * z;
+  const keepX = Math.min(120, visW * 0.25, Math.max(36, contentScreenW * 0.35));
+  const keepY = Math.min(120, visH * 0.25, Math.max(36, contentScreenH * 0.35));
+
+  const rawMinX = visLeft + keepX - (content.x + content.width) * z;
+  const rawMaxX = visRight - keepX - content.x * z;
+  const rawMinY = visTop + keepY - (content.y + content.height) * z;
+  const rawMaxY = visBottom - keepY - content.y * z;
+
+  const minX = Math.min(rawMinX, rawMaxX);
+  const maxX = Math.max(rawMinX, rawMaxX);
+  const minY = Math.min(rawMinY, rawMaxY);
+  const maxY = Math.max(rawMinY, rawMaxY);
+
+  return {
+    x: Math.min(maxX, Math.max(minX, tf.x)),
+    y: Math.min(maxY, Math.max(minY, tf.y)),
+    z,
+  };
 }
 
 /** Fulfill `cv.pendingFit` if artboard/target rects are available. Returns true when applied. */
@@ -154,7 +269,11 @@ function tryApplyPendingFit(
   return true;
 }
 
-export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+export const canvasReducer = (
+  draft: DotworkState,
+  event: Stamped<DotworkEvent>,
+  prev: DotworkState = draft,
+): void => {
   const cv = draft.canvas;
   switch (event.type) {
     case 'ui/canvasResized': {
@@ -165,7 +284,7 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       }
       // If a file loaded before the viewport was measured, re-fit once to the real screen dimensions.
       if (hasValidSize && cv.pendingFit) {
-        tryApplyPendingFit(draft, draft.stage.rects, true);
+        tryApplyPendingFit(draft, prev.stage.rects, true);
       }
       return;
     }
@@ -227,32 +346,61 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
         event.zoomFactor > 0
       ) {
         const nextZoom = clampZoom(cv.transform.z * event.zoomFactor);
-        cv.transform = centerTransformZoom(cv.transform, cv.size, nextZoom, event.mousePosition);
+        cv.transform = clampTransformToContent(
+          draft,
+          centerTransformZoom(cv.transform, cv.size, nextZoom, event.mousePosition),
+          prev,
+        );
       } else if (event.metaKey || event.ctrlKey) {
         const clampedDy = Math.max(-80, Math.min(80, event.delta.y));
         const nextZoom = clampZoom(cv.transform.z * Math.exp(-clampedDy * ZOOM_EXP_SENSITIVITY));
-        cv.transform = centerTransformZoom(cv.transform, cv.size, nextZoom, event.mousePosition);
+        cv.transform = clampTransformToContent(
+          draft,
+          centerTransformZoom(cv.transform, cv.size, nextZoom, event.mousePosition),
+          prev,
+        );
       } else {
-        cv.transform = {
-          ...cv.transform,
-          x: cv.transform.x - event.delta.x,
-          y: cv.transform.y - event.delta.y,
-        };
+        cv.transform = clampTransformToContent(
+          draft,
+          {
+            ...cv.transform,
+            x: cv.transform.x - event.delta.x,
+            y: cv.transform.y - event.delta.y,
+          },
+          prev,
+        );
       }
       return;
     }
     case 'ui/canvasZoomStepped': {
       cv.pendingFit = null;
-      const factor = event.direction === 'in' ? ZOOM_STEP : 1 / ZOOM_STEP;
-      const nextZoom = clampZoom(+(cv.transform.z * factor).toFixed(3));
-      cv.transform = centerTransformZoom(cv.transform, cv.size, nextZoom);
+      const curZ = cv.transform.z || 1;
+      const step =
+        event.direction === 'in'
+          ? curZ >= 8
+            ? 2
+            : curZ >= 2
+              ? 1.5
+              : ZOOM_STEP
+          : curZ > 8
+            ? 2
+            : curZ > 2
+              ? 1.5
+              : ZOOM_STEP;
+      const factor = event.direction === 'in' ? step : 1 / step;
+      const nextZoom = clampZoom(+(curZ * factor).toFixed(3));
+      cv.transform = clampTransformToContent(
+        draft,
+        centerTransformZoom(cv.transform, cv.size, nextZoom),
+        prev,
+      );
       return;
     }
     case 'ui/canvasZoomReset': {
       cv.pendingFit = null;
-      const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+      const proj = prev.workspace.projects.find((p) => p.id === prev.workspace.openProjectId);
       const allFramesBox =
-        proj && isDomSurfaceProject(proj) ? computeAllFramesUnionBox(draft.stage.rects) : null;
+        proj && isDomSurfaceProject(proj) ? computeAllFramesUnionBox(prev.stage.rects) : null;
       if (allFramesBox) {
         fitBoxIntoCanvas(
           cv,
@@ -322,22 +470,23 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       return;
     }
     case 'canvas/transformSet': {
+      const clamped = clampTransformToContent(draft, event.transform, prev);
       cv.transform = {
-        x: Math.round(event.transform.x),
-        y: Math.round(event.transform.y),
-        z: clampZoom(event.transform.z),
+        x: Math.round(clamped.x),
+        y: Math.round(clamped.y),
+        z: clamped.z,
       };
       return;
     }
     case 'canvas/targetFocused': {
-      const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+      const proj = prev.workspace.projects.find((p) => p.id === prev.workspace.openProjectId);
       const resolved = resolveTargetSelectionBox({
         rawTarget: event.targetId,
-        rects: draft.stage.rects,
-        instanceRects: draft.stage.instanceRects,
+        rects: prev.stage.rects,
+        instanceRects: prev.stage.instanceRects,
         instanceIndex: event.instanceIndex,
-        pcInterface: draft.stage.pcInterface,
-        entities: draft.stage.entities,
+        pcInterface: prev.stage.pcInterface,
+        entities: prev.stage.entities,
         isSurfaceEngine: isDomSurfaceProject(proj),
         stageSize: draft.canvas.size,
       });

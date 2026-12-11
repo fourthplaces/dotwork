@@ -228,10 +228,10 @@ export function computeNativeFramesLayout(
   for (const f of frames) {
     const key = f.rootId ?? f.id;
     boxes[key] = {
-      x: Math.round((originX + (f.x - minX) * scale) * 100) / 100,
-      y: Math.round((originY + (f.y - minY) * scale) * 100) / 100,
-      width: Math.round(f.width * scale * 100) / 100,
-      height: Math.round(f.height * scale * 100) / 100,
+      x: Math.round((originX + (f.x - minX) * scale) * 10000) / 10000,
+      y: Math.round((originY + (f.y - minY) * scale) * 10000) / 10000,
+      width: Math.round(f.width * scale * 10000) / 10000,
+      height: Math.round(f.height * scale * 10000) / 10000,
     };
   }
   return { boxes, scale, minX, minY, originX, originY };
@@ -335,6 +335,19 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     return out;
   };
   let literalTextNodeIds: Set<string> = parseLiteralTextIds(options.initialPayload);
+  const parseNodeLabels = (payload: unknown): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const raw = (payload as { nodeLabels?: unknown } | null | undefined)?.nodeLabels;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim().length > 0) out[k] = v;
+      }
+    }
+    return out;
+  };
+  let nodeLabels: Record<string, string> = parseNodeLabels(options.initialPayload);
+  const resolveNativeNodeLabel = (srcId: string, baseSrcId: string): string =>
+    nodeLabels[baseSrcId] ?? nodeLabels[srcId] ?? srcId;
   let framesStageBoxes: Record<string, Box> = {};
   let framesScale = 1;
   let framesMinX = 0;
@@ -492,13 +505,39 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   const syncProjectedRects = () => {
     const mediaEl = getActiveMediaEl();
     if (disposed || !containerEl || !mediaEl || viewMode !== 'single') return;
-    const mediaRect = mediaEl.getBoundingClientRect?.();
-    const containerRect = containerEl.getBoundingClientRect?.();
+    const rawMediaRect = mediaEl.getBoundingClientRect?.();
+    const rawContainerRect = containerEl.getBoundingClientRect?.();
     let projected: Record<string, Box>;
     let viewportBox: Box | undefined;
-    if (!mediaRect || !containerRect || mediaRect.width <= 0 || mediaRect.height <= 0) {
+    if (!rawMediaRect || !rawContainerRect || rawMediaRect.width <= 0 || rawMediaRect.height <= 0) {
       projected = { ...latestNativeRects };
     } else {
+      const localCW =
+        typeof containerEl.clientWidth === 'number' && containerEl.clientWidth > 0
+          ? containerEl.clientWidth
+          : typeof containerEl.offsetWidth === 'number' && containerEl.offsetWidth > 0
+            ? containerEl.offsetWidth
+            : 0;
+      const localCH =
+        typeof containerEl.clientHeight === 'number' && containerEl.clientHeight > 0
+          ? containerEl.clientHeight
+          : typeof containerEl.offsetHeight === 'number' && containerEl.offsetHeight > 0
+            ? containerEl.offsetHeight
+            : 0;
+      const zoomX = localCW > 0 && rawContainerRect.width > 0 ? rawContainerRect.width / localCW : 1;
+      const zoomY = localCH > 0 && rawContainerRect.height > 0 ? rawContainerRect.height / localCH : zoomX;
+      const mediaRect = {
+        left: rawMediaRect.left / zoomX,
+        top: rawMediaRect.top / zoomY,
+        width: rawMediaRect.width / zoomX,
+        height: rawMediaRect.height / zoomY,
+      };
+      const containerRect = {
+        left: rawContainerRect.left / zoomX,
+        top: rawContainerRect.top / zoomY,
+        width: rawContainerRect.width / zoomX,
+        height: rawContainerRect.height / zoomY,
+      };
       if (latestLogicalWidth > 0 && latestLogicalHeight > 0) {
         options.onLogicalScaleChange?.({
           x: mediaRect.width / latestLogicalWidth,
@@ -541,7 +580,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         nodeId: runtimeId,
         sourceId: srcId,
         ...(instancePath ? { instancePath } : {}),
-        label: srcId,
+        label: resolveNativeNodeLabel(srcId, baseSrcId),
         role: literalTextNodeIds.has(baseSrcId) ? 'text' : 'object',
         bounds: box,
         zOrder: z++,
@@ -589,13 +628,21 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       entry.bezel.style.background = bg;
       entry.bezel.style.border = border;
     }
+    const frameRing =
+      colorScheme === 'light' ? 'rgba(15, 23, 42, 0.14)' : 'rgba(148, 163, 184, 0.25)';
     for (const entry of framesCardEntries) {
       const isSelected = selectedComponent === entry.frame.component;
       entry.bezel.style.background = bg;
-      entry.bezel.style.border = isSelected
-        ? '1.5px solid rgba(82, 255, 216, 0.65)'
-        : border;
-      entry.dimLabel.style.display = isSelected ? 'none' : 'block';
+      // Keep `border: none` so the inner preview `<img>` occupies the exact `(0, 0, 100%, 100%)`
+      // coordinate box of `frameBox` (zero 1px border offset when zoomed!). Draw the subtle ring
+      // via an outer `box-shadow` instead.
+      entry.bezel.style.border = 'none';
+      const ringShadow =
+        !barMountedExternally && isSelected
+          ? '0 0 0 1.5px rgba(82, 255, 216, 0.65)'
+          : `0 0 0 1px ${frameRing}`;
+      entry.bezel.style.boxShadow = `${ringShadow}, 0 20px 50px rgba(0, 0, 0, 0.52)`;
+      entry.dimLabel.style.display = barMountedExternally || isSelected ? 'none' : 'block';
     }
   };
 
@@ -681,10 +728,10 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           // The owning screen's root container is already represented by the outer `frame` node.
           if (srcId === f.rootId || srcId === f.id) continue;
           const projected: Box = {
-            x: Math.round((frameBox.x + rawRect.x * sx) * 100) / 100,
-            y: Math.round((frameBox.y + rawRect.y * sy) * 100) / 100,
-            width: Math.round(rawRect.width * sx * 100) / 100,
-            height: Math.round(rawRect.height * sy * 100) / 100,
+            x: Math.round((frameBox.x + rawRect.x * sx) * 10000) / 10000,
+            y: Math.round((frameBox.y + rawRect.y * sy) * 10000) / 10000,
+            width: Math.round(rawRect.width * sx * 10000) / 10000,
+            height: Math.round(rawRect.height * sy * 10000) / 10000,
           };
           const clipped = clipBoxToViewport(projected, frameBox);
           if (!clipped) continue;
@@ -696,7 +743,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             sourceId: srcId,
             frameId: f.id,
             ...(instancePath ? { instancePath } : {}),
-            label: srcId,
+            label: resolveNativeNodeLabel(srcId, baseSrcId),
             role: literalTextNodeIds.has(baseSrcId) ? 'text' : 'object',
             bounds: clipped,
             zOrder: z++,
@@ -713,10 +760,25 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 
   const computeAndApplyFramesGeometry = () => {
     if (!containerEl || viewMode !== 'frames') return;
-    const rect = containerEl.getBoundingClientRect?.();
-    const cW = rect && rect.width > 0 ? rect.width : containerEl.clientWidth || 1200;
-    const cH = rect && rect.height > 0 ? rect.height : containerEl.clientHeight || 820;
-    const padTop = barMountedExternally ? 124 : 96;
+    // Prefer untransformed local layout dimensions (`clientWidth`/`offsetWidth`) so zooming
+    // `.dw-render-layer` via CSS `transform: scale(z)` never inflates `cW`/`cH` and launches
+    // artboard frames off-screen when a sidebar toggles or ResizeObserver fires.
+    const localW =
+      typeof containerEl.clientWidth === 'number' && containerEl.clientWidth > 0
+        ? containerEl.clientWidth
+        : typeof containerEl.offsetWidth === 'number' && containerEl.offsetWidth > 0
+          ? containerEl.offsetWidth
+          : 0;
+    const localH =
+      typeof containerEl.clientHeight === 'number' && containerEl.clientHeight > 0
+        ? containerEl.clientHeight
+        : typeof containerEl.offsetHeight === 'number' && containerEl.offsetHeight > 0
+          ? containerEl.offsetHeight
+          : 0;
+    const rect = localW > 0 && localH > 0 ? null : containerEl.getBoundingClientRect?.();
+    const cW = localW > 0 ? localW : rect && rect.width > 0 ? rect.width : 1200;
+    const cH = localH > 0 ? localH : rect && rect.height > 0 ? rect.height : 820;
+    const padTop = barMountedExternally ? 76 : 96;
     const { left, right } = getStageSideInsets();
     const layout = computeNativeFramesLayout(artboardFrames, cW, cH, {
       top: padTop,
@@ -834,13 +896,15 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       const bezel = doc.createElement('div');
       bezel.setAttribute('data-native-frame-bezel', frame.component);
       bezel.style.position = 'relative';
+      bezel.style.boxSizing = 'border-box';
+      bezel.style.border = 'none';
       bezel.style.width = '100%';
       bezel.style.height = '100%';
       bezel.style.overflow = 'hidden';
       bezel.style.display = 'flex';
       bezel.style.alignItems = 'center';
       bezel.style.justifyContent = 'center';
-      bezel.style.boxShadow = '0 20px 50px rgba(0, 0, 0, 0.52)';
+      bezel.style.boxShadow = '0 0 0 1px rgba(148, 163, 184, 0.25), 0 20px 50px rgba(0, 0, 0, 0.52)';
       bezel.style.cursor = 'pointer';
       bezel.title = `Double-click to open ${frame.label || frame.component} in live 60fps stream`;
 
@@ -864,7 +928,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       img.alt = `${frame.label || frame.component} preview`;
       img.style.width = '100%';
       img.style.height = '100%';
-      img.style.objectFit = 'contain';
+      img.style.objectFit = 'fill';
       img.style.display = 'none';
       img.style.userSelect = 'none';
       img.draggable = false;
@@ -945,7 +1009,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           component: entry.frame.component,
           width: w,
           height: h,
-          scale: device.scale || 2,
+          scale: Math.min(3, Math.max(device.scale || 2, 3)),
           colorScheme,
           beatId: activeBeatId,
         });
@@ -1871,9 +1935,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       stageWrap.style.alignItems = 'center';
       stageWrap.style.justifyContent = 'center';
       stageWrap.style.gap = '10px';
-      stageWrap.style.padding = shellHost ? '122px 20px 78px' : '66px 16px 76px';
+      stageWrap.style.padding = shellHost ? '76px 20px 78px' : '66px 16px 76px';
       stageWrap.style.boxSizing = 'border-box';
-      stageWrap.style.overflow = 'hidden';
+      stageWrap.style.overflow = shellHost ? 'visible' : 'hidden';
 
       const bar = doc.createElement('div');
       bar.setAttribute('data-dotwork-native-toolbar', 'true');
@@ -2461,12 +2525,13 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       framesStage.style.position = 'absolute';
       framesStage.style.inset = '0';
       framesStage.style.display = 'none';
-      framesStage.style.overflow = 'hidden';
+      framesStage.style.overflow = shellHost ? 'visible' : 'hidden';
       framesStageEl = framesStage;
 
-      if (shellHost) {
-        shellHost.appendChild(bar);
-      } else {
+      // Only mount the built-in device toolbar in standalone / headless hosts. Inside Dotwork
+      // Studio (`shellHost`), Studio owns all top/bottom chrome so target engines never inject
+      // mismatched floating bars over the canvas.
+      if (!shellHost) {
         stageWrap.appendChild(bar);
       }
       stageWrap.appendChild(bezel);
@@ -2489,9 +2554,6 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       if (shellHost && typeof MutationObserver !== 'undefined') {
         shellAttrObserver = new MutationObserver(() => {
           syncExternalBarPosition();
-          if (viewMode === 'frames') {
-            computeAndApplyFramesGeometry();
-          }
         });
         shellAttrObserver.observe(shellHost, {
           attributes: true,
@@ -2534,11 +2596,11 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             syncComponentOptions();
             syncDeviceFrameChrome();
           } else if (request.intent === 'drill-in') {
-            // Double-clicking a literal Text node keeps Frames mode active so Studio's
-            // universal `onDoubleClickRef` opens inline canvas text editing in-place;
-            // double-clicking any screen background/container drills cleanly into the
-            // 60fps live stream without also popping open Component Workshop.
-            if (hitNode?.role !== 'text') {
+            // Inside Dotwork Studio (`barMountedExternally`), stay in Frames mode so double-click
+            // performs Figma-style drill-in into component instances & nested children in place.
+            // In standalone hosts with the built-in native toolbar, double-clicking a non-text
+            // element opens Single-Device live view for that screen.
+            if (!barMountedExternally && hitNode?.role !== 'text') {
               const matchedPreset =
                 presets.find(
                   (p) =>
@@ -2620,6 +2682,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           }
           if (p && 'textNodeIds' in p) {
             literalTextNodeIds = parseLiteralTextIds(p);
+          }
+          if (p && 'nodeLabels' in p) {
+            nodeLabels = parseNodeLabels(p);
           }
           if ((!wsConnected || pcPathChanged) && p && Array.isArray(p.previewableComponents) && p.previewableComponents.length > 0) {
             availableComponents = p.previewableComponents;
@@ -3220,11 +3285,14 @@ export function createNativeSelectionManipulator(
         const key = frame.rootId ?? frame.id;
         const box = rects[key] ?? state.stageBoxes[key];
         if (!box || box.width <= 0 || box.height <= 0) continue;
+        const renderScale = 3;
         headers.push({
           id: key,
           label: frame.label || frame.component,
           box,
           selected: selectedEntityId === key || selectedEntityId === frame.id,
+          pixelWidth: Math.max(120, Math.round(frame.width)) * renderScale,
+          pixelHeight: Math.max(120, Math.round(frame.height)) * renderScale,
         });
       }
       return headers;
@@ -3286,12 +3354,124 @@ export function buildCanvasToolsFromPrimitives(
 }
 
 const NATIVE_LAYOUT_CONTROL_ID = 'pc.layout.direction';
+const NATIVE_STYLE_PREFIX = 'pc.native.';
+
+const NATIVE_FONT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: 'SF Pro (System)' },
+  { value: 'SF Pro', label: 'SF Pro' },
+  { value: 'SF Mono', label: 'SF Mono' },
+  { value: 'New York', label: 'New York (Serif)' },
+  { value: 'Avenir Next', label: 'Avenir Next' },
+  { value: 'Helvetica Neue', label: 'Helvetica Neue' },
+  { value: 'Georgia', label: 'Georgia' },
+  { value: 'Menlo', label: 'Menlo' },
+];
+
+const NATIVE_WEIGHT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: 'Auto' },
+  { value: '300', label: '300 · Light' },
+  { value: '400', label: '400 · Regular' },
+  { value: '500', label: '500 · Medium' },
+  { value: '600', label: '600 · Semibold' },
+  { value: '700', label: '700 · Bold' },
+  { value: '800', label: '800 · Heavy' },
+  { value: '900', label: '900 · Black' },
+];
+
+const NATIVE_TYPO_TAGS = new Set([
+  'Text',
+  'Label',
+  'Button',
+  'TextField',
+  'SecureField',
+  'TextEditor',
+  'Image',
+  'Link',
+]);
+
+function readNativeStyleRaw(
+  styles: Record<string, unknown> | undefined,
+  ...keys: string[]
+): { raw: string; num: number | null; unit: string | null } | null {
+  if (!styles) return null;
+  for (const key of keys) {
+    const entry = styles[key];
+    if (entry === undefined || entry === null) continue;
+    const val =
+      typeof entry === 'object' && entry !== null && 'value' in entry
+        ? (entry as { value: unknown }).value
+        : entry;
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      const m = /^(-?\d+(?:\.\d+)?)([a-z%]*)$/i.exec(trimmed);
+      return {
+        raw: trimmed,
+        num: m ? Number(m[1]) : null,
+        unit: m && m[2] ? m[2] : null,
+      };
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return { raw: String(val), num: val, unit: null };
+    }
+    if (typeof val === 'object' && val !== null) {
+      const obj = val as Record<string, unknown>;
+      if (obj.kind === 'measurement' && typeof obj.value === 'object' && obj.value !== null) {
+        const mv = obj.value as { value?: number; unit?: string };
+        if (typeof mv.value === 'number') {
+          return {
+            raw: `${mv.value}${mv.unit ?? 'px'}`,
+            num: mv.value,
+            unit: mv.unit ?? 'px',
+          };
+        }
+      }
+      if (obj.kind === 'number' && typeof obj.value === 'number') {
+        return { raw: String(obj.value), num: obj.value, unit: null };
+      }
+      if ((obj.kind === 'str' || obj.kind === 'raw' || obj.kind === 'color') && typeof obj.value === 'string') {
+        const trimmed = obj.value.trim();
+        const m = /^(-?\d+(?:\.\d+)?)([a-z%]*)$/i.exec(trimmed);
+        return { raw: trimmed, num: m ? Number(m[1]) : null, unit: m && m[2] ? m[2] : null };
+      }
+      if (obj.kind === 'var' && typeof obj.value === 'object' && obj.value !== null) {
+        const segs = (obj.value as { segments?: unknown }).segments;
+        if (Array.isArray(segs)) {
+          return { raw: segs.join('.'), num: null, unit: null };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function parseNativeExprFromControl(
+  raw: string,
+  unitFallback?: 'px' | null,
+): Record<string, unknown> {
+  const trimmed = raw.trim();
+  if (/^[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z0-9_.]+$/.test(trimmed)) {
+    return { kind: 'var', value: { segments: trimmed.split('.') } };
+  }
+  const m = /^(-?\d+(?:\.\d+)?)(px|pt|rem|em|%)?$/i.exec(trimmed);
+  if (m) {
+    const n = Number(m[1]);
+    const u = m[2] || unitFallback;
+    if (u) {
+      return { kind: 'measurement', value: { value: n, unit: u === 'pt' ? 'px' : u } };
+    }
+    return { kind: 'number', value: n };
+  }
+  if (/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) {
+    return { kind: 'color', value: trimmed };
+  }
+  return { kind: 'str', value: trimmed };
+}
 
 /**
- * Generic Design-tab Container Layout switcher driven strictly by `SurfacePrimitivesDescriptor`
- * (`stack` / `row` / optional `overlay`). Clicking Vertical / Horizontal / Overlay emits a
- * reversible `setElementTag` AST op so designers think in one Container primitive while generated
- * code stays 100% idiomatic native (`VStack`/`HStack`/`ZStack`, `Column`/`Row`/`Box`, etc.).
+ * Native iOS / Android Design-tab style schema driven by `SurfacePrimitivesDescriptor`.
+ * Synthesizes idiomatic **Layout** (`Direction`, `Gap`, `Padding`), **Typography** (`Font`,
+ * `Weight`, `Size`, `Line Height`, `Color`, `Align`), and **Appearance** (`Fill`, `Radius`,
+ * `Opacity`) sections backed by canonical Paperclip AST mutation ops.
  */
 export function createNativeContainerStyleSchema(
   primitives: SurfacePrimitivesDescriptor,
@@ -3312,40 +3492,321 @@ export function createNativeContainerStyleSchema(
   const allowedTags = new Set(options.map((o) => o.value));
 
   return {
-    ownsControl: (controlId: string) => controlId === NATIVE_LAYOUT_CONTROL_ID,
-    buildSections: ({ node }): InspectorSection[] => {
-      if (options.length < 2) return [];
+    ownsControl: (controlId: string) =>
+      controlId === NATIVE_LAYOUT_CONTROL_ID || controlId.startsWith(NATIVE_STYLE_PREFIX),
+    buildSections: ({ node, tokenSwatches }): InspectorSection[] => {
+      const isReadOnlyNode = 'isReadOnly' in node && Boolean(node.isReadOnly);
+      const isFallbackPreview = 'isFallbackPreview' in node && Boolean(node.isFallbackPreview);
+      const isOverridableShadow =
+        isReadOnlyNode &&
+        !isFallbackPreview &&
+        'ownerInstanceSourceId' in node &&
+        Boolean(node.ownerInstanceSourceId);
+      if (isReadOnlyNode && !isOverridableShadow) return [];
       const tag = typeof node.tag === 'string' ? node.tag.trim() : '';
-      if (!tag || !allowedTags.has(tag)) return [];
-      if ('isReadOnly' in node && node.isReadOnly) return [];
-      return [
-        {
+      const styles = (node.styles ?? {}) as Record<string, unknown>;
+      const sections: InspectorSection[] = [];
+
+      // 1. Layout (containers: VStack / HStack / ZStack / Column / Row / Box)
+      if (options.length >= 2 && tag && allowedTags.has(tag)) {
+        const gapVal = readNativeStyleRaw(styles, 'gap');
+        const padVal = readNativeStyleRaw(styles, 'padding');
+        const layoutControls: InspectorSection['controls'] = [
+          ...(!isOverridableShadow
+            ? [
+                {
+                  kind: 'pills' as const,
+                  id: NATIVE_LAYOUT_CONTROL_ID,
+                  label: 'Direction',
+                  value: tag,
+                  options,
+                },
+              ]
+            : []),
+          {
+            kind: 'number',
+            id: `${NATIVE_STYLE_PREFIX}gap`,
+            label: 'Gap',
+            prefix: 'Gap',
+            value: gapVal?.num ?? 0,
+            min: 0,
+            max: 200,
+            step: 1,
+            unit: 'px',
+          },
+          {
+            kind: 'text',
+            id: `${NATIVE_STYLE_PREFIX}padding`,
+            label: 'Padding',
+            value: padVal?.raw ?? '',
+            placeholder: '0px',
+          },
+        ];
+        sections.push({
           id: 'native.layout',
           title: 'Layout',
           scope: 'entity',
           tab: 'design',
           replacesRawStyles: false,
+          controls: layoutControls,
+        });
+      }
+
+      // 2. Typography (Text, Button, Image SF Symbols, or any element with font/text styles)
+      const hasTypoStyles = Boolean(
+        styles.fontFamily ||
+          styles['font-family'] ||
+          styles.fontSize ||
+          styles['font-size'] ||
+          styles.fontWeight ||
+          styles['font-weight'] ||
+          styles.textAlign ||
+          styles['text-align'] ||
+          styles.lineHeight ||
+          styles['line-height'] ||
+          styles.color,
+      );
+      const isTypoNode =
+        node.kind === 'text' || NATIVE_TYPO_TAGS.has(tag) || hasTypoStyles;
+
+      if (isTypoNode) {
+        const fontFam = readNativeStyleRaw(styles, 'fontFamily', 'font-family')?.raw ?? '';
+        const fontWeight = readNativeStyleRaw(styles, 'fontWeight', 'font-weight')?.raw ?? '';
+        const fontSize = readNativeStyleRaw(styles, 'fontSize', 'font-size');
+        const lineHeight = readNativeStyleRaw(styles, 'lineHeight', 'line-height');
+        const textColor = readNativeStyleRaw(styles, 'color')?.raw ?? '#ffffff';
+        const textAlignRaw = (readNativeStyleRaw(styles, 'textAlign', 'text-align')?.raw ?? 'left').toLowerCase();
+
+        const fontOptions = [...NATIVE_FONT_OPTIONS];
+        if (fontFam && !fontOptions.some((o) => o.value.toLowerCase() === fontFam.toLowerCase())) {
+          fontOptions.push({ value: fontFam, label: fontFam });
+        }
+        const weightOptions = [...NATIVE_WEIGHT_OPTIONS];
+        if (fontWeight && !weightOptions.some((o) => o.value === fontWeight)) {
+          weightOptions.push({ value: fontWeight, label: fontWeight });
+        }
+
+        sections.push({
+          id: 'native.typography',
+          title: 'Typography',
+          scope: 'entity',
+          tab: 'design',
+          replacesRawStyles: false,
           controls: [
             {
-              kind: 'pills',
-              id: NATIVE_LAYOUT_CONTROL_ID,
-              label: 'Direction',
-              value: tag,
-              options,
+              kind: 'select',
+              id: `${NATIVE_STYLE_PREFIX}fontFamily`,
+              label: 'Font',
+              value: fontFam,
+              options: fontOptions,
+            },
+            {
+              kind: 'select',
+              id: `${NATIVE_STYLE_PREFIX}fontWeight`,
+              label: 'Weight',
+              value: fontWeight,
+              options: weightOptions,
+            },
+            {
+              kind: 'number',
+              id: `${NATIVE_STYLE_PREFIX}fontSize`,
+              label: 'Size',
+              prefix: 'Size',
+              rowGroup: 'native-type-metrics',
+              value: fontSize?.num ?? 15,
+              min: 6,
+              max: 144,
+              step: 1,
+              unit: 'px',
+            },
+            {
+              kind: 'number',
+              id: `${NATIVE_STYLE_PREFIX}lineHeight`,
+              label: 'Line Height',
+              prefix: 'LH',
+              rowGroup: 'native-type-metrics',
+              value: lineHeight?.num ?? 1.3,
+              min: 0.8,
+              max: 3,
+              step: 0.05,
+            },
+            {
+              kind: 'color',
+              id: `${NATIVE_STYLE_PREFIX}color`,
+              label: 'Color',
+              value: textColor,
+              tokenSwatches: tokenSwatches.length > 0 ? tokenSwatches : undefined,
+            },
+            {
+              kind: 'segmented',
+              id: `${NATIVE_STYLE_PREFIX}textAlign`,
+              label: 'Align',
+              value: ['left', 'center', 'right'].includes(textAlignRaw) ? textAlignRaw : 'left',
+              options: [
+                { value: 'left', label: 'Left' },
+                { value: 'center', label: 'Center' },
+                { value: 'right', label: 'Right' },
+              ],
             },
           ],
+        });
+      }
+
+      // 3. Appearance (Fill, Corner Radius, Opacity) on elements except Spacer / raw text
+      if (node.kind !== 'text' && tag !== 'Spacer') {
+        const bgVal = readNativeStyleRaw(styles, 'background', 'backgroundColor')?.raw ?? '';
+        const radiusVal = readNativeStyleRaw(styles, 'borderRadius', 'border-radius');
+        const opacityVal = readNativeStyleRaw(styles, 'opacity');
+        const hasAppearance =
+          Boolean(bgVal || radiusVal || opacityVal) ||
+          allowedTags.has(tag) ||
+          tag === 'Rectangle' ||
+          tag === 'RoundedRectangle' ||
+          tag === 'Circle' ||
+          tag === 'Capsule' ||
+          tag === 'Button';
+        if (hasAppearance) {
+          sections.push({
+            id: 'native.appearance',
+            title: 'Appearance',
+            scope: 'entity',
+            tab: 'design',
+            replacesRawStyles: false,
+            controls: [
+              {
+                kind: 'color',
+                id: `${NATIVE_STYLE_PREFIX}background`,
+                label: 'Fill',
+                value: bgVal || '#00000000',
+                tokenSwatches: tokenSwatches.length > 0 ? tokenSwatches : undefined,
+              },
+              {
+                kind: 'number',
+                id: `${NATIVE_STYLE_PREFIX}borderRadius`,
+                label: 'Radius',
+                prefix: 'R',
+                rowGroup: 'native-appear-metrics',
+                value: radiusVal?.num ?? 0,
+                min: 0,
+                max: 999,
+                step: 1,
+                unit: 'px',
+              },
+              {
+                kind: 'number',
+                id: `${NATIVE_STYLE_PREFIX}opacity`,
+                label: 'Opacity',
+                prefix: 'Op',
+                rowGroup: 'native-appear-metrics',
+                value: opacityVal?.num ?? 1,
+                min: 0,
+                max: 1,
+                step: 0.05,
+              },
+            ],
+          });
+        }
+      }
+
+      return sections;
+    },
+    buildMutations: (
+      controlId: string,
+      value: InspectorControlValue,
+      { elementId, variantCombo },
+    ): PcMutationOp[] => {
+      if (controlId === NATIVE_LAYOUT_CONTROL_ID) {
+        if (typeof value !== 'string') return [];
+        const nextTag = value.trim();
+        if (!allowedTags.has(nextTag)) return [];
+        return [{ op: 'setElementTag', elementId, tag: nextTag }];
+      }
+      if (!controlId.startsWith(NATIVE_STYLE_PREFIX)) return [];
+      const prop = controlId.slice(NATIVE_STYLE_PREFIX.length);
+      const comboOpt = variantCombo && variantCombo.length > 0 ? { variantCombo } : {};
+
+      if (value === '' || value === null || value === undefined) {
+        return [{ op: 'removeElementStyleDecl', elementId, ...comboOpt, property: prop }];
+      }
+
+      if (prop === 'fontSize' || prop === 'gap' || prop === 'borderRadius') {
+        const n = typeof value === 'number' ? value : Number(String(value).replace(/px|pt/gi, ''));
+        if (!Number.isFinite(n)) return [];
+        return [
+          {
+            op: 'setElementStyleDecl',
+            elementId,
+            ...comboOpt,
+            property: prop,
+            value: { kind: 'measurement', value: { value: n, unit: 'px' } },
+          },
+        ];
+      }
+      if (prop === 'opacity' || prop === 'lineHeight') {
+        const n = typeof value === 'number' ? value : Number(value);
+        if (!Number.isFinite(n)) return [];
+        return [
+          {
+            op: 'setElementStyleDecl',
+            elementId,
+            ...comboOpt,
+            property: prop,
+            value: { kind: 'number', value: n },
+          },
+        ];
+      }
+      if (prop === 'fontWeight') {
+        return [
+          {
+            op: 'setElementStyleDecl',
+            elementId,
+            ...comboOpt,
+            property: prop,
+            value: { kind: 'raw', value: String(value).trim() },
+          },
+        ];
+      }
+      if (prop === 'color' || prop === 'background') {
+        return [
+          {
+            op: 'setElementStyleDecl',
+            elementId,
+            ...comboOpt,
+            property: prop,
+            value: parseNativeExprFromControl(String(value), null),
+          },
+        ];
+      }
+      if (prop === 'padding') {
+        return [
+          {
+            op: 'setElementStyleDecl',
+            elementId,
+            ...comboOpt,
+            property: prop,
+            value: parseNativeExprFromControl(String(value), 'px'),
+          },
+        ];
+      }
+      return [
+        {
+          op: 'setElementStyleDecl',
+          elementId,
+          ...comboOpt,
+          property: prop,
+          value: { kind: 'str', value: String(value).trim() },
         },
       ];
     },
-    buildMutations: (controlId: string, value: InspectorControlValue, { elementId }): PcMutationOp[] => {
-      if (controlId !== NATIVE_LAYOUT_CONTROL_ID || typeof value !== 'string') return [];
-      const nextTag = value.trim();
-      if (!allowedTags.has(nextTag)) return [];
-      return [{ op: 'setElementTag', elementId, tag: nextTag }];
-    },
-    buildResetMutations: (controlId: string, { elementId }): PcMutationOp[] => {
-      if (controlId !== NATIVE_LAYOUT_CONTROL_ID || !primitives.stack?.trim()) return [];
-      return [{ op: 'setElementTag', elementId, tag: primitives.stack.trim() }];
+    buildResetMutations: (controlId: string, { elementId, variantCombo }): PcMutationOp[] => {
+      if (controlId === NATIVE_LAYOUT_CONTROL_ID) {
+        if (!primitives.stack?.trim()) return [];
+        return [{ op: 'setElementTag', elementId, tag: primitives.stack.trim() }];
+      }
+      if (!controlId.startsWith(NATIVE_STYLE_PREFIX)) return [];
+      const prop = controlId.slice(NATIVE_STYLE_PREFIX.length);
+      const comboOpt = variantCombo && variantCombo.length > 0 ? { variantCombo } : {};
+      return [{ op: 'removeElementStyleDecl', elementId, ...comboOpt, property: prop }];
     },
   };
 }

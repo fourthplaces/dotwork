@@ -1088,4 +1088,81 @@ describe('Dotwork domains & reducers', () => {
     const remainingIds = selectInspectorSections(after).map((s) => s.id);
     assert.deepEqual(remainingIds, ['scene-transition']);
   });
+
+  it('clamps canvas panning dynamically to screen content bounds and expands as screens are added', () => {
+    const mobileProject: ProjectSummary = {
+      id: 'mobile-screens',
+      title: 'Mobile Studio',
+      collectionTitle: 'Mobile',
+      bookId: 'mobile-screens',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      targetId: 'swiftui',
+      surfaceKind: 'dom',
+      pcPath: 'ios.pc',
+      pipeline: { canvas: true, illustration: null, sketch: null },
+    };
+    const machine = createMachine({
+      initialState: {
+        ...initialState,
+        workspace: { ...initialState.workspace, projects: [mobileProject] },
+      },
+      reducer: rootReducer,
+    });
+    machine.dispatch({ type: 'ui/projectOpened', projectId: 'mobile-screens' });
+    machine.dispatch({ type: 'ui/canvasResized', size: { width: 1200, height: 800 } });
+    machine.dispatch({
+      type: 'stage/rectsCaptured',
+      rects: {
+        'frame:0': { x: 0, y: 0, width: 393, height: 852 },
+        'frame:1': { x: 440, y: 0, width: 393, height: 852 },
+      },
+    });
+
+    // Try panning far off-screen to the right and bottom — must clamp so content stays visible!
+    machine.dispatch({
+      type: 'ui/canvasPanned',
+      delta: { x: 50000, y: 50000 },
+      mousePosition: { x: 600, y: 400 },
+      metaKey: false,
+      ctrlKey: false,
+    });
+    const clampedTwoScreens = machine.getState().canvas.transform;
+    assert.ok(
+      clampedTwoScreens.x > -2000,
+      `pan x should clamp near two-screen bounds, got ${clampedTwoScreens.x}`,
+    );
+    assert.ok(
+      clampedTwoScreens.y > -2000,
+      `pan y should clamp near two-screen bounds, got ${clampedTwoScreens.y}`,
+    );
+
+    // Adding a third screen further right automatically expands the pannable boundary!
+    machine.dispatch({
+      type: 'stage/rectsCaptured',
+      rects: {
+        'frame:0': { x: 0, y: 0, width: 393, height: 852 },
+        'frame:1': { x: 440, y: 0, width: 393, height: 852 },
+        'frame:2': { x: 2000, y: 0, width: 393, height: 852 },
+      },
+    });
+    machine.dispatch({
+      type: 'ui/canvasPanned',
+      delta: { x: 50000, y: 0 },
+      mousePosition: { x: 600, y: 400 },
+      metaKey: false,
+      ctrlKey: false,
+    });
+    const clampedThreeScreens = machine.getState().canvas.transform;
+    assert.ok(
+      clampedThreeScreens.x < clampedTwoScreens.x - 800,
+      `adding a screen at x=2000 must expand left pan limit (${clampedThreeScreens.x} < ${clampedTwoScreens.x})`,
+    );
+
+    // Pixel-level zoom reaches 256x (25600%) cleanly via step zoom and clamps at MAX_ZOOM
+    for (let i = 0; i < 20; i++) {
+      machine.dispatch({ type: 'ui/canvasZoomStepped', direction: 'in' });
+    }
+    assert.equal(machine.getState().canvas.transform.z, 256);
+  });
 });

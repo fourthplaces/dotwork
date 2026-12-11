@@ -21,13 +21,14 @@ import { formatAgentStepBadge } from './agentUi.ts';
 import type { DotworkSessionClient } from './client.ts';
 import {
   applyPatchToHost,
-  buildStudioFocus,
   captureCanvasPngAsync,
+  selectLockedParamSet,
   waitAnimationFrames,
   yieldToMainThread,
   type PatchPoliteness,
 } from './focusAndPatch.ts';
 import {
+  doesPcUpdateAffectCanvas,
   isHtmlCanvasNoOpUpdate,
   selectHtmlCanvasCommand,
   selectMountedArtifactsCommand,
@@ -432,7 +433,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
     onPresenceChanged: (participants, selfId) => {
       const others = participants.filter((p) => {
         if (selfId && p.id === selfId) return false;
-        if (p.id === 'human:local') return false;
+        if (p.id === 'human:local' || p.id === 'human:designer') return false;
         if (p.kind === 'agent' && p.activity?.status === 'idle') return false;
         return true;
       });
@@ -595,23 +596,50 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       }
 
       if (ev.eventType === 'pc_updated') {
+        const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
+        const activeEntryPath = deps.getState().session.activePcPath ?? activeProj.pcPath;
+        const projCaps = activeProj.targetId
+          ? deps.engineRegistry.get(activeProj.targetId)?.capabilities
+          : undefined;
+        const isDomSurface = projCaps?.surfaceKind === 'dom' || activeProj.surfaceKind === 'dom';
+        const affectsActiveCanvas = !isDomSurface || doesPcUpdateAffectCanvas(payload, activeEntryPath);
+
+        // Off-screen `.pc` edits (neither the active entry nor a transitive dependency of it):
+        // invalidate ONLY the changed off-screen cache key and keep the active canvas untouched!
+        if (!affectsActiveCanvas) {
+          if (payload.streaming !== true) {
+            const changedPath = typeof payload.path === 'string' ? payload.path : null;
+            if (changedPath) {
+              deps.compiledOutputCache.delete(changedPath);
+            }
+            deps.dispatch({ type: 'session/previewRevisionBumped' });
+          }
+          const liveOverlay = deps.getLiveCssOverlay();
+          if (liveOverlay && Array.isArray(payload.liveEnvelopes)) {
+            for (const rawEnv of payload.liveEnvelopes) {
+              if (rawEnv && typeof rawEnv === 'object') {
+                liveOverlay.applyEnvelope(rawEnv as LiveCssEnvelope);
+              }
+            }
+          }
+          return;
+        }
+
         if (Array.isArray(payload.diagnostics)) {
           deps.dispatch({
             type: 'stage/pcDiagnosticsSynced',
             diagnostics: payload.diagnostics as PcDiagnosticItem[],
           });
         }
-        const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
-        const activeEntryPath = deps.getState().session.activePcPath ?? activeProj.pcPath;
         if (payload.streaming !== true) {
-          deps.compiledOutputCache.clear();
+          if (activeEntryPath) {
+            deps.compiledOutputCache.delete(activeEntryPath);
+          } else {
+            deps.compiledOutputCache.clear();
+          }
           deps.dispatch({ type: 'session/previewRevisionBumped' });
-          void sessionClient
-            .getPcInterface(activeEntryPath)
-            .then((iface) => {
-              if (iface) deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
-            })
-            .catch(() => {});
+          // Note: `stageSessionSyncEngine` owns deduplicated `getPcInterface` fetches on
+          // `session/pcTreeUpdated` — avoid issuing a duplicate HTTP GET here.
         }
         const host = deps.getHost();
         if (deps.isHistoryModeActive?.()) {
@@ -621,10 +649,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           }
           return;
         }
-        const projCaps = activeProj.targetId
-          ? deps.engineRegistry.get(activeProj.targetId)?.capabilities
-          : undefined;
-        if (host && (projCaps?.surfaceKind === 'dom' || activeProj.surfaceKind === 'dom')) {
+        if (host && isDomSurface) {
           const mountCmd = selectMountedArtifactsCommand(payload);
           if (mountCmd) {
             deps.dispatch({
@@ -900,7 +925,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         deps.onLiveUpdateDuringHistoryMode?.();
         return;
       }
-      const lockedSet = new Set(buildStudioFocus(deps.getState()).lockedParams);
+      const lockedSet = selectLockedParamSet(deps.getState());
       const politeness: PatchPoliteness = {
         lockedParams: lockedSet,
         draggingControls: deps.getDraggingControls(),

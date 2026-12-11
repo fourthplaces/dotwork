@@ -18,11 +18,14 @@ export const logEngine: EngineCreator<DotworkState, DotworkEvent, LogEngineDeps>
 ) => {
   const cfg = deps.log;
   const limit = cfg?.limit ?? 2000;
+  const trimThreshold = limit + 128;
   return {
     handleEvent(event) {
       if (!cfg) return;
       cfg.kept.push(event);
-      if (cfg.kept.length > limit) cfg.kept.shift();
+      if (cfg.kept.length >= trimThreshold) {
+        cfg.kept.splice(0, cfg.kept.length - limit);
+      }
       cfg.print?.(`[${event.id}] ${event.type}`);
     },
   };

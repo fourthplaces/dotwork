@@ -307,6 +307,8 @@ export interface HtmlPatchSurfaceOptions {
   onRequestAiFix?: (err: CodeRuntimeError) => void;
   /** Called when backing component logic toggles a variant via `ctx.setVariant(...)`. */
   onVariantsChanged?: (variants: Record<string, boolean>) => void;
+  /** Called when a `content-visibility: auto` artboard enters the viewport so rects refresh cleanly. */
+  onFrameVisibilityChanged?: () => void;
 }
 
 /**
@@ -426,6 +428,7 @@ export class HtmlPatchSurface {
   private readonly onCodeError?: HtmlPatchSurfaceOptions['onCodeError'];
   private readonly onRequestAiFix?: HtmlPatchSurfaceOptions['onRequestAiFix'];
   private readonly onVariantsChanged?: HtmlPatchSurfaceOptions['onVariantsChanged'];
+  private readonly onFrameVisibilityChanged?: HtmlPatchSurfaceOptions['onFrameVisibilityChanged'];
   private mountGeneration = 0;
   private forcedVariants: Record<string, boolean> = {};
   private scopedVariants = new Map<string, Record<string, boolean>>();
@@ -439,6 +442,17 @@ export class HtmlPatchSurface {
   private lastHeadSignature = '';
   private slotStartMeta = new WeakMap<Node, SlotStartMeta>();
   private slotEndMeta = new WeakMap<Node, SlotEndMeta>();
+  private deferCssA11ySync = false;
+  private skippedFrames = new WeakSet<HTMLElement>();
+  private skippedFrameCount = 0;
+  private lastFrameRectsByWrapper = new WeakMap<
+    HTMLElement,
+    {
+      nodeRects: Record<string, NodeRect>;
+      boxes: Record<string, Box>;
+      instanceRects: Record<string, InstanceRect[]>;
+    }
+  >();
   private readonly handleWindowBlur = () => {
     this.clearPreviewStyles();
   };
@@ -462,6 +476,7 @@ export class HtmlPatchSurface {
     this.onCodeError = options.onCodeError;
     this.onRequestAiFix = options.onRequestAiFix;
     this.onVariantsChanged = options.onVariantsChanged;
+    this.onFrameVisibilityChanged = options.onFrameVisibilityChanged;
 
     const useShadow =
       options.useShadowDom !== false && typeof container.attachShadow === 'function';
@@ -534,6 +549,7 @@ export class HtmlPatchSurface {
     }
     this.frameEls = [];
     this.frameBounds = [];
+    this.skippedFrameCount = 0;
 
     // 0. Mount declared web fonts & `@font-face` rules into `document.head` (browsers ignore
     // `@font-face` declared solely inside a ShadowRoot).
@@ -808,140 +824,187 @@ export class HtmlPatchSurface {
   }
 
   applyPatches(patches: HtmlPatch[]): void {
-    for (const patch of patches) {
-      switch (patch.op) {
-        case 'setRootTokens':
-          this.applyRootTokens(patch.tokens);
-          this.mountManager.resampleAllTokens();
-          break;
-        case 'insertCssRule':
-          this.insertCssRule(patch.index, rewriteArtboardMediaRule(patch.cssText));
-          break;
-        case 'deleteCssRule':
-          this.deleteCssRule(patch.index);
-          break;
-        case 'replaceCssRule':
-          this.replaceCssRule(patch.index, rewriteArtboardMediaRule(patch.cssText));
-          break;
-        case 'addFrame': {
-          const bounds = patch.bounds ?? null;
-          const el = this.createFrameElement(patch.index, bounds, patch.node);
-          this.frameEls.splice(patch.index, 0, el);
-          this.frameBounds.splice(patch.index, 0, bounds);
-          const before = this.rootEl.childNodes[patch.index] ?? null;
-          this.rootEl.insertBefore(el, before);
-          this.reindexFrames();
-          this.relayoutFrames();
-          this.syncForcedVariants();
-          break;
-        }
-        case 'removeFrame': {
-          const removed = this.frameEls.splice(patch.index, 1)[0];
-          this.frameBounds.splice(patch.index, 1);
-          if (removed) {
-            this.disposeMountsInSubtree(removed);
-            removed.remove();
-            this.reindexFrames();
-            this.relayoutFrames();
+    if (patches.length === 0) return;
+    let cssRulesDirty = false;
+    let tokensDirty = false;
+    let framesReindexDirty = false;
+    let framesRelayoutDirty = false;
+    let variantsDirty = false;
+    const dirtySubtrees = new Map<Node, { frame: number; path: number[] }>();
+
+    this.deferCssA11ySync = true;
+    try {
+      for (const patch of patches) {
+        switch (patch.op) {
+          case 'setRootTokens':
+            this.applyRootTokens(patch.tokens);
+            tokensDirty = true;
+            break;
+          case 'insertCssRule':
+            this.insertCssRule(patch.index, rewriteArtboardMediaRule(patch.cssText));
+            cssRulesDirty = true;
+            break;
+          case 'deleteCssRule':
+            this.deleteCssRule(patch.index);
+            cssRulesDirty = true;
+            break;
+          case 'replaceCssRule':
+            this.replaceCssRule(patch.index, rewriteArtboardMediaRule(patch.cssText));
+            cssRulesDirty = true;
+            break;
+          case 'addFrame': {
+            const bounds = patch.bounds ?? null;
+            const el = this.createFrameElement(patch.index, bounds, patch.node);
+            this.frameEls.splice(patch.index, 0, el);
+            this.frameBounds.splice(patch.index, 0, bounds);
+            const before = this.rootEl.childNodes[patch.index] ?? null;
+            this.rootEl.insertBefore(el, before);
+            framesReindexDirty = true;
+            framesRelayoutDirty = true;
+            variantsDirty = true;
+            break;
           }
-          break;
-        }
-        case 'updateFrameBounds': {
-          if (patch.index >= 0 && patch.index < this.frameEls.length) {
-            this.frameBounds[patch.index] = patch.bounds ?? null;
-            this.relayoutFrames();
-          }
-          break;
-        }
-        case 'setAttr': {
-          const target = this.resolveNode(patch.frame, patch.path);
-          if (target && target.nodeType === 1) {
-            const el = target as HTMLElement;
-            if (patch.value == null) {
-              el.removeAttribute(patch.name);
-            } else if (isSafeHtmlAttribute(patch.name, patch.value)) {
-              el.setAttribute(patch.name, patch.value);
+          case 'removeFrame': {
+            const removed = this.frameEls.splice(patch.index, 1)[0];
+            this.frameBounds.splice(patch.index, 1);
+            if (removed) {
+              if (this.skippedFrames.has(removed)) {
+                this.skippedFrames.delete(removed);
+                this.skippedFrameCount = Math.max(0, this.skippedFrameCount - 1);
+              }
+              this.disposeMountsInSubtree(removed);
+              removed.remove();
+              framesReindexDirty = true;
+              framesRelayoutDirty = true;
             }
+            break;
           }
-          break;
-        }
-        case 'setClass': {
-          const target = this.resolveNode(patch.frame, patch.path);
-          if (target && target.nodeType === 1) {
-            const el = target as HTMLElement;
-            el.setAttribute('data-pc-base-class', patch.className);
-            el.setAttribute('class', patch.className);
-            if (patch.path.length === 0) {
-              this.applyVariantsToElement(
-                el,
-                this.variantsForFrame(this.frameEls[patch.frame], patch.frame),
-              );
+          case 'updateFrameBounds': {
+            if (patch.index >= 0 && patch.index < this.frameEls.length) {
+              this.frameBounds[patch.index] = patch.bounds ?? null;
+              framesRelayoutDirty = true;
             }
+            break;
           }
-          break;
-        }
-        case 'setText': {
-          const target = this.resolveNode(patch.frame, patch.path);
-          if (target) {
-            target.textContent = patch.value;
-          }
-          break;
-        }
-        case 'insertChild': {
-          const parent = this.resolveNode(patch.frame, patch.parentPath);
-          if (parent && parent.nodeType === 1) {
-            const container = this.childContainerOf(parent);
-            const childPath = [...patch.parentPath, patch.index];
-            const dom = this.buildDomNode(patch.frame, childPath, patch.node, isSvgParent(container));
-            const ref = container.childNodes[patch.index] ?? null;
-            container.insertBefore(dom, ref);
-            this.reindexSubtree(patch.frame, patch.parentPath, container);
-          }
-          break;
-        }
-        case 'removeChild': {
-          const parent = this.resolveNode(patch.frame, patch.parentPath);
-          const container = parent ? this.childContainerOf(parent) : null;
-          const child = container?.childNodes[patch.index];
-          if (child && container) {
-            if (child.nodeType === 1) this.disposeMountsInSubtree(child as HTMLElement);
-            container.removeChild(child);
-            this.reindexSubtree(patch.frame, patch.parentPath, container);
-          }
-          break;
-        }
-        case 'replaceNode': {
-          const existing = this.resolveNode(patch.frame, patch.path);
-          const parent = existing?.parentNode;
-          if (existing && parent) {
-            if (existing.nodeType === 1) this.disposeMountsInSubtree(existing as HTMLElement);
-            const replacement = this.buildDomNode(patch.frame, patch.path, patch.node, isSvgParent(parent));
-            parent.replaceChild(replacement, existing);
-            if (patch.path.length === 0 && replacement.nodeType === 1) {
-              this.applyVariantsToElement(
-                replacement as HTMLElement,
-                this.variantsForFrame(this.frameEls[patch.frame], patch.frame),
-              );
+          case 'setAttr': {
+            const target = this.resolveNode(patch.frame, patch.path);
+            if (target && target.nodeType === 1) {
+              const el = target as HTMLElement;
+              if (patch.value == null) {
+                el.removeAttribute(patch.name);
+              } else if (isSafeHtmlAttribute(patch.name, patch.value)) {
+                el.setAttribute(patch.name, patch.value);
+              }
             }
+            break;
           }
-          break;
-        }
-        case 'updateMount': {
-          const target = this.resolveNode(patch.frame, patch.path);
-          if (target && target.nodeType === 1) {
-            const el = target as HTMLElement;
-            this.mountManager.updateMount(el, {
-              params: patch.params,
-              variants: patch.variants,
-              bindings: patch.bindings,
-              pins: patch.pins,
-            });
-            el.setAttribute('data-pc-mount-params', JSON.stringify(patch.params));
-            el.setAttribute('data-pc-mount-variants', JSON.stringify(patch.variants));
+          case 'setClass': {
+            const target = this.resolveNode(patch.frame, patch.path);
+            if (target && target.nodeType === 1) {
+              const el = target as HTMLElement;
+              el.setAttribute('data-pc-base-class', patch.className);
+              el.setAttribute('class', patch.className);
+              if (patch.path.length === 0) {
+                this.applyVariantsToElement(
+                  el,
+                  this.variantsForFrame(this.frameEls[patch.frame], patch.frame),
+                );
+              }
+            }
+            break;
           }
-          break;
+          case 'setText': {
+            const target = this.resolveNode(patch.frame, patch.path);
+            if (target) {
+              target.textContent = patch.value;
+            }
+            break;
+          }
+          case 'insertChild': {
+            const parent = this.resolveNode(patch.frame, patch.parentPath);
+            if (parent && parent.nodeType === 1) {
+              const container = this.childContainerOf(parent);
+              const childPath = [...patch.parentPath, patch.index];
+              const dom = this.buildDomNode(patch.frame, childPath, patch.node, isSvgParent(container));
+              const ref = container.childNodes[patch.index] ?? null;
+              container.insertBefore(dom, ref);
+              if (!framesReindexDirty) {
+                dirtySubtrees.set(container, { frame: patch.frame, path: patch.parentPath });
+              }
+            }
+            break;
+          }
+          case 'removeChild': {
+            const parent = this.resolveNode(patch.frame, patch.parentPath);
+            const container = parent ? this.childContainerOf(parent) : null;
+            const child = container?.childNodes[patch.index];
+            if (child && container) {
+              if (child.nodeType === 1) this.disposeMountsInSubtree(child as HTMLElement);
+              container.removeChild(child);
+              if (!framesReindexDirty) {
+                dirtySubtrees.set(container, { frame: patch.frame, path: patch.parentPath });
+              }
+            }
+            break;
+          }
+          case 'replaceNode': {
+            const existing = this.resolveNode(patch.frame, patch.path);
+            const parent = existing?.parentNode;
+            if (existing && parent) {
+              if (existing.nodeType === 1) this.disposeMountsInSubtree(existing as HTMLElement);
+              const replacement = this.buildDomNode(patch.frame, patch.path, patch.node, isSvgParent(parent));
+              parent.replaceChild(replacement, existing);
+              if (patch.path.length === 0 && replacement.nodeType === 1) {
+                this.applyVariantsToElement(
+                  replacement as HTMLElement,
+                  this.variantsForFrame(this.frameEls[patch.frame], patch.frame),
+                );
+              }
+            }
+            break;
+          }
+          case 'updateMount': {
+            const target = this.resolveNode(patch.frame, patch.path);
+            if (target && target.nodeType === 1) {
+              const el = target as HTMLElement;
+              this.mountManager.updateMount(el, {
+                params: patch.params,
+                variants: patch.variants,
+                bindings: patch.bindings,
+                pins: patch.pins,
+              });
+              el.setAttribute('data-pc-mount-params', JSON.stringify(patch.params));
+              el.setAttribute('data-pc-mount-variants', JSON.stringify(patch.variants));
+            }
+            break;
+          }
         }
       }
+    } finally {
+      this.deferCssA11ySync = false;
+    }
+
+    // Flush batched post-patch invariants ONCE per `applyPatches` call instead of per-patch!
+    if (cssRulesDirty) {
+      this.syncPreviewA11yRules();
+    }
+    if (framesReindexDirty) {
+      this.reindexFrames();
+    } else if (dirtySubtrees.size > 0) {
+      for (const [container, info] of dirtySubtrees) {
+        if (container.isConnected !== false) {
+          this.reindexSubtree(info.frame, info.path, container);
+        }
+      }
+    }
+    if (framesRelayoutDirty) {
+      this.relayoutFrames();
+    }
+    if (variantsDirty) {
+      this.syncForcedVariants();
+    }
+    if (tokensDirty) {
+      this.mountManager.resampleAllTokens();
     }
   }
 
@@ -1145,6 +1208,25 @@ export class HtmlPatchSurface {
     return { dataUrl: svgDataUrl, width, height, format: 'svg' };
   }
 
+  /** Return only `[data-pc-node-id]` elements belonging to non-skipped (visible) artboard frames. */
+  getVisibleNodeElements(): HTMLElement[] {
+    if (typeof this.rootEl.querySelectorAll !== 'function') return [];
+    if (this.frameEls.length === 0 || this.skippedFrameCount === 0) {
+      return Array.from(this.rootEl.querySelectorAll('[data-pc-node-id]')) as HTMLElement[];
+    }
+    const out: HTMLElement[] = [];
+    for (const wrapper of this.frameEls) {
+      if (this.skippedFrames.has(wrapper)) continue;
+      if (typeof wrapper.querySelectorAll === 'function') {
+        const els = wrapper.querySelectorAll('[data-pc-node-id]');
+        for (let i = 0; i < els.length; i += 1) {
+          out.push(els[i] as HTMLElement);
+        }
+      }
+    }
+    return out;
+  }
+
   measureNodeRects(): {
     nodeRects: Record<string, NodeRect>;
     boxes: Record<string, Box>;
@@ -1153,11 +1235,15 @@ export class HtmlPatchSurface {
     const nodeRects: Record<string, NodeRect> = {};
     const boxes: Record<string, Box> = {};
     const instanceRects: Record<string, InstanceRect[]> = {};
-    const pushInstance = (key: string | null | undefined, entry: InstanceRect) => {
+    const pushInstanceInto = (
+      target: Record<string, InstanceRect[]>,
+      key: string | null | undefined,
+      entry: InstanceRect,
+    ) => {
       const k = key?.trim();
       if (!k) return;
       if (entry.bounds.width <= 0 || entry.bounds.height <= 0) return;
-      const list = instanceRects[k] ?? (instanceRects[k] = []);
+      const list = target[k] ?? (target[k] = []);
       if (!list.some((existing) => existing.nodeId === entry.nodeId)) {
         list.push(entry);
       }
@@ -1178,13 +1264,14 @@ export class HtmlPatchSurface {
     const scaleY = offsetH > 0 && rootRect.height > 0 ? rootRect.height / offsetH : scaleX;
 
     const win = this.doc.defaultView;
-    const elements =
-      typeof this.rootEl.querySelectorAll === 'function'
-        ? Array.from(this.rootEl.querySelectorAll('[data-pc-node-id]'))
-        : [];
+    let zOrder = 0;
 
-    elements.forEach((raw, zOrder) => {
-      const el = raw as HTMLElement;
+    const measureElement = (
+      el: HTMLElement,
+      frameNodeRects: Record<string, NodeRect>,
+      frameBoxes: Record<string, Box>,
+      frameInstanceRects: Record<string, InstanceRect[]>,
+    ) => {
       const nodeId = el.getAttribute('data-pc-node-id');
       if (!nodeId) return;
       const sourceId = el.getAttribute('data-pc-source-id') ?? nodeId;
@@ -1237,16 +1324,22 @@ export class HtmlPatchSurface {
       const compRefName = el.getAttribute('data-pc-component-ref-name') ?? undefined;
       const nodeName = el.getAttribute('data-pc-name') ?? undefined;
       const label = nodeName || compRefName || el.tagName?.toLowerCase() || undefined;
-      const rectEntry: NodeRect = { nodeId, sourceId, bounds, label, zOrder };
+      const rectEntry: NodeRect = { nodeId, sourceId, bounds, label, zOrder: zOrder++ };
+      frameNodeRects[nodeId] = rectEntry;
+      frameBoxes[nodeId] = bounds;
       nodeRects[nodeId] = rectEntry;
       boxes[nodeId] = bounds;
       const virtId = el.getAttribute('data-pc-virt-id');
       if (virtId && !(virtId in boxes)) {
+        frameBoxes[virtId] = bounds;
+        frameNodeRects[virtId] = rectEntry;
         boxes[virtId] = bounds;
         nodeRects[virtId] = rectEntry;
       }
       // Index direct entry-file AST sourceIds (non-shadow) for O(1) AST -> canvas rect lookup
       if (sourceId && !instPath && !(sourceId in boxes)) {
+        frameBoxes[sourceId] = bounds;
+        frameNodeRects[sourceId] = rectEntry;
         boxes[sourceId] = bounds;
         nodeRects[sourceId] = rectEntry;
       }
@@ -1260,11 +1353,90 @@ export class HtmlPatchSurface {
           instancePath: instPath ?? nodeId,
           bounds,
         };
-        if (compRefName) pushInstance(compRefName, instEntry);
-        if (nodeName) pushInstance(nodeName, instEntry);
-        if (instPath && sourceId) pushInstance(sourceId, instEntry);
+        if (compRefName) {
+          pushInstanceInto(frameInstanceRects, compRefName, instEntry);
+          pushInstanceInto(instanceRects, compRefName, instEntry);
+        }
+        if (nodeName) {
+          pushInstanceInto(frameInstanceRects, nodeName, instEntry);
+          pushInstanceInto(instanceRects, nodeName, instEntry);
+        }
+        if (instPath && sourceId) {
+          pushInstanceInto(frameInstanceRects, sourceId, instEntry);
+          pushInstanceInto(instanceRects, sourceId, instEntry);
+        }
       }
-    });
+    };
+
+    if (this.frameEls.length > 0 && typeof this.rootEl.querySelectorAll === 'function') {
+      for (let frameIdx = 0; frameIdx < this.frameEls.length; frameIdx += 1) {
+        const wrapper = this.frameEls[frameIdx]!;
+        if (this.skippedFrames.has(wrapper)) {
+          // Off-screen `content-visibility: auto` artboard: replay cached bounds (or explicit
+          // `@frame` bounds) WITHOUT calling `getBoundingClientRect()` on descendants, so
+          // Chromium keeps the off-screen artboard skipped!
+          const cached = this.lastFrameRectsByWrapper.get(wrapper);
+          if (cached) {
+            Object.assign(nodeRects, cached.nodeRects);
+            Object.assign(boxes, cached.boxes);
+            for (const [k, list] of Object.entries(cached.instanceRects)) {
+              for (const entry of list) pushInstanceInto(instanceRects, k, entry);
+            }
+          } else {
+            const fb = this.frameBounds[frameIdx];
+            if (fb) {
+              const fid = `frame:${frameIdx}`;
+              const bounds: Box = { x: fb.x, y: fb.y, width: fb.width, height: fb.height };
+              const firstChild = wrapper.firstElementChild as HTMLElement | null;
+              const sourceId = firstChild?.getAttribute('data-pc-source-id') ?? fid;
+              const virtId = firstChild?.getAttribute('data-pc-virt-id');
+              const nodeName = firstChild?.getAttribute('data-pc-name') ?? undefined;
+              const rectEntry: NodeRect = {
+                nodeId: fid,
+                sourceId,
+                bounds,
+                label: nodeName,
+                zOrder: zOrder++,
+              };
+              nodeRects[fid] = rectEntry;
+              boxes[fid] = bounds;
+              if (virtId && !(virtId in boxes)) {
+                boxes[virtId] = bounds;
+                nodeRects[virtId] = rectEntry;
+              }
+              if (sourceId && !(sourceId in boxes)) {
+                boxes[sourceId] = bounds;
+                nodeRects[sourceId] = rectEntry;
+              }
+            }
+          }
+          continue;
+        }
+        const frameNodeRects: Record<string, NodeRect> = {};
+        const frameBoxes: Record<string, Box> = {};
+        const frameInstanceRects: Record<string, InstanceRect[]> = {};
+        const els =
+          typeof wrapper.querySelectorAll === 'function'
+            ? Array.from(wrapper.querySelectorAll('[data-pc-node-id]'))
+            : [];
+        for (const raw of els) {
+          measureElement(raw as HTMLElement, frameNodeRects, frameBoxes, frameInstanceRects);
+        }
+        this.lastFrameRectsByWrapper.set(wrapper, {
+          nodeRects: frameNodeRects,
+          boxes: frameBoxes,
+          instanceRects: frameInstanceRects,
+        });
+      }
+    } else if (typeof this.rootEl.querySelectorAll === 'function') {
+      const elements = Array.from(this.rootEl.querySelectorAll('[data-pc-node-id]'));
+      const scratchNodeRects: Record<string, NodeRect> = {};
+      const scratchBoxes: Record<string, Box> = {};
+      const scratchInst: Record<string, InstanceRect[]> = {};
+      for (const raw of elements) {
+        measureElement(raw as HTMLElement, scratchNodeRects, scratchBoxes, scratchInst);
+      }
+    }
 
     // Also measure every live `SlotStart..SlotEnd` comment-anchor slot using the unified Range helper
     const slotAnchors = this.listSlotAnchors();
@@ -1286,7 +1458,7 @@ export class HtmlPatchSurface {
         role: 'slot',
         slotState,
         isEmptySlotAnchor: !hasRealContent,
-        zOrder: elements.length + idx,
+        zOrder: zOrder + idx,
       };
       nodeRects[anchor.virtId] = rectEntry;
       boxes[anchor.virtId] = bounds;
@@ -1691,6 +1863,7 @@ export class HtmlPatchSurface {
     this.disposeBackingMounts();
     this.disposeChildMounts();
     this.frameEls = [];
+    this.skippedFrameCount = 0;
     this.rootEl.remove();
     this.baseStyleEl?.remove();
     this.baseStyleEl = null;
@@ -1894,6 +2067,7 @@ export class HtmlPatchSurface {
   }
 
   private syncPreviewA11yRules(): void {
+    if (this.deferCssA11ySync) return;
     const mirrored: string[] = [];
     for (const rule of this.currentRulesText) {
       const m = buildPreviewA11yMirrorRule(rule);
@@ -1984,6 +2158,23 @@ export class HtmlPatchSurface {
     wrapper.setAttribute('data-pc-frame-index', String(frameIndex));
     wrapper.style.containerType = 'inline-size';
     wrapper.style.contain = 'layout style';
+    if (typeof wrapper.addEventListener === 'function') {
+      wrapper.addEventListener('contentvisibilityautostatechange', (ev: Event) => {
+        const skipped = Boolean((ev as Event & { skipped?: boolean }).skipped);
+        if (skipped) {
+          if (!this.skippedFrames.has(wrapper)) {
+            this.skippedFrames.add(wrapper);
+            this.skippedFrameCount += 1;
+          }
+        } else {
+          if (this.skippedFrames.has(wrapper)) {
+            this.skippedFrames.delete(wrapper);
+            this.skippedFrameCount = Math.max(0, this.skippedFrameCount - 1);
+          }
+          this.onFrameVisibilityChanged?.();
+        }
+      });
+    }
     const dom = this.buildDomNode(frameIndex, [], rootNode);
     wrapper.appendChild(dom);
     return wrapper;
@@ -2015,6 +2206,9 @@ export class HtmlPatchSurface {
       wrapper.style.height = '100%';
       wrapper.style.minWidth = '';
       wrapper.style.minHeight = '';
+      wrapper.style.contain = 'layout style';
+      wrapper.style.contentVisibility = '';
+      wrapper.style.containIntrinsicSize = '';
       return;
     }
 
@@ -2035,6 +2229,9 @@ export class HtmlPatchSurface {
         wrapper.style.height = '';
         wrapper.style.minWidth = this.previewViewportWidth ? `${this.previewViewportWidth}px` : '220px';
         wrapper.style.minHeight = '';
+        wrapper.style.contain = 'layout style';
+        wrapper.style.contentVisibility = '';
+        wrapper.style.containIntrinsicSize = '';
       }
       return;
     }
@@ -2049,6 +2246,7 @@ export class HtmlPatchSurface {
     const baseTop = Number.isFinite(minTop) ? minTop : 32;
     let unframedCursorX = maxRight + 48;
     const defaultUnframedWidth = 360;
+    const enableVisibilityCulling = this.renderMode === 'canvas' && this.frameEls.length > 1;
 
     this.frameEls.forEach((wrapper, idx) => {
       const bounds = this.frameBounds[idx] ?? null;
@@ -2060,6 +2258,15 @@ export class HtmlPatchSurface {
         wrapper.style.height = `${bounds.height}px`;
         wrapper.style.minWidth = '';
         wrapper.style.minHeight = `${bounds.height}px`;
+        if (enableVisibilityCulling) {
+          wrapper.style.contain = 'layout style paint';
+          wrapper.style.contentVisibility = 'auto';
+          wrapper.style.containIntrinsicSize = `${bounds.width}px ${bounds.height}px`;
+        } else {
+          wrapper.style.contain = 'layout style';
+          wrapper.style.contentVisibility = '';
+          wrapper.style.containIntrinsicSize = '';
+        }
       } else {
         wrapper.style.left = `${unframedCursorX}px`;
         wrapper.style.top = `${baseTop}px`;
@@ -2067,6 +2274,9 @@ export class HtmlPatchSurface {
         wrapper.style.height = '';
         wrapper.style.minWidth = '220px';
         wrapper.style.minHeight = '';
+        wrapper.style.contain = 'layout style';
+        wrapper.style.contentVisibility = '';
+        wrapper.style.containIntrinsicSize = '';
         unframedCursorX += defaultUnframedWidth + 48;
       }
     });

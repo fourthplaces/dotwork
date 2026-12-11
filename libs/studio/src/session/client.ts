@@ -70,6 +70,58 @@ function base64ToUint8(b64: string): Uint8Array {
   return out;
 }
 
+export type LiveSignalTopic = 'pc' | 'staging' | 'room';
+
+const ALL_LIVE_SIGNAL_TOPICS: readonly LiveSignalTopic[] = ['pc', 'staging', 'room'];
+
+/**
+ * Maps an inbound server event to the exact LiveView topics it invalidates (mirroring
+ * `dotwork-server/src/live_views.rs`). Streaming `pc_updated` previews, `chat_delta`,
+ * volatile presence, and agent progress steps return `[]` so they NEVER trigger HTTP
+ * `view.read()` storms!
+ */
+export function liveSignalTopicsForEvent(
+  eventType: string | undefined,
+  payload?: Record<string, unknown>,
+): readonly LiveSignalTopic[] {
+  if (!eventType) return [];
+  if (eventType === 'pc_updated') {
+    return payload?.streaming === true ? [] : ['pc'];
+  }
+  switch (eventType) {
+    case 'reconcile_committed':
+    case 'reconcile_reverted':
+    case 'undo':
+    case 'redo':
+    case 'style_synthesized':
+    case 'command':
+    case 'command_applied':
+      return ['pc'];
+    case 'staging_updated':
+    case 'variation_proposed':
+    case 'variation_previewed':
+    case 'variation_applied':
+    case 'variation_dismissed':
+      return ['staging'];
+    case 'room_thread_created':
+    case 'room_thread_updated':
+    case 'room_message_appended':
+    case 'room_thread_cancel_requested':
+    case 'room_anchors_updated':
+    case 'conversation_appended':
+    case 'lease_acquired':
+    case 'lease_released':
+    case 'epoch_bumped':
+    case 'designer_turn':
+      return ['room'];
+    case 'session_opened':
+    case 'session_restored':
+      return ALL_LIVE_SIGNAL_TOPICS;
+    default:
+      return [];
+  }
+}
+
 /**
  * Host-agnostic, framework-agnostic client for a single Dotwork Studio session.
  * Contains zero hardcoded backend paths, zero persistence, and zero gallery logic.
@@ -84,7 +136,10 @@ export class DotworkSessionClient {
   private readonly defaultHeaders: Record<string, string>;
   private activeWs: WebSocket | null = null;
   private boundChannel: import('./channelClient.ts').WorkspaceChannelClient | null = null;
-  private readonly liveSignalListeners = new Set<() => void>();
+  private readonly liveSignalListeners = new Set<{
+    listener: () => void;
+    topics: ReadonlySet<LiveSignalTopic> | null;
+  }>();
 
   /**
    * Bind a canonical Two-Lane `WorkspaceChannelClient` to this session client so
@@ -101,22 +156,40 @@ export class DotworkSessionClient {
   }
 
   /** Notify LiveView subscribers (e.g. Room threads/messages) of a durable server update. */
-  notifyLiveSignal(): void {
-    this.emitLiveSignal();
+  notifyLiveSignal(topics?: readonly LiveSignalTopic[]): void {
+    this.emitLiveSignal(topics);
   }
 
-  /** Subscribe to session change signals pushed over the single shared WebSocket or local mutations. */
-  onLiveSignal(listener: () => void): () => void {
-    this.liveSignalListeners.add(listener);
+  /** Subscribe to topic-filtered session change signals pushed over the single shared WebSocket. */
+  onLiveSignal(
+    listener: () => void,
+    topics?: readonly LiveSignalTopic[],
+  ): () => void {
+    const entry = {
+      listener,
+      topics: topics && topics.length > 0 ? new Set(topics) : null,
+    };
+    this.liveSignalListeners.add(entry);
     return () => {
-      this.liveSignalListeners.delete(listener);
+      this.liveSignalListeners.delete(entry);
     };
   }
 
-  private emitLiveSignal(): void {
-    for (const listener of this.liveSignalListeners) {
+  private emitLiveSignal(topics?: readonly LiveSignalTopic[]): void {
+    if (topics && topics.length === 0) return;
+    for (const entry of this.liveSignalListeners) {
+      if (topics && entry.topics) {
+        let matched = false;
+        for (const t of topics) {
+          if (entry.topics.has(t)) {
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) continue;
+      }
       try {
-        listener();
+        entry.listener();
       } catch {
         /* ignore subscriber error */
       }
@@ -197,7 +270,15 @@ export class DotworkSessionClient {
     if (!body.ok || !body.snapshot) {
       throw new Error(body.error ?? `Command "${command}" failed`);
     }
-    this.emitLiveSignal();
+    if (command !== 'context.sync') {
+      if (command.startsWith('variations.')) {
+        this.emitLiveSignal(['staging']);
+      } else if (command.startsWith('pc.') || command === 'undo' || command === 'redo') {
+        this.emitLiveSignal(['pc']);
+      } else {
+        this.emitLiveSignal(['pc', 'staging']);
+      }
+    }
     return body.snapshot;
   }
 
@@ -876,9 +957,17 @@ export class DotworkSessionClient {
         // Fall through to HTTP sync if socket write fails.
       }
     }
+    // When a canonical `/channel` client is bound (still connecting or reconnecting), skip
+    // fire-and-forget HTTP presence sync unless carrying a preview frame so we never spawn a
+    // stray stateless `"human:designer"` ghost participant alongside our channel session.
+    if (this.boundChannel && !previewPngBase64) {
+      return;
+    }
+    const channelSessionId = this.boundChannel?.currentSessionId ?? null;
     await this.dispatch(
       'context.sync',
       {
+        ...(channelSessionId ? { participantId: channelSessionId } : {}),
         participantName,
         focus,
         ...(previewPngBase64 ? { previewPngBase64 } : {}),
@@ -981,7 +1070,7 @@ export class DotworkSessionClient {
           rev: ev.rev,
           payload: ev.payload,
         });
-        this.emitLiveSignal();
+        this.emitLiveSignal(liveSignalTopicsForEvent(ev.eventType, ev.payload));
       });
       return () => {
         unsubCap();
@@ -1091,7 +1180,12 @@ export class DotworkSessionClient {
           return;
         }
         handlers.onEvent?.(parsed as unknown as StudioEvent);
-        this.emitLiveSignal();
+        const eventType = typeof parsed.eventType === 'string' ? parsed.eventType : undefined;
+        const payload =
+          parsed.payload && typeof parsed.payload === 'object'
+            ? (parsed.payload as Record<string, unknown>)
+            : undefined;
+        this.emitLiveSignal(liveSignalTopicsForEvent(eventType, payload));
       };
       ws.onclose = () => {
         if (this.activeWs === ws) this.activeWs = null;
@@ -1356,9 +1450,10 @@ export class DotworkSessionClient {
   }
 
   /** List all `.pc` files, entrypoints, and the Project Graph Index (components, mixins, tokens, usedBy). */
-  async listPcFiles(): Promise<PcFilesListing | null> {
+  async listPcFiles(options?: { includeFiles?: boolean }): Promise<PcFilesListing | null> {
     try {
-      const res = await this.http(`${this.endpoint}/pc`, { method: 'GET' });
+      const qs = options?.includeFiles === false ? '?includeFiles=0' : '';
+      const res = await this.http(`${this.endpoint}/pc${qs}`, { method: 'GET' });
       if (!res.ok) return null;
       const body = (await res.json()) as {
         ok?: boolean;

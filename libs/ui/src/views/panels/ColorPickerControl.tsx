@@ -4,6 +4,8 @@ import type { InspectorControlSpec, InspectorTokenSwatch } from '@dotwork/stage-
 import { AnchoredPopover, type AnchoredPopoverPlacement } from '../../primitives/AnchoredPopover.tsx';
 import { StudioSlider } from '../../primitives/StudioSlider.tsx';
 import {
+  apcaContrastLc,
+  buildAaCurvePath,
   createDefaultGradientFromColor,
   formatColorForDisplay,
   hsvaToRgba,
@@ -15,6 +17,8 @@ import {
   rgbaToHsva,
   sampleGradientColor,
   serializeCssGradient,
+  snapHsvaValueToContrast,
+  wcagContrastRatio,
   type ColorFormat,
   type GradientKind,
   type HsvaColor,
@@ -67,6 +71,8 @@ export type ColorPickerControlProps = {
   ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
   /** Short display name of the project's canonical token file (e.g. `tokens.pc`, `groove-theme.pc`). */
   colorTokenTargetLabel?: string | null;
+  /** Optional background color behind the selected element for the quiet AA+ safe-contrast curve. */
+  contrastBackground?: string | null;
   /** Optional popover placement override (defaults to `'left-of-sidebar'`). */
   placement?: AnchoredPopoverPlacement;
   /** Optional custom trigger renderer (e.g. radial toolbar color wheel) reusing the full Studio popover. */
@@ -1007,39 +1013,117 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
             </div>
           ) : null}
 
-          {/* 2D Saturation / Value Picker Canvas */}
-          <ColorSvCanvas
-            ref={svCanvasRef}
-            root={{
-              'data-testid': `color-sv-canvas-${control.id}`,
-              style: { backgroundColor: pureHueHex },
-              onPointerDown: (e) => {
-                if (e.button !== 0) return;
-                e.preventDefault();
-                e.currentTarget.setPointerCapture?.(e.pointerId);
-                const key = beginDrag();
-                updateSvFromPointer(e.clientX, e.clientY, key);
-              },
-              onPointerMove: (e) => {
-                if (!draggingRef.current) return;
-                updateSvFromPointer(e.clientX, e.clientY, activeKeyRef.current);
-              },
-              onPointerUp: (e) => {
-                if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-                  e.currentTarget.releasePointerCapture?.(e.pointerId);
-                }
-                endDrag();
-              },
-              onPointerCancel: () => endDrag(),
-            }}
-            thumb={{
-              style: {
-                left: `${hsva.s * 100}%`,
-                top: `${(1 - hsva.v) * 100}%`,
-                backgroundColor: opaqueCurrentHex,
-              },
-            }}
-          />
+          {/* 2D Saturation / Value Picker Canvas with Quiet AA+ Safe-Contrast Curve */}
+          {(() => {
+            const bgParsed =
+              (props.contrastBackground ? parseCssColor(props.contrastBackground) : null) ??
+              ({ r: 21, g: 25, b: 32, a: 1 } as RgbaColor);
+            const curRgba = hsvaToRgba(hsva);
+            const ratio = wcagContrastRatio(curRgba, bgParsed);
+            const lc = Math.abs(apcaContrastLc(curRgba, bgParsed));
+            const curveD = buildAaCurvePath(hsva.h, bgParsed, 4.5);
+            const passesAa = ratio >= 4.5;
+            const handleSnapToCurve = () => {
+              commitHsva({ ...hsva, v: snapHsvaValueToContrast(hsva, bgParsed, 4.6) });
+            };
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ position: 'relative' }}>
+                  <ColorSvCanvas
+                    ref={svCanvasRef}
+                    root={{
+                      'data-testid': `color-sv-canvas-${control.id}`,
+                      style: { backgroundColor: pureHueHex },
+                      onPointerDown: (e) => {
+                        if (e.button !== 0) return;
+                        e.preventDefault();
+                        e.currentTarget.setPointerCapture?.(e.pointerId);
+                        const key = beginDrag();
+                        updateSvFromPointer(e.clientX, e.clientY, key);
+                      },
+                      onPointerMove: (e) => {
+                        if (!draggingRef.current) return;
+                        updateSvFromPointer(e.clientX, e.clientY, activeKeyRef.current);
+                      },
+                      onPointerUp: (e) => {
+                        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                          e.currentTarget.releasePointerCapture?.(e.pointerId);
+                        }
+                        endDrag();
+                      },
+                      onPointerCancel: () => endDrag(),
+                    }}
+                    thumb={{
+                      style: {
+                        left: `${hsva.s * 100}%`,
+                        top: `${(1 - hsva.v) * 100}%`,
+                        backgroundColor: opaqueCurrentHex,
+                      },
+                    }}
+                  />
+                  {curveD ? (
+                    <svg
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        width: '100%',
+                        height: '100%',
+                        pointerEvents: 'none',
+                        borderRadius: 'inherit',
+                      }}
+                    >
+                      <path
+                        d={curveD}
+                        fill="none"
+                        stroke="rgba(0,0,0,0.45)"
+                        strokeWidth="2"
+                        strokeDasharray="3 3"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                      <path
+                        d={curveD}
+                        fill="none"
+                        stroke="rgba(255,255,255,0.82)"
+                        strokeWidth="1.25"
+                        strokeDasharray="3 3"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </svg>
+                  ) : null}
+                </div>
+                <div
+                  data-testid={`color-readability-guide-${control.id}`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    fontSize: 11,
+                    color: 'var(--dw-inkMuted, #84909e)',
+                  }}
+                >
+                  <span style={{ fontFamily: 'var(--dw-fontMono, monospace)' }}>
+                    {`${ratio.toFixed(1)}:1 ${passesAa ? 'AA' : ''} · Lc ${Math.round(lc)}`}
+                  </span>
+                  {!passesAa ? (
+                    <InspectorMicroBtn
+                      root={{
+                        title: 'Nudge lightness onto the AA+ readability curve',
+                        onClick: handleSnapToCurve,
+                      }}
+                    >
+                      Snap to Curve
+                    </InspectorMicroBtn>
+                  ) : (
+                    <span style={{ color: 'var(--dw-live, #6ec49c)' }}>AA+ Zone</span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Eyedropper + Hue & Alpha Sliders */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

@@ -75,6 +75,8 @@ export type ToolsLayerProps = {
   observeSelection?: StageInteractionHost['observeSelection'];
   /** Currently selected scoped NodeRef for drill-in, Option-hover measurements, and 60fps `observeSelection`. */
   selectedRef?: NodeRef | null;
+  /** Optional resolver mapping raw engine node IDs (e.g. hex AST IDs) to human element names. */
+  resolveOverlayLabel?: (id: string, fallback?: string | null) => string | null;
   /** Top-level artboard frame headers rendered cleanly above each frame (Paperclip/Figma style). */
   frameHeaders?: StageFrameHeader[];
   /** Stage viewport dimensions from ResizeObserver state (used for zero-DOM-read viewport culling). */
@@ -270,6 +272,18 @@ function ToolsLayerInner(props: ToolsLayerProps) {
   const [inlineDraft, setInlineDraft] = useState('');
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
   const toolsRef = useRef<HTMLDivElement | null>(null);
+  const toolsOriginRef = useRef<{ left: number; top: number; vpKey: string } | null>(null);
+  const currentVpKey = `${props.viewportSize?.width ?? props.stageSize.width}x${props.viewportSize?.height ?? props.stageSize.height}`;
+  const readToolsOrigin = (el: HTMLElement, forceRefresh = false): { left: number; top: number } => {
+    const cached = toolsOriginRef.current;
+    if (!forceRefresh && cached && cached.vpKey === currentVpKey) {
+      return cached;
+    }
+    const rect = el.getBoundingClientRect();
+    const next = { left: rect.left, top: rect.top, vpKey: currentVpKey };
+    toolsOriginRef.current = next;
+    return next;
+  };
   const [previewOffset, setPreviewOffset] = useState<Point>({ x: 0, y: 0 });
 
   const syncPreviewOffset = () => {
@@ -479,7 +493,12 @@ function ToolsLayerInner(props: ToolsLayerProps) {
           return;
         }
         if (isComment) {
-          const chipLabel = res.target.label ?? res.target.ref.runtimeId;
+          const rawChipLabel = res.target.label ?? res.target.ref.runtimeId;
+          const chipLabel =
+            props.resolveOverlayLabel?.(
+              res.target.ref.virtId ?? res.target.ref.runtimeId,
+              rawChipLabel,
+            ) ?? rawChipLabel;
           setHoverOverlays(
             res.target.overlays.map((ov, idx) => ({
               ...ov,
@@ -496,8 +515,8 @@ function ToolsLayerInner(props: ToolsLayerProps) {
   };
 
   const handlePointerMove = (ev: ReactMouseEvent<HTMLDivElement>) => {
-    const rect = ev.currentTarget.getBoundingClientRect();
-    const pt = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    const origin = readToolsOrigin(ev.currentTarget);
+    const pt = { x: ev.clientX - origin.left, y: ev.clientY - origin.top };
     if (!props.interaction?.hitTest) {
       if (props.placingComment) {
         props.onCommentHover?.(pt);
@@ -514,6 +533,7 @@ function ToolsLayerInner(props: ToolsLayerProps) {
   };
 
   const handlePointerLeave = () => {
+    toolsOriginRef.current = null;
     clearHoverOverlays();
     if (props.placingComment) {
       props.onCommentHover?.(null);
@@ -564,7 +584,13 @@ function ToolsLayerInner(props: ToolsLayerProps) {
               res.target
                 ? {
                     ref: res.target.ref,
-                    label: res.target.label ?? null,
+                    label:
+                      props.resolveOverlayLabel?.(
+                        res.target.ref.virtId ?? res.target.ref.runtimeId,
+                        res.target.label ?? null,
+                      ) ??
+                      res.target.label ??
+                      null,
                     box,
                   }
                 : null,
@@ -842,11 +868,14 @@ function ToolsLayerInner(props: ToolsLayerProps) {
   }, []);
 
   // Arrow-key nudge (1px, or 10px with Shift) for active multi-selections.
+  const onNudgeSelectedGroupRef = useRef(props.onNudgeSelectedGroup);
+  onNudgeSelectedGroupRef.current = props.onNudgeSelectedGroup;
   const hasMultiSelection = Boolean(props.selected && (props.extraSelected?.length ?? 0) > 0);
+  const hasGroupNudge = Boolean(props.onNudgeSelectedGroup);
   useEffect(() => {
     if (
       !hasMultiSelection ||
-      !props.onNudgeSelectedGroup ||
+      !hasGroupNudge ||
       props.placingComment ||
       props.previewCommentOnly ||
       props.inlineTextEdit
@@ -855,6 +884,8 @@ function ToolsLayerInner(props: ToolsLayerProps) {
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      const nudgeGroup = onNudgeSelectedGroupRef.current;
+      if (!nudgeGroup) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -868,23 +899,23 @@ function ToolsLayerInner(props: ToolsLayerProps) {
       const stepPx = e.shiftKey ? 10 : 1;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        props.onNudgeSelectedGroup?.(-stepPx, 0);
+        nudgeGroup(-stepPx, 0);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        props.onNudgeSelectedGroup?.(stepPx, 0);
+        nudgeGroup(stepPx, 0);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        props.onNudgeSelectedGroup?.(0, -stepPx);
+        nudgeGroup(0, -stepPx);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        props.onNudgeSelectedGroup?.(0, stepPx);
+        nudgeGroup(0, stepPx);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     hasMultiSelection,
-    props.onNudgeSelectedGroup,
+    hasGroupNudge,
     props.placingComment,
     props.previewCommentOnly,
     props.inlineTextEdit,
@@ -911,8 +942,8 @@ function ToolsLayerInner(props: ToolsLayerProps) {
     if (ev.button !== 0) return;
     ev.stopPropagation();
     ev.currentTarget.setPointerCapture(ev.pointerId);
-    const rect = ev.currentTarget.getBoundingClientRect();
-    const screenPt: readonly [number, number] = [ev.clientX - rect.left, ev.clientY - rect.top];
+    const origin = readToolsOrigin(ev.currentTarget, true);
+    const screenPt: readonly [number, number] = [ev.clientX - origin.left, ev.clientY - origin.top];
     toolDrawingRef.current = true;
     toolStrokeRef.current = [screenPt];
     setLiveToolStroke([screenPt]);
@@ -931,8 +962,8 @@ function ToolsLayerInner(props: ToolsLayerProps) {
       return;
     }
     ev.stopPropagation();
-    const rect = ev.currentTarget.getBoundingClientRect();
-    const screenPt: readonly [number, number] = [ev.clientX - rect.left, ev.clientY - rect.top];
+    const origin = readToolsOrigin(ev.currentTarget);
+    const screenPt: readonly [number, number] = [ev.clientX - origin.left, ev.clientY - origin.top];
     const prev = toolStrokeRef.current[toolStrokeRef.current.length - 1];
     if (!prev || Math.hypot(screenPt[0] - prev[0], screenPt[1] - prev[1]) >= 4) {
       toolStrokeRef.current = [...toolStrokeRef.current, screenPt];
@@ -983,9 +1014,9 @@ function ToolsLayerInner(props: ToolsLayerProps) {
     if (!isDoodleActive || ev.button !== 0) return;
     ev.stopPropagation();
     ev.currentTarget.setPointerCapture(ev.pointerId);
-    const rect = ev.currentTarget.getBoundingClientRect();
+    const origin = readToolsOrigin(ev.currentTarget, true);
     const worldPt = toSurfacePoint(
-      { x: ev.clientX - rect.left, y: ev.clientY - rect.top },
+      { x: ev.clientX - origin.left, y: ev.clientY - origin.top },
       props.transform,
     );
     const pt: [number, number] = [Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10];
@@ -1012,9 +1043,9 @@ function ToolsLayerInner(props: ToolsLayerProps) {
   const handleDoodlePointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (!doodleDrawingRef.current) return;
     ev.stopPropagation();
-    const rect = ev.currentTarget.getBoundingClientRect();
+    const origin = readToolsOrigin(ev.currentTarget);
     const worldPt = toSurfacePoint(
-      { x: ev.clientX - rect.left, y: ev.clientY - rect.top },
+      { x: ev.clientX - origin.left, y: ev.clientY - origin.top },
       props.transform,
     );
     const pt: [number, number] = [Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10];
@@ -1159,10 +1190,21 @@ function ToolsLayerInner(props: ToolsLayerProps) {
         ]
       : [];
 
+  const resolvedObservedOverlays: OverlayPrimitive[] = props.resolveOverlayLabel
+    ? observedOverlays.map((ov) => {
+        if (!ov.label) return ov;
+        const resolved = props.resolveOverlayLabel!(
+          props.selectedRef?.virtId ?? props.selectedRef?.runtimeId ?? ov.id,
+          ov.label,
+        );
+        return resolved && resolved !== ov.label ? { ...ov, label: resolved } : ov;
+      })
+    : observedOverlays;
+
   const combinedOverlays: OverlayPrimitive[] = props.previewCommentOnly
     ? [...draftPinTargetOverlays, ...hoverOverlays]
     : [
-        ...observedOverlays,
+        ...resolvedObservedOverlays,
         ...draftPinTargetOverlays,
         ...hoverOverlays,
         ...measureOverlays,
@@ -1489,34 +1531,47 @@ function ToolsLayerInner(props: ToolsLayerProps) {
               gap: 3,
             }}
           >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+              style={{
+                flexShrink: 0,
+                filter: 'drop-shadow(0 2px 5px rgba(0, 0, 0, 0.45))',
+              }}
+            >
               <path
-                d="M2.2 1.8l11 4.6-4.7 1.7-1.7 4.7-4.6-11Z"
+                d="M3.5 2.5L20 10.2L12.6 12.8L10 20.2L3.5 2.5Z"
                 fill={fill}
                 stroke="#0a0b0e"
-                strokeWidth="1.2"
+                strokeWidth="1.6"
                 strokeLinejoin="round"
               />
             </svg>
             <span
               style={{
-                marginTop: 10,
+                marginTop: 16,
+                marginLeft: -2,
                 display: 'inline-flex',
                 flexDirection: 'column',
                 alignItems: 'flex-start',
-                gap: 4,
+                gap: 5,
               }}
             >
               <span
                 style={{
-                  padding: '1px 6px',
+                  padding: '3px 9px',
                   borderRadius: 999,
                   background: chipBg,
                   color: chipInk,
-                  fontSize: 10,
+                  fontSize: 12,
                   fontWeight: 600,
+                  lineHeight: 1.25,
                   whiteSpace: 'nowrap',
-                  boxShadow: '0 2px 8px rgba(0, 0, 0, 0.35)',
+                  border: '1px solid rgba(10, 11, 14, 0.22)',
+                  boxShadow: '0 3px 10px rgba(0, 0, 0, 0.38)',
                 }}
               >
                 {cursor.kind === 'agent' ? `🤖 ${cursor.name}` : cursor.name}
@@ -1526,15 +1581,15 @@ function ToolsLayerInner(props: ToolsLayerProps) {
                   className="dw-cursor-chat-bubble"
                   data-testid={`peer-cursor-chat-${cursor.id}`}
                   style={{
-                    padding: '4px 9px',
+                    padding: '5px 11px',
                     borderRadius: '4px 12px 12px 12px',
                     background: chipBg,
                     color: chipInk,
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: 500,
-                    maxWidth: 220,
-                    lineHeight: 1.3,
-                    boxShadow: '0 6px 18px rgba(0, 0, 0, 0.42)',
+                    maxWidth: 240,
+                    lineHeight: 1.35,
+                    boxShadow: '0 6px 18px rgba(0, 0, 0, 0.44)',
                     wordBreak: 'break-word',
                   }}
                 >

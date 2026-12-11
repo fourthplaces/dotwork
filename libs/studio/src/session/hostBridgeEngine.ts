@@ -50,6 +50,13 @@ export const hostBridgeEngine: EngineCreator<DotworkState, DotworkEvent, HostBri
   let lastControlVals = new Map<string, unknown>();
   let lastActiveVariantSig = '';
   let sawInitialSnap = false;
+  let lastDocVariants: DotworkState['stage']['activeDocVariants'] | null = null;
+  let lastPlaytest: DotworkState['stage']['playtest'] | undefined = undefined;
+  let lastCanvases: DotworkState['stage']['canvases'] | null = null;
+  let lastInspectorSections: ReturnType<typeof selectInspectorSections> | null = null;
+  let lastInspectorStage: DotworkState['stage'] | null = null;
+  let lastInspectorSelection: DotworkState['selection'] | null = null;
+  let lastInspectorPcTree: DotworkState['session']['pcTree'] | undefined = undefined;
   const initialProjectId = deps.getProjectId?.() ?? initial.workspace.openProjectId ?? '';
   let lastSnap = initialProjectId
     ? initial.stage.renderBoardsByProject[initialProjectId]
@@ -57,6 +64,8 @@ export const hostBridgeEngine: EngineCreator<DotworkState, DotworkEvent, HostBri
 
   const syncSelfHostDomVariants = (state: DotworkState) => {
     if (!deps.enableSelfHostHmr || typeof document === 'undefined') return;
+    if (state.stage.activeDocVariants === lastDocVariants) return;
+    lastDocVariants = state.stage.activeDocVariants;
     const val = state.stage.activeDocVariants.join(' ');
     if (val) document.documentElement.setAttribute('data-pc-variant', val);
     else document.documentElement.removeAttribute('data-pc-variant');
@@ -103,31 +112,47 @@ export const hostBridgeEngine: EngineCreator<DotworkState, DotworkEvent, HostBri
       }
 
       // 3. Lightweight manual dial & variant taste/activity feed for AI context
-      const activeVariants = (state.stage.playtest?.variants ?? [])
-        .filter((v) => v.active)
-        .map((v) => v.label);
-      const variantSig = activeVariants.join(' + ');
-      if (lastActiveVariantSig && variantSig !== lastActiveVariantSig && variantSig) {
-        deps.recordRecentEdit?.({ kind: 'variant', target: variantSig });
+      const playtestChanged = state.stage.playtest !== lastPlaytest;
+      if (playtestChanged) {
+        const activeVariants = (state.stage.playtest?.variants ?? [])
+          .filter((v) => v.active)
+          .map((v) => v.label);
+        const variantSig = activeVariants.join(' + ');
+        if (lastActiveVariantSig && variantSig !== lastActiveVariantSig && variantSig) {
+          deps.recordRecentEdit?.({ kind: 'variant', target: variantSig });
+        }
+        lastActiveVariantSig = variantSig;
       }
-      lastActiveVariantSig = variantSig;
 
-      const nextVals = new Map<string, unknown>();
-      for (const sec of selectInspectorSections(state)) {
-        for (const ctrl of sec.controls) {
-          if ('value' in ctrl) {
-            nextVals.set(ctrl.id, ctrl.value);
-            if (
-              lastControlVals.size > 0 &&
-              lastControlVals.has(ctrl.id) &&
-              lastControlVals.get(ctrl.id) !== ctrl.value
-            ) {
-              deps.recordRecentEdit?.({ kind: 'dial', target: ctrl.id, value: ctrl.value });
+      if (
+        state.stage !== lastInspectorStage ||
+        state.selection !== lastInspectorSelection ||
+        state.session.pcTree !== lastInspectorPcTree
+      ) {
+        lastInspectorStage = state.stage;
+        lastInspectorSelection = state.selection;
+        lastInspectorPcTree = state.session.pcTree;
+        const sections = selectInspectorSections(state);
+        if (sections !== lastInspectorSections) {
+          lastInspectorSections = sections;
+          const nextVals = new Map<string, unknown>();
+          for (const sec of sections) {
+            for (const ctrl of sec.controls) {
+              if ('value' in ctrl) {
+                nextVals.set(ctrl.id, ctrl.value);
+                if (
+                  lastControlVals.size > 0 &&
+                  lastControlVals.has(ctrl.id) &&
+                  lastControlVals.get(ctrl.id) !== ctrl.value
+                ) {
+                  deps.recordRecentEdit?.({ kind: 'dial', target: ctrl.id, value: ctrl.value });
+                }
+              }
             }
           }
+          lastControlVals = nextVals;
         }
       }
-      lastControlVals = nextVals;
 
       // 4. Dirty notification when board snapshot mutates after initial hydration
       const projId = deps.getProjectId?.() ?? state.workspace.openProjectId ?? '';
@@ -142,17 +167,21 @@ export const hostBridgeEngine: EngineCreator<DotworkState, DotworkEvent, HostBri
       }
 
       // 5. Available scenes/cues & active trigger mirror
-      const triggers: StudioTrigger[] = [];
-      for (const c of state.stage.canvases) {
-        triggers.push({ id: c.id, label: c.title || c.id, kind: 'scene' });
-      }
-      for (const cue of state.stage.playtest?.cues ?? []) {
-        triggers.push({ id: cue.id, label: cue.label || cue.id, kind: 'cue' });
-      }
-      const key = triggers.map((t) => `${t.kind}:${t.id}`).join('|');
-      if (key !== lastTriggersKey) {
-        lastTriggersKey = key;
-        deps.onTriggersChange?.(triggers);
+      if (state.stage.canvases !== lastCanvases || playtestChanged) {
+        lastCanvases = state.stage.canvases;
+        lastPlaytest = state.stage.playtest;
+        const triggers: StudioTrigger[] = [];
+        for (const c of state.stage.canvases) {
+          triggers.push({ id: c.id, label: c.title || c.id, kind: 'scene' });
+        }
+        for (const cue of state.stage.playtest?.cues ?? []) {
+          triggers.push({ id: cue.id, label: cue.label || cue.id, kind: 'cue' });
+        }
+        const key = triggers.map((t) => `${t.kind}:${t.id}`).join('|');
+        if (key !== lastTriggersKey) {
+          lastTriggersKey = key;
+          deps.onTriggersChange?.(triggers);
+        }
       }
       if (state.stage.activeCanvasId && state.stage.activeCanvasId !== lastActiveCanvas) {
         lastActiveCanvas = state.stage.activeCanvasId;

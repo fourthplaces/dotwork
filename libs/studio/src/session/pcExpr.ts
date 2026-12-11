@@ -60,6 +60,35 @@ export function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
 
+/** Convert an evaluated style/prop value back into a lossless Paperclip AST `PcExpr`. */
+export function evaluatedValueToPcExpr(val: PcEvaluatedValue): PcExpr {
+  if (val.tokenRef) {
+    return { kind: 'var', value: { segments: val.tokenRef.split('.').filter(Boolean) } };
+  }
+  if (val.propRef) {
+    return { kind: 'var', value: { segments: val.propRef.split('.').filter(Boolean) } };
+  }
+  const raw = val.value;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return { kind: 'number', value: raw };
+  }
+  if (typeof raw === 'boolean') {
+    return { kind: 'bool', value: raw };
+  }
+  if (isPlainRecord(raw) && typeof raw.value === 'number' && typeof raw.unit === 'string') {
+    return { kind: 'measurement', value: { value: raw.value, unit: raw.unit } };
+  }
+  const s = String(raw ?? '').trim();
+  if (HEX_RE.test(s)) return { kind: 'hexColor', value: s };
+  const meas = MEAS_RE.exec(s);
+  if (meas) return { kind: 'measurement', value: { value: Number(meas[1]), unit: meas[2]! } };
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return { kind: 'number', value: Number(s) };
+  if (/^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)+$/.test(s)) {
+    return { kind: 'var', value: { segments: s.split('.') } };
+  }
+  return { kind: 'str', value: s };
+}
+
 /** Overlay `prop.defaultTokenRefs` (e.g. `{"radius": "var(theme.radiusPill)"}`) onto an unoverridden default record. */
 export function overlayDefaultTokenRefs(
   rec: Record<string, unknown>,

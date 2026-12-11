@@ -691,13 +691,44 @@
   inset: 0;
   z-index: var(--z-canvas);
   pointer-events: none;
-  will-change: transform;
   contain: layout style;
 }
 
 .dw-board-stage {
-  will-change: transform;
   contain: layout style;
+}
+
+/* Promote to a GPU compositor layer ONLY during active pan/zoom gestures so settled zoom
+   levels (> 100%) re-rasterize HiDPI PNGs and DOM text at native screen resolution. */
+.dw-stage-shell[data-camera-moving='true'] .dw-render-layer,
+.dw-stage-shell[data-camera-moving='true'] .dw-board-stage {
+  will-change: transform;
+}
+
+/* Pause expensive GPU backdrop-filter readback passes over floating HUD chrome ONLY during
+   active pan/zoom motion so 100+ artboards composite smoothly at 60–120fps. */
+.dw-stage-shell[data-camera-moving='true'] .dw-stage-chrome,
+.dw-stage-shell[data-camera-moving='true'] .dw-stage-chrome *,
+.dw-stage-shell[data-camera-moving='true'] .dw-tools-layer .dw-pin-bubble {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Crisp nearest-neighbor raster pixels at pixel-level zoom so individual pixels stay sharp */
+.dw-stage-shell[data-pixel-zoom='true'] .dw-render-layer img,
+.dw-stage-shell[data-pixel-zoom='true'] .dw-render-layer canvas,
+.dw-stage-shell[data-pixel-zoom='true'] .dw-board-stage canvas {
+  image-rendering: pixelated;
+}
+
+.dw-pixel-grid {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-canvas) + 1);
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(128, 128, 128, 0.24) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(128, 128, 128, 0.24) 1px, transparent 1px);
 }
 
 /* Smooth Follow Mode camera motion is driven at 60fps via `attentionController.glideToTransform`
@@ -1302,6 +1333,7 @@
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   font-weight: 550;
+  white-space: nowrap;
   color: var(--dw-prose);
   transition: color 120ms ease, background 120ms ease;
 }
@@ -4237,4 +4269,199 @@
   .dw-history-spotlight-box {
     animation: none;
   }
+}
+
+/* Right rail vertical stack (Properties panel on top, Minimap card below with gap) */
+.dw-right-rail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.dw-right-rail-stack > .dw-floating-panel {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+}
+
+.dw-right-rail-minimap-float {
+  position: absolute;
+  right: var(--dw-space6, 14px);
+  bottom: var(--dw-space6, 14px);
+  z-index: var(--z-panels);
+  pointer-events: none;
+}
+
+/* Canvas minimap card (docked in right rail below inspector, or floating bottom-right when collapsed) */
+.dw-canvas-minimap {
+  position: relative;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  border-radius: var(--dw-radiusLg, 14px);
+  background: var(--dw-bgPanel, #151920);
+  border: 1px solid var(--dw-border, rgba(255, 255, 255, 0.1));
+  box-shadow: 0 10px 28px var(--dw-shadowPanel, rgba(0, 0, 0, 0.42));
+  overflow: hidden;
+  cursor: crosshair;
+  pointer-events: auto;
+  user-select: none;
+  touch-action: none;
+  transition: border-color 140ms ease;
+}
+
+.dw-canvas-minimap:hover {
+  border-color: var(--dw-border-strong, rgba(255, 255, 255, 0.2));
+}
+
+.dw-canvas-minimap-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.dw-canvas-minimap-frame {
+  fill: rgba(255, 255, 255, 0.16);
+  stroke: rgba(255, 255, 255, 0.24);
+  stroke-width: 0.75;
+}
+
+.dw-canvas-minimap-frame--selected {
+  fill: rgba(96, 165, 250, 0.3);
+  stroke: rgba(96, 165, 250, 0.85);
+  stroke-width: 1;
+}
+
+.dw-canvas-minimap-viewport {
+  fill: rgba(96, 165, 250, 0.12);
+  stroke: rgba(147, 197, 253, 0.9);
+  stroke-width: 1.25;
+}
+
+[data-pc-variant~='light'] .dw-canvas-minimap {
+  background: var(--dw-bgPanel, rgba(255, 255, 255, 0.94));
+  border-color: var(--dw-border, rgba(15, 23, 42, 0.12));
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.1);
+}
+
+[data-pc-variant~='light'] .dw-canvas-minimap:hover {
+  border-color: rgba(15, 23, 42, 0.24);
+}
+
+[data-pc-variant~='light'] .dw-canvas-minimap-frame {
+  fill: rgba(15, 23, 42, 0.12);
+  stroke: rgba(15, 23, 42, 0.22);
+}
+
+[data-pc-variant~='light'] .dw-canvas-minimap-frame--selected {
+  fill: rgba(37, 99, 235, 0.22);
+  stroke: rgba(37, 99, 235, 0.85);
+}
+
+[data-pc-variant~='light'] .dw-canvas-minimap-viewport {
+  fill: rgba(37, 99, 235, 0.1);
+  stroke: rgba(37, 99, 235, 0.85);
+}
+
+@media (max-width: 640px) {
+  .dw-canvas-minimap {
+    display: none;
+  }
+}
+
+/* Figma-style Component Instance Card in Right Inspector */
+.dw-instance-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  background: rgba(167, 139, 250, 0.08);
+  border: 1px solid rgba(167, 139, 250, 0.24);
+  min-width: 0;
+}
+
+.dw-instance-card-glyph {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  color: #c4b5fd;
+  background: rgba(167, 139, 250, 0.16);
+  border: 1px solid rgba(167, 139, 250, 0.28);
+}
+
+.dw-instance-card-body {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dw-instance-card-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dw-inkPrimary, #eef2f6);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dw-instance-card-meta {
+  font-size: 10.5px;
+  color: var(--dw-inkMuted, rgba(238, 242, 246, 0.56));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dw-instance-card-btn {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(167, 139, 250, 0.34);
+  background: rgba(167, 139, 250, 0.14);
+  color: #ddd6fe;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.dw-instance-card-btn:hover {
+  background: rgba(167, 139, 250, 0.26);
+  border-color: rgba(167, 139, 250, 0.52);
+}
+
+[data-pc-variant~='light'] .dw-instance-card {
+  background: rgba(124, 58, 237, 0.06);
+  border-color: rgba(124, 58, 237, 0.2);
+}
+
+[data-pc-variant~='light'] .dw-instance-card-glyph {
+  color: #7c3aed;
+  background: rgba(124, 58, 237, 0.12);
+  border-color: rgba(124, 58, 237, 0.24);
+}
+
+[data-pc-variant~='light'] .dw-instance-card-btn {
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.1);
+  border-color: rgba(124, 58, 237, 0.28);
+}
+
+[data-pc-variant~='light'] .dw-instance-card-btn:hover {
+  background: rgba(124, 58, 237, 0.18);
 }

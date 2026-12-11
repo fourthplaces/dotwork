@@ -12,6 +12,17 @@ export type StageWheelPayload = {
   zoomFactor?: number;
 };
 
+export type StagePixelGridSpec = {
+  /** World-space width/height of 1 raster pixel (`1` for CSS/Canvas, `frameBox.width / pixelWidth` for scaled native frames). */
+  unitX: number;
+  unitY: number;
+  /** World-space origin of the pixel grid so lines align pixel-for-pixel with frame boundaries. */
+  originX: number;
+  originY: number;
+};
+
+const DEFAULT_PIXEL_GRID: StagePixelGridSpec = { unitX: 1, unitY: 1, originX: 0, originY: 0 };
+
 type WebKitGestureEvent = Event & {
   scale?: number;
   clientX?: number;
@@ -25,6 +36,7 @@ function StageShellInner(props: {
   previewMode?: boolean;
   previewViewport?: 'fill' | '16:9' | 'desktop' | 'mobile';
   smoothCamera?: boolean;
+  pixelGrid?: StagePixelGridSpec | null;
   onWheel?: (payload: StageWheelPayload) => void;
   /** Fired on touch double-tap over the canvas to trigger zoom-to-fit (`T12`). */
   onDoubleTapZoomFit?: () => void;
@@ -360,7 +372,17 @@ function StageShellInner(props: {
   }, []);
 
   const { x, y, z } = props.transform;
-  const layerTransform = `translate3d(${x}px, ${y}px, 0) scale(${z})`;
+  const layerTransform = `translate(${x}px, ${y}px) scale(${z})`;
+  const gridSpec = props.pixelGrid ?? DEFAULT_PIXEL_GRID;
+  const pixelCellW = gridSpec.unitX * z;
+  const pixelCellH = gridSpec.unitY * z;
+  const pixelCellMin = Math.min(pixelCellW, pixelCellH);
+  // Switch raster surfaces to crisp nearest-neighbor (`image-rendering: pixelated`) once zoomed
+  // past 1.5x native pixel resolution so upscaled pixels render as crisp squares rather than blur.
+  const isPixelZoom = !props.previewMode && pixelCellMin >= 1.5;
+  // Fade in the 1px screen-space pixel grid once each pixel is >= 8 screen px wide (Figma-style).
+  const showPixelGrid = !props.previewMode && pixelCellMin >= 8;
+  const pixelGridOpacity = showPixelGrid ? Math.min(1, (pixelCellMin - 8) / 8) : 0;
 
   return (
     <div
@@ -372,6 +394,8 @@ function StageShellInner(props: {
       data-preview={props.previewMode ? 'true' : 'false'}
       data-preview-viewport={props.previewViewport ?? 'fill'}
       data-smooth-camera={props.smoothCamera ? 'true' : 'false'}
+      data-pixel-zoom={isPixelZoom ? 'true' : 'false'}
+      data-pixel-grid={showPixelGrid ? 'true' : 'false'}
       onClick={(ev) => {
         const target = ev.target as HTMLElement | null;
         if (
@@ -402,6 +426,18 @@ function StageShellInner(props: {
         >
           {props.boardLayer}
         </div>
+      ) : null}
+      {showPixelGrid ? (
+        <div
+          aria-hidden="true"
+          className="dw-pixel-grid"
+          data-testid="stage-pixel-grid"
+          style={{
+            backgroundSize: `${pixelCellW}px ${pixelCellH}px`,
+            backgroundPosition: `${x + gridSpec.originX * z}px ${y + gridSpec.originY * z}px`,
+            opacity: pixelGridOpacity,
+          }}
+        />
       ) : null}
       {props.toolsLayer}
       {props.chromeLayer}

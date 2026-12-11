@@ -31,7 +31,7 @@ export const rootReducer: Reducer<DotworkState, DotworkEvent> = (
     selectionReducer,
     workspaceReducer,
     (draft, ev) => stageReducer(draft, ev, state),
-    canvasReducer,
+    (draft, ev) => canvasReducer(draft, ev, state),
     modalsReducer,
     (draft, ev) => notesReducer(draft, ev, state),
     sourcesReducer,

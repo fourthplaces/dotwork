@@ -7,11 +7,25 @@
   "designs": [],
   "pcEntries": [
     {
+      "id": "w10-taste-memory-flows",
+      "path": "w10-taste-memory-flows.pc",
+      "target": "html",
+      "label": "W10 · Chat-Native Taste Memory, Splits, Drawer & ⌘/ Spotlight (4 Views · 100% Kit)",
+      "active": true
+    },
+    {
+      "id": "w09-guardrails-and-a11y",
+      "path": "w09-guardrails-and-a11y.pc",
+      "target": "html",
+      "label": "W9 · Project Settings → AI Standards Modal & ⌘/ Spotlight Knobs (4 Views · 100% Kit)",
+      "active": false
+    },
+    {
       "id": "w08-quick-find-and-ai",
       "path": "w08-quick-find-and-ai.pc",
       "target": "html",
       "label": "W8 · Quick Find & Ask AI Spotlight Modal (⌘/ · 7 Views · 100% Kit)",
-      "active": true
+      "active": false
     },
     {
       "id": "w07-unified-comments-and-hmr",

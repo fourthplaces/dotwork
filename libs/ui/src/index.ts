@@ -17,7 +17,16 @@ export { Modal } from './primitives/Modal.tsx';
 export { IconHistory, IconMinus, IconPlus } from './primitives/Icons.tsx';
 export { StatusToast } from './primitives/StatusToast.tsx';
 
-export { StageShell, type StageWheelPayload } from './views/stage/StageShell.tsx';
+export {
+  StageShell,
+  type StagePixelGridSpec,
+  type StageWheelPayload,
+} from './views/stage/StageShell.tsx';
+export {
+  CanvasMinimap,
+  type CanvasMinimapFrame,
+  type CanvasMinimapProps,
+} from './views/stage/CanvasMinimap.tsx';
 export {
   ToolsLayer,
   DOTWORK_COMPONENT_DRAG_MIME,
@@ -215,11 +224,44 @@ export {
   type StageDraftPinBreadcrumb,
 } from './views/stage/PinOverlayLayer.tsx';
 export {
+  AI_STANDARD_ROWS,
+  DEFAULT_AI_STANDARDS,
+  cycleReadabilityPolicy,
+  filterStandardRows,
+  formatReadabilityLabel,
+  formatStandardsToml,
+  type AiStandardRowMeta,
+  type AiStandardSwitchKey,
+  type AiStandardsConfig,
+  type AiStandardsPosture,
+  type ContrastPolicy,
+} from './views/modals/aiStandardsModel.ts';
+export {
+  ALL_SPOTLIGHT_PROPERTY_KEYWORDS,
+  SPOTLIGHT_PROPERTY_GROUPS,
+  SpotlightStandardsPane,
+  SpotlightPropertiesPane,
+  type SpotlightStandardsPaneProps,
+  type SpotlightPropertiesPaneProps,
+  type StandardsPaneScope,
+} from './views/modals/SpotlightDetailPanes.tsx';
+export {
   QuickFindModal,
   type QuickFindItem,
   type QuickFindItemKind,
   type QuickFindModalProps,
 } from './views/modals/QuickFindModal.tsx';
+export {
+  SEARCH_BUCKETS,
+  buildQuickFindIndex,
+  inferItemBuckets,
+  searchQuickFindIndex,
+  type QuickFindIndex,
+  type ScoredQuickFindResult,
+  type SearchBucket,
+  type SearchBucketId,
+  type SearchableQuickFindItem,
+} from './views/modals/quickFindIndex.ts';
 export { RefinementsModal, type RefinementItem } from './views/modals/RefinementsModal.tsx';
 export {
   ShortcutsModal,

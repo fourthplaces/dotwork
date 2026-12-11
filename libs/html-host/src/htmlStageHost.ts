@@ -496,6 +496,9 @@ export function createHtmlStageHost(
         forcedVariants = { ...next };
         emitPlaytest();
       },
+      onFrameVisibilityChanged: () => {
+        scheduleEmitRectsAll();
+      },
     });
     surfaces.set(surfaceId, surface);
     if (activeMountScopeVirtId) {
@@ -514,7 +517,7 @@ export function createHtmlStageHost(
     }
 
     if (typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => emitRectsForSurface(surface));
+      const ro = new ResizeObserver(() => scheduleEmitRectsAll());
       ro.observe(container);
       observers.set(surfaceId, ro);
     }

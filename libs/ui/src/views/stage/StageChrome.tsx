@@ -388,6 +388,11 @@ function StageChromeInner(props: StageChromeProps) {
     prevDoodleCountRef.current = count;
   }, [props.doodleActive, props.doodleStrokeCount, props.onSubmitDirectPrompt]);
 
+  // Stabilize callback/prop refs so the global capture keydown listener never churns at 60fps
+  // when telemetry or timeline scrubbers tick.
+  const keydownPropsRef = useRef(props);
+  keydownPropsRef.current = props;
+
   // Global keyboard polish while an expanded dock drawer or Doodle pen is active:
   // - In Direct/Doodle: Escape exits pen first if draft has text, else collapses cleanly; Mod+Z undoes stroke.
   // - In Canvas: Escape collapses the drawer cleanly.
@@ -406,6 +411,7 @@ function StageChromeInner(props: StageChromeProps) {
       return tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      const p = keydownPropsRef.current;
       if (activeLens === 'canvas') {
         if (e.key === 'Escape' && !isTypingTarget(e.target)) {
           e.stopPropagation();
@@ -421,37 +427,37 @@ function StageChromeInner(props: StageChromeProps) {
           setDockLens(null);
           return;
         }
-        if (!isTypingTarget(e.target) && e.code === 'Space' && props.onToggleTimelinePlay) {
+        if (!isTypingTarget(e.target) && e.code === 'Space' && p.onToggleTimelinePlay) {
           e.preventDefault();
           e.stopPropagation();
-          props.onToggleTimelinePlay();
+          p.onToggleTimelinePlay();
           return;
         }
         if (
           !isTypingTarget(e.target) &&
           (e.key === 'Delete' || e.key === 'Backspace') &&
-          props.selectedTimelineItem &&
-          props.onTimelineEdit
+          p.selectedTimelineItem &&
+          p.onTimelineEdit
         ) {
           e.preventDefault();
           e.stopPropagation();
           e.stopImmediatePropagation?.();
-          const item = props.selectedTimelineItem;
+          const item = p.selectedTimelineItem;
           if (item.kind === 'keyframe') {
-            props.onTimelineEdit({
+            p.onTimelineEdit({
               kind: 'deleteKeyframe',
               scopeId: item.scopeId,
               nodeId: item.nodeId,
               keyframeId: item.id,
             });
           } else {
-            props.onTimelineEdit({
+            p.onTimelineEdit({
               kind: 'deleteMarker',
               scopeId: item.scopeId,
               markerId: item.id,
             });
           }
-          props.onSelectTimelineItem?.(null);
+          p.onSelectTimelineItem?.(null);
           return;
         }
         return;
@@ -459,20 +465,20 @@ function StageChromeInner(props: StageChromeProps) {
       if (e.key === 'Escape') {
         e.stopPropagation();
         e.stopImmediatePropagation?.();
-        if (props.doodleActive && directDraftRef.current.trim().length > 0) {
-          props.onOpenDoodle();
+        if (p.doodleActive && directDraftRef.current.trim().length > 0) {
+          p.onOpenDoodle();
           return;
         }
         setDockLens(null);
-        if (props.doodleActive) {
-          props.onOpenDoodle();
+        if (p.doodleActive) {
+          p.onOpenDoodle();
         }
         return;
       }
       if (
-        props.doodleActive &&
-        props.onUndoDoodle &&
-        (props.doodleStrokeCount ?? 0) > 0 &&
+        p.doodleActive &&
+        p.onUndoDoodle &&
+        (p.doodleStrokeCount ?? 0) > 0 &&
         (e.metaKey || e.ctrlKey) &&
         !e.shiftKey &&
         e.key.toLowerCase() === 'z' &&
@@ -480,23 +486,12 @@ function StageChromeInner(props: StageChromeProps) {
       ) {
         e.preventDefault();
         e.stopPropagation();
-        props.onUndoDoodle();
+        p.onUndoDoodle();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [
-    activeLens,
-    directOpen,
-    props.doodleActive,
-    props.doodleStrokeCount,
-    props.onOpenDoodle,
-    props.onUndoDoodle,
-    props.onToggleTimelinePlay,
-    props.selectedTimelineItem,
-    props.onTimelineEdit,
-    props.onSelectTimelineItem,
-  ]);
+  }, [activeLens, directOpen, props.doodleActive]);
 
   const submitDirect = (draftText: string): boolean => {
     const trimmed = draftText.trim();
@@ -773,7 +768,7 @@ function StageChromeInner(props: StageChromeProps) {
                             title="Freehand region sketch"
                             style={{
                               padding: '2px 7px',
-                              fontSize: 11,
+                              fontSize: 'var(--dw-textSmall, 12px)',
                               opacity: (props.doodleMode ?? 'stroke') !== 'arrow' ? 1 : 0.62,
                               borderColor:
                                 (props.doodleMode ?? 'stroke') !== 'arrow'
@@ -792,7 +787,7 @@ function StageChromeInner(props: StageChromeProps) {
                             title="Motion or direction arrow"
                             style={{
                               padding: '2px 7px',
-                              fontSize: 11,
+                              fontSize: 'var(--dw-textSmall, 12px)',
                               opacity:
                                 props.doodleMode === 'arrow' || Boolean(props.sketchingPath)
                                   ? 1

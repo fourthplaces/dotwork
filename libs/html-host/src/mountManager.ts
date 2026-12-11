@@ -32,6 +32,8 @@ export interface LiveChildMount {
   lastPushedValues: Map<string, string>;
   frozenPosterEl?: HTMLImageElement | null;
   resizeObserver?: ResizeObserver | null;
+  intersectionObserver?: IntersectionObserver | null;
+  isVisible?: boolean;
   disposeBudget?: (() => void) | null;
   mediaCleanup?: (() => void) | null;
 }
@@ -153,6 +155,7 @@ export class HtmlMountManager {
   private activeDocVariants: string[] = [];
   private activeScopeVirtId: string | null = null;
   private renderMode: 'design' | 'preview' = 'design';
+  private globalPlaying = true;
 
   constructor(opts: {
     doc: Document;
@@ -217,10 +220,12 @@ export class HtmlMountManager {
     }
   }
 
-  /** Forward play/pause transport commands to all live mounted child hosts. */
+  /** Forward play/pause transport commands to all live mounted child hosts (respecting off-screen culling). */
   setPlaying(playing: boolean): void {
+    this.globalPlaying = playing;
     for (const mount of this.mountsByVirtId.values()) {
-      mount.host?.send({ kind: 'setPlaying', playing });
+      const effectivePlaying = playing && mount.isVisible !== false;
+      mount.host?.send({ kind: 'setPlaying', playing: effectivePlaying });
     }
   }
 
@@ -628,6 +633,22 @@ export class HtmlMountManager {
       ro.observe(mount.container);
       mount.resizeObserver = ro;
     }
+    if (typeof win?.IntersectionObserver === 'function') {
+      const io = new win.IntersectionObserver(
+        (entries) => {
+          const entry = entries[entries.length - 1];
+          if (!entry) return;
+          const visible = entry.isIntersecting;
+          if (mount.isVisible === visible) return;
+          mount.isVisible = visible;
+          this.budget.markVisible(mount.virtId, visible);
+          mount.host?.send({ kind: 'setPlaying', playing: visible && this.globalPlaying });
+        },
+        { rootMargin: '120px' },
+      );
+      io.observe(mount.container);
+      mount.intersectionObserver = io;
+    }
     if (typeof win?.matchMedia === 'function') {
       const mq = win.matchMedia('(prefers-color-scheme: dark)');
       const onChange = () => this.pushResolvedBindings(mount);
@@ -828,6 +849,8 @@ export class HtmlMountManager {
     mount.disposeBudget = null;
     mount.resizeObserver?.disconnect();
     mount.resizeObserver = null;
+    mount.intersectionObserver?.disconnect();
+    mount.intersectionObserver = null;
     mount.mediaCleanup?.();
     mount.mediaCleanup = null;
     mount.frozenPosterEl?.remove();

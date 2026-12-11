@@ -385,7 +385,8 @@ type CachedHitElement = {
   el: HTMLElement;
   box: Box;
   depth: number;
-  stackZ: number;
+  /** Lazily computed CSS stacking z-index ONLY for point-matched hit elements (zero eager `getComputedStyle` storm). */
+  stackZ?: number;
   order: number;
   nonBlockingOverlay?: boolean;
 };
@@ -481,27 +482,21 @@ export function createHtmlInteractionHost(opts: {
     }
 
     const { rootRect, scaleX, scaleY } = getSurfaceScale(rootEl);
-    const allEls = Array.from(rootEl.querySelectorAll('[data-pc-node-id]')) as HTMLElement[];
+    const allEls =
+      typeof surface.getVisibleNodeElements === 'function'
+        ? surface.getVisibleNodeElements()
+        : (Array.from(rootEl.querySelectorAll('[data-pc-node-id]')) as HTMLElement[]);
     const doc = surface.getDocument();
-    const win = doc.defaultView;
 
-    const stackZMemo = new Map<HTMLElement, number>();
-    const computeStackZ = (el: HTMLElement): number => {
-      if (!win?.getComputedStyle) return 0;
-      const existing = stackZMemo.get(el);
-      if (existing !== undefined) return existing;
-      let cur: HTMLElement | null = el;
-      let best = 0;
-      while (cur && cur !== rootEl) {
-        const zRaw = win.getComputedStyle(cur).zIndex;
-        const z = Number.parseInt(zRaw, 10);
-        if (Number.isFinite(z) && z !== 0) {
-          best = z;
-        }
-        cur = cur.parentElement;
-      }
-      stackZMemo.set(el, best);
-      return best;
+    const depthMemo = new Map<HTMLElement, number>();
+    const computeDepth = (el: HTMLElement): number => {
+      const cached = depthMemo.get(el);
+      if (cached !== undefined) return cached;
+      if (el === rootEl) return 0;
+      const parent = el.parentElement;
+      const d = parent && parent !== rootEl ? computeDepth(parent) + 1 : 1;
+      depthMemo.set(el, d);
+      return d;
     };
 
     const frameStrips: Array<{ el: HTMLElement; box: Box; stripBox: Box }> = [];
@@ -518,18 +513,11 @@ export function createHtmlInteractionHost(opts: {
         });
       }
       if (box.width <= 0 && box.height <= 0) return;
-      let depth = 0;
-      let cur: HTMLElement | null = el;
-      while (cur && cur !== rootEl) {
-        depth += 1;
-        cur = cur.parentElement;
-      }
       elements.push({
         kind: 'el',
         el,
         box,
-        depth,
-        stackZ: computeStackZ(el),
+        depth: computeDepth(el),
         order,
       });
     });
@@ -804,6 +792,27 @@ export function createHtmlInteractionHost(opts: {
         return false;
       };
 
+      const getEntryStackZ = (entry: CachedHitElement | CachedHitSlot): number => {
+        if (entry.kind === 'slot') return entry.stackZ;
+        if (entry.stackZ !== undefined) return entry.stackZ;
+        if (!win?.getComputedStyle) {
+          entry.stackZ = 0;
+          return 0;
+        }
+        let cur: HTMLElement | null = entry.el;
+        let best = 0;
+        while (cur && cur !== rootEl) {
+          const zRaw = win.getComputedStyle(cur).zIndex;
+          const z = Number.parseInt(zRaw, 10);
+          if (Number.isFinite(z) && z !== 0) {
+            best = z;
+          }
+          cur = cur.parentElement;
+        }
+        entry.stackZ = best;
+        return best;
+      };
+
       // Sort root -> deepest respecting DOM containment & CSS z-index stacking order first,
       // then depth, smaller area, and later paint order.
       const combined: Array<CachedHitElement | CachedHitSlot> = [...matched, ...matchedSlots].sort(
@@ -812,7 +821,9 @@ export function createHtmlInteractionHost(opts: {
             if (isAncestor(a.el, b.el)) return -1;
             if (isAncestor(b.el, a.el)) return 1;
           }
-          if (a.stackZ !== b.stackZ) return a.stackZ - b.stackZ;
+          const az = getEntryStackZ(a);
+          const bz = getEntryStackZ(b);
+          if (az !== bz) return az - bz;
           if (a.depth !== b.depth) return a.depth - b.depth;
           const areaDiff = boxArea(b.box) - boxArea(a.box);
           if (Math.abs(areaDiff) > 1) return areaDiff;

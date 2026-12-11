@@ -684,8 +684,10 @@ test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed meas
     iface: null,
     tokenSwatches: [],
   });
-  assert.equal(layoutSections.length, 1);
-  assert.equal(layoutSections[0]!.title, 'Layout');
+  assert.deepEqual(
+    layoutSections.map((s) => s.title),
+    ['Layout', 'Appearance'],
+  );
   assert.equal(layoutSections[0]!.tab, 'design');
   const dirCtrl = layoutSections[0]!.controls[0]!;
   assert.equal(dirCtrl.kind, 'pills');
@@ -694,13 +696,29 @@ test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed meas
     elementId: 'el:Main:col1',
   });
   assert.deepEqual(swapOps, [{ op: 'setElementTag', elementId: 'el:Main:col1', tag: 'Row' }]);
-  // Non-container element (e.g. Text) does NOT show container Layout switcher.
+  // Non-container Text element shows Typography (font/weight/size/color/align) and NOT container Layout switcher.
   const textSections = composePlugin.pcStyleSchema!.buildSections({
     node: { sourceId: 'el:Main:txt1', tag: 'Text', args: {}, styles: {} } as never,
     iface: null,
     tokenSwatches: [],
   });
-  assert.equal(textSections.length, 0);
+  assert.deepEqual(
+    textSections.map((s) => s.title),
+    ['Typography'],
+  );
+  const fontCtrl = textSections[0]!.controls.find((c) => c.id === 'pc.native.fontFamily');
+  assert.ok(fontCtrl && fontCtrl.kind === 'select', 'Typography exposes native font family picker');
+  const fontOps = composePlugin.pcStyleSchema!.buildMutations('pc.native.fontFamily', 'SF Mono', {
+    elementId: 'el:Main:txt1',
+  });
+  assert.deepEqual(fontOps, [
+    {
+      op: 'setElementStyleDecl',
+      elementId: 'el:Main:txt1',
+      property: 'fontFamily',
+      value: { kind: 'str', value: 'SF Mono' },
+    },
+  ]);
 });
 
 test('Multi-screen @frame artboard mode: parallel render, frame headers, drag-to-move, double-click drill-in, and + Frame', async () => {
@@ -1550,6 +1568,81 @@ test('NativeSurfaceHost emits live-simulator computedBatchUpdated fenced by sele
   assert.equal(badge.properties.width, '320px');
   assert.equal(badge.properties.height, '64px');
   assert.equal(badge.properties['color-scheme'], 'dark');
+
+  host.dispose();
+});
+
+test('Studio shell suppresses native toolbar chrome and keeps @frame boxes stable when container is CSS-zoomed', async () => {
+  const fakeFetch = (async () => ({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      preview: {
+        pngBase64: 'iVBORw0KGgo=',
+        width: 393,
+        height: 852,
+        scale: 3,
+        colorScheme: 'dark' as const,
+        component: 'HomeScreen',
+        rects: {},
+        cached: true,
+      },
+    }),
+  })) as unknown as typeof fetch;
+
+  const plugin = defineStreamSurfacePlugin({
+    targetId: 'swiftui',
+    label: 'SwiftUI Native',
+    resolvePreview: () => ({
+      buildPreviewUrl: () => '/api/native-preview',
+      fetchImpl: fakeFetch,
+    }),
+  });
+  const host = plugin.createHost({
+    registry: new RenderEngineRegistry(),
+    initialPayload: {
+      frames: [
+        { id: 'f0', rootId: 'r0', component: 'HomeScreen', label: 'HomeScreen', x: 0, y: 0, width: 393, height: 852 },
+        { id: 'f1', rootId: 'r1', component: 'DetailScreen', label: 'DetailScreen', x: 433, y: 0, width: 393, height: 852 },
+      ],
+    },
+  });
+  const rectsFacts: Array<Record<string, Box>> = [];
+  host.subscribe((fact) => {
+    if (fact.kind === 'rectsUpdated') rectsFacts.push(fact.rects);
+  });
+  const shellHost = new MockEl('div');
+  shellHost.setAttribute('class', 'dw-stage-shell');
+  shellHost.setAttribute('data-left-open', 'true');
+  shellHost.setAttribute('data-right-open', 'true');
+
+  const container = new MockEl('div') as MockEl & {
+    clientWidth: number;
+    clientHeight: number;
+    closest: (sel: string) => unknown;
+  };
+  // Simulate CSS `transform: scale(3.8)` on `.dw-render-layer`:
+  // untransformed clientWidth/clientHeight is 1200x820, while getBoundingClientRect() is 3.8x larger!
+  container.clientWidth = 1200;
+  container.clientHeight = 820;
+  container.rect = { left: 0, top: 0, width: 4560, height: 3116 };
+  container.closest = (sel: string) => (sel === '.dw-stage-shell' ? shellHost : null);
+
+  host.authoring?.attachSurfaceElement?.('root', container as unknown as HTMLElement);
+  await new Promise((r) => setTimeout(r, 25));
+
+  // No mismatched floating native toolbar injected inside Dotwork Studio!
+  assert.equal(container.findByAttr('data-dotwork-native-toolbar', 'true'), null);
+
+  // Frame boxes must be computed from untransformed 1200x820 (NOT inflated to 4560x3116)!
+  const latestRects = rectsFacts[rectsFacts.length - 1];
+  assert.ok(latestRects, 'rectsUpdated should be emitted for frames');
+  const homeBox = latestRects['r0'];
+  assert.ok(homeBox, 'HomeScreen frame box should exist');
+  assert.ok(
+    homeBox.width <= 400 && homeBox.x >= 0 && homeBox.x + homeBox.width <= 1200,
+    `frame bounds must stay inside untransformed 1200x820 space, got ${JSON.stringify(homeBox)}`,
+  );
 
   host.dispose();
 });

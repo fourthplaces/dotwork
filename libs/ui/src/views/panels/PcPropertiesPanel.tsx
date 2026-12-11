@@ -151,9 +151,20 @@ export type PcPropertiesPanelProps = {
   onJumpToSource?: (file: string, component?: string | null) => void;
 };
 
-const INPUT_STYLE: React.CSSProperties = {
-  flex: 1,
+const PROP_NAME_COL_WIDTH = 96;
+
+const PROP_NAME_TEXT_STYLE: React.CSSProperties = {
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
   minWidth: 0,
+};
+
+const INPUT_STYLE: React.CSSProperties = {
+  flex: '1 1 0',
+  minWidth: 0,
+  width: '100%',
+  boxSizing: 'border-box',
   height: 24,
   padding: '0 7px',
   borderRadius: 6,
@@ -932,6 +943,7 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
           {styles.map((item) => {
             const isExpanded = expandedDecl === item.property;
             const diag = item.diagnostic ?? null;
+            const hasAnyRemovable = Boolean(onRemoveStyleDecl && styles.some((s) => s.removable));
             return (
               <div
                 key={item.property}
@@ -956,7 +968,7 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                     : null),
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <DeclProvenancePill
                     origin={item.originKind}
                     root={{
@@ -966,7 +978,7 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                         dispatch({ type: 'toggleDecl', nodeId, property: item.property }),
                     }}
                   >
-                    {item.property}
+                    <span style={PROP_NAME_TEXT_STYLE}>{item.property}</span>
                     <ProvenanceIndicators provenance={item.provenanceDetail} />
                   </DeclProvenancePill>
 
@@ -980,7 +992,8 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                   ) : (
                     <span
                       style={{
-                        flex: 1,
+                        flex: '1 1 0',
+                        minWidth: 0,
                         fontSize: 11,
                         fontFamily: 'ui-monospace, monospace',
                         opacity: 0.85,
@@ -1005,6 +1018,8 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                     >
                       ×
                     </RowIconAction>
+                  ) : hasAnyRemovable ? (
+                    <span aria-hidden="true" style={{ width: 20, flexShrink: 0 }} />
                   ) : null}
                 </div>
 
@@ -1067,7 +1082,7 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                 placeholder="property"
                 value={ui.newPropName}
                 data-testid="pc-style-new-prop"
-                style={{ ...INPUT_STYLE, maxWidth: 94 }}
+                style={{ ...INPUT_STYLE, flex: `0 0 ${PROP_NAME_COL_WIDTH}px`, width: PROP_NAME_COL_WIDTH }}
                 onChange={(e) => dispatch({ type: 'setNewPropName', value: e.target.value })}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
@@ -1129,19 +1144,24 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 5,
-                    padding: '2px 0',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    padding: '4px 2px',
                     border: 'none',
                     background: 'transparent',
-                    color: 'var(--dw-muted, rgba(255,255,255,0.58))',
+                    color: 'var(--dw-inkMuted, rgba(255,255,255,0.58))',
                     fontSize: 10.5,
                     fontWeight: 550,
                     cursor: 'pointer',
                     textAlign: 'left',
+                    width: '100%',
                   }}
                 >
-                  <IconChevron open={!isInheritedCollapsed} />
-                  <span>Inherited &amp; Inactive ({inheritedAndInactiveStyles.length})</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <IconChevron open={!isInheritedCollapsed} />
+                    <span>Inherited</span>
+                  </span>
+                  <BadgePill>{inheritedAndInactiveStyles.length}</BadgePill>
                 </button>
                 {!isInheritedCollapsed
                   ? inheritedAndInactiveStyles.map((item) => {
@@ -1163,7 +1183,7 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                                   dispatch({ type: 'toggleDecl', nodeId, property: rowKey }),
                               }}
                             >
-                              {item.property}
+                              <span style={PROP_NAME_TEXT_STYLE}>{item.property}</span>
                               <ProvenanceIndicators provenance={item.provenanceDetail} />
                             </DeclProvenancePill>
                             <span
@@ -1255,7 +1275,7 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                     origin={st.originKind}
                     root={{ title: st.originSummary }}
                   >
-                    {st.property}
+                    <span style={PROP_NAME_TEXT_STYLE}>{st.property}</span>
                   </DeclProvenancePill>
                   {nodeId && onSetPseudoStyleDecl ? (
                     <InlineValueInput
@@ -1433,7 +1453,7 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                     origin={st.originKind}
                     root={{ title: st.originSummary }}
                   >
-                    {st.property}
+                    <span style={PROP_NAME_TEXT_STYLE}>{st.property}</span>
                   </DeclProvenancePill>
                   {nodeId && onSetGlobalStyleDecl ? (
                     <InlineValueInput
@@ -1595,12 +1615,16 @@ function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
                     : null),
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <span
                     style={{
-                      width: 82,
-                      fontSize: 11,
-                      fontFamily: 'ui-monospace, monospace',
+                      width: PROP_NAME_COL_WIDTH,
+                      minWidth: PROP_NAME_COL_WIDTH,
+                      maxWidth: PROP_NAME_COL_WIDTH,
+                      boxSizing: 'border-box',
+                      padding: '0 6px',
+                      fontSize: 10.5,
+                      fontFamily: 'ui-monospace, SFMono-Regular, monospace',
                       opacity: 0.72,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',

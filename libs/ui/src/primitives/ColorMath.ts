@@ -527,3 +527,102 @@ export function createDefaultGradientFromColor(base: RgbaColor): ParsedGradient 
     ],
   };
 }
+
+/** WCAG 2.1 sRGB relative luminance (`0.0` black .. `1.0` white). */
+export function srgbRelativeLuminance(rgb: RgbaColor): number {
+  const lin = (v: number) => {
+    const c = clamp(v / 255, 0, 1);
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+}
+
+/** WCAG 2.1 contrast ratio (`1.0`..`21.0`), alpha-compositing semi-transparent foregrounds over `bg`. */
+export function wcagContrastRatio(fg: RgbaColor, bg: RgbaColor): number {
+  const a = clamp(fg.a, 0, 1);
+  const comp: RgbaColor =
+    a < 0.999
+      ? {
+          r: fg.r * a + bg.r * (1 - a),
+          g: fg.g * a + bg.g * (1 - a),
+          b: fg.b * a + bg.b * (1 - a),
+          a: 1,
+        }
+      : fg;
+  const l1 = srgbRelativeLuminance(comp);
+  const l2 = srgbRelativeLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+/**
+ * APCA-W3 0.0.98G-4g signed lightness contrast (`Lc`, roughly `-108..+106`).
+ * Positive for dark text on light backgrounds; negative for light text on dark backgrounds.
+ */
+export function apcaContrastLc(fg: RgbaColor, bg: RgbaColor): number {
+  const y = (c: RgbaColor) =>
+    Math.pow(clamp(c.r / 255, 0, 1), 2.4) * 0.2126729 +
+    Math.pow(clamp(c.g / 255, 0, 1), 2.4) * 0.7151522 +
+    Math.pow(clamp(c.b / 255, 0, 1), 2.4) * 0.072175;
+  const softClamp = (v: number) => (v > 0.022 ? v : v + Math.pow(0.022 - v, 1.414));
+  const txtY = softClamp(y(fg));
+  const bgY = softClamp(y(bg));
+  if (Math.abs(bgY - txtY) < 0.0005) return 0;
+  const sapc =
+    bgY > txtY
+      ? (Math.pow(bgY, 0.56) - Math.pow(txtY, 0.57)) * 1.14
+      : (Math.pow(bgY, 0.65) - Math.pow(txtY, 0.62)) * 1.14;
+  if (Math.abs(sapc) < 0.1) return 0;
+  return sapc > 0 ? (sapc - 0.027) * 100 : (sapc + 0.027) * 100;
+}
+
+/** Compute an SVG polyline `d` path across the 0..100 2D SV square where WCAG contrast crosses `targetRatio`. */
+export function buildAaCurvePath(hue: number, bg: RgbaColor, targetRatio = 4.5): string {
+  const bgLum = srgbRelativeLuminance(bg);
+  const needLighter = bgLum < 0.22;
+  const pts: string[] = [];
+  const steps = 24;
+  for (let i = 0; i <= steps; i += 1) {
+    const s = i / steps;
+    let lo = 0;
+    let hi = 1;
+    const endPass =
+      wcagContrastRatio(hsvaToRgba({ h: hue, s, v: needLighter ? 1 : 0, a: 1 }), bg) >= targetRatio;
+    if (!endPass) continue;
+    for (let iter = 0; iter < 12; iter += 1) {
+      const mid = (lo + hi) * 0.5;
+      const pass = wcagContrastRatio(hsvaToRgba({ h: hue, s, v: mid, a: 1 }), bg) >= targetRatio;
+      if (needLighter) {
+        if (pass) hi = mid;
+        else lo = mid;
+      } else {
+        if (pass) lo = mid;
+        else hi = mid;
+      }
+    }
+    const v = needLighter ? hi : lo;
+    const x = (s * 100).toFixed(1);
+    const y = ((1 - v) * 100).toFixed(1);
+    pts.push(`${pts.length === 0 ? 'M' : 'L'} ${x} ${y}`);
+  }
+  return pts.join(' ');
+}
+
+/** Find the closest HSVA value (`v`) at the current hue & saturation that meets `targetRatio` over `bg`. */
+export function snapHsvaValueToContrast(
+  hsva: HsvaColor,
+  bg: RgbaColor,
+  targetRatio = 4.6,
+): number {
+  let bestV = hsva.v;
+  let bestDist = Infinity;
+  for (let i = 0; i <= 100; i += 1) {
+    const candV = i / 100;
+    const ratio = wcagContrastRatio(hsvaToRgba({ ...hsva, v: candV }), bg);
+    const dist = Math.abs(candV - hsva.v);
+    if (ratio >= targetRatio && dist < bestDist) {
+      bestDist = dist;
+      bestV = candV;
+    }
+  }
+  return bestV;
+}

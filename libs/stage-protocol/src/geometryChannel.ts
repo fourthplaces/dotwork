@@ -351,15 +351,49 @@ export function createStageGeometryChannel(
       const deep = request.intent === 'deep-select' || Boolean(request.deep);
       let target = path.length > 0 ? path[path.length - 1]! : null;
       let steppedDrillIn = false;
+
+      const normalizeRefId = (raw?: string | null): string => {
+        if (!raw) return '';
+        const afterScope = raw.includes('::') ? raw.slice(raw.indexOf('::') + 2) : raw;
+        return afterScope.replace(/\./g, '/').replace(/@\d+(?=\/|$)/g, '');
+      };
+
+      const extractCurInstancePath = (): string[] | null => {
+        const sel = request.currentSelection;
+        if (!sel) return null;
+        if (sel.instancePath && sel.instancePath.length > 0) return sel.instancePath;
+        const norm = normalizeRefId(sel.runtimeId || sel.virtId);
+        if (norm.includes('/')) {
+          const parts = norm.split('/').filter(Boolean);
+          if (parts.length > 1) return parts.slice(0, -1);
+        }
+        return null;
+      };
+
       if (request.intent === 'drill-in' && request.currentSelection && path.length > 0) {
         const curVirt = request.currentSelection.virtId;
         const curRuntime = request.currentSelection.runtimeId;
-        const curIdx = path.findIndex(
-          (c) =>
+        const curSource = request.currentSelection.sourceId;
+        const curNorm = normalizeRefId(curRuntime || curVirt);
+        const curIdx = path.findIndex((c) => {
+          if (
             (curVirt && c.ref.virtId === curVirt) ||
             c.ref.runtimeId === curRuntime ||
-            (c.ref.virtId && c.ref.virtId === curRuntime),
-        );
+            (c.ref.virtId && c.ref.virtId === curRuntime)
+          ) {
+            return true;
+          }
+          if (curNorm && normalizeRefId(c.ref.runtimeId) === curNorm) return true;
+          // Match sidebar selection (where runtimeId/sourceId has no `Frame::` prefix)
+          if (
+            (!c.ref.instancePath || c.ref.instancePath.length === 0) &&
+            curSource &&
+            c.ref.sourceId === curSource
+          ) {
+            return true;
+          }
+          return false;
+        });
         if (curIdx >= 0 && curIdx < path.length - 1) {
           target = path[curIdx + 1]!;
           steppedDrillIn = true;
@@ -384,7 +418,7 @@ export function createStageGeometryChannel(
               : c.ref.runtimeId === outerId || c.ref.sourceId === outerId),
         );
         if (outerInstance) {
-          const curInstPath = request.currentSelection?.instancePath;
+          const curInstPath = extractCurInstancePath();
           const alreadyInsideOuter = Boolean(
             curInstPath && curInstPath.length > 0 && curInstPath[0] === outerId,
           );

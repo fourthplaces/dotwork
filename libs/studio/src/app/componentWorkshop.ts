@@ -73,6 +73,7 @@ export function enterComponentWorkshop(args: EnterComponentWorkshopArgs): boolea
   const targetFile = normalizePcRelPath(rawFile);
 
   if (targetFile && activeEntry && targetFile !== activeEntry && onSelectPcPage) {
+    send({ type: 'ui/canvasZoomReset' });
     onSelectPcPage(rawFile, bareName);
     return true;
   }

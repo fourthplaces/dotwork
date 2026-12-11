@@ -170,6 +170,8 @@ export type RightDesignerPanelProps = {
   open: boolean;
   width?: number;
   onResize?: (width: number) => void;
+  /** Optional card docked below the right inspector panel (with a gap), staying visible when collapsed. */
+  belowPanel?: ReactNode;
   activeTab: RightPanelTab;
   /** Hide the Chat tab (a host app supplies its own agent chat); Design & Properties remain available. */
   hideChat?: boolean;
@@ -827,10 +829,13 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
     return (
       <>
         <div className="dw-panel-reveal dw-panel-reveal--right">
-          <IconButton title="Show chat (⌘])" onClick={props.onToggleOpen}>
+          <IconButton title="Show panel (⌘])" onClick={props.onToggleOpen}>
             <IconPanelRight />
           </IconButton>
         </div>
+        {props.belowPanel ? (
+          <div className="dw-right-rail-minimap-float">{props.belowPanel}</div>
+        ) : null}
         {lightboxModal}
       </>
     );
@@ -905,7 +910,8 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
 
   return (
     <>
-      <FloatingPanel side="right" ariaLabel={ariaLabel} width={props.width} onResize={props.onResize}>
+      <div className="dw-right-rail-stack">
+        <FloatingPanel side="right" ariaLabel={ariaLabel} width={props.width} onResize={props.onResize}>
         <KitTabBar
           spread="icons"
           root={{ role: 'tablist', 'aria-label': 'Inspector tabs' }}
@@ -1962,7 +1968,9 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
         </div>
           </>
         )}
-      </FloatingPanel>
+        </FloatingPanel>
+        {props.belowPanel}
+      </div>
       {activeTab === 'design' ? props.designPopover : null}
       {lightboxModal}
     </>

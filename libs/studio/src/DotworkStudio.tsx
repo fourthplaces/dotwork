@@ -115,6 +115,7 @@ import {
   resolveComponentInsertPlan,
   resolveHistoryElementTarget,
   resolvePcNodeByRuntimeId,
+  resolveScopedInspectVirtId,
 } from './session/pcLayerTree.ts';
 import {
   buildInsertComponentOp,
@@ -530,6 +531,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const signalBus = useMemo(() => createSignalBus(), []);
     const hostRef = useRef<StageHost | null>(null);
     const localCursorRef = useRef<[number, number] | null>(null);
+    const lastCursorEmitAtRef = useRef<number>(0);
+    const viewportOriginRef = useRef<{ left: number; top: number; w: number; h: number } | null>(
+      null,
+    );
     const schedulePresenceSyncRef = useRef<((forcePreview?: boolean) => void) | null>(null);
     const handleSelectPcPageRef = useRef<
       ((path: string, focusComponent?: string, focusNodeId?: string, opts?: { preserveFollow?: boolean }) => void) | null
@@ -634,10 +639,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const machineDispatchRef = useRef<((ev: DotworkEvent) => void) | null>(null);
     const projectRef = useRef(project);
     projectRef.current = project;
+    const createdMachinesRef = useRef<
+      Set<ReturnType<typeof createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>>>
+    >(new Set());
+    const disposedMachineRef = useRef<ReturnType<
+      typeof createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>
+    > | null>(null);
 
     const machine = useMemo(() => {
-      // Discard any host-ready callbacks leaked by a prior React StrictMode throwaway render
-      // so only the active machine's `stageEngine` subscribes to the mounted `StageHost`.
+      // NOTE: Do NOT dispose previous machines inside `useMemo`! In React StrictMode,
+      // `useMemo` double-invokes and keeps the FIRST return value while discarding the second.
+      // Instead, register every created machine and dispose non-committed throwaways inside
+      // `useEffect` below once React commits the active `machine`.
       hostWaitersRef.current.clear();
       const kept: Stamped<DotworkEvent>[] = [];
 
@@ -710,10 +723,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           getSessionId: () => sessionIdRef.current,
           getFallbackPcPath: () => projectRef.current.pcPath ?? null,
           enableSelfHostHmr,
-          buildFocusContext: (state) =>
+          buildFocusContext: (state, opts) =>
             buildStudioFocus(state, recentEditsRef.current, {
               activePcPath: state.session.activePcPath ?? projectRef.current.pcPath ?? null,
               cursor: localCursorRef.current,
+              includeLiveUi: opts?.includeLiveUi ?? false,
             }),
           capturePresencePng: (state) => {
             const activeId = state.stage.activeCanvasId;
@@ -913,7 +927,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               syncSnapshotRef.current?.(snap);
               const inspectVirtId =
                 inspected?.virtId ??
-                (tId ? (tId.includes('::') ? tId.split('::')[0]! : tId) : null);
+                resolveScopedInspectVirtId(
+                  st?.session.pcTree,
+                  tId,
+                  st?.stage.sceneIndex,
+                  st?.selection.selectedRef?.mountPath,
+                );
               const activeVariants = st ? selectActiveVariantCombo(st) : [];
               const [refreshedIface, refreshedInspected] = await Promise.all([
                 sessionClient.getPcInterface(parentPcPath),
@@ -1261,11 +1280,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           },
         },
       });
+      createdMachinesRef.current.add(createdMachine);
       return createdMachine;
     }, [project.id, project.renderModuleId, sessionClient, bookLoader, initialSnapshot, shell.machineBump]);
 
     machineRef.current = machine;
-    const disposedMachineRef = useRef<typeof machine | null>(null);
 
     // Sync server session history & immutable sources into Studio machine.
     const syncSnapshotIntoMachine = useCallback(
@@ -1279,6 +1298,17 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     // Boot machine on mount (opens the single active project directly — never Home)
     // and dispose all engines/hosts cleanly on unmount (with StrictMode remount recovery).
     useEffect(() => {
+      // Dispose any React StrictMode throwaway machines that were never committed.
+      for (const candidate of Array.from(createdMachinesRef.current)) {
+        if (candidate !== machine) {
+          createdMachinesRef.current.delete(candidate);
+          try {
+            candidate.dispose();
+          } catch {
+            /* ignore throwaway dispose errors */
+          }
+        }
+      }
       if (disposedMachineRef.current === machine) {
         disposedMachineRef.current = null;
         dispatchShell({ type: 'bumpMachine' });
@@ -2143,24 +2173,81 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     return (
       <div
         className="dw-studio-viewport"
+        onPointerEnter={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          viewportOriginRef.current = {
+            left: rect.left,
+            top: rect.top,
+            w: rect.width,
+            h: rect.height,
+          };
+        }}
         onPointerMove={(e) => {
           if (!sessionClient) return;
-          const rect = e.currentTarget.getBoundingClientRect();
           const st = machine.getState();
+          // Skip cursor world-coord & presence sync work completely when no human peer is present.
+          if (!st.session.collaborators.some((p) => p.kind !== 'agent')) return;
+          let origin = viewportOriginRef.current;
+          if (!origin) {
+            const rect = e.currentTarget.getBoundingClientRect();
+            origin = { left: rect.left, top: rect.top, w: rect.width, h: rect.height };
+            viewportOriginRef.current = origin;
+          }
           const { x: tx, y: ty, z } = st.canvas.transform;
           const safeZ = z > 0 ? z : 1;
-          const wx = Math.round((e.clientX - rect.left - tx) / safeZ);
-          const wy = Math.round((e.clientY - rect.top - ty) / safeZ);
+          const wx = Math.round((e.clientX - origin.left - tx) / safeZ);
+          const wy = Math.round((e.clientY - origin.top - ty) / safeZ);
           const prev = localCursorRef.current;
           if (!prev || Math.abs(wx - prev[0]) > 4 || Math.abs(wy - prev[1]) > 4) {
             localCursorRef.current = [wx, wy];
-            schedulePresenceSyncRef.current?.(false);
+            const now = Date.now();
+            if (now - lastCursorEmitAtRef.current >= 32) {
+              lastCursorEmitAtRef.current = now;
+              const ch = channelClientRef.current;
+              if (ch?.currentSessionId) {
+                const activeDoc =
+                  (st.session.activePcPath ?? projectRef.current.pcPath ?? '')
+                    .replace(/^\/+/, '')
+                    .replace(/^pc\//, '') || undefined;
+                ch.publishVolatile({
+                  ...(activeDoc ? { activeDocument: activeDoc } : {}),
+                  cursor: { x: wx, y: wy, visible: true },
+                  selection: st.selection.entityIds,
+                  viewport: {
+                    x: Math.round(tx),
+                    y: Math.round(ty),
+                    width: Math.round(origin.w),
+                    height: Math.round(origin.h),
+                    zoom: Number(safeZ.toFixed(3)),
+                  },
+                });
+              } else {
+                schedulePresenceSyncRef.current?.(false);
+              }
+            }
           }
         }}
         onPointerLeave={() => {
+          viewportOriginRef.current = null;
           if (localCursorRef.current) {
             localCursorRef.current = null;
-            schedulePresenceSyncRef.current?.(false);
+            const st = machine.getState();
+            if (st.session.collaborators.some((p) => p.kind !== 'agent')) {
+              const ch = channelClientRef.current;
+              if (ch?.currentSessionId) {
+                const activeDoc =
+                  (st.session.activePcPath ?? projectRef.current.pcPath ?? '')
+                    .replace(/^\/+/, '')
+                    .replace(/^pc\//, '') || undefined;
+                ch.publishVolatile({
+                  ...(activeDoc ? { activeDocument: activeDoc } : {}),
+                  cursor: { x: 0, y: 0, visible: false },
+                  selection: st.selection.entityIds,
+                });
+              } else {
+                schedulePresenceSyncRef.current?.(false);
+              }
+            }
           }
         }}
         onDragOver={(e) => {
@@ -2176,6 +2263,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       >
         <MachineProvider machine={machine}>
           <App
+            getState={() => machine.getState()}
             onCanvasMount={onCanvasMount}
             onSurfaceMount={onSurfaceMount}
             onBoardCanvasElement={onBoardCanvasElement}

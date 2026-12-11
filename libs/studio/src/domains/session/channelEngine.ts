@@ -65,6 +65,15 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
   };
   let channel: WorkspaceChannelClient | null = null;
   let lastSentFollowTarget: string | null = null;
+  let volatileSyncRaf: number | null = null;
+  let disposed = false;
+
+  const cancelVolatileSync = () => {
+    if (volatileSyncRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(volatileSyncRaf);
+      volatileSyncRaf = null;
+    }
+  };
 
   const syncFollowTargetToServer = (target: string | null, force = false) => {
     if (!force && target === lastSentFollowTarget) return;
@@ -76,15 +85,43 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
     }
   };
 
+  const selfWindowId = deps.windowId?.trim() || null;
+
+  const isSelfParticipant = (p: ParticipantPresence): boolean => {
+    const selfId = channel?.currentSessionId ?? null;
+    if (selfId && p.id === selfId) return true;
+    // Legacy stateless HTTP fallback IDs are always local self — never a remote peer.
+    if (p.id === 'human:local' || p.id === 'human:designer') return true;
+    // Any sibling/reconnecting session sharing this exact browser window/tab is always self.
+    if (selfWindowId && p.windowId && p.windowId === selfWindowId) return true;
+    return false;
+  };
+
   const syncPeersIntoMachine = () => {
-    const selfId = channel?.currentSessionId;
-    // Match `wsSessionSync.ts` filtering: hide idle agents so an idle MCP peer does not
-    // linger in `collaborators` and silently mute Studio's built-in Chat Designer.
+    if (disposed) return;
+    cancelVolatileSync();
+    // Match `wsSessionSync.ts` filtering: exclude self (by sessionId, windowId, or legacy
+    // local ID) and hide idle agents so an idle MCP peer does not linger in `collaborators`
+    // and silently mute Studio's built-in Chat Designer.
     const peers = Array.from(peerMap.values()).filter(
-      (p) => p.id !== selfId && !(p.kind === 'agent' && p.activity?.status === 'idle'),
+      (p) => !isSelfParticipant(p) && !(p.kind === 'agent' && p.activity?.status === 'idle'),
     );
     dispatch({ type: 'session/collaboratorsUpdated', collaborators: peers });
     deps.onPresenceChange?.(peers);
+  };
+
+  const scheduleVolatilePeerSync = () => {
+    if (disposed) return;
+    // In headless Node unit tests (no rAF), apply synchronously so deterministic tests observe it immediately.
+    if (typeof requestAnimationFrame !== 'function') {
+      syncPeersIntoMachine();
+      return;
+    }
+    if (volatileSyncRaf !== null) return;
+    volatileSyncRaf = requestAnimationFrame(() => {
+      volatileSyncRaf = null;
+      syncPeersIntoMachine();
+    });
   };
 
   const replaceRoster = (roster: Array<Record<string, unknown>>) => {
@@ -288,12 +325,20 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
           ? (ev.payload.frame as Record<string, unknown>)
           : null;
       const sid = typeof frame?.sessionId === 'string' ? frame.sessionId : '';
-      if (!frame || !sid || sid === channel?.currentSessionId) return;
+      if (
+        !frame ||
+        !sid ||
+        sid === channel?.currentSessionId ||
+        sid === 'human:local' ||
+        sid === 'human:designer'
+      ) {
+        return;
+      }
       latestVolatileBySid.set(sid, { frame, seenAtMs: Date.now() });
       const prev = peerMap.get(sid);
-      if (!prev) return;
+      if (!prev || isSelfParticipant(prev)) return;
       peerMap.set(sid, applyVolatileFrameToPresence(prev, frame));
-      syncPeersIntoMachine();
+      scheduleVolatilePeerSync();
     },
   });
 
@@ -323,6 +368,8 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
       syncFollowTargetToServer(desired);
     },
     dispose() {
+      disposed = true;
+      cancelVolatileSync();
       for (const t of settleTimers.values()) clearTimeout(t);
       settleTimers.clear();
       unbindChannel();

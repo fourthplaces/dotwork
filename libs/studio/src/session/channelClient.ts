@@ -110,10 +110,17 @@ export class WorkspaceChannelClient {
   private readonly pending = new Map<string, PendingCommand>();
   private readonly durableListeners = new Set<(ev: ChannelDurableEvent) => void>();
   private captureHandler: ChannelCaptureHandler | null = null;
+  private pageHideHandler: (() => void) | null = null;
 
   constructor(opts: WorkspaceChannelClientOptions) {
     this.opts = opts;
     this.captureHandler = opts.onCaptureRequest ?? null;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      this.pageHideHandler = () => {
+        this.sendByeAndClose();
+      };
+      window.addEventListener('pagehide', this.pageHideHandler);
+    }
   }
 
   /** Subscribe an additional listener to durable events (e.g. StudioSessionClient single-socket bind). */
@@ -176,7 +183,14 @@ export class WorkspaceChannelClient {
     this.ws = socket;
 
     socket.onopen = () => {
-      if (this.closed || this.ws !== socket) return;
+      if (this.closed || this.ws !== socket) {
+        try {
+          socket.close();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
       this.reconnectAttempt = 0;
       const cursors: Record<string, string> = {};
       if (this.durableSeq > 0) cursors.durable = String(this.durableSeq);
@@ -681,24 +695,36 @@ export class WorkspaceChannelClient {
     };
   }
 
+  private sendByeAndClose(): void {
+    const sock = this.ws;
+    if (!sock) return;
+    this.ws = null;
+    try {
+      if (sock.readyState === 1) {
+        sock.send(JSON.stringify({ type: 'bye' }));
+      }
+      sock.close();
+    } catch {
+      /* ignore close errors */
+    }
+  }
+
   dispose(): void {
     this.closed = true;
+    if (
+      this.pageHideHandler &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      window.removeEventListener('pagehide', this.pageHideHandler);
+      this.pageHideHandler = null;
+    }
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     this.rejectAllPending('WorkspaceChannel disposed');
-    if (this.ws) {
-      try {
-        if (this.ws.readyState === 1) {
-          this.ws.send(JSON.stringify({ type: 'bye' }));
-        }
-        this.ws.close();
-      } catch {
-        /* ignore close errors */
-      }
-      this.ws = null;
-    }
+    this.sendByeAndClose();
   }
 
   private rejectAllPending(reason: string): void {

@@ -1708,6 +1708,27 @@ impl SessionRoster {
             }
         }
 
+        // If this browser tab / window already has a prior session under the same principal
+        // (e.g. hard reload or reconnect before the previous socket closed), evict the stale
+        // window session so one tab can never appear as a ghost peer of itself.
+        if !hello.stateless {
+            if let Some(ref wid) = sanitized_window_id {
+                let stale_same_window: Vec<String> = self
+                    .sessions
+                    .values()
+                    .filter(|e| {
+                        !e.stateless
+                            && e.session.principal.id == principal.id
+                            && e.session.window_id.as_deref() == Some(wid.as_str())
+                    })
+                    .map(|e| e.session.session_id.clone())
+                    .collect();
+                for stale_sid in stale_same_window {
+                    self.evict_session(&stale_sid);
+                }
+            }
+        }
+
         let session_id = next_id("sess");
         let channel_id = next_id("ch");
         let resume_token = next_resume_token(&session_id, now_ms);
@@ -1775,6 +1796,7 @@ impl SessionRoster {
         let entry = self.sessions.get_mut(&sid)?;
         if entry.session.channel_id.as_deref() == Some(channel_id) {
             entry.session.channel_id = None;
+            entry.connection_id = None;
             entry.session.state = SessionLifecycleState::Suspended;
             entry.session.last_seen_ms = now_ms;
             entry.suspended_until_ms = Some(now_ms.saturating_add(grace_ms));
@@ -3611,5 +3633,50 @@ mod tests {
             .expect("Chat B does not steal Tab 1 (following Chat A), steers unclaimed Tab 2");
         assert_eq!(r_chat_b_tab2.pointer.intent, PointerIntent::Show);
         assert_eq!(r_chat_b_tab2.pointer.target_session_id.as_deref(), Some(tab2.session.session_id.as_str()));
+    }
+
+    #[test]
+    fn rejoining_same_window_id_evicts_prior_ghost_session() {
+        let mut roster = SessionRoster::default();
+        let make_hello = |window_id: &str| HelloRequest {
+            protocol_version: 1,
+            workspace_id: "ws-1".to_string(),
+            resume_token: None,
+            profile: HelloProfile {
+                name: "Designer".to_string(),
+                kind: Some(ParticipantKind::Human),
+                capabilities: vec!["ui".to_string(), "presence".to_string()],
+                window_id: Some(window_id.to_string()),
+                window_bound: false,
+                ..Default::default()
+            },
+            topics: vec![FeedTopic::Presence],
+            cursors: BTreeMap::new(),
+            stateless: false,
+        };
+
+        let first = roster.join_or_resume(
+            Principal::local_owner("p:local-owner"),
+            &make_hello("tab_reload_1"),
+            1_000,
+        );
+        let second_tab = roster.join_or_resume(
+            Principal::local_owner("p:local-owner"),
+            &make_hello("tab_other_2"),
+            1_100,
+        );
+        assert_eq!(roster.list().len(), 2);
+
+        // Reloading tab_reload_1 without a clean bye replaces first in-place without touching tab_other_2.
+        let reloaded = roster.join_or_resume(
+            Principal::local_owner("p:local-owner"),
+            &make_hello("tab_reload_1"),
+            1_200,
+        );
+        let ids: Vec<String> = roster.list().into_iter().map(|s| s.session_id).collect();
+        assert!(!ids.contains(&first.session.session_id), "old session for same window must be evicted");
+        assert!(ids.contains(&reloaded.session.session_id));
+        assert!(ids.contains(&second_tab.session.session_id));
+        assert_eq!(ids.len(), 2);
     }
 }

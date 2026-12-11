@@ -1,0 +1,726 @@
+target html
+
+import "./kit-tokens.pc" as kt
+import "./icons.pc" as i
+import "./kit-atoms.pc" as a
+import "./kit-inputs.pc" as inp
+import "./kit-chrome.pc" as kit
+
+/**
+ * WAVE 9 · PROJECT SETTINGS -> AI STANDARDS MODAL & ⌘/ SPOTLIGHT KNOBS — 4 ARTBOARDS · 100% KIT
+ *
+ * Zero-Chrome Philosophy:
+ *   - No permanent Right Panel tab, no floating canvas badge bars, no red error lists.
+ *   - Primary Home: `Project Settings` (`⌘,`) -> `AI Standards` tab (exact sibling of Appearance / Targets / Live Room).
+ *   - Instant Entry: `⌘/` Spotlight Quick Find (search "standards", "contrast", "radii", "protanopia") or click `dotwork.toml`.
+ *
+ *   Row 1 (y:  40) — Project Settings -> AI Standards (Obsidian), Project Settings -> AI Standards (Daylight)
+ *   Row 2 (y: 740) — ⌘/ Spotlight Quick-Toggle Standards & Lenses, Clean Studio + Color Picker Quiet Safe Curve
+ */
+
+// ============================================================================
+// SHARED STYLES (100% TOKEN-BOUND · MATCHING W05 SETTINGS & W08 SPOTLIGHT)
+// ============================================================================
+
+style stagePad {
+  position: relative
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  width: 100%
+  height: 100%
+  padding: kt.space6
+  background: kt.bgCanvas
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  overflow: hidden
+}
+
+style settingsSplit {
+  display: flex
+  flexDirection: row
+  gap: kt.space6
+  width: 100%
+}
+
+style settingsNav {
+  display: flex
+  flexDirection: column
+  justifyContent: space-between
+  width: 164px
+  flexShrink: 0
+  paddingRight: kt.space4
+  borderRight: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style settingsPane {
+  display: flex
+  flexDirection: column
+  gap: kt.space4
+  flex: 1
+  minWidth: 0
+}
+
+style knobRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  padding: { x: kt.space4, y: kt.space3 }
+  radius: kt.radiusSm
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style knobTextCol {
+  display: flex
+  flexDirection: column
+  gap: kt.space1
+  minWidth: 0
+}
+
+style tomlSnippet {
+  display: flex
+  flexDirection: column
+  gap: kt.space1
+  padding: kt.space4
+  radius: kt.radiusSm
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+  font: { family: kt.fontMono, size: kt.textMicro }
+  color: kt.inkSecondary
+}
+
+style chatNote {
+  display: flex
+  flexDirection: column
+  gap: kt.space2
+  padding: kt.space4
+  radius: kt.radiusSm
+  background: kt.accentSoft
+  border: { width: 1px, style: solid, color: kt.accentBorder }
+}
+
+style spotlightModal {
+  display: flex
+  flexDirection: column
+  width: 660px
+  radius: kt.radiusLg
+  background: kt.bgSidecar
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  shadow: { x: 0, y: 26px, blur: 68px, color: kt.shadowOverlay }
+  overflow: hidden
+}
+
+style spotlightHead {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  height: 50px
+  padding: { x: kt.space6, y: 0 }
+  borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+  flexShrink: 0
+}
+
+style cursorBar {
+  display: inline-block
+  width: 2px
+  height: 18px
+  radius: kt.radiusXs
+  background: kt.accent
+}
+
+style splitBody {
+  display: grid
+  gridTemplateColumns: "296px 1fr"
+  height: 332px
+}
+
+style listPane {
+  display: flex
+  flexDirection: column
+  gap: kt.space1
+  padding: kt.space3
+  borderRight: { width: 1px, style: solid, color: kt.borderHairline }
+  overflow: hidden
+}
+
+style previewPane {
+  display: flex
+  flexDirection: column
+  justifyContent: space-between
+  padding: kt.space6
+  background: kt.bgPanelSubtle
+}
+
+style spotlightFoot {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  height: 36px
+  padding: { x: kt.space6, y: 0 }
+  borderTop: { width: 1px, style: solid, color: kt.borderHairline }
+  background: kt.bgPanel
+}
+
+style studioGrid {
+  display: grid
+  gridTemplateColumns: "196px 1fr 272px"
+  width: 100%
+  height: 100%
+  gap: kt.space4
+  padding: kt.space4
+  background: kt.bgCanvas
+  overflow: hidden
+}
+
+style studioCol {
+  display: flex
+  flexDirection: column
+  height: 100%
+  radius: kt.radiusMd
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.border }
+  overflow: hidden
+}
+
+style heroShaderClean {
+  position: relative
+  display: flex
+  flexDirection: column
+  justifyContent: space-between
+  width: 100%
+  height: 410px
+  padding: kt.space7
+  radius: kt.radiusLg
+  background: "linear-gradient(180deg, rgba(10, 14, 22, 0.42) 0%, rgba(10, 14, 22, 0.14) 55%, rgba(10, 14, 22, 0.56) 100%), linear-gradient(125deg, #0f172a 0%, #2e2a72 42%, #c97a2b 78%, #e5b869 100%)"
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  shadow: { x: 0, y: 18px, blur: 42px, color: kt.shadowOverlay }
+  overflow: hidden
+}
+
+style glassTagPill {
+  display: inline-flex
+  alignItems: center
+  gap: kt.space2
+  padding: { x: kt.space4, y: kt.space2 }
+  radius: kt.radiusPill
+  background: kt.bgPill
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  color: kt.inkPrimary
+}
+
+style safeSpectrum {
+  position: relative
+  width: 100%
+  height: 120px
+  radius: kt.radiusSm
+  background: "linear-gradient(180deg, transparent 0%, #0b0e13 100%), linear-gradient(90deg, #ffffff 0%, #4d88cf 100%)"
+  border: { width: 1px, style: solid, color: kt.border }
+  overflow: hidden
+}
+
+style pickerHandle {
+  position: absolute
+  top: 34px
+  right: 48px
+  width: 13px
+  height: 13px
+  radius: kt.radiusPill
+  background: kt.accent
+  border: { width: 2px, style: solid, color: kt.thumbFill }
+  shadow: { x: 0, y: 2px, blur: 6px, color: kt.shadowOverlay }
+}
+
+// ============================================================================
+// ROW 1 · PROJECT SETTINGS MODAL (`⌘,`) -> AI STANDARDS (OBSIDIAN & DAYLIGHT)
+// ============================================================================
+
+/**
+ * 01 · Project Settings (`⌘,`) -> AI Standards Tab (Obsidian · Zero Permanent Chrome)
+ * @frame(x: 40, y: 40, width: 840, height: 640)
+ */
+public component W09_01_ProjectSettingsStandards {
+  render div root {
+    style extends stagePad
+
+    kit.KitModal(size: "lg") {
+      insert title {
+        a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Project Settings" }
+        a.KitKbd { text "⌘," }
+      }
+
+      div split {
+        style extends settingsSplit
+
+        // Left Settings Nav (Matches W05_04_SettingsAndEnginesModal)
+        div nav {
+          style extends settingsNav
+
+          div navItems {
+            style extends a.col { gap: kt.space1 }
+            kit.KitMenuItem {
+              insert icon { i.IconPalette(size: "xs") }
+              insert label { text "Appearance" }
+            }
+            kit.KitMenuItem {
+              insert icon { i.IconMonitor(size: "xs") }
+              insert label { text "Targets" }
+            }
+            kit.KitMenuItem {
+              insert icon { i.IconShare(size: "xs") }
+              insert label { text "Live Room" }
+            }
+            kit.KitMenuItem(tone: "active") {
+              insert icon { i.IconSliders(size: "xs") }
+              insert label { text "AI Standards" }
+            }
+          }
+
+          div navFoot {
+            style extends a.row { gap: kt.space2; padding: { x: kt.space3, y: kt.space2 } }
+            a.KitDot(tone: "live")
+            a.KitText(role: "mono", tone: "muted") { text "dotwork.toml" }
+          }
+        }
+
+        // Right Pane: Calm Tactile Knobs for the AI
+        div pane {
+          style extends settingsPane
+
+          div postureRow {
+            style extends a.rowBetween
+            div pLbl {
+              style extends knobTextCol
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Posture" }
+              a.KitText(role: "small", tone: "muted") { text "How strictly AI enforces craft & readability" }
+            }
+            a.KitSegmentBar {
+              a.KitSegmentItem { text "Freeform" }
+              a.KitSegmentItem(active: true) { text "Crafted" }
+              a.KitSegmentItem { text "Strict" }
+            }
+          }
+
+          div readRow {
+            style extends a.rowBetween
+            div rLbl {
+              style extends knobTextCol
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Readability" }
+              a.KitText(role: "small", tone: "muted") { text "WCAG AA + APCA perceptual contrast" }
+            }
+            a.KitSegmentBar {
+              a.KitSegmentItem { text "Off" }
+              a.KitSegmentItem { text "AA" }
+              a.KitSegmentItem(active: true) { text "AA+" }
+              a.KitSegmentItem { text "AAA" }
+            }
+          }
+
+          a.KitDivider
+
+          div toggles {
+            style extends a.col { gap: kt.space2 }
+
+            div k1 {
+              style extends knobRow
+              div t1 {
+                style extends knobTextCol
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "Media & Shader Scrims" }
+                a.KitText(role: "small", tone: "muted") { text "Auto-protect text over glass, photos & shaders" }
+              }
+              a.KitSwitch(checked: true)
+            }
+
+            div k2 {
+              style extends knobRow
+              div t2 {
+                style extends knobTextCol
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "Focus & Tap Ergonomics" }
+                a.KitText(role: "small", tone: "muted") { text "Visible focus rings, accessible names & 44px hits" }
+              }
+              a.KitSwitch(checked: true)
+            }
+
+            div k3 {
+              style extends knobRow
+              div t3 {
+                style extends knobTextCol
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "Optical Craft (Concentric Radii & Measure)" }
+                a.KitText(role: "small", tone: "muted") { text "Match nested radii to padding & keep readable line lengths" }
+              }
+              a.KitSwitch(checked: true)
+            }
+
+            div k4 {
+              style extends knobRow
+              div t4 {
+                style extends knobTextCol
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "Tokens Only · No Emoji Icons · Real Copy" }
+                a.KitText(role: "small", tone: "muted") { text "Keep the design system cohesive automatically" }
+              }
+              a.KitSwitch(checked: true)
+            }
+
+            div k5 {
+              style extends knobRow
+              div t5 {
+                style extends knobTextCol
+                a.KitText(role: "small", tone: "secondary", weight: "medium") { text "Long-Text & RTL Stress" }
+                a.KitText(role: "small", tone: "muted") { text "Verify 320px narrow viewports & RTL expansion" }
+              }
+              a.KitSwitch
+            }
+          }
+        }
+      }
+
+      insert footerLeft {
+        a.KitDot(tone: "live")
+        a.KitText(role: "small", tone: "muted") { text "Synced to dotwork.toml · Applied silently by AI & CLI" }
+      }
+      insert footerRight {
+        a.KitButton(tone: "ghost", size: "xs") { text "View TOML" }
+        a.KitButton(tone: "solid", size: "xs") { text "Done" }
+      }
+    }
+  }
+}
+
+/**
+ * 02 · Project Settings (`⌘,`) -> AI Standards (Paper Daylight · Raw TOML + Zero-Alert Philosophy)
+ * @frame(x: 960, y: 40, width: 840, height: 640)
+ */
+public component W09_02_ProjectSettingsDaylight {
+  render div root(mode: kt.daylight) {
+    style extends stagePad
+
+    kit.KitModal(size: "lg") {
+      insert title {
+        a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Project Settings" }
+        a.KitBadge(tone: "accent") { text "Crafted · AA+" }
+      }
+
+      div split {
+        style extends settingsSplit
+
+        div nav {
+          style extends settingsNav
+
+          div navItems {
+            style extends a.col { gap: kt.space1 }
+            kit.KitMenuItem {
+              insert icon { i.IconPalette(size: "xs") }
+              insert label { text "Appearance" }
+            }
+            kit.KitMenuItem {
+              insert icon { i.IconMonitor(size: "xs") }
+              insert label { text "Targets" }
+            }
+            kit.KitMenuItem {
+              insert icon { i.IconShare(size: "xs") }
+              insert label { text "Live Room" }
+            }
+            kit.KitMenuItem(tone: "active") {
+              insert icon { i.IconSliders(size: "xs") }
+              insert label { text "AI Standards" }
+            }
+          }
+
+          div navFoot {
+            style extends a.row { gap: kt.space2; padding: { x: kt.space3, y: kt.space2 } }
+            a.KitDot(tone: "live")
+            a.KitText(role: "mono", tone: "muted") { text "dotwork.toml" }
+          }
+        }
+
+        div pane {
+          style extends settingsPane
+
+          div profilesHead {
+            style extends a.rowBetween
+            a.KitText(role: "micro", tone: "faint") { text "QUICK TASTE PROFILES" }
+            a.KitText(role: "small", tone: "muted") { text "One click sets all knobs" }
+          }
+
+          div profChips {
+            style extends a.row { flexWrap: wrap; gap: kt.space2 }
+            a.KitChip(tone: "accent") { text "Editorial AA+" }
+            a.KitChip(tone: "neutral") { text "Minimal" }
+            a.KitChip(tone: "neutral") { text "High-Contrast AAA" }
+            a.KitChip(tone: "neutral") { text "Exploratory Freeform" }
+          }
+
+          div convo {
+            style extends chatNote
+            div cHead {
+              style extends a.row { gap: kt.space2 }
+              i.IconSparkles(size: "xs")
+              a.KitText(role: "small", tone: "accent", weight: "semibold") { text "How AI handles tension (no red alerts)" }
+            }
+            a.KitText(role: "small", tone: "primary") { text "When a prompt clashes with a standard, AI resolves it quietly in chat: \"I added a subtle scrim behind the corner badge to match AA+ — keep crisp or soften here?\"" }
+          }
+
+          div tomlHead {
+            style extends a.rowBetween
+            a.KitText(role: "micro", tone: "faint") { text "DOTWORK.TOML (MINIMAL DELTA)" }
+            a.KitText(role: "small", tone: "live") { text "Auto-read by Studio, CLI & MCP" }
+          }
+
+          div toml {
+            style extends tomlSnippet
+            span { text "[paperclip.standards]" }
+            span { text "posture = \"crafted\"" }
+            span { text "readability = \"wcag-aa+apca\"" }
+            span { text "media_scrims = true" }
+            span { text "focus_ergonomics = true" }
+            span { text "concentric_radii = true" }
+            span { text "tokens_only = true" }
+            span { text "no_emoji_icons = true" }
+          }
+        }
+      }
+
+      insert footerLeft {
+        a.KitText(role: "small", tone: "muted") { text "Accessible anytime via ⌘, or ⌘/ Spotlight" }
+      }
+      insert footerRight {
+        a.KitButton(tone: "solid", size: "xs") { text "Done" }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 2 · ⌘/ SPOTLIGHT QUICK-TOGGLE + CLEAN STUDIO (ZERO EXTRA CHROME)
+// ============================================================================
+
+/**
+ * 03 · ⌘/ Spotlight Quick Find — Search & Toggle AI Standards or Vision Lenses Instantly
+ * @frame(x: 40, y: 740, width: 760, height: 520)
+ */
+public component W09_03_SpotlightStandardsToggle {
+  render div root {
+    style extends stagePad
+
+    div modal {
+      style extends spotlightModal
+
+      div head {
+        style extends spotlightHead
+        div hLeft {
+          style extends a.row { gap: kt.space3; flex: 1 }
+          i.IconSearch(size: "md")
+          div q {
+            style extends a.row { gap: kt.space1 }
+            a.KitText(role: "title", tone: "primary", weight: "medium") { text "contrast" }
+            span cur { style extends cursorBar }
+          }
+        }
+        a.KitChip(tone: "accent") {
+          insert icon { i.IconSparkles(size: "xs") }
+          text "Ask AI"
+        }
+      }
+
+      div split {
+        style extends splitBody
+
+        div left {
+          style extends listPane
+          kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "AI STANDARDS" } }
+          kit.KitMenuItem(tone: "active") {
+            insert icon { i.IconSliders(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "accent", weight: "semibold") { text "Readability Standard" } }
+            insert trailing { a.KitBadge(tone: "live") { text "AA+" } }
+          }
+          kit.KitMenuItem {
+            insert icon { i.IconSparkles(size: "xs") }
+            insert label { text "Media & Shader Scrims" }
+            insert trailing { a.KitBadge(tone: "live") { text "On" } }
+          }
+          kit.KitMenuItem {
+            insert icon { i.IconSliders(size: "xs") }
+            insert label { text "Concentric Border Radii" }
+            insert trailing { a.KitBadge(tone: "live") { text "On" } }
+          }
+
+          kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "PREVIEW LENSES" } }
+          kit.KitMenuItem {
+            insert icon { i.IconEye(size: "xs") }
+            insert label { text "Vision: Protanopia" }
+            insert trailing { a.KitText(role: "small", tone: "faint") { text "Off" } }
+          }
+          kit.KitMenuItem {
+            insert icon { i.IconEye(size: "xs") }
+            insert label { text "Focus Order Path" }
+            insert trailing { a.KitText(role: "small", tone: "faint") { text "Off" } }
+          }
+
+          kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "PROJECT" } }
+          kit.KitMenuItem {
+            insert icon { i.IconSliders(size: "xs") }
+            insert label { text "Open All AI Standards..." }
+            insert trailing { a.KitKbd { text "⌘," } }
+          }
+        }
+
+        div right {
+          style extends previewPane
+
+          div topInfo {
+            style extends a.col { gap: kt.space4 }
+            div pHead {
+              style extends a.rowBetween
+              a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Readability Standard" }
+              a.KitBadge(tone: "live") { text "Active" }
+            }
+            a.KitText(role: "small", tone: "secondary") { text "AI automatically verifies WCAG 2.1 AA + APCA perceptual readability across dark, light, frosted glass, images, and custom shaders on every turn." }
+
+            a.KitSegmentBar(full: true) {
+              a.KitSegmentItem(grow: true) { text "Off" }
+              a.KitSegmentItem(grow: true) { text "AA" }
+              a.KitSegmentItem(active: true, grow: true) { text "AA+" }
+              a.KitSegmentItem(grow: true) { text "AAA" }
+            }
+          }
+
+          div pMeta {
+            style extends tomlSnippet
+            span { text "dotwork.toml · [paperclip.standards]" }
+            span { text "readability = \"wcag-aa+apca\"" }
+          }
+        }
+      }
+
+      div foot {
+        style extends spotlightFoot
+        div fLeft {
+          style extends a.row { gap: kt.space3 }
+          a.KitKbd { text "↵" }
+          a.KitText(role: "small", tone: "muted") { text "Cycle value" }
+          a.KitKbd { text "⌘," }
+          a.KitText(role: "small", tone: "muted") { text "All Settings" }
+        }
+        a.KitText(role: "small", tone: "live") { text "AI picks up immediately" }
+      }
+    }
+  }
+}
+
+/**
+ * 04 · Everyday Studio Stays 100% Pure (No Extra Tabs · Quiet Safe Curve Only Inside Color Picker)
+ * @frame(x: 880, y: 740, width: 920, height: 560)
+ */
+public component W09_04_StudioCalmModalContext {
+  render div root {
+    style extends studioGrid
+
+    // Left Panel: Clean Project Tree (Click dotwork.toml -> Opens Project Settings Modal)
+    div leftCol {
+      style extends studioCol
+      kit.KitPanelHeader {
+        insert left {
+          i.IconFolder(size: "sm")
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Project" }
+        }
+        insert right {
+          a.KitIconButton(size: "xs") { i.IconSliders(size: "xs") }
+        }
+      }
+      div files {
+        style extends a.col { padding: kt.space3; gap: kt.space1 }
+        kit.KitTreeRow {
+          insert icon { i.IconToken(size: "xs") }
+          insert label { text "tokens.pc" }
+        }
+        kit.KitTreeRow(selected: true) {
+          insert icon { i.IconFile(size: "xs") }
+          insert label { text "hero.pc" }
+        }
+        kit.KitTreeRow {
+          insert icon { i.IconSliders(size: "xs") }
+          insert label { text "dotwork.toml" }
+          insert meta { a.KitText(role: "small", tone: "faint") { text "⌘," } }
+        }
+      }
+    }
+
+    // Center Stage: Pure Uncluttered Canvas (Zero Permanent Bars, Zero Red Badges)
+    div centerCol {
+      style extends a.col {
+        alignItems: center
+        justifyContent: center
+        padding: kt.space4
+      }
+
+      div heroCanvas {
+        style extends heroShaderClean
+        div tRow {
+          style extends a.rowBetween { alignItems: flex-start }
+          div titleCol {
+            style extends a.col { gap: kt.space2 }
+            a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Build Interfaces That Read" }
+            a.KitText(role: "small", tone: "secondary") { text "Standards live in ⌘, & ⌘/ — your canvas stays 100% pure" }
+          }
+          div tag {
+            style extends glassTagPill
+            a.KitDot(tone: "live")
+            a.KitText(role: "small", tone: "primary", weight: "medium") { text "New v2 Release" }
+          }
+        }
+        div cRow {
+          style extends a.row
+          a.KitButton(tone: "solid", size: "md") { text "Start Designing" }
+          a.KitButton(tone: "subtle", size: "md") { text "Watch Demo" }
+        }
+      }
+    }
+
+    // Right Panel: Normal Design / AI Tabs ONLY (No Extra Standards Tab!) + Quiet Color Curve
+    div rightCol {
+      style extends studioCol
+      kit.KitTabBar(spread: "even") {
+        kit.KitTab(active: true) { text "Design" }
+        kit.KitTab { text "AI" }
+      }
+
+      inp.KitSection {
+        insert title { a.KitText(role: "micro", tone: "faint") { text "FILL · QUIET SAFE CURVE" } }
+        insert actions { a.KitBadge(tone: "live") { text "8.1 AA+" } }
+
+        div spectrum {
+          style extends safeSpectrum
+          svg curve(viewBox: "0 0 240 120", fill: "none") {
+            style {
+              position: absolute
+              inset: 0
+              width: 100%
+              height: 100%
+            }
+            path aaLine(d: "M 0 54 C 68 50, 134 68, 240 82", stroke: "#ffffff", stroke-width: "1.5", stroke-dasharray: "4 4")
+          }
+          span handle { style extends pickerHandle }
+        }
+
+        div tokRow {
+          style extends a.row { flexWrap: wrap; gap: kt.space2 }
+          a.KitTokenPill { insert name { text "kt.accent" } }
+          a.KitTokenPill { insert name { text "kt.inkPrimary" } }
+        }
+      }
+
+      kit.KitPanelFooter {
+        insert left {
+          a.KitText(role: "small", tone: "muted") { text "AI Standards" }
+        }
+        insert right {
+          a.KitKbd { text "⌘," }
+          a.KitKbd { text "⌘/" }
+        }
+      }
+    }
+  }
+}

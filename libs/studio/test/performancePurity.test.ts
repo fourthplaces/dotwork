@@ -15,6 +15,9 @@ import {
   reconcileValue,
 } from '../src/app/reconcile.ts';
 import { rootReducer } from '../src/app/reducer.ts';
+import { liveSignalTopicsForEvent } from '../src/session/client.ts';
+import { doesPcUpdateAffectCanvas, isHtmlCanvasNoOpUpdate } from '../src/session/pcHtmlUpdate.ts';
+import { selectLockedParamSet } from '../src/session/focusAndPatch.ts';
 import {
   selectActiveBranch,
   selectActiveOverrides,
@@ -518,5 +521,43 @@ describe('Studio functional purity, structural sharing & memoization', () => {
     assert.equal(machine.getState(), before);
     send({ type: 'ui/typingChanged', threadId: 'main', typing: false });
     assert.equal(machine.getState(), before);
+  });
+
+  it('liveSignalTopicsForEvent suppresses storms on streaming pc_updated, chat_delta, and volatile events', () => {
+    assert.deepEqual(liveSignalTopicsForEvent('pc_updated', { streaming: true }), []);
+    assert.deepEqual(liveSignalTopicsForEvent('chat_delta', { streaming: true }), []);
+    assert.deepEqual(liveSignalTopicsForEvent('agent_step', {}), []);
+    assert.deepEqual(liveSignalTopicsForEvent('presence_volatile', {}), []);
+    assert.deepEqual(liveSignalTopicsForEvent('presence_changed', {}), []);
+    assert.deepEqual(liveSignalTopicsForEvent('pc_updated', { streaming: false }), ['pc']);
+    assert.deepEqual(liveSignalTopicsForEvent('reconcile_committed', {}), ['pc']);
+    assert.deepEqual(liveSignalTopicsForEvent('staging_updated', {}), ['staging']);
+    assert.deepEqual(liveSignalTopicsForEvent('room_message_appended', {}), ['room']);
+  });
+
+  it('doesPcUpdateAffectCanvas isolates off-screen .pc edits and honors bridged empty no-op commits', () => {
+    const offscreenPayload = {
+      path: 'settings.pc',
+      htmlPatchesByCanvas: { 'settings.pc': [{ op: 'setText', frame: 0, path: [], value: 'Hi' }] },
+      htmlOutputsByCanvas: {},
+      mountedArtifactsUpdated: {},
+    };
+    assert.equal(doesPcUpdateAffectCanvas(offscreenPayload, 'home.pc'), false);
+    assert.equal(doesPcUpdateAffectCanvas(offscreenPayload, 'settings.pc'), true);
+
+    const bridgedNoOp = {
+      path: 'home.pc',
+      htmlPatchesByCanvas: { 'home.pc': [] },
+      htmlOutputsByCanvas: {},
+    };
+    assert.equal(doesPcUpdateAffectCanvas(bridgedNoOp, 'home.pc'), true);
+    assert.equal(isHtmlCanvasNoOpUpdate(bridgedNoOp, 'home.pc'), true);
+  });
+
+  it('selectLockedParamSet extracts locked controls cleanly without touching the DOM', () => {
+    const { machine } = makeStudioMachine();
+    const locked = selectLockedParamSet(machine.getState());
+    assert.equal(locked instanceof Set, true);
+    assert.equal(locked.size, 0);
   });
 });

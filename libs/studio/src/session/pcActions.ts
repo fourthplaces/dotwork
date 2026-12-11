@@ -12,6 +12,7 @@ import {
   findRuntimeIdForPcNode,
   resolveComponentInsertPlan,
   resolvePcNodeByRuntimeId,
+  resolveScopedInspectVirtId,
 } from './pcLayerTree.ts';
 import type {
   PcDiagnosticItem,
@@ -144,11 +145,20 @@ export function createPcActions(deps: PcActionsDeps) {
         deps.recordRecentEdit({ kind: 'dial', target: label ?? ops[ops.length - 1]!.op });
         const postSt = deps.getState();
         const rawSelId = postSt.selection.focusedEntityId ?? postSt.selection.entityId ?? null;
+        const scopedSelId = resolveScopedInspectVirtId(
+          postSt.session.pcTree,
+          rawSelId,
+          postSt.stage.sceneIndex,
+          postSt.selection.selectedRef?.mountPath,
+        );
         const resolvedSel =
-          rawSelId && postSt.session.pcTree
-            ? resolvePcNodeByRuntimeId(postSt.session.pcTree, rawSelId, postSt.stage.sceneIndex)
+          scopedSelId && postSt.session.pcTree
+            ? resolvePcNodeByRuntimeId(postSt.session.pcTree, scopedSelId, postSt.stage.sceneIndex)
             : null;
-        const inspectVirtId = resolvedSel?.virtId ?? rawSelId;
+        const inspectVirtId =
+          scopedSelId && scopedSelId.includes('.')
+            ? scopedSelId
+            : resolvedSel?.virtId ?? scopedSelId;
         const activeVariants = Array.from(
           new Set([
             ...postSt.stage.activeDocVariants,

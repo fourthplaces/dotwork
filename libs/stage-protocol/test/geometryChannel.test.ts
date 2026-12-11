@@ -302,5 +302,54 @@ test('StageGeometryChannel enforces Figma/Paperclip component-instance boundary 
   assert.equal(drillIntoRow.target?.ref.runtimeId, '61c99246-1/hstack-0');
   assert.deepEqual(drillIntoRow.target?.ref.instancePath, ['61c99246-1']);
 
+  // 6. Double-click (`drill-in`) when instance was selected from sidebar (unprefixed `sourceId`)
+  //    or with a multi-screen `Frame::` prefix still steps directly into the instance on the first try
+  channel.commit({
+    revision: 2,
+    epoch: channel.getEpoch(),
+    viewport: { x: 0, y: 0, width: 393, height: 852 },
+    nodes: [
+      {
+        nodeId: 'MobileBranchTree::mDusk',
+        sourceId: 'mDusk',
+        role: 'object',
+        label: 'mDusk',
+        bounds: { x: 100, y: 100, width: 174, height: 248 },
+      },
+      {
+        nodeId: 'MobileBranchTree::mDusk/cardRoot',
+        sourceId: 'cardRoot',
+        instancePath: ['MobileBranchTree::mDusk'],
+        role: 'object',
+        label: 'cardRoot',
+        bounds: { x: 100, y: 100, width: 174, height: 248 },
+      },
+      {
+        nodeId: 'MobileBranchTree::mDusk/btnLabel',
+        sourceId: 'btnLabel',
+        instancePath: ['MobileBranchTree::mDusk'],
+        role: 'text',
+        label: 'btnLabel',
+        bounds: { x: 120, y: 300, width: 120, height: 28 },
+      },
+    ],
+  });
+  const sidebarDrillIn = channel.hitTest({
+    requestId: 7,
+    surfaceId: 'main',
+    point: { x: 150, y: 312 },
+    intent: 'drill-in',
+    currentSelection: {
+      targetId: 'swiftui',
+      surfaceId: 'main',
+      mountPath: [],
+      runtimeId: 'mDusk',
+      virtId: 'mDusk',
+      sourceId: 'mDusk',
+    },
+  });
+  assert.equal(sidebarDrillIn.target?.ref.runtimeId, 'MobileBranchTree::mDusk/cardRoot');
+  assert.deepEqual(sidebarDrillIn.target?.ref.instancePath, ['MobileBranchTree::mDusk']);
+
   channel.dispose();
 });

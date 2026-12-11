@@ -9,8 +9,12 @@ import {
   resolveComponentInsertPlan,
   resolveHistoryElementTarget,
   resolvePcNodeByRuntimeId,
+  resolveScopedInspectVirtId,
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
+import { evaluatedValueToPcExpr } from '../src/session/pcExpr.ts';
+import { selectNodeDisplayLabel } from '../src/app/selectors.ts';
+import { initialState } from '../src/app/state.ts';
 import { isHtmlCanvasNoOpUpdate, selectHtmlCanvasCommand } from '../src/session/pcHtmlUpdate.ts';
 import type { PcGraphInterface, PcLayerTree } from '../src/session/types.ts';
 
@@ -635,5 +639,102 @@ describe('Paperclip Figma-style Layers AST projection', () => {
       rectKey: 'c30b8413-0',
       label: 'PulseIosHomeScreen',
     });
+  });
+
+  it('normalizes native multi-screen scoped shadow paths for /pc/inspect, preserves mount virtual layers, and resolves shadow display labels', () => {
+    const iosTree: PcLayerTree = {
+      entry: 'ios.pc',
+      target: 'swiftui',
+      nodes: [
+        {
+          virtId: 'MobileBranchTree',
+          sourceId: 'MobileBranchTree',
+          kind: 'component',
+          label: 'MobileBranchTree',
+          tagType: 'VStack',
+          children: [
+            {
+              virtId: 'e54bd036-0',
+              sourceId: 'e54bd036-0',
+              kind: 'instance',
+              label: 'mDusk',
+              componentRef: 'art.NativeStyleCard',
+            },
+            {
+              virtId: 'mount-canvas-0',
+              sourceId: 'mount-canvas-0',
+              kind: 'element',
+              label: 'BrushworkMount',
+              tagType: 'Mount',
+            },
+          ],
+        },
+      ],
+    };
+
+    // Native multi-screen shadow child -> dotted Paperclip virtId (NOT hijacked to component name)
+    assert.equal(
+      resolveScopedInspectVirtId(iosTree, 'MobileBranchTree::e54bd036-0/537af52a-0@0'),
+      'e54bd036-0.537af52a-0',
+    );
+    assert.equal(
+      resolveScopedInspectVirtId(iosTree, 'MobileBranchTree::e54bd036-0'),
+      'e54bd036-0',
+    );
+    // Mounted virtual sub-layer -> preserves owning mount virtId
+    assert.equal(
+      resolveScopedInspectVirtId(iosTree, 'mount-canvas-0::boat-layer'),
+      'mount-canvas-0',
+    );
+    // Slash-separated shadow path without screen prefix
+    assert.equal(
+      resolveScopedInspectVirtId(iosTree, 'e54bd036-0/537af52a-0'),
+      'e54bd036-0.537af52a-0',
+    );
+
+    // Shadow child display label uses pcInspectedNode.name instead of raw hex ID
+    const st = {
+      ...initialState,
+      session: { ...initialState.session, pcTree: iosTree },
+      stage: {
+        ...initialState.stage,
+        pcInspectedNode: {
+          virtId: 'e54bd036-0.537af52a-0',
+          sourceId: '537af52a-0',
+          kind: 'element' as const,
+          tag: 'Text',
+          name: 'btnLabel',
+          isReadOnly: true,
+          isFallbackPreview: false,
+          ownerInstanceSourceId: 'e54bd036-0',
+          ownerInstanceVirtId: 'e54bd036-0',
+          styles: {},
+          props: {},
+        },
+      },
+    };
+    assert.equal(
+      selectNodeDisplayLabel(st, 'MobileBranchTree::e54bd036-0/537af52a-0'),
+      'btnLabel',
+    );
+
+    // evaluatedValueToPcExpr preserves tokens, numbers, and raw expressions for Push Overrides to Main
+    assert.deepEqual(
+      evaluatedValueToPcExpr({
+        value: '#f6f3ec',
+        rawExpr: 't.inkPrimary',
+        tokenRef: 't.inkPrimary',
+        origin: { kind: 'override', label: 'Override' },
+      }),
+      { kind: 'var', value: { segments: ['t', 'inkPrimary'] } },
+    );
+    assert.deepEqual(
+      evaluatedValueToPcExpr({
+        value: 13,
+        rawExpr: '13',
+        origin: { kind: 'override', label: 'Override' },
+      }),
+      { kind: 'number', value: 13 },
+    );
   });
 });

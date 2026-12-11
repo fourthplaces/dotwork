@@ -1,5 +1,9 @@
+import { useCallback, useMemo } from 'react';
 import {
+  CanvasMinimap,
   DesignPopover,
+  IconButton,
+  IconPanelRight,
   MultiSelectionPanel,
   PcPropertiesPanel,
   PcStyleMixinInspector,
@@ -8,6 +12,7 @@ import {
   ThreadView,
   TransitionSection,
   TriggersPlaybackSection,
+  type CanvasMinimapFrame,
   type EntityStatesScope,
   type LiveChatOptionsProps,
   type PcInspectorAttrItem,
@@ -22,7 +27,13 @@ import {
   type ThreadViewActivePeer,
   type ThreadViewEntry,
 } from '@dotwork/ui';
-import type { InspectorControlValue, VariantItem } from '@dotwork/stage-protocol';
+import type {
+  InspectorControlValue,
+  Point,
+  RenderEngineRegistry,
+  VariantItem,
+} from '@dotwork/stage-protocol';
+import { isDomSurfaceProject } from '../session/peerSelection.ts';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
 import { resolveEditableBatchPcTargets } from '../session/pcActions.ts';
@@ -40,6 +51,7 @@ import {
   type PcProjectIndex,
 } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
+import { getEngineCapabilities } from '../app/inspector.ts';
 
 const COMMA_JOINED_STYLE_PROPS = new Set([
   'font-family',
@@ -166,8 +178,153 @@ import {
   selectScopedNotes,
 } from '../app/selectors.ts';
 
-export function RightPanel(props: {
+/**
+ * Isolated right-rail canvas minimap subscriber.
+ * Subscribes directly to `s.canvas.transform` so panning/zooming never re-renders `RightPanel`
+ * or `RightDesignerPanel`. Docks below the right inspector panel (with a gap) and stays visible
+ * in the bottom-right corner even when the right sidebar is collapsed.
+ */
+function RightRailMinimap(props: { engineRegistry?: RenderEngineRegistry }) {
+  const send = useSend();
+  const project = useDotwork(selectActiveProject);
+  const transform = useDotwork((s) => s.canvas.transform);
+  const stageSize = useDotwork((s) => s.canvas.size);
+  const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
+  const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
+  const leftPanelWidth = useDotwork((s) => s.workspace.leftPanelWidth);
+  const rightPanelWidth = useDotwork((s) => s.workspace.rightPanelWidth);
+  const stageRects = useDotwork((s) => s.stage.rects);
+  const canvasFrames = useDotwork((s) => s.canvas.frames);
+  const activeFrameId = useDotwork((s) => s.canvas.activeFrameId);
+  const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const pcTree = useDotwork((s) => s.session.pcTree);
+  const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
+
+  const rootTargetId = project?.targetId ?? pcTree?.target ?? null;
+  const rootPlugin =
+    rootTargetId && props.engineRegistry ? props.engineRegistry.get(rootTargetId) ?? null : null;
+  const isSurfaceEngine = isDomSurfaceProject(project);
+
+  const minimapFrames: CanvasMinimapFrame[] = useMemo(() => {
+    if (rootPlugin?.selectionManipulator?.buildFrameHeaders) {
+      const headers = rootPlugin.selectionManipulator.buildFrameHeaders({
+        rects: stageRects,
+        pcInterface,
+        pcTree,
+        selectedEntityId,
+      });
+      if (headers.length > 0) {
+        const selSet = selectedEntityIds.length > 1 ? new Set(selectedEntityIds) : null;
+        return headers.map((fh) => ({
+          id: fh.id,
+          label: fh.label,
+          box: fh.box,
+          selected: fh.selected || Boolean(selSet?.has(fh.id)),
+        }));
+      }
+    }
+    if (canvasFrames.length > 0) {
+      return canvasFrames.map((f) => ({
+        id: f.id,
+        label: f.title,
+        box: { x: f.x, y: f.y, width: f.width, height: f.height },
+        selected: f.id === activeFrameId,
+      }));
+    }
+    if (isSurfaceEngine) {
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (const b of Object.values(stageRects)) {
+        if (!b || b.width <= 0 || b.height <= 0) continue;
+        minX = Math.min(minX, b.x);
+        minY = Math.min(minY, b.y);
+        maxX = Math.max(maxX, b.x + b.width);
+        maxY = Math.max(maxY, b.y + b.height);
+      }
+      if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+        return [
+          {
+            id: 'stage-content',
+            box: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+            selected: false,
+          },
+        ];
+      }
+    } else if (stageSize.width > 0 && stageSize.height > 0) {
+      return [
+        {
+          id: 'stage-content',
+          box: { x: 0, y: 0, width: stageSize.width, height: stageSize.height },
+          selected: false,
+        },
+      ];
+    }
+    return [];
+  }, [
+    rootPlugin,
+    stageRects,
+    pcInterface,
+    pcTree,
+    selectedEntityId,
+    selectedEntityIds,
+    canvasFrames,
+    activeFrameId,
+    isSurfaceEngine,
+    stageSize.width,
+    stageSize.height,
+  ]);
+
+  const wide = stageSize.width > 720;
+  const leftInset = leftPanelOpen && wide ? leftPanelWidth || 280 : 0;
+  const rightInset = rightPanelOpen && wide ? rightPanelWidth || 280 : 0;
+
+  const handleNavigate = useCallback(
+    (worldCenter: Point) => {
+      const z = Math.max(0.05, transform.z || 1);
+      const visLeft = leftInset;
+      const visRight = Math.max(visLeft + 80, stageSize.width - rightInset);
+      const visCenterX = (visLeft + visRight) / 2;
+      const visCenterY = stageSize.height / 2;
+      send({
+        type: 'canvas/transformSet',
+        transform: {
+          x: Math.round(visCenterX - worldCenter.x * z),
+          y: Math.round(visCenterY - worldCenter.y * z),
+          z,
+        },
+      });
+    },
+    [leftInset, rightInset, send, stageSize.height, stageSize.width, transform.z],
+  );
+
+  const handleFitAll = useCallback(() => {
+    send({ type: 'ui/canvasZoomReset' });
+  }, [send]);
+
+  if (minimapFrames.length === 0) return null;
+
+  return (
+    <CanvasMinimap
+      frames={minimapFrames}
+      transform={transform}
+      stageSize={stageSize}
+      leftInset={leftInset}
+      rightInset={rightInset}
+      variant={rightPanelOpen ? 'panel' : 'floating'}
+      width={rightPanelOpen ? rightPanelWidth || 280 : 184}
+      height={rightPanelOpen ? 116 : 104}
+      onNavigate={handleNavigate}
+      onFitAll={handleFitAll}
+    />
+  );
+}
+
+type RightPanelProps = {
   hideChat?: boolean;
+  engineRegistry?: RenderEngineRegistry;
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
   onPreviewVariation?: (variationId: string | null) => void;
   onKeepVariation?: (variationId: string, label: string) => void;
@@ -185,13 +342,50 @@ export function RightPanel(props: {
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
   ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
   resolveBlobUrl?: (sha256: string) => string;
-} = {}) {
+};
+
+/**
+ * Outer visibility gate: when the Right panel is collapsed or in Preview mode, subscribes to ZERO
+ * of the 56 inspector, notes, collaborator, playtest, or `pcInspectedNode` slices!
+ */
+export function RightPanel(props: RightPanelProps = {}) {
+  const send = useSend();
+  const hasProjectAndScope = useDotwork(
+    (s) => Boolean(selectActiveProject(s)) && Boolean(selectActiveScope(s)),
+  );
+  const open = useDotwork((s) => s.workspace.rightPanelOpen);
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
+
+  if (!hasProjectAndScope || previewMode) return null;
+
+  if (!open) {
+    return (
+      <>
+        <div className="dw-panel-reveal dw-panel-reveal--right">
+          <IconButton
+            title="Show panel (⌘])"
+            onClick={() => send({ type: 'ui/panelToggled', side: 'right' })}
+          >
+            <IconPanelRight />
+          </IconButton>
+        </div>
+        <div className="dw-right-rail-minimap-float">
+          <RightRailMinimap engineRegistry={props.engineRegistry} />
+        </div>
+      </>
+    );
+  }
+
+  return <RightPanelOpen {...props} />;
+}
+
+function RightPanelOpen(props: RightPanelProps) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
-  const open = useDotwork((s) => s.workspace.rightPanelOpen);
+  const open = true;
   const width = useDotwork((s) => s.workspace.rightPanelWidth);
-  const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const previewMode = false;
   const activeTab = useDotwork((s) => s.workspace.rightPanelTab);
   const designPopover = useDotwork((s) => s.workspace.designPopover);
   const sessionSources = useDotwork((s) => s.stage.sessionSources);
@@ -417,13 +611,24 @@ export function RightPanel(props: {
   // When an instance (including a root-is-instance wrapper component like `Density01_Current { render DensityColumn(...) }`
   // or a deep-selected shadow child inside an instance) is selected, offer a 1-click jump to its Component Workshop.
   const instanceComponent = (() => {
+    const extractShadowOwnerId = (): string | null => {
+      if (pcInspectedNode?.ownerInstanceSourceId) return pcInspectedNode.ownerInstanceSourceId;
+      if (!selectedEntityId) return null;
+      const afterScope = selectedEntityId.includes('::')
+        ? selectedEntityId.slice(selectedEntityId.indexOf('::') + 2)
+        : selectedEntityId;
+      if (afterScope.includes('/')) return afterScope.split('/')[0]!.replace(/@\d+$/, '');
+      if (afterScope.includes('.')) return afterScope.split('.')[0]!.replace(/@\d+$/, '');
+      return null;
+    };
+    const shadowOwnerId = extractShadowOwnerId();
     const ownerNode =
       selectedPcNode &&
       (selectedPcNode.kind === 'instance' || selectedPcNode.kind === 'component') &&
       selectedPcNode.componentRef
         ? selectedPcNode
-        : selectedEntityId && selectedEntityId.includes('.')
-          ? resolvePcNodeByRuntimeId(pcTree, selectedEntityId.split('.')[0]!, activeSceneIndex)
+        : shadowOwnerId
+          ? resolvePcNodeByRuntimeId(pcTree, shadowOwnerId, activeSceneIndex)
           : null;
     if (
       !ownerNode ||
@@ -433,12 +638,25 @@ export function RightPanel(props: {
       return null;
     }
     const compName = ownerNode.componentRef;
+    const bareName = bareComponentName(compName);
+    const compMeta = pcInterface?.components?.find(
+      (c) => c.name === bareName || c.name === compName,
+    );
     const inspectedMatches =
       pcInspectedNode &&
       (pcInspectedNode.virtId === ownerNode.virtId ||
         pcInspectedNode.ownerInstanceVirtId === ownerNode.virtId);
+    const resolvedFile =
+      (inspectedMatches ? pcInspectedNode.componentFile : null) ??
+      compMeta?.file ??
+      ownerNode.sourceFile ??
+      activeEntryFile ??
+      null;
     return {
       name: compName,
+      file: resolvedFile,
+      propCount: compMeta?.props?.length ?? 0,
+      variantCount: compMeta?.variants?.length ?? 0,
       onGoToComponent: () => {
         enterComponentWorkshop({
           componentName: compName,
@@ -1240,33 +1458,43 @@ export function RightPanel(props: {
           );
         }
       : undefined,
-    onSetPseudoStyleDecl: props.onPcLayerMutate
-      ? (elementId: string, pseudo: string, property: string, rawValue: string) =>
-          props.onPcLayerMutate!(
-            {
-              op: 'setElementPseudoStyleDecl',
-              elementId,
-              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
-              pseudo,
-              property,
-              value: parseRawToPcExpr(rawValue),
-            },
-            `Set ${pseudo} ${property}`,
-          )
-      : undefined,
-    onRemovePseudoStyleDecl: props.onPcLayerMutate
-      ? (elementId: string, pseudo: string, property: string) =>
-          props.onPcLayerMutate!(
-            {
-              op: 'removeElementPseudoStyleDecl',
-              elementId,
-              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
-              pseudo,
-              property,
-            },
-            `Remove ${pseudo} ${property}`,
-          )
-      : undefined,
+    onSetPseudoStyleDecl:
+      props.onPcLayerMutate &&
+      (props.engineRegistry?.get(project?.targetId ?? pcInterface?.target ?? '')?.capabilities
+        .supportsComputedProps ??
+        getEngineCapabilities(project?.targetId ?? pcInterface?.target)?.supportsComputedProps ??
+        true)
+        ? (elementId: string, pseudo: string, property: string, rawValue: string) =>
+            props.onPcLayerMutate!(
+              {
+                op: 'setElementPseudoStyleDecl',
+                elementId,
+                ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                pseudo,
+                property,
+                value: parseRawToPcExpr(rawValue),
+              },
+              `Set ${pseudo} ${property}`,
+            )
+        : undefined,
+    onRemovePseudoStyleDecl:
+      props.onPcLayerMutate &&
+      (props.engineRegistry?.get(project?.targetId ?? pcInterface?.target ?? '')?.capabilities
+        .supportsComputedProps ??
+        getEngineCapabilities(project?.targetId ?? pcInterface?.target)?.supportsComputedProps ??
+        true)
+        ? (elementId: string, pseudo: string, property: string) =>
+            props.onPcLayerMutate!(
+              {
+                op: 'removeElementPseudoStyleDecl',
+                elementId,
+                ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                pseudo,
+                property,
+              },
+              `Remove ${pseudo} ${property}`,
+            )
+        : undefined,
     onSetGlobalStyleDecl: props.onPcLayerMutate
       ? (nodeId: string, globalTarget: string, property: string, rawValue: string) =>
           props.onPcLayerMutate!(
@@ -1817,6 +2045,7 @@ export function RightPanel(props: {
       open={open}
       width={width}
       onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'right', width: nextWidth })}
+      belowPanel={<RightRailMinimap engineRegistry={props.engineRegistry} />}
       activeTab={props.hideChat && activeTab === 'chat' ? 'design' : activeTab}
       hideChat={props.hideChat}
       scopeTitle={

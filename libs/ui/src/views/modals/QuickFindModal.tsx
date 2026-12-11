@@ -22,6 +22,7 @@ import {
   IconFolderOpen,
   IconPlus,
   IconSearch,
+  IconSliders,
   IconSparkles,
   IconToken,
 } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
@@ -39,8 +40,13 @@ import {
 } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
 import { ComponentLivePreviewImage } from '../panels/ComponentPreviewTile.tsx';
 import { DOTWORK_COMPONENT_DRAG_MIME } from '../stage/ToolsLayer.tsx';
+import {
+  buildQuickFindIndex,
+  searchQuickFindIndex,
+  type SearchBucketId,
+} from './quickFindIndex.ts';
 
-export type QuickFindItemKind = 'component' | 'file' | 'folder' | 'token';
+export type QuickFindItemKind = 'component' | 'file' | 'folder' | 'token' | 'command';
 
 export interface QuickFindItem {
   id: string;
@@ -52,8 +58,20 @@ export interface QuickFindItem {
   subtitle?: string;
   /** Target engine/platform (`html`, `swiftui`, `any`, etc.). */
   target?: string;
-  /** For tokens: resolved value (e.g. `#85aed1`, `14px`). */
+  /** For tokens: resolved value (e.g. `#85aed1`, `14px`). For commands: TOML snippet / action key. */
   tokenValue?: string;
+  /** For commands / AI Standards: human-readable description shown in the Spotlight preview pane. */
+  description?: string;
+  /** For commands / AI Standards: live state pill (e.g. `"AA+"`, `"On"`, `"Off"`, `"⌘,"`). */
+  statusBadge?: string;
+  /** For commands / AI Standards: true when enabled/active. */
+  statusActive?: boolean;
+  /** For commands: keep Spotlight open after executing (e.g. cycling a dial). */
+  keepOpenOnSelect?: boolean;
+  /** Extra search terms matched in Spotlight (e.g. `"a11y"`, `"wcag"`, `"lint"`, `"contrast"`). */
+  keywords?: string[];
+  /** Optional explicit semantic concept buckets (`a11y`, `properties`, `colors`, `craft`, etc.). */
+  buckets?: SearchBucketId[];
   /** For files: exported components/styles/tokens inside this file. */
   fileExports?: Array<{ kind: 'component' | 'token' | 'style'; name: string; detail?: string }>;
   /** For folders: immediate child files inside this folder. */
@@ -68,6 +86,8 @@ export interface QuickFindModalProps {
   previewProvider?: ComponentPreviewProvider | null;
   previewRevision?: number;
   defaultTargetId?: string;
+  /** Optional initial query pre-populated when opening Spotlight (e.g. `"AI Standards"` for `⌘,`). */
+  initialQuery?: string;
   /** Optional global `⌘/` & `⌘K` toggle handler owned by the audited key listener boundary. */
   onToggleOpen?: () => void;
   onClose: () => void;
@@ -80,6 +100,10 @@ export interface QuickFindModalProps {
   onDragEndItem?: () => void;
   /** Always-present `Ask AI` action inside the Spotlight header. */
   onAskAi?: (prompt: string) => void;
+  /** Optional custom interactive right-pane renderer for `command` items (AI Standards, Properties, etc.). */
+  renderCommandPreview?: (item: QuickFindItem, query: string) => React.ReactNode;
+  /** Optional `⌘,` shortcut handler that opens Spotlight directly onto `AI Standards`. */
+  onOpenSettingsShortcut?: () => void;
 }
 
 function isCssColor(value?: string): boolean {
@@ -325,6 +349,8 @@ const QuickFindRow = memo(function QuickFindRow(props: {
           ) : (
             <IconToken size="sm" />
           )
+        ) : item.kind === 'command' ? (
+          <IconSliders size="sm" />
         ) : (
           <IconFile size="sm" />
         )
@@ -338,7 +364,7 @@ const QuickFindRow = memo(function QuickFindRow(props: {
             color:
               isActive && item.kind === 'component'
                 ? 'var(--dw-prop, #c2ade0)'
-                : isActive && item.kind === 'token'
+                : isActive && (item.kind === 'token' || item.kind === 'command')
                   ? 'var(--dw-accent, #85aed1)'
                   : undefined,
           }}
@@ -347,7 +373,9 @@ const QuickFindRow = memo(function QuickFindRow(props: {
         </span>
       }
       trailing={
-        isActive && usable && canRunUse ? (
+        item.kind === 'command' && item.statusBadge ? (
+          <KitBadge tone={item.statusActive ? 'live' : 'neutral'}>{item.statusBadge}</KitBadge>
+        ) : isActive && usable && canRunUse ? (
           <KitIconButton
             size="xs"
             tone="accent"
@@ -374,25 +402,6 @@ const QuickFindRow = memo(function QuickFindRow(props: {
     />
   );
 });
-
-function scoreMatch(item: QuickFindItem, query: string): number {
-  const q = query.trim().toLowerCase();
-  if (!q) return 1;
-  const name = item.name.toLowerCase();
-  const path = item.path.toLowerCase();
-  const val = (item.tokenValue ?? '').toLowerCase();
-  if (name === q) return 100;
-  if (name.startsWith(q)) return 80;
-  if (name.includes(q)) return 60;
-  if (path.includes(q)) return 40;
-  if (val.includes(q)) return 25;
-  // Subsequence fuzzy score
-  let qi = 0;
-  for (let i = 0; i < name.length && qi < q.length; i += 1) {
-    if (name[i] === q[qi]) qi += 1;
-  }
-  return qi === q.length ? 15 : 0;
-}
 
 function ComponentLivePreview(props: {
   item: QuickFindItem;
@@ -445,6 +454,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
     previewProvider,
     previewRevision,
     defaultTargetId = 'html',
+    initialQuery = '',
     onToggleOpen,
     onClose,
     onGoToSource,
@@ -452,9 +462,11 @@ export function QuickFindModal(props: QuickFindModalProps) {
     onDragStartItem,
     onDragEndItem,
     onAskAi,
+    renderCommandPreview,
+    onOpenSettingsShortcut,
   } = props;
 
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const [aiMode, setAiMode] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -468,13 +480,12 @@ export function QuickFindModal(props: QuickFindModalProps) {
     onClose();
   }, [onClose]);
 
-  const sections = useMemo(() => {
-    const scored = items
-      .map((item) => ({ item, score: scoreMatch(item, query) }))
-      .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
-      .map((entry) => entry.item);
+  const searchIndex = useMemo(() => buildQuickFindIndex(items), [items]);
 
+  const sections = useMemo(() => {
+    const scored = searchQuickFindIndex(searchIndex, query).map((entry) => entry.item);
+
+    const commands = scored.filter((i) => i.kind === 'command').slice(0, query.trim() ? 10 : 4);
     const components = scored.filter((i) => i.kind === 'component').slice(0, 14);
     const foldersAndFiles = scored
       .filter((i) => i.kind === 'folder' || i.kind === 'file')
@@ -482,12 +493,18 @@ export function QuickFindModal(props: QuickFindModalProps) {
     const tokens = scored.filter((i) => i.kind === 'token').slice(0, 14);
 
     const out: Array<{ id: string; title: string; items: QuickFindItem[] }> = [];
+    if (query.trim() && commands.length > 0) {
+      out.push({ id: 'commands', title: 'AI STANDARDS & COMMANDS', items: commands });
+    }
     if (components.length > 0) out.push({ id: 'components', title: 'COMPONENTS', items: components });
     if (foldersAndFiles.length > 0)
       out.push({ id: 'files', title: 'FOLDERS & FILES', items: foldersAndFiles });
     if (tokens.length > 0) out.push({ id: 'tokens', title: 'TOKENS', items: tokens });
+    if (!query.trim() && commands.length > 0) {
+      out.push({ id: 'commands', title: 'AI STANDARDS & COMMANDS', items: commands });
+    }
     return out;
-  }, [items, query]);
+  }, [query, searchIndex]);
 
   const flatItems = useMemo(() => sections.flatMap((s) => s.items), [sections]);
 
@@ -545,7 +562,9 @@ export function QuickFindModal(props: QuickFindModalProps) {
   const handleSelectRow = useCallback(
     (item: QuickFindItem) => {
       onGoToSource(item);
-      resetAndClose();
+      if (!item.keepOpenOnSelect) {
+        resetAndClose();
+      }
     },
     [onGoToSource, resetAndClose],
   );
@@ -562,6 +581,20 @@ export function QuickFindModal(props: QuickFindModalProps) {
     (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const k = e.key.toLowerCase();
+        if (k === ',' && !e.shiftKey && onOpenSettingsShortcut) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (open && query.trim().toLowerCase() === 'ai standards') {
+            resetAndClose();
+          } else {
+            setQuery('AI Standards');
+            setAiMode(false);
+            setActiveIndex(0);
+            setDragging(false);
+            if (!open) onOpenSettingsShortcut();
+          }
+          return;
+        }
         if (k === '/' || k === 'k') {
           const active = document.activeElement as HTMLElement | null;
           const inEditable =
@@ -626,7 +659,9 @@ export function QuickFindModal(props: QuickFindModalProps) {
         }
         if (activeItem) {
           onGoToSource(activeItem);
-          resetAndClose();
+          if (!activeItem.keepOpenOnSelect) {
+            resetAndClose();
+          }
         } else if (query.trim() && onAskAi) {
           onAskAi(query.trim());
           resetAndClose();
@@ -639,6 +674,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
       flatItems.length,
       onAskAi,
       onGoToSource,
+      onOpenSettingsShortcut,
       onToggleOpen,
       onUseItem,
       open,
@@ -695,7 +731,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
               placeholder={
                 aiMode
                   ? 'Ask AI anything about components, files, or tokens…'
-                  : 'Search components, files, folders, tokens…'
+                  : 'Search components, files, tokens — or try "a11y", "properties", "craft"…'
               }
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -1021,6 +1057,66 @@ export function QuickFindModal(props: QuickFindModalProps) {
                   </KitText>
                 </div>
               </>
+            ) : activeItem.kind === 'command' ? (
+              renderCommandPreview ? (
+                <>{renderCommandPreview(activeItem, query)}</>
+              ) : (
+              <>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 12,
+                    padding: 16,
+                    borderRadius: 10,
+                    background: 'var(--dw-bgPanel, var(--dw-panel))',
+                    border: '1px solid var(--dw-border, rgba(255,255,255,0.1))',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <IconSliders size="sm" />
+                      <KitText role="body" tone="primary" weight="semibold">
+                        {activeItem.name}
+                      </KitText>
+                    </span>
+                    {activeItem.statusBadge ? (
+                      <KitBadge tone={activeItem.statusActive ? 'live' : 'neutral'}>
+                        {activeItem.statusBadge}
+                      </KitBadge>
+                    ) : null}
+                  </div>
+                  {activeItem.description ? (
+                    <KitText role="caption" tone="secondary">
+                      {activeItem.description}
+                    </KitText>
+                  ) : null}
+                  {activeItem.tokenValue ? (
+                    <div
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 6,
+                        background: 'var(--dw-bgPanelSubtle, rgba(0,0,0,0.22))',
+                        border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
+                        fontFamily: 'var(--dw-fontMono, monospace)',
+                        fontSize: 11,
+                        color: 'var(--dw-inkSecondary, #b8c2ce)',
+                      }}
+                    >
+                      {activeItem.tokenValue}
+                    </div>
+                  ) : null}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <KitText role="caption" tone="muted">
+                    {activeItem.keepOpenOnSelect ? 'Press ↵ to cycle or toggle' : 'Press ↵ to open'}
+                  </KitText>
+                  <KitText role="small" tone="live">
+                    Synced to dotwork.toml
+                  </KitText>
+                </div>
+              </>
+              )
             ) : (
               <>
                 {isCssColor(activeItem.tokenValue) ? (
@@ -1066,7 +1162,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
                           >
                             <span
                               style={{
-                                fontSize: 'var(--dw-textMicro, 10.5px)',
+                                fontSize: 'var(--dw-textMicro, 11px)',
                                 fontWeight: 600,
                                 letterSpacing: '0.06em',
                                 color: swatch.fgMuted,
@@ -1077,7 +1173,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
                             </span>
                             <span
                               style={{
-                                fontSize: 'var(--dw-textMicro, 10.5px)',
+                                fontSize: 'var(--dw-textMicro, 11px)',
                                 fontWeight: 600,
                                 padding: '2px 7px',
                                 borderRadius: 999,
@@ -1110,7 +1206,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
                             </span>
                             <span
                               style={{
-                                fontSize: 'var(--dw-textCaption, 12.5px)',
+                                fontSize: 'var(--dw-textCaption, 13px)',
                                 fontFamily: 'var(--dw-fontMono, monospace)',
                                 color: swatch.fgMuted,
                               }}

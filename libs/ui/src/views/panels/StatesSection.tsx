@@ -69,7 +69,13 @@ export type StatesSectionProps = {
   /** Optional component scope label shown in the Variant bar header (e.g. `TheBoat`). */
   scopeLabel?: string | null;
   /** When a component instance is selected, offers a 1-click jump to its Component definition. */
-  instanceComponent?: { name: string; onGoToComponent: () => void } | null;
+  instanceComponent?: {
+    name: string;
+    file?: string | null;
+    propCount?: number;
+    variantCount?: number;
+    onGoToComponent: () => void;
+  } | null;
   /** When an entity with multi-form states (e.g. Perched / Gliding / Lifting) is selected, show its Form switcher. */
   entityStates?: EntityStatesScope | null;
   /** Optional Paperclip Preview Environment bar (Light/Dark, orthogonal Page × Accent, A11y prefs, device widths). */
@@ -208,7 +214,7 @@ function PreviewEnvironmentBar({ env }: { env: PreviewEnvProps }) {
       : '1px solid var(--dw-border, rgba(255,255,255,0.1))',
     background: active ? 'var(--dw-accentSoft, rgba(133,174,209,0.14))' : 'transparent',
     color: 'inherit',
-    fontSize: 10,
+    fontSize: 'var(--dw-textMicro, 11px)',
     fontWeight: active ? 600 : 500,
     cursor: 'pointer',
     whiteSpace: 'nowrap',
@@ -223,7 +229,7 @@ function PreviewEnvironmentBar({ env }: { env: PreviewEnvProps }) {
     border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
     background: 'var(--dw-surface, rgba(255,255,255,0.04))',
     color: 'inherit',
-    fontSize: 10.5,
+    fontSize: 'var(--dw-textMicro, 11px)',
     outline: 'none',
     cursor: 'pointer',
   };
@@ -495,29 +501,52 @@ export function StatesSection(props: StatesSectionProps) {
     }
   }
 
-  const instanceLinkSection = props.instanceComponent ? (
-    <section className="dw-insp-section dw-states-section" data-testid="instance-component-section">
-      <div className="dw-insp-section-head">
-        <span className="dw-insp-section-title">Component</span>
-        <button
-          type="button"
-          className="dw-states-scope-tag"
-          data-testid="instance-go-to-component-btn"
-          title={`Open ${props.instanceComponent.name} component to edit or add variants`}
-          style={{
-            cursor: 'pointer',
-            background: 'transparent',
-            border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
-            borderRadius: 5,
-            padding: '2px 7px',
-          }}
-          onClick={props.instanceComponent.onGoToComponent}
-        >
-          {props.instanceComponent.name} ↗
-        </button>
-      </div>
-    </section>
-  ) : null;
+  const instanceLinkSection = props.instanceComponent
+    ? (() => {
+        const ic = props.instanceComponent;
+        const metaParts: string[] = [];
+        if (ic.file) {
+          const base = ic.file.split('/').pop() ?? ic.file;
+          metaParts.push(base);
+        }
+        if (typeof ic.propCount === 'number' && ic.propCount > 0) {
+          metaParts.push(`${ic.propCount} ${ic.propCount === 1 ? 'prop' : 'props'}`);
+        }
+        if (typeof ic.variantCount === 'number' && ic.variantCount > 0) {
+          metaParts.push(`${ic.variantCount} ${ic.variantCount === 1 ? 'variant' : 'variants'}`);
+        }
+        const metaText = metaParts.length > 0 ? metaParts.join(' · ') : 'Component instance';
+        return (
+          <section className="dw-insp-section dw-states-section" data-testid="instance-component-section">
+            <div className="dw-insp-section-head">
+              <span className="dw-insp-section-title">Component</span>
+            </div>
+            <div className="dw-instance-card">
+              <div className="dw-instance-card-glyph" aria-hidden="true">
+                ◇
+              </div>
+              <div className="dw-instance-card-body">
+                <div className="dw-instance-card-name" title={ic.name}>
+                  {ic.name}
+                </div>
+                <div className="dw-instance-card-meta" title={metaText}>
+                  {metaText}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="dw-instance-card-btn"
+                data-testid="instance-go-to-component-btn"
+                title={`Open ${ic.name} main component`}
+                onClick={ic.onGoToComponent}
+              >
+                Main ↗
+              </button>
+            </div>
+          </section>
+        );
+      })()
+    : null;
 
   if (
     checkableVariants.length === 0 &&
@@ -697,7 +726,7 @@ export function StatesSection(props: StatesSectionProps) {
                       outline: 'none',
                       background: 'transparent',
                       color: 'var(--dw-ink-primary, var(--dw-ink))',
-                      fontSize: 11.5,
+                      fontSize: 'var(--dw-textSmall, 12px)',
                     }}
                   />
                 </div>

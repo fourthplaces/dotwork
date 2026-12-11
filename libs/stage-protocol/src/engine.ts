@@ -837,6 +837,9 @@ export type EngineFrameHeader = {
   label: string;
   box: Box;
   selected: boolean;
+  /** Optional native raster pixel dimensions (e.g. `@3x` Retina preview PNG) for pixel-level zoom & grid pitch. */
+  pixelWidth?: number;
+  pixelHeight?: number;
 };
 
 /**
