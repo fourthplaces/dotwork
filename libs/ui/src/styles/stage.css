@@ -1025,10 +1025,14 @@
   box-shadow:
     0 0 0 1px rgba(10, 12, 16, 0.6),
     0 0 18px rgba(110, 231, 183, 0.25);
-  transition: left 140ms ease, top 140ms ease, width 140ms ease, height 140ms ease;
 }
 
 .dw-selectable--peer .dw-selectable-chip {
+  top: calc(100% + 6px);
+  left: auto;
+  right: -1px;
+  border-radius: 999px;
+  padding: 2px 9px;
   background: #6ee7b7;
   color: #062119;
   border: 1px solid rgba(6, 33, 25, 0.35);
@@ -1937,20 +1941,12 @@
 
 .dw-artboard-preloader-header {
   position: absolute;
-  left: 0;
-  bottom: calc(100% + 6px);
+  right: 0;
+  top: calc(100% + 6px);
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: max(100%, 240px);
   white-space: nowrap;
-}
-
-.dw-artboard-preloader-title {
-  font-size: 11px;
-  font-weight: 600;
-  color: rgba(243, 241, 236, 0.88);
-  letter-spacing: -0.01em;
 }
 
 .dw-artboard-preloader-agent {
@@ -2073,37 +2069,16 @@
   border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-.dw-artboard-preloader-badge {
+.dw-artboard-preloader-spinner {
   position: relative;
   z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  max-width: calc(100% - 16px);
-  padding: 5px 10px;
+  width: 18px;
+  height: 18px;
   border-radius: 999px;
-  background: rgba(14, 16, 22, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-}
-
-.dw-artboard-preloader-spinner {
-  width: 11px;
-  height: 11px;
-  border-radius: 999px;
-  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
   border-top-color: #7dd3fc;
   flex-shrink: 0;
-  animation: dw-preloader-spin 0.85s linear infinite;
-}
-
-.dw-artboard-preloader-status {
-  font-size: 10px;
-  font-weight: 500;
-  color: rgba(243, 241, 236, 0.88);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  animation: dw-preloader-spin 0.9s linear infinite;
 }
 
 /* ── Inline Selection Direct Prompt Chips & Ink Dots ── */

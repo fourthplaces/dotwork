@@ -315,17 +315,12 @@ export function resolvePeerSelectionBoxes(params: {
     const pixelBox: Box = isSurfaceEngine
       ? { x: rawBox.x, y: rawBox.y, width: rawBox.width, height: rawBox.height }
       : normalizedBoxToStage(rawBox, stageSize);
-    const activityHint =
-      peer.activity?.label && peer.activity.label !== displayTarget
-        ? peer.activity.label
-        : displayTarget;
-
     out.push({
       id: `${peer.id}:${rectKey}`,
       peerId: peer.id,
       targetKey: `${peer.id}:${rectKey}:${rawBox.x}:${rawBox.y}`,
       entityId: matchedEntityId,
-      label: `${peer.name} · ${activityHint}`,
+      label: peer.name,
       box: pixelBox,
       accentColor: peerNameColor(peer.name, peer.id),
     });

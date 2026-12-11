@@ -1385,11 +1385,8 @@ function ToolsLayerInner(props: ToolsLayerProps) {
         const chipInk = pending.accentColor?.chipInk ?? '#0a0b0e';
         const radius = Math.max(6, Math.min(20, Math.round(14 * props.transform.z)));
         const settling = pending.phase === 'settling';
-        const showCenterBadge = sw >= 96 && sh >= 64;
+        const showSpinner = sw >= 48 && sh >= 48;
         const showWireframe = sw >= 100 && sh >= 110;
-        const statusText =
-          pending.label?.trim() ||
-          (pending.model ? `Generating · ${pending.model}` : 'Synthesizing screen…');
         return (
           <div
             key={`pending-artboard-${pending.id}`}
@@ -1416,7 +1413,6 @@ function ToolsLayerInner(props: ToolsLayerProps) {
             }}
           >
             <div className="dw-artboard-preloader-header">
-              <span className="dw-artboard-preloader-title">{pending.name}</span>
               <span
                 className="dw-artboard-preloader-agent"
                 style={{ background: chipBg, color: chipInk }}
@@ -1455,11 +1451,12 @@ function ToolsLayerInner(props: ToolsLayerProps) {
                   </div>
                 </div>
               ) : null}
-              {showCenterBadge ? (
-                <div className="dw-artboard-preloader-badge">
-                  <span className="dw-artboard-preloader-spinner" style={{ borderTopColor: accent }} />
-                  <span className="dw-artboard-preloader-status">{statusText}</span>
-                </div>
+              {showSpinner ? (
+                <span
+                  className="dw-artboard-preloader-spinner"
+                  style={{ borderTopColor: accent }}
+                  aria-hidden="true"
+                />
               ) : null}
             </div>
           </div>

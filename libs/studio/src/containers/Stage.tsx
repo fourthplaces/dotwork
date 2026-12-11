@@ -280,12 +280,14 @@ export function Stage(props: {
         accentColor: peerNameColor(item.agentName, item.id),
       }));
   }, [rawPendingArtboards, localActivePcPath]);
-  // Avoid overlapping a peer selection header directly on top of an active Artboard Preloader.
+  // Avoid overlapping a peer selection badge directly on top of an active Artboard Preloader.
   const visiblePeerSelections = useMemo(() => {
     if (pendingArtboards.length === 0) return peerSelections;
-    const pendingNames = pendingArtboards.map((p) => p.name);
     return peerSelections.filter(
-      (sel) => !pendingNames.some((n) => sel.id === n || sel.label.includes(n)),
+      (sel) =>
+        !pendingArtboards.some(
+          (p) => sel.id === p.name || sel.label === p.agentName || sel.label.includes(p.name),
+        ),
     );
   }, [peerSelections, pendingArtboards]);
   const peerCursors = useMemo(() => {
