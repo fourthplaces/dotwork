@@ -667,9 +667,50 @@ impl SessionStore {
             }
         });
 
+        let url = format!("http://{addr}/matrix.html");
+        let source = if is_candidate {
+            "headless-chrome-candidate"
+        } else {
+            "headless-chrome"
+        };
+
+        // Fast path (T64 Wave 2): render in an isolated BrowserContext on the warm persistent
+        // Chrome CDP pool (1 page load -> both JSON oracle reports + PNG in ~100-180ms).
+        let cdp_req = crate::cdp_pool::CdpRenderRequest::new(
+            url.clone(),
+            sheet_w as u32,
+            sheet_h as u32,
+            has_custom_engines,
+        );
+        if let Ok(Some(cdp_out)) = self.cdp_pool.render(&cdp_req).await {
+            let _ = shutdown_tx.send(());
+            let _ = srv_handle.await;
+            let layout_report = merge_engine_into_layout_report(
+                cdp_out.matrix_report,
+                cdp_out.engine_report,
+                has_custom_engines,
+                &bundle_errors,
+            );
+            return Ok(Some(CaptureOutput {
+                frames: vec![crate::filmstrip::CapturedFrame {
+                    label: if is_candidate {
+                        "candidate".to_string()
+                    } else {
+                        "matrix".to_string()
+                    },
+                    png_bytes: cdp_out.png_bytes.clone(),
+                }],
+                contact_sheet_png: Some(cdp_out.png_bytes),
+                metrics: None,
+                source: source.to_string(),
+                layout_report,
+            }));
+        }
+
+        // Resilient fallback: one-shot headless Chrome CLI (`--dump-dom` + `--screenshot`)
+        // when CDP fails to connect on unusual sandboxed hosts.
         let profile_dir = tmp_dir.path().join("chrome-profile");
         let out_png = tmp_dir.path().join("capture.png");
-        let url = format!("http://{addr}/matrix.html");
 
         let mut base_chrome_args: Vec<String> = vec![
             "--headless=new".to_string(),
@@ -698,7 +739,7 @@ impl SessionStore {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        let mut layout_report = match tokio::time::timeout(
+        let (dom_rep, dom_eng) = match tokio::time::timeout(
             std::time::Duration::from_secs(8),
             dump_cmd.output(),
         )
@@ -706,37 +747,19 @@ impl SessionStore {
         {
             Ok(Ok(out)) if out.status.success() => {
                 let dom = String::from_utf8_lossy(&out.stdout);
-                let mut rep = extract_matrix_report_json_from_dom(&dom);
-                let eng = extract_dom_json_script(&dom, "dw-engine-report");
-                if has_custom_engines || !bundle_errors.is_empty() || eng.is_some() {
-                    let eng_passed = eng
-                        .as_ref()
-                        .and_then(|e| e.get("passed").and_then(|v| v.as_bool()))
-                        .unwrap_or(!has_custom_engines)
-                        && bundle_errors.is_empty();
-                    if let Some(Value::Object(ref mut map)) = rep {
-                        if let Some(e) = eng {
-                            map.insert("engineReport".to_string(), e);
-                        }
-                        if !bundle_errors.is_empty() {
-                            map.insert("engineBundleErrors".to_string(), json!(bundle_errors));
-                        }
-                        if !eng_passed {
-                            let prev = map.get("failedCount").and_then(|v| v.as_u64()).unwrap_or(0);
-                            map.insert("failedCount".to_string(), json!(prev.max(1)));
-                        }
-                    }
-                }
-                rep
+                (
+                    extract_matrix_report_json_from_dom(&dom),
+                    extract_dom_json_script(&dom, "dw-engine-report"),
+                )
             }
-            _ => None,
+            _ => (None, None),
         };
-        if layout_report.is_none() && !bundle_errors.is_empty() {
-            layout_report = Some(json!({
-                "failedCount": 1,
-                "engineBundleErrors": bundle_errors,
-            }));
-        }
+        let layout_report = merge_engine_into_layout_report(
+            dom_rep,
+            dom_eng,
+            has_custom_engines,
+            &bundle_errors,
+        );
 
         // 2. Capture crisp real-browser PNG contact sheet over loopback (8s timeout).
         let mut cmd = tokio::process::Command::new(&chrome);
@@ -757,11 +780,6 @@ impl SessionStore {
             return Ok(None);
         }
         let png = std::fs::read(&out_png).map_err(|e| format!("read capture png: {e}"))?;
-        let source = if is_candidate {
-            "headless-chrome-candidate"
-        } else {
-            "headless-chrome"
-        };
         Ok(Some(CaptureOutput {
             frames: vec![crate::filmstrip::CapturedFrame {
                 label: if is_candidate { "candidate".to_string() } else { "matrix".to_string() },
@@ -773,6 +791,40 @@ impl SessionStore {
             layout_report,
         }))
     }
+}
+
+fn merge_engine_into_layout_report(
+    mut rep: Option<Value>,
+    eng: Option<Value>,
+    has_custom_engines: bool,
+    bundle_errors: &[Value],
+) -> Option<Value> {
+    if has_custom_engines || !bundle_errors.is_empty() || eng.is_some() {
+        let eng_passed = eng
+            .as_ref()
+            .and_then(|e| e.get("passed").and_then(|v| v.as_bool()))
+            .unwrap_or(!has_custom_engines)
+            && bundle_errors.is_empty();
+        if let Some(Value::Object(ref mut map)) = rep {
+            if let Some(e) = eng {
+                map.insert("engineReport".to_string(), e);
+            }
+            if !bundle_errors.is_empty() {
+                map.insert("engineBundleErrors".to_string(), json!(bundle_errors));
+            }
+            if !eng_passed {
+                let prev = map.get("failedCount").and_then(|v| v.as_u64()).unwrap_or(0);
+                map.insert("failedCount".to_string(), json!(prev.max(1)));
+            }
+        }
+    }
+    if rep.is_none() && !bundle_errors.is_empty() {
+        rep = Some(json!({
+            "failedCount": 1,
+            "engineBundleErrors": bundle_errors,
+        }));
+    }
+    rep
 }
 
 fn extract_matrix_report_json_from_dom(dom: &str) -> Option<Value> {
@@ -923,27 +975,5 @@ fn prepare_server_matrix_custom_engines(
 }
 
 fn discover_headless_chrome_bin() -> Option<PathBuf> {
-    if std::env::var("DOTWORK_DISABLE_HEADLESS_CHROME").is_ok_and(|v| v == "1" || v == "true") {
-        return None;
-    }
-    if let Ok(explicit) = std::env::var("CHROME_PATH") {
-        let p = PathBuf::from(explicit.trim());
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    for candidate in [
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        "/usr/bin/google-chrome",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-    ] {
-        let p = PathBuf::from(candidate);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    crate::cdp_pool::discover_headless_chrome_bin()
 }

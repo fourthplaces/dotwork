@@ -619,6 +619,7 @@ pub struct SessionStore {
     reactors: Arc<WorkspaceReactorRegistry>,
     live_bridge: Arc<LiveStudioBridge>,
     fallback_renderer: Option<Arc<dyn FrameRenderer>>,
+    cdp_pool: Arc<crate::cdp_pool::ChromeCdpPool>,
     active_exports: Mutex<HashMap<String, (String, ExportFormat)>>,
     active_turns: Mutex<HashMap<String, ActiveTurnHandle>>,
     feedback: Arc<crate::feedback::FeedbackStore>,
@@ -670,6 +671,7 @@ impl SessionStore {
             reactors: Arc::new(WorkspaceReactorRegistry::with_builtins()),
             live_bridge: shared_live_bridge(),
             fallback_renderer,
+            cdp_pool: crate::cdp_pool::ChromeCdpPool::new(),
             active_exports: Mutex::new(HashMap::new()),
             active_turns: Mutex::new(HashMap::new()),
             feedback: Arc::new(crate::feedback::FeedbackStore::from_env()),
@@ -699,6 +701,11 @@ impl SessionStore {
 
     pub fn record_verify_success(&self, scope_key: &str) {
         self.stall_breaker.lock().record_success(scope_key);
+    }
+
+    /// Returns the shared warm persistent headless Chrome CDP pool for visual verification.
+    pub fn cdp_pool(&self) -> &Arc<crate::cdp_pool::ChromeCdpPool> {
+        &self.cdp_pool
     }
 
     /// Compact `_meta.inbox` summary for MCP responses whenever a session has open Room threads

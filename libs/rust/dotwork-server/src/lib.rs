@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cdp_pool;
 pub mod channel;
 pub mod channel_client;
 pub mod channel_routes;
@@ -41,6 +42,7 @@ mod watch;
 pub mod workspace_reactors;
 pub mod workspace_store;
 
+pub use cdp_pool::{CdpPoolStats, CdpRenderRequest, CdpRenderResult, ChromeCdpPool};
 pub use code_bundler::{
     bundle_code_entry, find_esbuild_binary, normalize_code_path, BundleOutput, BundleTarget,
     CodeDiagnostic,
