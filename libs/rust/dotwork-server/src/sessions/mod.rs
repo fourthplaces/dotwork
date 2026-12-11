@@ -1812,6 +1812,9 @@ impl SessionStore {
         self.surface_host_bindings
             .lock()
             .retain(|_, sid| sid != session_id);
+        self.stall_breaker
+            .lock()
+            .clear_prefix(&format!("{session_id}:"));
         crate::surface_runner::close_session_runners(session_id);
         self.emit(session_id, "session_closed", 0, json!({ "sessionId": session_id }));
         Ok(())

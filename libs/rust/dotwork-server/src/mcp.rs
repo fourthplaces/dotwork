@@ -2805,15 +2805,16 @@ pub async fn dispatch_session_tool(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let allowed = store.allowed_roots();
             let mut reg = if let Some(sid) = sid_opt {
                 if let Some(root) = store.session_workspace_root(sid) {
-                    dotwork_paperclip::dotwork_schema_registry_for_dir(&root)
+                    dotwork_paperclip::dotwork_schema_registry_for_dir_bounded(&root, &allowed)
                 } else {
                     dotwork_paperclip::dotwork_schema_registry()
                 }
             } else {
                 let mut r = dotwork_paperclip::dotwork_schema_registry();
-                for root in store.allowed_roots() {
+                for root in &allowed {
                     let engines_dir = root.join("engines");
                     if let Ok(entries) = std::fs::read_dir(&engines_dir) {
                         for entry in entries.flatten() {
@@ -3768,8 +3769,9 @@ export default plugin;
                         );
                     }
                 }
+                let allowed = store.allowed_roots();
                 let mut reg = if let Some(root) = store.session_workspace_root(&sid) {
-                    dotwork_paperclip::dotwork_schema_registry_for_dir(&root)
+                    dotwork_paperclip::dotwork_schema_registry_for_dir_bounded(&root, &allowed)
                 } else {
                     dotwork_paperclip::dotwork_schema_registry()
                 };

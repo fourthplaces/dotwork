@@ -365,7 +365,7 @@ pub fn validate_type_expr(
                 return;
             }
             if path.segments.len() == 1 && path.segments[0] == "choice" {
-                // Legitimate legacy `dotwork/skin` choice param syntax (`prop x: choice = "a" where { options: [...] }`).
+                // Legacy choice-parameter syntax (`prop x: choice = "a" where { options: [...] }`).
                 return;
             }
             if path.segments.len() >= 2

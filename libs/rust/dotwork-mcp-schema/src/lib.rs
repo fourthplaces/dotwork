@@ -490,6 +490,10 @@ impl StallBreaker {
     pub fn record_success(&mut self, scope_key: &str) {
         self.recent.retain(|(k, _)| k != scope_key);
     }
+
+    pub fn clear_prefix(&mut self, prefix: &str) {
+        self.recent.retain(|(k, _)| !k.starts_with(prefix));
+    }
 }
 
 /// Convert flat `dotwork_refactor` tool arguments (`op`, `file`, `targetFile`, `component`,

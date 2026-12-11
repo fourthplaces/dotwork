@@ -4791,6 +4791,12 @@ mod surface_isolation_tests {
         assert!(!is_read_only_surface_route(&Method::GET, "/api/dotwork/sessions/sess-1/tx"));
         assert!(!is_read_only_surface_route(&Method::GET, "/studio/"));
         assert!(!is_read_only_surface_route(&Method::POST, "/mcp"));
+        assert!(!is_read_only_surface_route(&Method::GET, "/mcp"));
+        assert!(!is_read_only_surface_route(&Method::GET, "/api/dotwork/mcp"));
+        assert!(!is_read_only_surface_route(
+            &Method::GET,
+            "/api/dotwork/sessions/sess-1/runtime-errors"
+        ));
         assert!(is_mutating_method(&Method::POST));
         assert!(is_mutating_method(&Method::PUT));
         assert!(is_mutating_method(&Method::DELETE));

@@ -23,7 +23,12 @@ pub fn dotwork_schema_registry() -> TargetSchemaRegistry {
 
 /// Build a [`TargetSchemaRegistry`] preloaded with first-party targets PLUS any custom engine
 /// `engines/*/schema.json` discovered at or above `root` (up to 4 ancestors).
-pub fn dotwork_schema_registry_for_dir(root: &std::path::Path) -> TargetSchemaRegistry {
+/// When `allowed_roots` is non-empty, ancestor traversal stops immediately before crossing
+/// outside any canonicalized allowed root so sandboxed servers never read parent directories.
+pub fn dotwork_schema_registry_for_dir_bounded(
+    root: &std::path::Path,
+    allowed_roots: &[std::path::PathBuf],
+) -> TargetSchemaRegistry {
     let mut reg = dotwork_schema_registry();
     let start = if root.is_dir() {
         root.to_path_buf()
@@ -32,8 +37,18 @@ pub fn dotwork_schema_registry_for_dir(root: &std::path::Path) -> TargetSchemaRe
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| root.to_path_buf())
     };
+    let canon_roots: Vec<std::path::PathBuf> = allowed_roots
+        .iter()
+        .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
+        .collect();
     let mut seen_dirs = std::collections::BTreeSet::new();
     for anc in start.ancestors().take(4) {
+        if !canon_roots.is_empty() {
+            let canon_anc = std::fs::canonicalize(anc).unwrap_or_else(|_| anc.to_path_buf());
+            if !canon_roots.iter().any(|r| canon_anc.starts_with(r)) {
+                break;
+            }
+        }
         let eng_dir = anc.join("engines");
         if eng_dir.is_dir() && seen_dirs.insert(eng_dir.clone()) {
             if let Ok(entries) = std::fs::read_dir(&eng_dir) {
@@ -49,6 +64,12 @@ pub fn dotwork_schema_registry_for_dir(root: &std::path::Path) -> TargetSchemaRe
         }
     }
     reg
+}
+
+/// Build a [`TargetSchemaRegistry`] preloaded with first-party targets PLUS any custom engine
+/// `engines/*/schema.json` discovered at or above `root` (up to 4 ancestors).
+pub fn dotwork_schema_registry_for_dir(root: &std::path::Path) -> TargetSchemaRegistry {
+    dotwork_schema_registry_for_dir_bounded(root, &[])
 }
 
 /// Build a [`LinterRegistry`] preloaded with first-party target linters
