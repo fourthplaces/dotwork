@@ -256,3 +256,180 @@ public component KitEngineBadge {
     slot children { i.IconEngine(size: "sm") }
   }
 }
+
+// ============================================================================
+// UNIFIED SPATIAL COMMENTING (SHARED BY STUDIO CANVAS & LIVE HMR DESIGN BAR)
+// ============================================================================
+
+public component KitPinMarker {
+  variant state = idle | active | working | resolved | detached
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      width: 26px
+      height: 26px
+      padding: 0
+      radius: kt.radiusPill
+      background: kt.bgSidecar
+      border: { width: 1.5px, style: solid, color: kt.borderStrong }
+      color: kt.inkPrimary
+      font: { family: kt.fontSans, size: kt.textSmall, weight: 600 }
+      shadow: { x: 0, y: 6px, blur: 16px, color: kt.shadowOverlay }
+      cursor: pointer
+      flexShrink: 0
+    }
+    style variant active {
+      background: kt.accent
+      border: { width: 2px, style: solid, color: kt.bgCanvas }
+      color: kt.inkOnSolid
+      shadow: { x: 0, y: 8px, blur: 20px, color: kt.shadowOverlay }
+    }
+    style variant working {
+      background: kt.propSoft
+      border: { width: 1.5px, style: solid, color: kt.prop }
+      color: kt.prop
+    }
+    style variant resolved {
+      background: kt.bgPanelSubtle
+      border: { width: 1px, style: solid, color: kt.border }
+      color: kt.inkMuted
+    }
+    style variant detached {
+      background: kt.warnSoft
+      border: { width: 1.5px, style: dashed, color: kt.warnBorder }
+      color: kt.warn
+    }
+    slot children { text "1" }
+  }
+}
+
+public component KitPinActivityPill {
+  render span root {
+    style extends a.row {
+      gap: kt.space2
+      height: 24px
+      padding: { x: kt.space4, y: 0 }
+      radius: kt.radiusPill
+      background: kt.bgSidecar
+      border: { width: 1px, style: solid, color: kt.propBorder }
+      color: kt.inkPrimary
+      font: { family: kt.fontSans, size: kt.textSmall, weight: 500 }
+      shadow: { x: 0, y: 6px, blur: 16px, color: kt.shadowOverlay }
+      whiteSpace: nowrap
+    }
+    a.KitDot(tone: "prop")
+    slot children { text "Editing…" }
+  }
+}
+
+public component KitPinBreadcrumb {
+  variant active
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: kt.space1
+      height: 20px
+      padding: { x: kt.space3, y: 0 }
+      radius: kt.radiusXs
+      border: { width: 1px, style: solid, color: transparent }
+      background: kt.bgWell
+      color: kt.inkSecondary
+      font: { family: kt.fontSans, size: kt.textSmall, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant active {
+      background: kt.accentSoft
+      border: { width: 1px, style: solid, color: kt.accentBorder }
+      color: kt.accent
+      font: { weight: 600 }
+    }
+    slot children { text "HeroCard" }
+  }
+}
+
+public component KitPinCard {
+  variant size = composer | thread
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      width: 304px
+      radius: kt.radiusLg
+      background: kt.bgSidecar
+      border: { width: 1px, style: solid, color: kt.borderStrong }
+      shadow: { x: 0, y: 18px, blur: 48px, color: kt.shadowOverlay }
+      color: kt.inkPrimary
+      overflow: hidden
+    }
+    style variant thread {
+      width: 320px
+    }
+    div head {
+      style extends a.rowBetween {
+        minHeight: 38px
+        padding: { x: kt.space5, y: kt.space3 }
+        borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+        flexShrink: 0
+      }
+      div left {
+        style extends a.row { gap: kt.space2; flex: 1; flexWrap: wrap }
+        slot headerLeft
+      }
+      div right {
+        style extends a.row { gap: kt.space1; flexShrink: 0 }
+        slot headerRight
+      }
+    }
+    slot context
+    div body {
+      style extends a.col {
+        gap: kt.space4
+        padding: kt.space5
+      }
+      slot children
+    }
+    div foot {
+      style extends a.rowBetween {
+        gap: kt.space3
+        padding: { x: kt.space5, y: kt.space4 }
+        borderTop: { width: 1px, style: solid, color: kt.borderHairline }
+        background: kt.bgPanelSubtle
+        flexShrink: 0
+      }
+      div fLeft {
+        style extends a.row { gap: kt.space2; flex: 1 }
+        slot footerLeft
+      }
+      div fRight {
+        style extends a.row { gap: kt.space2; flexShrink: 0 }
+        slot footerRight
+      }
+    }
+  }
+}
+
+public component KitPinReplyBar {
+  render div root {
+    style extends a.rowBetween {
+      flex: 1
+      height: kt.controlMd
+      padding: { top: 0, right: kt.space2, bottom: 0, left: kt.space3 }
+      radius: kt.radiusInput
+      background: kt.bgWell
+      border: { width: 1px, style: solid, color: kt.borderHairline }
+    }
+    div left {
+      style extends a.row { gap: kt.space2; flex: 1 }
+      slot leading { a.KitIconButton(size: "xs", tone: "ghost") { i.IconMic(size: "xs") } }
+      slot placeholder { a.KitText(role: "caption", tone: "faint") { text "Reply…" } }
+    }
+    slot send { a.KitIconButton(size: "xs", tone: "solid") { i.IconSend(size: "xs") } }
+  }
+}

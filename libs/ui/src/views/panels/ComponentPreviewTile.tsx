@@ -223,3 +223,130 @@ export function ComponentPreviewTile(props: {
     </div>
   );
 }
+
+const livePreviewMemoryCache = new Map<string, ComponentPreviewFrame>();
+const MAX_LIVE_PREVIEW_CACHE = 160;
+
+function rememberLivePreview(key: string, frame: ComponentPreviewFrame): void {
+  if (livePreviewMemoryCache.has(key)) livePreviewMemoryCache.delete(key);
+  livePreviewMemoryCache.set(key, frame);
+  while (livePreviewMemoryCache.size > MAX_LIVE_PREVIEW_CACHE) {
+    const oldest = livePreviewMemoryCache.keys().next().value;
+    if (oldest !== undefined) livePreviewMemoryCache.delete(oldest);
+    else break;
+  }
+}
+
+/**
+ * Bounded live Paperclip component preview image reusing the audited `previewProvider` lease
+ * boundary (shared by Spotlight Quick Find's live preview pane).
+ * Uses an instant synchronous memory hit cache and debounces uncached requests so rapid hover
+ * sweeps stay buttery 60fps.
+ */
+export function ComponentLivePreviewImage(props: {
+  componentId: string;
+  file: string;
+  name: string;
+  targetId: string;
+  previewProvider?: ComponentPreviewProvider | null;
+  previewRevision?: number;
+  width?: number;
+  height?: number;
+  debounceMs?: number;
+  fallback: React.ReactNode;
+}) {
+  const {
+    componentId,
+    file,
+    name,
+    targetId,
+    previewProvider,
+    previewRevision = 0,
+    width = 340,
+    height = 196,
+    debounceMs = 60,
+    fallback,
+  } = props;
+
+  const envKey =
+    typeof document !== 'undefined' &&
+    (document.documentElement.getAttribute('data-pc-variant') ?? '').includes('light')
+      ? 'light'
+      : 'dark';
+  const cacheKey = `${file}::${name}::${targetId}::${previewRevision}::${envKey}::${width}x${height}`;
+  const syncHit = livePreviewMemoryCache.get(cacheKey) ?? null;
+  const [asyncEntry, setAsyncEntry] = useState<{
+    key: string;
+    frame: ComponentPreviewFrame;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!previewProvider) return;
+    if (livePreviewMemoryCache.has(cacheKey)) return;
+
+    let cancelled = false;
+    let lease: { release(): void } | null = null;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      lease = previewProvider.acquire(
+        {
+          componentId,
+          file,
+          name,
+          targetId,
+          compiledRevision: previewRevision,
+          environmentKey: envKey,
+          width,
+          height,
+          dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+          mode: 'thumbnail',
+        },
+        (next) => {
+          rememberLivePreview(cacheKey, next);
+          if (!cancelled) {
+            setAsyncEntry({ key: cacheKey, frame: next });
+          }
+        },
+      );
+    }, debounceMs);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      lease?.release();
+    };
+  }, [
+    previewProvider,
+    cacheKey,
+    componentId,
+    file,
+    name,
+    targetId,
+    previewRevision,
+    envKey,
+    width,
+    height,
+    debounceMs,
+  ]);
+
+  const frame = syncHit ?? (asyncEntry?.key === cacheKey ? asyncEntry.frame : null);
+
+  if (frame?.dataUrl) {
+    return (
+      <img
+        src={frame.dataUrl}
+        alt={name}
+        draggable={false}
+        style={{
+          width: '100%',
+          height: '100%',
+          objectFit: 'contain',
+          display: 'block',
+          borderRadius: 6,
+          pointerEvents: 'none',
+        }}
+      />
+    );
+  }
+  return <>{fallback}</>;
+}

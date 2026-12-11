@@ -209,6 +209,17 @@ export {
 export { ColoursModal } from './views/modals/ColoursModal.tsx';
 export { DoodleOverlay } from './views/modals/DoodleOverlay.tsx';
 export { NewProjectModal } from './views/modals/NewProjectModal.tsx';
+export {
+  PinOverlayLayer,
+  type PinOverlayLayerProps,
+  type StageDraftPinBreadcrumb,
+} from './views/stage/PinOverlayLayer.tsx';
+export {
+  QuickFindModal,
+  type QuickFindItem,
+  type QuickFindItemKind,
+  type QuickFindModalProps,
+} from './views/modals/QuickFindModal.tsx';
 export { RefinementsModal, type RefinementItem } from './views/modals/RefinementsModal.tsx';
 export {
   ShortcutsModal,
@@ -462,6 +473,11 @@ export {
   KitCheckDot,
   KitDraftStep,
   KitEngineBadge,
+  KitPinMarker,
+  KitPinActivityPill,
+  KitPinBreadcrumb,
+  KitPinCard,
+  KitPinReplyBar,
   type KitChatStreamProps,
   type KitUserMessageProps,
   type KitSketchAttachProps,
@@ -473,6 +489,11 @@ export {
   type KitCheckDotProps,
   type KitDraftStepProps,
   type KitEngineBadgeProps,
+  type KitPinMarkerProps,
+  type KitPinActivityPillProps,
+  type KitPinBreadcrumbProps,
+  type KitPinCardProps,
+  type KitPinReplyBarProps,
 } from './studio-ui.dotproj/pc/kit-chat.pc.tsx';
 export {
   IconPointer,
@@ -543,4 +564,6 @@ export {
   IconMic,
   IconBookOpen,
   IconLayout,
+  IconArrowUpRight,
+  IconListOrdered,
 } from './studio-ui.dotproj/pc/kit-icons.pc.tsx';

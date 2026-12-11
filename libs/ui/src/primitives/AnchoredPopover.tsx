@@ -191,3 +191,24 @@ export function AnchoredPopover(props: AnchoredPopoverProps) {
     document.body,
   );
 }
+
+/**
+ * Audited DOM keyboard listener boundary so pure modal/view components can respond
+ * to global shortcuts (e.g. `⌘/` Spotlight) without owning raw `useEffect` hooks.
+ */
+export function GlobalKeyListener(props: {
+  onKeyDown: (event: KeyboardEvent) => void;
+  capture?: boolean;
+}) {
+  const cbRef = useRef(props.onKeyDown);
+  cbRef.current = props.onKeyDown;
+  const capture = props.capture ?? true;
+
+  useEffect(() => {
+    const handler = (ev: KeyboardEvent) => cbRef.current(ev);
+    window.addEventListener('keydown', handler, capture);
+    return () => window.removeEventListener('keydown', handler, capture);
+  }, [capture]);
+
+  return null;
+}

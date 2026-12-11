@@ -291,33 +291,16 @@ public component KitTopModeBar {
 
 public component KitBottomDock {
   render KitFloatingPill {
-    div tools {
+    div lenses {
       style extends a.row {
         gap: kt.space1
-      }
-      a.KitIconButton(size: "pill", tone: "active") {
-        i.IconPointer(size: "sm")
       }
       a.KitIconButton(size: "pill", tone: "ghost") {
         i.IconFrame(size: "sm")
       }
       a.KitIconButton(size: "pill", tone: "ghost") {
-        i.IconType(size: "sm")
+        i.IconSparkles(size: "sm")
       }
-      a.KitIconButton(size: "pill", tone: "ghost") {
-        i.IconPlus(size: "sm")
-      }
-    }
-    div sepAi {
-      style {
-        width: 1px
-        height: 16px
-        background: kt.borderHairline
-        flexShrink: 0
-      }
-    }
-    a.KitIconButton(size: "pill", tone: "ghost") {
-      i.IconSparkles(size: "sm")
     }
     div sepZoom {
       style {

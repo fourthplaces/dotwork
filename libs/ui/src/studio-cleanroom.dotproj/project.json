@@ -7,11 +7,18 @@
   "designs": [],
   "pcEntries": [
     {
+      "id": "w08-quick-find-and-ai",
+      "path": "w08-quick-find-and-ai.pc",
+      "target": "html",
+      "label": "W8 · Quick Find & Ask AI Spotlight Modal (⌘/ · 7 Views · 100% Kit)",
+      "active": true
+    },
+    {
       "id": "w07-unified-comments-and-hmr",
       "path": "w07-unified-comments-and-hmr.pc",
       "target": "html",
       "label": "W7 · Unified Commenting & Live HMR Design Bar (8 Views · 100% Kit)",
-      "active": true
+      "active": false
     },
     {
       "id": "w00-studio-overview",

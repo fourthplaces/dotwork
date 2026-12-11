@@ -233,3 +233,237 @@ public component ShortcutRow {
     }
   }
 }
+
+// ============================================================================
+// MACOS SPOTLIGHT QUICK FIND & ASK AI MODAL (`⌘/` · `⌘K`)
+// ============================================================================
+
+public component SpotlightBackdrop {
+  variant dragging
+
+  render div root {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 90
+      background: theme.bgBackdrop
+      display: flex
+      alignItems: flex-start
+      justifyContent: center
+      paddingTop: 10vh
+      transition: opacity 140ms ease
+    }
+    style variant dragging {
+      opacity: 0
+      pointerEvents: none
+    }
+    slot children
+  }
+}
+
+public component SpotlightModal {
+  variant aiMode
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      width: min(760px, 92vw)
+      maxHeight: 78vh
+      radius: 16px
+      background: theme.bgSidecar
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      shadow: { x: 0, y: 26px, blur: 72px, color: theme.shadowOverlay }
+      color: theme.inkPrimary
+      overflow: hidden
+      transform: translateZ(0)
+    }
+    style variant aiMode {
+      border: { width: 1px, style: solid, color: theme.propBorder }
+    }
+    slot children
+  }
+}
+
+public component SpotlightHeader {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space4
+      height: 58px
+      padding: { x: theme.space6, y: 0 }
+      borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+      flexShrink: 0
+    }
+    slot children
+  }
+}
+
+public component SpotlightAskAiBtn {
+  variant active
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space2
+      height: 30px
+      padding: { x: theme.space5, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.propBorder }
+      background: theme.propSoft
+      color: theme.prop
+      font: { family: theme.fontSans, size: theme.textCaption, weight: 600 }
+      cursor: pointer
+      whiteSpace: nowrap
+      flexShrink: 0
+      transition: background 120ms ease, border-color 120ms ease
+    }
+    style variant hovered {
+      border: { width: 1px, style: solid, color: theme.prop }
+    }
+    style variant active {
+      background: theme.prop
+      border: { width: 1px, style: solid, color: theme.prop }
+      color: theme.inkOnSolid
+    }
+    slot children
+  }
+}
+
+public component SpotlightSplit {
+  render div root {
+    style {
+      display: grid
+      gridTemplateColumns: "1fr 1fr"
+      width: 100%
+      minHeight: 380px
+      maxHeight: calc(78vh - 98px)
+      overflow: hidden
+    }
+    slot children
+  }
+}
+
+public component SpotlightListPane {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space1
+      padding: theme.space4
+      borderRight: { width: 1px, style: solid, color: theme.borderHairline }
+      overflowY: auto
+      minHeight: 0
+    }
+    slot children
+  }
+}
+
+public component SpotlightRow {
+  variant tone = default | active
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space3
+      width: 100%
+      height: 36px
+      minHeight: 36px
+      padding: { x: theme.space4, y: 0 }
+      radius: theme.radiusRow
+      border: { width: 0, style: solid, color: transparent }
+      background: transparent
+      color: theme.inkSecondary
+      font: { family: theme.fontSans, size: theme.textBody, weight: 450 }
+      textAlign: left
+      cursor: pointer
+      minWidth: 0
+      flexShrink: 0
+    }
+    style variant active {
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { weight: 500 }
+    }
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space3
+        flex: 1
+        minWidth: 0
+      }
+      slot icon
+      slot label {
+        text "Item"
+      }
+    }
+    div right {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space2
+        flexShrink: 0
+      }
+      slot trailing
+    }
+  }
+}
+
+public component SpotlightPreviewPane {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      justifyContent: space-between
+      gap: theme.space5
+      padding: theme.space5
+      background: theme.bgPanelSubtle
+      overflowY: auto
+      minHeight: 0
+    }
+    slot children
+  }
+}
+
+public component SpotlightPreviewStage {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: center
+      width: 100%
+      height: 216px
+      padding: theme.space3
+      radius: theme.radiusMd
+      background: theme.bgCanvas
+      border: { width: 1px, style: solid, color: theme.border }
+      overflow: hidden
+      flexShrink: 0
+    }
+    slot children
+  }
+}
+
+public component SpotlightFooter {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space4
+      height: 40px
+      padding: { x: theme.space5, y: 0 }
+      background: theme.bgPanelSubtle
+      borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+      flexShrink: 0
+    }
+    slot children
+  }
+}

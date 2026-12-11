@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import type { Box, Size, Transform } from '@dotwork/stage-protocol';
 import {
   CanvasPinActivityPill,
@@ -11,7 +11,12 @@ import {
   KitIconButton,
   KitText,
 } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
-import { IconClose, IconSend } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
+import { KitPinBreadcrumb } from '../../studio-ui.dotproj/pc/kit-chat.pc.tsx';
+import {
+  IconChevronRight,
+  IconClose,
+  IconSend,
+} from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import {
   ThreadView,
   type ThreadViewActivePeer,
@@ -41,6 +46,11 @@ export type StagePinItem = {
   entityName?: string | null;
 };
 
+export type StageDraftPinBreadcrumb = {
+  label: string;
+  onSelect: () => void;
+};
+
 export type StageDraftPin = {
   x: number;
   y: number;
@@ -48,6 +58,12 @@ export type StageDraftPin = {
   worldY?: number;
   entityName: string | null;
   targetBox?: Box | null;
+  /** Optional parent->child breadcrumb chain (shared by Studio & Live HMR). */
+  breadcrumbs?: StageDraftPinBreadcrumb[];
+  /** Optional trailing header action (e.g. `Open in Studio` button in Live HMR). */
+  headerAction?: ReactNode;
+  /** Optional submit CTA label (defaults to `Pin`). */
+  submitLabel?: string;
 };
 
 export type PinOverlayLayerProps = {
@@ -123,28 +139,62 @@ const DraftPinBubble = memo(function DraftPinBubble(props: {
       }}
       header={
         <>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-            <KitText role="caption" tone="primary" weight="semibold">
-              Comment
-            </KitText>
-            {draftPin.entityName ? (
-              <KitBadge tone="accent">{draftPin.entityName}</KitBadge>
-            ) : null}
-          </span>
-          <KitIconButton
-            size="xs"
-            tone="ghost"
-            root={{
-              'aria-label': 'Dismiss comment bubble',
-              title: 'Cancel (Esc)',
-              onClick: () => {
-                setPinText('');
-                props.onDismiss();
-              },
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              minWidth: 0,
+              flexWrap: 'wrap',
+              flex: 1,
             }}
           >
-            <IconClose size="xs" />
-          </KitIconButton>
+            {draftPin.breadcrumbs && draftPin.breadcrumbs.length > 0 ? (
+              draftPin.breadcrumbs.map((crumb, idx) => {
+                const isLeaf = idx === draftPin.breadcrumbs!.length - 1;
+                return (
+                  <span
+                    key={`${crumb.label}-${idx}`}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                  >
+                    {idx > 0 ? <IconChevronRight size="xs" /> : null}
+                    <KitPinBreadcrumb
+                      active={isLeaf}
+                      root={{ onClick: crumb.onSelect }}
+                    >
+                      {crumb.label}
+                    </KitPinBreadcrumb>
+                  </span>
+                );
+              })
+            ) : (
+              <>
+                <KitText role="caption" tone="primary" weight="semibold">
+                  Comment
+                </KitText>
+                {draftPin.entityName ? (
+                  <KitBadge tone="accent">{draftPin.entityName}</KitBadge>
+                ) : null}
+              </>
+            )}
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+            {draftPin.headerAction}
+            <KitIconButton
+              size="xs"
+              tone="ghost"
+              root={{
+                'aria-label': 'Dismiss comment bubble',
+                title: 'Cancel (Esc)',
+                onClick: () => {
+                  setPinText('');
+                  props.onDismiss();
+                },
+              }}
+            >
+              <IconClose size="xs" />
+            </KitIconButton>
+          </span>
         </>
       }
       body={
@@ -224,7 +274,7 @@ const DraftPinBubble = memo(function DraftPinBubble(props: {
               },
             }}
           >
-            Pin
+            {draftPin.submitLabel ?? 'Pin'}
           </KitButton>
         </>
       }

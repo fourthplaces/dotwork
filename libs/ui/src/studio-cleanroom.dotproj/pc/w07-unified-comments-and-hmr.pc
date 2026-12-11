@@ -8,13 +8,16 @@ import "./kit-chrome.pc" as kit
 import "./kit-chat.pc" as chat
 
 /**
- * WAVE 7 · UNIFIED SPATIAL COMMENTING & LIVE HMR BAR (8 ARTBOARDS · 2 ROWS · 100% KIT)
+ * WAVE 7 · UNIFIED COMMENTING, STUDIO DOCK & LIVE HMR BAR (8 ARTBOARDS · 2 ROWS · 100% KIT)
  *
- * Zero Batch Queue. Zero Unsaved Draft / Save Staging.
- * Every comment applies live via AI and records straight to History — revert inline or scrub History anytime.
+ * One morphing-lens bottom bar & commenting grammar across BOTH Studio and Live HMR:
+ *   - Studio Resting: `[ # (Canvas) ] [ ✦ (AI) ] | [ - 100% + ]`
+ *   - `#` expands real HTML Canvas Tools (`Pointer`, `Box`, `Type`)
+ *   - `✦` expands the EXACT SAME AI Morph Island (`Direct prompt + Mic + Doodle + Comment Pin + Send`) in both Studio & Live HMR
+ *   - `↺` opens the EXACT SAME History Scrubber (`12 · 13 · 14 | Restore`) — zero Draft, zero Save, zero Queue
  *
- *   Row 1 (y:  40) — Pin Anatomy (5 States), Studio Composer, HMR Composer, Thread (+ Inline Revert & Scope), Pins Index
- *   Row 2 (y: 660) — Concentric Live HMR Bar (4 States), Live App Dark (Thread + Bar), Live App Daylight (History Scrubber)
+ *   Row 1 (y:  40) — Pin Anatomy (5 States), Studio Composer, HMR Composer, Thread (+ Scope & Revert), Pins Index
+ *   Row 2 (y: 660) — Unified Bottom Bars (Studio + HMR 1:1), Live App Dark (AI Morph Island + Thread), Live App Daylight (History Scrubber)
  */
 
 // ============================================================================
@@ -54,6 +57,34 @@ style barLabel {
   color: kt.inkPrimary
   font: { family: kt.fontSans, size: kt.textCaption, weight: 500 }
   whiteSpace: nowrap
+}
+
+style morphIsland {
+  display: flex
+  flexDirection: column
+  gap: kt.space3
+  width: 420px
+  padding: { top: kt.space4, right: kt.space3, bottom: kt.space3, left: kt.space5 }
+  radius: 18px
+  background: kt.bgPill
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  shadow: { x: 0, y: 16px, blur: 40px, color: kt.shadowOverlay }
+}
+
+style morphIslandTop {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space3
+  paddingRight: kt.space2
+}
+
+style morphIslandMain {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space2
+  height: 32px
 }
 
 style composerWell {
@@ -216,12 +247,13 @@ style appSubCard {
   border: { width: 1px, style: solid, color: kt.border }
 }
 
-style floatingBottomWrap {
+style floatingBottomStack {
   position: absolute
   left: 50%
   bottom: 18px
   transform: translateX(-50%)
   display: flex
+  flexDirection: column
   alignItems: center
   gap: kt.space3
 }
@@ -253,8 +285,8 @@ style specRow {
   alignItems: center
   justifyContent: space-between
   gap: kt.space5
-  minHeight: 88px
-  padding: { x: kt.space6, y: kt.space5 }
+  minHeight: 78px
+  padding: { x: kt.space6, y: kt.space4 }
   borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
 }
 
@@ -263,15 +295,15 @@ style specRowLast {
   alignItems: center
   justifyContent: space-between
   gap: kt.space5
-  minHeight: 88px
-  padding: { x: kt.space6, y: kt.space5 }
+  minHeight: 78px
+  padding: { x: kt.space6, y: kt.space4 }
 }
 
 style specMeta {
   display: flex
   flexDirection: column
   gap: kt.space1
-  width: 164px
+  width: 158px
   flexShrink: 0
 }
 
@@ -654,101 +686,161 @@ public component W07_05_PinsIndex {
 }
 
 // ============================================================================
-// ROW 2 · CONCENTRIC 4-STATE LIVE HMR BAR & FULL-APP DARK / DAYLIGHT PROOFS
+// ROW 2 · UNIFIED STUDIO + HMR BOTTOM BARS & LIVE-APP PROOFS
 // ============================================================================
 
 /**
- * 06 · `<dotwork-design-bar>` All 4 Concentric States (Zero Queue · Zero Save/Draft · History-Backed)
- * @frame(x: 40, y: 660, width: 640, height: 600)
+ * 06 · Unified Morphing-Lens Bottom Bar (1:1 Match Across Studio & Live HMR)
+ * @frame(x: 40, y: 660, width: 680, height: 660)
  */
-public component W07_06_HmrBarStates {
+public component W07_06_UnifiedBottomBars {
   render div root {
     style extends stageRoot { padding: kt.space6 }
 
     div table {
       style extends specTable
 
-      // 1 · Dormant (Quiet 40×40 orb · or subtle dot if AI is mid-turn while minimized)
+      // 1 · Studio Resting (Exact match to live Studio bottom pill)
       div r1 {
         style extends specRow
         div m1 {
           style extends specMeta
-          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Dormant" }
-          a.KitText(role: "mono", tone: "faint") { text "⌘ . to arm" }
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Studio · Resting" }
+          a.KitText(role: "small", tone: "muted") { text "# Canvas · ✦ AI · Zoom" }
         }
         div p1 {
           style extends specPreview
-          kit.KitFloatingPill {
-            a.KitIconButton(size: "pill", tone: "ghost") { i.IconSparkles(size: "sm") }
-          }
-          kit.KitFloatingPill {
-            a.KitIconButton(size: "pill", tone: "ghost") { i.IconSparkles(size: "sm") }
-            a.KitDot(tone: "prop")
-          }
+          kit.KitBottomDock
         }
       }
 
-      // 2 · Armed (Pure Icons: Comment, Doodle | History, Studio ↗ | Close)
+      // 2 · Studio `#` Canvas Tools Expanded (Exact HTML_CANVAS_TOOLS: Select, Container, Text)
       div r2 {
         style extends specRow
         div m2 {
           style extends specMeta
-          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Armed" }
-          a.KitText(role: "small", tone: "muted") { text "Pin · Doodle · History · Studio" }
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Studio · # Canvas" }
+          a.KitText(role: "small", tone: "muted") { text "Pointer · Box · Type" }
         }
         div p2 {
           style extends specPreview
           kit.KitFloatingPill {
-            a.KitIconButton(size: "pill", tone: "active") { i.IconComment(size: "sm") }
-            a.KitIconButton(size: "pill", tone: "ghost") { i.IconPencil(size: "sm") }
-            div sep2a { style extends barSep }
-            a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
-            a.KitIconButton(size: "pill", tone: "ghost") { i.IconArrowUpRight(size: "sm") }
-            div sep2b { style extends barSep }
+            a.KitIconButton(size: "pill", tone: "accent") { i.IconFrame(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "active") { i.IconPointer(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconBox(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconType(size: "sm") }
+            div s2a { style extends barSep }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconSparkles(size: "sm") }
+            div s2b { style extends barSep }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconMinus(size: "xs") }
+            a.KitText(role: "mono", tone: "secondary") { text "100%" }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlus(size: "xs") }
+          }
+        }
+      }
+
+      // 3 · Unified `✦` AI Morph Island (Identical in Studio & Live HMR!)
+      div r3 {
+        style extends specRow { minHeight: 112px }
+        div m3 {
+          style extends specMeta
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "✦ AI · Studio & HMR" }
+          a.KitText(role: "small", tone: "muted") { text "Prompt · Mic · Doodle · Pin" }
+        }
+        div p3 {
+          style extends specPreview
+          div island {
+            style extends morphIsland
+            div top {
+              style extends morphIslandTop
+              div leftChip {
+                style extends a.row { gap: kt.space2 }
+                a.KitBadge(tone: "accent") {
+                  insert icon { i.IconSparkles(size: "xs") }
+                  text "HeroCard"
+                }
+                a.KitText(role: "mono", tone: "faint") { text "hero.pc" }
+              }
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconClose(size: "xs") }
+            }
+            div main {
+              style extends morphIslandMain
+              a.KitText(role: "body", tone: "faint") { text "Direct \"HeroCard\"…" }
+              div acts {
+                style extends a.row { gap: kt.space1 }
+                a.KitIconButton(size: "pill", tone: "ghost") { i.IconMic(size: "sm") }
+                a.KitIconButton(size: "pill", tone: "ghost") { i.IconPencil(size: "sm") }
+                a.KitIconButton(size: "pill", tone: "ghost") { i.IconComment(size: "sm") }
+                a.KitIconButton(size: "pill", tone: "solid") { i.IconSend(size: "xs") }
+              }
+            }
+          }
+        }
+      }
+
+      // 4 · Unified `💬` Pin Placement Mode (Triggered from `✦` in Studio or HMR)
+      div r4 {
+        style extends specRow
+        div m4 {
+          style extends specMeta
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Pin Mode · Shared" }
+          a.KitText(role: "small", tone: "muted") { text "From ✦ or press C" }
+        }
+        div p4 {
+          style extends specPreview
+          kit.KitFloatingPill(tone: "accent") {
+            div pinLbl {
+              style extends barLabel
+              i.IconComment(size: "sm")
+              text "Click any element to pin"
+            }
             a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "xs") }
           }
         }
       }
 
-      // 3 · History Scrubber (Scrub back to any turn & Restore — exact Studio grammar)
-      div r3 {
+      // 5 · Unified `↺` History Scrubber (Shared by Studio & Live HMR)
+      div r5 {
         style extends specRow
-        div m3 {
+        div m5 {
           style extends specMeta
-          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "History" }
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "History · Shared" }
           a.KitText(role: "small", tone: "muted") { text "Scrub & restore any turn" }
         }
-        div p3 {
+        div p5 {
           style extends specPreview
           kit.KitFloatingPill(tone: "accent") {
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconSparkles(size: "sm") }
             a.KitIconButton(size: "pill", tone: "accent") { i.IconHistory(size: "sm") }
-            chat.KitDraftStep { text "1" }
-            chat.KitDraftStep(active: true) { text "2" }
-            chat.KitDraftStep { text "3" }
-            div sep3 { style extends barSep }
+            chat.KitDraftStep { text "12" }
+            chat.KitDraftStep(active: true) { text "13" }
+            chat.KitDraftStep { text "14" }
+            div s5 { style extends barSep }
             a.KitButton(tone: "solid", size: "bar") { text "Restore" }
             a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "xs") }
           }
         }
       }
 
-      // 4 · AI Working (Ambient status + concentric Stop pill)
-      div r4 {
+      // 6 · Live HMR Entry Rail (Dormant `✦` Orb · Armed `[ ✦ ] [ ↺ ] [ ↗ ]`)
+      div r6 {
         style extends specRowLast
-        div m4 {
+        div m6 {
           style extends specMeta
-          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Working" }
-          a.KitText(role: "small", tone: "muted") { text "AI applying change live" }
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Live HMR · Entry" }
+          a.KitText(role: "small", tone: "muted") { text "Dormant ✦ · Armed rail" }
         }
-        div p4 {
+        div p6 {
           style extends specPreview
           kit.KitFloatingPill {
-            div draftLbl {
-              style extends barLabel
-              a.KitDot(tone: "prop")
-              text "Editing HeroCard"
-            }
-            a.KitButton(tone: "subtle", size: "bar") { text "Stop" }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconSparkles(size: "sm") }
+          }
+          kit.KitFloatingPill {
+            a.KitIconButton(size: "pill", tone: "accent") { i.IconSparkles(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconArrowUpRight(size: "sm") }
+            div s6 { style extends barSep }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "xs") }
           }
         }
       }
@@ -757,8 +849,8 @@ public component W07_06_HmrBarStates {
 }
 
 /**
- * 07 · Live Web App (Obsidian Dark) — Instant AI Thread #2 & Ultra-Clean Icon Bar
- * @frame(x: 740, y: 660, width: 900, height: 600)
+ * 07 · Live Web App (Obsidian Dark) — Same Studio `✦` AI Morph Island + Anchored Thread #2
+ * @frame(x: 780, y: 660, width: 900, height: 660)
  */
 public component W07_07_LiveAppDark {
   render div root {
@@ -878,16 +970,40 @@ public component W07_07_LiveAppDark {
           }
         }
 
-        // Ultra-Clean Concentric Live Bar (Zero Draft / Zero Save / Zero Queue)
-        div barWrap {
-          style extends floatingBottomWrap
+        // Exact Same `✦` AI Morph Island + Lens Rail as Studio!
+        div barStack {
+          style extends floatingBottomStack
+          div island {
+            style extends morphIsland
+            div top {
+              style extends morphIslandTop
+              div leftChip {
+                style extends a.row { gap: kt.space2 }
+                a.KitBadge(tone: "accent") {
+                  insert icon { i.IconSparkles(size: "xs") }
+                  text "HeroCard"
+                }
+                a.KitText(role: "mono", tone: "faint") { text "hero.pc" }
+              }
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconClose(size: "xs") }
+            }
+            div main {
+              style extends morphIslandMain
+              a.KitText(role: "body", tone: "faint") { text "Direct \"HeroCard\"…" }
+              div acts {
+                style extends a.row { gap: kt.space1 }
+                a.KitIconButton(size: "pill", tone: "ghost") { i.IconMic(size: "sm") }
+                a.KitIconButton(size: "pill", tone: "ghost") { i.IconPencil(size: "sm") }
+                a.KitIconButton(size: "pill", tone: "ghost") { i.IconComment(size: "sm") }
+                a.KitIconButton(size: "pill", tone: "solid") { i.IconSend(size: "xs") }
+              }
+            }
+          }
           kit.KitFloatingPill {
-            a.KitIconButton(size: "pill", tone: "active") { i.IconComment(size: "sm") }
-            a.KitIconButton(size: "pill", tone: "ghost") { i.IconPencil(size: "sm") }
-            div b1 { style extends barSep }
+            a.KitIconButton(size: "pill", tone: "accent") { i.IconSparkles(size: "sm") }
             a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
             a.KitIconButton(size: "pill", tone: "ghost") { i.IconArrowUpRight(size: "sm") }
-            div b2 { style extends barSep }
+            div b1 { style extends barSep }
             a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "xs") }
           }
         }
@@ -898,7 +1014,7 @@ public component W07_07_LiveAppDark {
 
 /**
  * 08 · Live Web App (Paper Daylight) — Scrubbing History Directly on the Live Page
- * @frame(x: 1700, y: 660, width: 900, height: 600)
+ * @frame(x: 1740, y: 660, width: 900, height: 660)
  */
 public component W07_08_LiveAppDaylightHistory {
   render div root(mode: kt.daylight) {
@@ -1027,10 +1143,11 @@ public component W07_08_LiveAppDaylightHistory {
           }
         }
 
-        // Bottom Concentric History Scrubber Bar
-        div barWrap {
-          style extends floatingBottomWrap
+        // Bottom Concentric History Scrubber (`✦` stays anchored in slot 1!)
+        div barStack {
+          style extends floatingBottomStack
           kit.KitFloatingPill(tone: "accent") {
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconSparkles(size: "sm") }
             a.KitIconButton(size: "pill", tone: "accent") { i.IconHistory(size: "sm") }
             chat.KitDraftStep { text "12" }
             chat.KitDraftStep(active: true) { text "13" }

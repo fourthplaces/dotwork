@@ -1,18 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AttentionOverlay,
-  BadgePill,
+  IconArrowUpRight,
+  IconClose,
+  IconComment,
+  IconSparkles,
+  IconSplit,
+  IconUndo,
   ImpactGalleryDrawer,
-  MotesSpinner,
-  StageModeBtn,
-  StageToolbarPill,
-  StageToolBtn,
-  StageToolSep,
+  KitButton,
+  KitDot,
+  KitFloatingPill,
+  KitIconButton,
+  KitText,
+  PinOverlayLayer,
   StatusToast,
   type AttentionHaloSpec,
   type ImpactGalleryCardItem,
   type ImpactGateBanner,
   type ImpactGraftStrategy,
+  type StageDraftPin,
+  type StagePinItem,
 } from '@dotwork/ui';
 import {
   resolveEditorHandoffUrl,
@@ -52,12 +60,14 @@ interface BarConfigResponse {
   manifest: LiveDraftManifest;
 }
 
-interface QueuedPin {
+interface LivePinRecord {
   id: string;
   hit: LiveDomHit;
   prompt: string;
-  status: 'queued' | 'working' | 'applied' | 'mcp_queued' | 'error';
+  status: 'working' | 'applied' | 'mcp_queued' | 'error';
   reply?: string;
+  resolved?: boolean;
+  createdAt: number;
 }
 
 interface PreparedSaveState {
@@ -78,83 +88,28 @@ interface PreparedSaveState {
   scopeElementId?: string;
 }
 
-function StarGlyph() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      <path d="M8 1.2l1.85 4.45L14.5 7.5l-4.65 1.85L8 13.8l-1.85-4.45L1.5 7.5l4.65-1.85L8 1.2z" />
-    </svg>
-  );
-}
-
-function MicGlyph() {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="5.5" y="1.8" width="5" height="8.2" rx="2.5" />
-      <path d="M3.2 7.8a4.8 4.8 0 0 0 9.6 0" />
-      <path d="M8 12.6v2.1" />
-    </svg>
-  );
-}
-
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-}
-
-function createSpeechRecognition(): SpeechRecognitionLike | null {
-  const w = window as unknown as Record<string, unknown>;
-  const Ctor = (w.SpeechRecognition ?? w.webkitSpeechRecognition) as
-    | (new () => SpeechRecognitionLike)
-    | undefined;
-  if (!Ctor) return null;
-  try {
-    const rec = new Ctor();
-    rec.continuous = false;
-    rec.interimResults = true;
-    rec.lang = navigator.language || 'en-US';
-    return rec;
-  } catch {
-    return null;
-  }
-}
+const IDENTITY_TRANSFORM = { x: 0, y: 0, z: 1 } as const;
 
 export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
   const [config, setConfig] = useState<BarConfigResponse | null>(null);
   const [sourceMap, setSourceMap] = useState<PcSourceMap | null>(null);
   const [armed, setArmed] = useState(false);
   const [targeting, setTargeting] = useState(false);
-  const [batchMode, setBatchMode] = useState(false);
   const [compareMode, setCompareMode] = useState<'draft' | 'disk'>('draft');
   const [hoverHit, setHoverHit] = useState<LiveDomHit | null>(null);
   const [activeHit, setActiveHit] = useState<LiveDomHit | null>(null);
-  const [composerText, setComposerText] = useState('');
-  const [listening, setListening] = useState(false);
-  const [pins, setPins] = useState<QueuedPin[]>([]);
+  const [pins, setPins] = useState<LivePinRecord[]>([]);
+  const [activePinId, setActivePinId] = useState<string | null>(null);
+  const [viewportSize, setViewportSize] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
+  const [layoutTick, setLayoutTick] = useState(0);
   const [workingLabel, setWorkingLabel] = useState<string | null>(null);
   const [halo, setHalo] = useState<AttentionHaloSpec | null>(null);
   const [toast, setToast] = useState<{ text: string; tone?: 'info' | 'ok' | 'error' } | null>(null);
   const [saveState, setSaveState] = useState<PreparedSaveState | null>(null);
   const [saving, setSaving] = useState(false);
-  const [expandedCard, setExpandedCard] = useState<ImpactGalleryCardItem | null>(null);
-
-  const speechRef = useRef<SpeechRecognitionLike | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const showToast = useCallback((text: string, tone: 'info' | 'ok' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -165,6 +120,25 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
     const t = window.setTimeout(() => setToast(null), 3200);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  // Keep pinned markers glued to live DOM elements on scroll/resize.
+  useEffect(() => {
+    let raf = 0;
+    const bump = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        setViewportSize({ width: window.innerWidth, height: window.innerHeight });
+        setLayoutTick((v) => v + 1);
+      });
+    };
+    window.addEventListener('resize', bump, { passive: true });
+    window.addEventListener('scroll', bump, { passive: true, capture: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', bump);
+      window.removeEventListener('scroll', bump, true);
+    };
+  }, []);
 
   const refreshConfig = useCallback(async () => {
     try {
@@ -222,8 +196,6 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
               author?: { kind?: string; name?: string };
               blocks?: Array<{ kind?: string; text?: string }>;
             };
-            kind?: string;
-            text?: string;
           };
         };
         if (parsed.eventType === 'live_draft_updated') {
@@ -258,7 +230,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
           }
         }
       } catch {
-        // ignore non-JSON keepalive
+        // ignore keepalive
       }
     };
     es.addEventListener('message', onMsg);
@@ -269,7 +241,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
     return () => es.close();
   }, [config?.sessionId, refreshConfig, showToast]);
 
-  // Keyboard shortcuts: Cmd+. / Alt+. arms the bar; Esc disarms cleanly without trapping inputs.
+  // Keyboard shortcuts: Cmd+. arms the bar; Esc collapses cleanly.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey || e.altKey) && e.key === '.') {
@@ -281,10 +253,14 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
           if (!next) {
             setHoverHit(null);
             setActiveHit(null);
+            setActivePinId(null);
           }
           return next;
         });
-      } else if (e.key === 'Escape' && (armed || targeting || activeHit || saveState?.open)) {
+      } else if (
+        e.key === 'Escape' &&
+        (armed || targeting || activeHit || activePinId || saveState?.open)
+      ) {
         if (saveState?.open) {
           setSaveState(null);
           return;
@@ -293,17 +269,19 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
           setActiveHit(null);
           return;
         }
+        if (activePinId) {
+          setActivePinId(null);
+          return;
+        }
         setTargeting(false);
         setHoverHit(null);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [armed, targeting, activeHit, saveState?.open]);
+  }, [armed, targeting, activeHit, activePinId, saveState?.open]);
 
-  // Open-state shield: keep host dropdowns, popovers, and menus open when clicking any
-  // non-editable button on `<dotwork-design-bar>`. Blocks both focus theft (preventDefault on
-  // pointerdown/mousedown) and document/window outside-click listeners (capture & bubble).
+  // Open-state shield: keep host dropdowns/menus open when clicking non-editable bar controls.
   useEffect(() => {
     const host = props.hostElement;
     const isInsideBar = (e: Event): boolean => {
@@ -315,8 +293,6 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
       const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
       const leaf = path[0] as Element | undefined;
       if (leaf && isEditableElement(leaf)) return;
-      // Preserve activeElement on open host dropdowns and defeat capture-phase dismiss listeners
-      // (e.g. Radix DismissableLayer) while allowing the separate `click` event to fire our buttons.
       e.preventDefault();
       e.stopImmediatePropagation();
     };
@@ -346,9 +322,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
     };
   }, [props.hostElement]);
 
-  // Hover & click targeting when targeting mode is armed (0 overhead when dormant!).
-  // Suppresses host pointerdown/mousedown/mouseup/click at capture phase so picking an item
-  // inside an open dropdown selects it cleanly without triggering it or closing the menu.
+  // Hover & click targeting when armed + targeting (0 overhead when dormant).
   useEffect(() => {
     if (!targeting) {
       setHoverHit(null);
@@ -378,9 +352,8 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
       if (!hit) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      setActivePinId(null);
       setActiveHit(hit);
-      setComposerText('');
-      setTimeout(() => inputRef.current?.focus(), 0);
     };
     window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerdown', onPointerSuppress, true);
@@ -415,10 +388,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
       if (handoff.mode === 'event') {
         window.dispatchEvent(
           new CustomEvent(handoff.eventName || 'dotwork:open-editor', {
-            detail: {
-              ...ctx,
-              target: hit ? toLiveHitTarget(hit) : null,
-            },
+            detail: { ...ctx, target: hit ? toLiveHitTarget(hit) : null },
           }),
         );
         return;
@@ -437,21 +407,19 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
   const dispatchPinTurn = useCallback(
     async (pinId: string, hit: LiveDomHit, prompt: string) => {
       if (!config?.sessionId) return;
-      setWorkingLabel(`Drafting on ${hit.label}…`);
+      setWorkingLabel(`Editing ${hit.label}`);
       setHalo({
         x: hit.rect.x,
         y: hit.rect.y,
         width: hit.rect.width,
         height: hit.rect.height,
         authorName: 'Dotwork AI',
-        authorColor: '#f59e0b',
+        authorColor: '#c2ade0',
         label: `Editing ${hit.label}…`,
         instanceIndex: 0,
         instanceCount: Math.max(1, hit.visibleInstances),
       });
-      setPins((prev) =>
-        prev.map((p) => (p.id === pinId ? { ...p, status: 'working' } : p)),
-      );
+      setPins((prev) => prev.map((p) => (p.id === pinId ? { ...p, status: 'working' } : p)));
 
       try {
         const res = await fetch(
@@ -506,24 +474,21 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
               p.id === pinId ? { ...p, status: 'mcp_queued', reply: data.reply } : p,
             ),
           );
-          showToast(data.reply ?? 'Pin queued for your connected coding agent (MCP).', 'info');
+          showToast(data.reply ?? 'Sent to connected agent (MCP).', 'info');
         } else if (data.ok === false) {
           setPins((prev) =>
-            prev.map((p) =>
-              p.id === pinId ? { ...p, status: 'error', reply: data.error } : p,
-            ),
+            prev.map((p) => (p.id === pinId ? { ...p, status: 'error', reply: data.error } : p)),
           );
-          showToast(data.error ?? 'Draft edit failed pre-flight validation.', 'error');
+          showToast(data.error ?? 'Edit failed pre-flight validation.', 'error');
         } else {
           setPins((prev) =>
             prev.map((p) =>
               p.id === pinId ? { ...p, status: 'applied', reply: data.reply } : p,
             ),
           );
-          showToast(data.reply ?? 'Live draft updated (unsaved).', 'ok');
+          showToast(data.reply ?? 'Updated live.', 'ok');
           await refreshConfig();
 
-          // If blast radius surprises the requested scope, open ImpactGalleryDrawer automatically!
           if (data.gateVerdict?.status === 'requireReview' && (data.impactGallery?.length ?? 0) > 0) {
             setSaveState({
               open: true,
@@ -555,58 +520,24 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
     [config, refreshConfig, showToast],
   );
 
-  const handleSubmitComposer = useCallback(() => {
-    const trimmed = composerText.trim();
-    if (!activeHit || !trimmed) return;
-    const pinId = `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const nextPin: QueuedPin = {
-      id: pinId,
-      hit: activeHit,
-      prompt: trimmed,
-      status: batchMode ? 'queued' : 'working',
-    };
-    setPins((prev) => [...prev, nextPin]);
-    setActiveHit(null);
-    setComposerText('');
-    if (!batchMode) {
-      void dispatchPinTurn(pinId, activeHit, trimmed);
-    } else {
-      showToast(`Queued pin #${pins.length + 1} · click Apply All when ready`, 'info');
-    }
-  }, [activeHit, batchMode, composerText, dispatchPinTurn, pins.length, showToast]);
-
-  const handleApplyBatch = useCallback(async () => {
-    const queued = pins.filter((p) => p.status === 'queued');
-    for (const pin of queued) {
-      await dispatchPinTurn(pin.id, pin.hit, pin.prompt);
-    }
-  }, [pins, dispatchPinTurn]);
-
-  const handleToggleVoice = useCallback(() => {
-    if (listening) {
-      speechRef.current?.stop();
-      setListening(false);
-      return;
-    }
-    const rec = createSpeechRecognition();
-    if (!rec) {
-      showToast('Browser speech recognition is unavailable here — type directly in the pin.', 'info');
-      return;
-    }
-    speechRef.current = rec;
-    setListening(true);
-    rec.onresult = (ev) => {
-      const chunks: string[] = [];
-      for (let i = 0; i < ev.results.length; i += 1) {
-        const res = ev.results[i];
-        if (res && res[0]) chunks.push(res[0].transcript);
-      }
-      setComposerText(chunks.join(' ').trim());
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    rec.start();
-  }, [listening, showToast]);
+  const handleSubmitDraftPin = useCallback(
+    (text: string) => {
+      if (!activeHit || !text.trim()) return;
+      const pinId = `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nextPin: LivePinRecord = {
+        id: pinId,
+        hit: activeHit,
+        prompt: text.trim(),
+        status: 'working',
+        createdAt: Date.now(),
+      };
+      setPins((prev) => [...prev, nextPin]);
+      setActiveHit(null);
+      setActivePinId(pinId);
+      void dispatchPinTurn(pinId, activeHit, text.trim());
+    },
+    [activeHit, dispatchPinTurn],
+  );
 
   const handleToggleCompare = useCallback(async () => {
     const nextMode: 'draft' | 'disk' = compareMode === 'draft' ? 'disk' : 'draft';
@@ -618,108 +549,11 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ mode: nextMode }),
       });
-      showToast(nextMode === 'disk' ? 'Showing original disk files' : 'Showing live draft', 'info');
+      showToast(nextMode === 'disk' ? 'Showing original disk files' : 'Showing live state', 'info');
     } catch {
       showToast('Failed to switch compare mode', 'error');
     }
   }, [compareMode, showToast]);
-
-  const fetchPreparedSave = useCallback(
-    async (strategy: ImpactGraftStrategy, scopeFile?: string, scopeElementId?: string) => {
-      if (!config?.sessionId) return;
-      setSaveState((prev) =>
-        prev
-          ? { ...prev, preparing: true, strategy }
-          : {
-              open: true,
-              preparing: true,
-              compatibility: 'clean',
-              changedPaths: [],
-              affectedComponentCount: 0,
-              strategy,
-              gateVerdict: null,
-              cards: [],
-              lockedConflicts: [],
-              compositionConflicts: [],
-              missingDependencyPaths: [],
-              diagnostics: [],
-              scopeFile,
-              scopeElementId,
-            },
-      );
-      try {
-        const res = await fetch(
-          `/__dotwork/api/sessions/${encodeURIComponent(config.sessionId)}/draft/prepare`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              refName: config.refName,
-              strategy:
-                scopeFile && scopeElementId
-                  ? {
-                      kind: strategy.kind,
-                      file: scopeFile,
-                      elementId: scopeElementId,
-                      preserveHeadProps:
-                        strategy.kind === 'detach' ? strategy.preserveHeadProps : undefined,
-                      componentName:
-                        strategy.kind === 'fork' ? strategy.componentName : undefined,
-                      includeSharedTokens:
-                        strategy.kind === 'upstream' ? strategy.includeSharedTokens : undefined,
-                    }
-                  : undefined,
-            }),
-          },
-        );
-        const data = (await res.json()) as {
-          compatibility?: PreparedSaveState['compatibility'];
-          changedPaths?: string[];
-          affectedComponentCount?: number;
-          gateVerdict?: ImpactGateBanner;
-          impactGallery?: ImpactGalleryCardItem[];
-          lockedConflicts?: string[];
-          compositionConflicts?: Array<{ path: string; reason: string }>;
-          missingDependencyPaths?: string[];
-          diagnostics?: Array<{ message: string; file?: string }>;
-        };
-
-        // Silent fast path: local-only change with zero conflicts/blast-radius surprise!
-        const hasBlastRadius =
-          (data.affectedComponentCount ?? 0) > 1 ||
-          data.gateVerdict?.status === 'requireReview' ||
-          (data.lockedConflicts?.length ?? 0) > 0 ||
-          (data.compositionConflicts?.length ?? 0) > 0;
-
-        if (!hasBlastRadius && !saveState?.open) {
-          setSaveState(null);
-          await commitSaveToDisk(strategy, scopeFile, scopeElementId);
-          return;
-        }
-
-        setSaveState({
-          open: true,
-          preparing: false,
-          compatibility: data.compatibility ?? 'clean',
-          changedPaths: data.changedPaths ?? [],
-          affectedComponentCount: data.affectedComponentCount ?? 0,
-          strategy,
-          gateVerdict: data.gateVerdict ?? null,
-          cards: data.impactGallery ?? [],
-          lockedConflicts: data.lockedConflicts ?? [],
-          compositionConflicts: data.compositionConflicts ?? [],
-          missingDependencyPaths: data.missingDependencyPaths ?? [],
-          diagnostics: data.diagnostics ?? [],
-          scopeFile,
-          scopeElementId,
-        });
-      } catch (err) {
-        setSaveState(null);
-        showToast(err instanceof Error ? err.message : 'Prepare failed', 'error');
-      }
-    },
-    [config, saveState?.open, showToast],
-  );
 
   const commitSaveToDisk = useCallback(
     async (strategy?: ImpactGraftStrategy, scopeFile?: string, scopeElementId?: string) => {
@@ -758,11 +592,10 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         }
         clearFlightCssPatch();
         setSaveState(null);
-        setPins([]);
         setCompareMode('draft');
         await refreshConfig();
         const count = data.diskWrittenPaths?.length ?? 1;
-        showToast(`Saved ${count} file${count === 1 ? '' : 's'} to disk`, 'ok');
+        showToast(`Saved ${count} file${count === 1 ? '' : 's'}`, 'ok');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Save failed', 'error');
       } finally {
@@ -772,7 +605,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
     [config, refreshConfig, showToast],
   );
 
-  const handleDiscard = useCallback(async () => {
+  const handleRevertDraft = useCallback(async () => {
     if (!config?.sessionId) return;
     try {
       await fetch(
@@ -786,72 +619,115 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
       clearFlightCssPatch();
       setSaveState(null);
       setPins([]);
+      setActivePinId(null);
       setCompareMode('draft');
       await refreshConfig();
-      showToast('Discarded draft — restored disk state', 'info');
+      showToast('Reverted changes', 'info');
     } catch {
-      showToast('Failed to discard draft', 'error');
+      showToast('Failed to revert changes', 'error');
     }
   }, [config, refreshConfig, showToast]);
 
-  const handleGalleryCardFocus = useCallback(
-    (card: ImpactGalleryCardItem) => {
-      // Smart non-brittle navigation: spotlight on-page element if present, otherwise expand live preview in drawer.
-      try {
-        const match = document.querySelector(`[data-pc-id^="${CSS.escape(card.file)}#"]`);
-        if (match) {
-          match.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          const hit = buildHitForElement(match, sourceMap);
-          setHalo({
-            x: hit.rect.x,
-            y: hit.rect.y,
-            width: hit.rect.width,
-            height: hit.rect.height,
-            authorName: card.componentName,
-            authorColor: '#38bdf8',
-            label: `${card.componentName} · affected`,
-            instanceIndex: 0,
-            instanceCount: Math.max(1, hit.visibleInstances),
-          });
-          setTimeout(() => setHalo(null), 2200);
-          return;
-        }
-      } catch {
-        // fall through to inline zoom
-      }
-      setExpandedCard(card);
-    },
-    [],
-  );
-
   const manifest = config?.manifest;
-  const unsavedCount = manifest?.hasDraft ? Math.max(1, manifest.unsavedBeats) : 0;
-  const queuedCount = useMemo(() => pins.filter((p) => p.status === 'queued').length, [pins]);
-  const readinessLabel = manifest?.designerReady
-    ? `${manifest.designerProvider || 'Designer'} ready`
-    : 'MCP Agent';
+  const hasChanges = Boolean(manifest?.hasDraft);
 
-  const composerPos = useMemo(() => {
+  // Project persistent live DOM pins into `@dotwork/ui`'s unified `StagePinItem[]`.
+  const stagePins = useMemo<StagePinItem[]>(() => {
+    void layoutTick;
+    return pins.map((pin, idx) => {
+      const liveRect = pin.hit.element.isConnected
+        ? pin.hit.element.getBoundingClientRect()
+        : pin.hit.rect;
+      const worldX = liveRect.x + Math.min(liveRect.width - 14, Math.max(14, liveRect.width * 0.85));
+      const worldY = liveRect.y + Math.min(20, Math.max(12, liveRect.height * 0.3));
+      const entries = [
+        {
+          id: `${pin.id}-u`,
+          author: 'user' as const,
+          text: pin.prompt,
+          atMs: pin.createdAt,
+        },
+        ...(pin.reply
+          ? [
+              {
+                id: `${pin.id}-a`,
+                author: 'designer' as const,
+                text: pin.reply,
+                atMs: pin.createdAt + 1,
+              },
+            ]
+          : []),
+      ];
+      return {
+        id: pin.id,
+        index: idx + 1,
+        x: 0,
+        y: 0,
+        worldX,
+        worldY,
+        active: activePinId === pin.id,
+        label: pin.prompt,
+        entityName: pin.hit.label,
+        activityLabel: pin.status === 'working' ? `Editing ${pin.hit.label}…` : null,
+        replyCount: pin.reply ? 1 : 0,
+        resolved: pin.resolved,
+        entries,
+      };
+    });
+  }, [activePinId, layoutTick, pins]);
+
+  // Project active draft target into `@dotwork/ui`'s unified `StageDraftPin`.
+  const draftPin = useMemo<StageDraftPin | null>(() => {
+    void layoutTick;
     if (!activeHit) return null;
-    const width = 336;
-    const x = Math.min(Math.max(12, activeHit.rect.x), Math.max(12, window.innerWidth - width - 12));
-    const belowY = activeHit.rect.y + activeHit.rect.height + 10;
-    const y = belowY + 180 < window.innerHeight ? belowY : Math.max(12, activeHit.rect.y - 170);
-    return { x, y, width };
-  }, [activeHit]);
+    const rect = activeHit.element.isConnected
+      ? activeHit.element.getBoundingClientRect()
+      : activeHit.rect;
+    // Parent -> child breadcrumb order matching Studio's unified KitPinCard
+    const parentToChild = activeHit.breadcrumbs.slice(0, 3).reverse();
+    return {
+      x: 0,
+      y: 0,
+      worldX: rect.x + Math.min(rect.width, 240),
+      worldY: rect.y + Math.min(rect.height, 28),
+      entityName: activeHit.label,
+      breadcrumbs: parentToChild.map((crumb) => ({
+        label: crumb.label,
+        onSelect: () => setActiveHit(buildHitForElement(crumb.element, sourceMap)),
+      })),
+      headerAction: config?.editorHandoff ? (
+        <KitIconButton
+          size="xs"
+          tone="ghost"
+          root={{
+            title: `Open ${activeHit.label} in ${config.editorHandoff.label ?? 'Studio'}`,
+            'aria-label': 'Open in Studio',
+            onClick: (e) => {
+              e.stopPropagation();
+              handleOpenEditor(activeHit);
+            },
+          }}
+        >
+          <IconArrowUpRight size="xs" />
+        </KitIconButton>
+      ) : null,
+      submitLabel: 'Pin',
+    };
+  }, [activeHit, config?.editorHandoff, handleOpenEditor, layoutTick, sourceMap]);
 
   return (
     <div
+      onKeyDown={(e) => e.stopPropagation()}
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: 2147483647,
         pointerEvents: 'none',
-        fontFamily: 'var(--dw-font-sans, -apple-system, BlinkMacSystemFont, "Inter", sans-serif)',
-        color: 'var(--dw-ink, #f4f4f6)',
+        fontFamily: 'var(--dw-fontSans, var(--dw-font-sans, -apple-system, BlinkMacSystemFont, "Inter", sans-serif))',
+        color: 'var(--dw-inkPrimary, var(--dw-ink, #eef2f6))',
       }}
     >
-      {/* Live hover outline & context badge (only when armed + targeting) */}
+      {/* 2-Color Discipline Hover Target Outline (Accent = .pc, Prop = Host DOM) */}
       {targeting && hoverHit && !activeHit && (
         <div
           style={{
@@ -860,11 +736,13 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
             top: hoverHit.rect.y,
             width: hoverHit.rect.width,
             height: hoverHit.rect.height,
-            border: `1.5px solid ${hoverHit.isPaperclip ? '#60a5fa' : '#f59e0b'}`,
-            borderRadius: 4,
+            border: `1.5px solid ${
+              hoverHit.isPaperclip ? 'var(--dw-accent, #85aed1)' : 'var(--dw-prop, #c2ade0)'
+            }`,
+            borderRadius: 6,
             background: hoverHit.isPaperclip
-              ? 'rgba(96, 165, 250, 0.08)'
-              : 'rgba(245, 158, 11, 0.08)',
+              ? 'var(--dw-accentSoft, rgba(133, 174, 209, 0.14))'
+              : 'var(--dw-propSoft, rgba(194, 173, 224, 0.14))',
             boxSizing: 'border-box',
             pointerEvents: 'none',
           }}
@@ -877,13 +755,14 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
               maxWidth: 'min(360px, calc(100vw - 24px))',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
-              background: '#111216',
-              color: '#f4f4f6',
-              border: '1px solid rgba(255,255,255,0.14)',
-              borderRadius: 6,
+              background: hoverHit.isPaperclip
+                ? 'var(--dw-accent, #85aed1)'
+                : 'var(--dw-prop, #c2ade0)',
+              color: 'var(--dw-inkOnSolid, #11151a)',
+              borderRadius: 5,
               padding: '2px 7px',
-              fontSize: 11,
-              fontWeight: 500,
+              fontSize: 10.5,
+              fontWeight: 600,
               whiteSpace: 'nowrap',
               boxShadow: '0 4px 12px rgba(0,0,0,0.35)',
             }}
@@ -893,181 +772,49 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         </div>
       )}
 
-      {/* Plucked AttentionOverlay halo for active AI work or blast-radius spotlight */}
+      {/* Plucked AttentionOverlay halo */}
       {halo && <AttentionOverlay halo={halo} />}
 
-      {/* Active pin composer popover (stops keyboard events inside Shadow DOM) */}
-      {activeHit && composerPos && (
-        <div
-          onKeyDown={(e) => e.stopPropagation()}
-          onKeyUp={(e) => e.stopPropagation()}
-          onKeyPress={(e) => e.stopPropagation()}
-          style={{
-            position: 'fixed',
-            left: composerPos.x,
-            top: composerPos.y,
-            width: composerPos.width,
-            pointerEvents: 'auto',
-            background: 'rgba(19, 20, 25, 0.96)',
-            backdropFilter: 'blur(16px)',
-            border: '1px solid rgba(255,255,255,0.14)',
-            borderRadius: 12,
-            padding: 10,
-            boxShadow: '0 14px 36px rgba(0,0,0,0.48)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
+      {/* Unified Studio PinOverlayLayer (Persistent Markers + ThreadView Popovers + Draft Composer) */}
+      {armed || pins.length > 0 ? (
+        <PinOverlayLayer
+          stageSize={viewportSize}
+          transform={IDENTITY_TRANSFORM}
+          pins={stagePins}
+          draftPin={draftPin}
+          onPinClick={(pinId) => {
+            setActiveHit(null);
+            setActivePinId((prev) => (prev === pinId ? null : pinId));
           }}
-        >
-          {/* Semantic layer label + parent breadcrumbs + optional Studio handoff */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-            {activeHit.breadcrumbs.slice(0, 4).map((crumb, idx) => (
-              <React.Fragment key={`${crumb.label}-${idx}`}>
-                {idx > 0 && <span style={{ opacity: 0.45, fontSize: 10 }}>←</span>}
-                <button
-                  type="button"
-                  onClick={() => setActiveHit(buildHitForElement(crumb.element, sourceMap))}
-                  style={{
-                    background: idx === 0 ? 'rgba(96,165,250,0.2)' : 'rgba(255,255,255,0.06)',
-                    color: idx === 0 ? '#93c5fd' : '#d4d4d8',
-                    border: 'none',
-                    borderRadius: 5,
-                    padding: '2px 6px',
-                    fontSize: 11,
-                    fontWeight: idx === 0 ? 600 : 400,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {crumb.label}
-                </button>
-              </React.Fragment>
-            ))}
-            {config?.editorHandoff && (
-              <button
-                type="button"
-                onClick={() => handleOpenEditor(activeHit)}
-                title={`Open ${activeHit.label} in ${config.editorHandoff.label ?? 'Studio'}`}
-                style={{
-                  marginLeft: 'auto',
-                  background: 'transparent',
-                  color: '#a1a1aa',
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  borderRadius: 5,
-                  padding: '1px 6px',
-                  fontSize: 10,
-                  fontWeight: 500,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {`${config.editorHandoff.label ?? 'Studio'} ↗`}
-              </button>
-            )}
-          </div>
+          onPinClose={() => setActivePinId(null)}
+          onPinReply={(pinId, text) => {
+            const targetPin = pins.find((p) => p.id === pinId);
+            if (!targetPin) return;
+            void dispatchPinTurn(pinId, targetPin.hit, text);
+          }}
+          onPinToggleResolve={(pinId, nextResolved) => {
+            setPins((prev) =>
+              prev.map((p) => (p.id === pinId ? { ...p, resolved: nextResolved } : p)),
+            );
+          }}
+          onDraftPinSubmit={(text) => handleSubmitDraftPin(text)}
+          onDraftPinDismiss={() => setActiveHit(null)}
+        />
+      ) : null}
 
-          <textarea
-            ref={inputRef}
-            value={composerText}
-            onChange={(e) => setComposerText(e.target.value)}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSubmitComposer();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setActiveHit(null);
-              }
-            }}
-            placeholder={listening ? 'Listening… speak your change' : `Describe change for ${activeHit.label}…`}
-            rows={2}
-            style={{
-              width: '100%',
-              boxSizing: 'border-box',
-              resize: 'none',
-              background: 'rgba(255,255,255,0.05)',
-              color: '#f4f4f6',
-              border: '1px solid rgba(255,255,255,0.12)',
-              borderRadius: 8,
-              padding: '7px 9px',
-              fontSize: 12,
-              lineHeight: 1.4,
-              outline: 'none',
-              fontFamily: 'inherit',
-            }}
-          />
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              type="button"
-              onClick={handleToggleVoice}
-              title="Tap to speak"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '4px 8px',
-                borderRadius: 7,
-                border: '1px solid rgba(255,255,255,0.14)',
-                background: listening ? 'rgba(239,68,68,0.22)' : 'rgba(255,255,255,0.06)',
-                color: listening ? '#fca5a5' : '#e4e4e7',
-                fontSize: 11,
-                cursor: 'pointer',
-              }}
-            >
-              <MicGlyph />
-              {listening ? 'Stop' : 'Speak'}
-            </button>
-            <div style={{ flex: 1 }} />
-            <button
-              type="button"
-              onClick={() => setActiveHit(null)}
-              style={{
-                padding: '4px 8px',
-                borderRadius: 7,
-                border: 'none',
-                background: 'transparent',
-                color: '#a1a1aa',
-                fontSize: 11,
-                cursor: 'pointer',
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSubmitComposer}
-              disabled={!composerText.trim()}
-              style={{
-                padding: '5px 10px',
-                borderRadius: 7,
-                border: 'none',
-                background: composerText.trim() ? '#3b82f6' : 'rgba(59,130,246,0.35)',
-                color: '#ffffff',
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: composerText.trim() ? 'pointer' : 'default',
-              }}
-            >
-              {batchMode ? 'Add to Queue' : 'Apply Draft'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Plucked ImpactGalleryDrawer for visual blast-radius review before saving to disk */}
+      {/* Plucked ImpactGalleryDrawer when shared-component review is required */}
       {saveState?.open && (
         <div style={{ pointerEvents: 'auto' }}>
           <ImpactGalleryDrawer
             open={saveState.open}
-            beatLabel={`Live Draft (${unsavedCount} change${unsavedCount === 1 ? '' : 's'})`}
+            beatLabel="Shared Component Review"
             compatibility={saveState.compatibility}
             changedPaths={saveState.changedPaths}
             affectedComponentCount={saveState.affectedComponentCount}
             elementScopeLabel={saveState.elementScopeLabel}
             strategy={saveState.strategy}
             onChangeStrategy={(next) =>
-              void fetchPreparedSave(next, saveState.scopeFile, saveState.scopeElementId)
+              setSaveState((prev) => (prev ? { ...prev, strategy: next } : null))
             }
             gateVerdict={saveState.gateVerdict}
             cards={saveState.cards}
@@ -1085,84 +832,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
                 saveState.scopeElementId,
               )
             }
-            onSelectCard={handleGalleryCardFocus}
           />
-        </div>
-      )}
-
-      {/* Off-page card zoom preview modal (zero brittle router assumptions) */}
-      {expandedCard && (
-        <div
-          onClick={() => setExpandedCard(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.58)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            pointerEvents: 'auto',
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              background: '#16171d',
-              border: '1px solid rgba(255,255,255,0.14)',
-              borderRadius: 14,
-              padding: 16,
-              maxWidth: 680,
-              width: '90vw',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: 13 }}>
-                {expandedCard.componentName} · {expandedCard.file}
-              </strong>
-              <button
-                type="button"
-                onClick={() => setExpandedCard(null)}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#a1a1aa',
-                  cursor: 'pointer',
-                  fontSize: 12,
-                }}
-              >
-                Close
-              </button>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 11, opacity: 0.65, marginBottom: 4 }}>Before (Disk)</div>
-                {expandedCard.beforeImageUrl ? (
-                  <img
-                    src={expandedCard.beforeImageUrl}
-                    alt="Before"
-                    style={{ width: '100%', borderRadius: 8, border: '1px solid rgba(255,255,255,0.1)' }}
-                  />
-                ) : (
-                  <div style={{ fontSize: 11, opacity: 0.5 }}>No preview image</div>
-                )}
-              </div>
-              <div>
-                <div style={{ fontSize: 11, opacity: 0.65, marginBottom: 4 }}>After (Draft)</div>
-                {expandedCard.afterImageUrl ? (
-                  <img
-                    src={expandedCard.afterImageUrl}
-                    alt="After"
-                    style={{ width: '100%', borderRadius: 8, border: '1px solid rgba(255,255,255,0.1)' }}
-                  />
-                ) : (
-                  <div style={{ fontSize: 11, opacity: 0.5 }}>No preview image</div>
-                )}
-              </div>
-            </div>
-          </div>
         </div>
       )}
 
@@ -1184,7 +854,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         </div>
       )}
 
-      {/* Bottom Floating Star Pill / Slimmed Plucked @dotwork/ui Design Bar */}
+      {/* Concentric Kit Floating Pill (`40px` outer / `28px` inner / `6px` inset — Matches Studio) */}
       <div
         style={{
           position: 'fixed',
@@ -1198,168 +868,148 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         }}
       >
         {!armed ? (
-          <button
-            type="button"
-            onClick={() => {
-              setArmed(true);
-              setTargeting(true);
-            }}
-            title="Open Dotwork Live Design Bar (Cmd+.)"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 7,
-              height: 36,
-              padding: '0 12px',
-              borderRadius: 999,
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: 'rgba(18, 19, 24, 0.92)',
-              backdropFilter: 'blur(14px)',
-              color: '#f4f4f6',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.42)',
-            }}
-          >
-            <span style={{ color: '#f59e0b', display: 'inline-flex' }}>
-              <StarGlyph />
-            </span>
-            <span>Design</span>
-            {unsavedCount > 0 && (
-              <BadgePill tone="active">{`${unsavedCount} unsaved`}</BadgePill>
-            )}
-          </button>
-        ) : (
-          <StageToolbarPill style={{ gap: 4, padding: '4px 6px' }}>
-            <StageModeBtn
-              active={targeting}
-              onClick={() => setTargeting((v) => !v)}
-              title="Click any element to comment (Cmd+.)"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                padding: '0 10px',
-                height: 28,
-                whiteSpace: 'nowrap',
+          <KitFloatingPill>
+            <KitIconButton
+              size="pill"
+              tone="ghost"
+              root={{
+                title: 'Dotwork Live Design (⌘.)',
+                'aria-label': 'Open Dotwork Live Design',
+                onClick: () => {
+                  setArmed(true);
+                  setTargeting(true);
+                },
               }}
             >
-              <span style={{ color: targeting ? '#f59e0b' : 'currentColor', display: 'inline-flex' }}>
-                <StarGlyph />
-              </span>
-              <span>{targeting ? 'Picking' : 'Pick'}</span>
-            </StageModeBtn>
-
-            <StageModeBtn
-              active={batchMode}
-              onClick={() => setBatchMode((v) => !v)}
-              title="Queue multiple pins before applying"
-              style={{ padding: '0 10px', height: 28, whiteSpace: 'nowrap' }}
-            >
-              {queuedCount > 0 ? `Queue (${queuedCount})` : 'Queue'}
-            </StageModeBtn>
-
-            {queuedCount > 0 && (
-              <StageModeBtn
-                active
-                onClick={() => void handleApplyBatch()}
-                style={{ padding: '0 10px', height: 28, whiteSpace: 'nowrap' }}
-              >
-                {`Apply All (${queuedCount})`}
-              </StageModeBtn>
-            )}
-
-            {workingLabel && (
-              <>
-                <StageToolSep />
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, padding: '0 6px', whiteSpace: 'nowrap' }}>
-                  <MotesSpinner />
-                  <span>{workingLabel}</span>
-                </span>
-              </>
-            )}
-
-            {unsavedCount > 0 && (
-              <>
-                <StageToolSep />
-                <StageModeBtn
-                  active={compareMode === 'disk'}
-                  onClick={() => void handleToggleCompare()}
-                  title="Blink-compare Disk vs. Live Draft"
-                  style={{ padding: '0 10px', height: 28, whiteSpace: 'nowrap' }}
-                >
-                  {compareMode === 'disk' ? 'Showing Disk' : 'Compare'}
-                </StageModeBtn>
-                <StageModeBtn
-                  onClick={() => void handleDiscard()}
-                  title="Discard unsaved draft changes"
-                  style={{ padding: '0 10px', height: 28, whiteSpace: 'nowrap' }}
-                >
-                  Discard
-                </StageModeBtn>
-                <StageModeBtn
-                  active
-                  onClick={() =>
-                    void fetchPreparedSave({ kind: 'upstream', includeSharedTokens: true })
-                  }
-                  title="Review blast radius and save draft to disk"
-                  style={{ padding: '0 10px', height: 28, whiteSpace: 'nowrap' }}
-                >
-                  {`Save (${unsavedCount})`}
-                </StageModeBtn>
-              </>
-            )}
-
-            {config?.editorHandoff && (
-              <>
-                <StageToolSep />
-                <StageModeBtn
-                  onClick={() => handleOpenEditor(activeHit)}
-                  title={`Open in ${config.editorHandoff.label ?? 'Studio'}`}
-                  style={{ padding: '0 10px', height: 28, whiteSpace: 'nowrap' }}
-                >
-                  {`${config.editorHandoff.label ?? 'Studio'} ↗`}
-                </StageModeBtn>
-              </>
-            )}
-
-            <StageToolSep />
+              <IconSparkles size="sm" />
+            </KitIconButton>
+            {workingLabel ? <KitDot tone="prop" /> : null}
+          </KitFloatingPill>
+        ) : workingLabel ? (
+          <KitFloatingPill>
             <span
               style={{
-                fontSize: 11,
-                opacity: 0.72,
-                padding: '0 6px',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 5,
+                gap: 6,
+                height: 28,
+                padding: '0 8px',
                 whiteSpace: 'nowrap',
               }}
-              title="Connected assistant status"
             >
-              <span
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 999,
-                  background: manifest?.designerReady ? '#22c55e' : '#f59e0b',
-                }}
-              />
-              {readinessLabel}
+              <KitDot tone="prop" />
+              <KitText role="caption" tone="primary" weight="medium">
+                {workingLabel}
+              </KitText>
             </span>
-
-            <StageToolBtn
-              onClick={() => {
-                setArmed(false);
-                setTargeting(false);
-                setActiveHit(null);
+          </KitFloatingPill>
+        ) : (
+          <KitFloatingPill>
+            <KitIconButton
+              size="pill"
+              tone={targeting ? 'accent' : 'ghost'}
+              root={{
+                title: targeting ? 'Click any element to comment (Esc)' : 'Pick element to comment',
+                'aria-label': 'Toggle pin targeting',
+                onClick: () => setTargeting((v) => !v),
               }}
-              title="Minimize Design Bar (Esc)"
-              style={{ width: 28, height: 28 }}
             >
-              ✕
-            </StageToolBtn>
-          </StageToolbarPill>
+              <IconComment size="sm" />
+            </KitIconButton>
+
+            {hasChanges ? (
+              <>
+                <span
+                  style={{
+                    width: 1,
+                    height: 16,
+                    background: 'var(--dw-borderHairline, rgba(255,255,255,0.08))',
+                  }}
+                />
+                <KitIconButton
+                  size="pill"
+                  tone={compareMode === 'disk' ? 'accent' : 'ghost'}
+                  root={{
+                    title: compareMode === 'disk' ? 'Back to live changes' : 'Compare against disk',
+                    'aria-label': 'Toggle disk compare',
+                    onClick: () => void handleToggleCompare(),
+                  }}
+                >
+                  <IconSplit size="sm" />
+                </KitIconButton>
+                <KitIconButton
+                  size="pill"
+                  tone="ghost"
+                  root={{
+                    title: 'Revert changes',
+                    'aria-label': 'Revert changes',
+                    onClick: () => void handleRevertDraft(),
+                  }}
+                >
+                  <IconUndo size="sm" />
+                </KitIconButton>
+                <KitButton
+                  tone="solid"
+                  size="bar"
+                  root={{
+                    title: 'Apply changes to disk',
+                    disabled: saving,
+                    onClick: () =>
+                      void commitSaveToDisk({ kind: 'upstream', includeSharedTokens: true }),
+                  }}
+                >
+                  {saving ? 'Applying…' : 'Keep'}
+                </KitButton>
+              </>
+            ) : null}
+
+            {config?.editorHandoff ? (
+              <>
+                <span
+                  style={{
+                    width: 1,
+                    height: 16,
+                    background: 'var(--dw-borderHairline, rgba(255,255,255,0.08))',
+                  }}
+                />
+                <KitIconButton
+                  size="pill"
+                  tone="ghost"
+                  root={{
+                    title: `Open in ${config.editorHandoff.label ?? 'Studio'}`,
+                    'aria-label': 'Open in Studio',
+                    onClick: () => handleOpenEditor(activeHit),
+                  }}
+                >
+                  <IconArrowUpRight size="sm" />
+                </KitIconButton>
+              </>
+            ) : null}
+
+            <span
+              style={{
+                width: 1,
+                height: 16,
+                background: 'var(--dw-borderHairline, rgba(255,255,255,0.08))',
+              }}
+            />
+            <KitIconButton
+              size="pill"
+              tone="ghost"
+              root={{
+                title: 'Minimize (Esc)',
+                'aria-label': 'Minimize live bar',
+                onClick: () => {
+                  setArmed(false);
+                  setTargeting(false);
+                  setActiveHit(null);
+                  setActivePinId(null);
+                },
+              }}
+            >
+              <IconClose size="xs" />
+            </KitIconButton>
+          </KitFloatingPill>
         )}
       </div>
     </div>

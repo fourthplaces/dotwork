@@ -1145,3 +1145,35 @@ public component IconLayout {
     }
   }
 }
+
+public component IconArrowUpRight {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g108(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p140(d: "M7 7h10v10")
+      path p141(d: "M7 17 17 7")
+    }
+  }
+}
+
+public component IconListOrdered {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g109(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p142(d: "M10 6h11")
+      path p143(d: "M10 12h11")
+      path p144(d: "M10 18h11")
+      path p145(d: "M4 6h1v4")
+      path p146(d: "M4 10h2")
+      path p147(d: "M6 18H4c0-1 2-2 2-3s-1-1.5-2-1")
+    }
+  }
+}
