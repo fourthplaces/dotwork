@@ -320,23 +320,20 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
         (event.type === 'ui/messageSubmitted' || event.type === 'designer/queueDrained') &&
         deps.onRoomPostMessage
       ) {
-        // Participant-neutral: route "main" Chat into the shared Room whenever ANY live peer
-        // (human, agent, or tool) is connected; solo local turns stay on the local designer path.
-        const hasLivePeer = getState().session.collaborators.length > 0;
-        const targetThreadId = event.pinId ?? (hasLivePeer ? 'main' : null);
-        if (targetThreadId) {
-          void deps
-            .onRoomPostMessage({
-              threadId: targetThreadId,
-              text: event.text,
-              messageId: `msg-${event.id}`,
-            })
-            .catch((err) => {
-              if (typeof console !== 'undefined' && console.warn) {
-                console.warn('[roomEngine] postMessage failed', err);
-              }
-            });
-        }
+        // Unified Room Persistence: always persist human messages into the shared Room (`main` or
+        // anchored pin thread) so Studio, Live Bar, and late-connecting MCP agents share one truth.
+        const targetThreadId = event.pinId ?? 'main';
+        void deps
+          .onRoomPostMessage({
+            threadId: targetThreadId,
+            text: event.text,
+            messageId: `msg-${event.id}`,
+          })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] postMessage failed', err);
+            }
+          });
       }
     },
     dispose() {

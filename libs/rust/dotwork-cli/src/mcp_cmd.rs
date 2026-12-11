@@ -2442,10 +2442,41 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
         profile: profile_arg,
     };
 
+    let stdout_shared = Arc::new(Mutex::new(io::stdout()));
+    let sse_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sse_thread = if let Some(ref url) = bridge_cfg.remote_url {
+        if std::env::var("DOTWORK_MCP_DISABLE_SSE").as_deref() != Ok("1") {
+            let url_clone = url.clone();
+            let cfg_clone = McpBridgeConfig {
+                remote_url: bridge_cfg.remote_url.clone(),
+                bearer_token: bridge_cfg.bearer_token.clone(),
+                cwd: bridge_cfg.cwd.clone(),
+                session_id: bridge_cfg.session_id.clone(),
+                window_id: bridge_cfg.window_id.clone(),
+                mcp_session_id: Arc::clone(&bridge_cfg.mcp_session_id),
+                profile: bridge_cfg.profile.clone(),
+            };
+            let out_clone = Arc::clone(&stdout_shared);
+            let stop_clone = Arc::clone(&sse_stop);
+            Some(std::thread::spawn(move || {
+                run_http_sse_push_reader(&url_clone, &cfg_clone, out_clone, stop_clone);
+            }))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let write_line = |line: &str| -> bool {
+        let Ok(mut out) = stdout_shared.lock() else {
+            return false;
+        };
+        writeln!(out, "{line}").is_ok() && out.flush().is_ok()
+    };
+
     let stdin = io::stdin();
-    let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
-    let mut writer = stdout.lock();
 
     loop {
         let raw = match read_next_message(&mut reader) {
@@ -2453,6 +2484,10 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
             Ok(None) => break,
             Err(e) => {
                 eprintln!("[dotwork mcp] stdin read error: {e}");
+                sse_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(t) = sse_thread {
+                    let _ = t.join();
+                }
                 return 1;
             }
         };
@@ -2465,22 +2500,211 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
                     "id": null,
                     "error": { "code": -32700, "message": format!("Parse error: {e}") }
                 });
-                let _ = writeln!(writer, "{}", serde_json::to_string(&err_resp).unwrap_or_default());
-                let _ = writer.flush();
+                let _ = write_line(&serde_json::to_string(&err_resp).unwrap_or_default());
                 continue;
             }
         };
 
         if let Some(reply) = handle_rpc(&bridge_cfg, &parsed) {
             if let Ok(line) = serde_json::to_string(&reply) {
-                if writeln!(writer, "{line}").is_err() || writer.flush().is_err() {
+                if !write_line(&line) {
                     break;
                 }
             }
         }
     }
 
+    sse_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(t) = sse_thread {
+        let _ = t.join();
+    }
     0
+}
+
+/// Dedicated background `GET /mcp` SSE reader thread (pure stdlib `TcpStream`, zero `tokio`).
+/// Streams server-pushed JSON-RPC 2.0 notifications (`notifications/dotwork/inbox`) atomically
+/// onto the shared stdio stdout channel alongside normal request/response traffic.
+fn run_http_sse_push_reader(
+    url: &str,
+    cfg: &McpBridgeConfig,
+    stdout_shared: Arc<Mutex<io::Stdout>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::Ordering;
+
+    let Some(stripped) = url.strip_prefix("http://") else {
+        return;
+    };
+    let (authority, base_path) = match stripped.find('/') {
+        Some(idx) => (&stripped[..idx], &stripped[idx..]),
+        None => (stripped, "/mcp"),
+    };
+    let path = if let Some(ref sid) = cfg.session_id {
+        if base_path.contains('?') {
+            format!("{base_path}&sessionId={sid}")
+        } else {
+            format!("{base_path}?sessionId={sid}")
+        }
+    } else {
+        base_path.to_string()
+    };
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((v6, rem)) = rest.split_once(']') else {
+            return;
+        };
+        let p = rem
+            .strip_prefix(':')
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(80);
+        (v6, p)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse::<u16>().unwrap_or(80)),
+            None => (authority, 80),
+        }
+    };
+    let dial_target = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+
+    let mut backoff_ms = 200u64;
+    while !stop.load(Ordering::Relaxed) {
+        let Ok(mut addrs) = dial_target.to_socket_addrs() else {
+            return;
+        };
+        let Some(addr) = addrs.next() else {
+            return;
+        };
+        let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+            for _ in 0..(backoff_ms / 50).max(1) {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            backoff_ms = (backoff_ms * 2).min(2000);
+            continue;
+        };
+        backoff_ms = 200;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+        let mut req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
+        );
+        if let Some(tok) = cfg.bearer_token.as_deref().filter(|t| !t.trim().is_empty()) {
+            req.push_str(&format!("Authorization: Bearer {}\r\n", tok.trim()));
+        }
+        let mcp_sid = cfg.current_mcp_session_id();
+        if !mcp_sid.trim().is_empty() {
+            req.push_str(&format!("Mcp-Session-Id: {}\r\n", mcp_sid.trim()));
+        }
+        req.push_str("\r\n");
+        if stream.write_all(req.as_bytes()).is_err() || stream.flush().is_err() {
+            continue;
+        }
+
+        // Read HTTP response headers + stream SSE lines (handles both raw and chunked framing).
+        let mut raw_buf: Vec<u8> = Vec::new();
+        let mut headers_done = false;
+        let mut is_chunked = false;
+        let mut status_ok = false;
+        let mut sse_text = String::new();
+        let mut tmp = [0u8; 4096];
+
+        while !stop.load(Ordering::Relaxed) {
+            match stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw_buf.extend_from_slice(&tmp[..n]);
+                    if !headers_done {
+                        if let Some(hdr_end) = raw_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr_str = String::from_utf8_lossy(&raw_buf[..hdr_end]);
+                            let first_line = hdr_str.lines().next().unwrap_or("");
+                            status_ok = first_line.contains(" 200 ");
+                            let is_sse = hdr_str
+                                .lines()
+                                .any(|l| {
+                                    let low = l.to_ascii_lowercase();
+                                    low.starts_with("content-type:") && low.contains("text/event-stream")
+                                });
+                            if !status_ok || !is_sse {
+                                // Remote server does not support GET /mcp SSE (e.g. simple mock); exit cleanly.
+                                return;
+                            }
+                            is_chunked = hdr_str.lines().any(|l| {
+                                let low = l.to_ascii_lowercase();
+                                low.starts_with("transfer-encoding:") && low.contains("chunked")
+                            });
+                            raw_buf.drain(..hdr_end + 4);
+                            headers_done = true;
+                        } else {
+                            continue;
+                        }
+                    }
+
+                    // Decode newly arrived body bytes (chunked or identity) into `sse_text`.
+                    if is_chunked {
+                        loop {
+                            let Some(line_end) = raw_buf.windows(2).position(|w| w == b"\r\n") else {
+                                break;
+                            };
+                            let size_hex = String::from_utf8_lossy(&raw_buf[..line_end]);
+                            let size_str = size_hex.split(';').next().unwrap_or("").trim();
+                            let Ok(chunk_len) = usize::from_str_radix(size_str, 16) else {
+                                break;
+                            };
+                            if chunk_len == 0 {
+                                raw_buf.clear();
+                                break;
+                            }
+                            let total_needed = line_end + 2 + chunk_len + 2;
+                            if raw_buf.len() < total_needed {
+                                break;
+                            }
+                            let payload = &raw_buf[line_end + 2..line_end + 2 + chunk_len];
+                            sse_text.push_str(&String::from_utf8_lossy(payload));
+                            raw_buf.drain(..total_needed);
+                        }
+                    } else if !raw_buf.is_empty() {
+                        sse_text.push_str(&String::from_utf8_lossy(&raw_buf));
+                        raw_buf.clear();
+                    }
+
+                    // Drain complete newline-delimited SSE lines and emit valid JSON-RPC notifications.
+                    while let Some(nl) = sse_text.find('\n') {
+                        let line = sse_text[..nl].trim_end_matches('\r').to_string();
+                        sse_text.drain(..nl + 1);
+                        if let Some(data) = line.strip_prefix("data:") {
+                            let trimmed = data.trim();
+                            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                                if v.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+                                    && v.get("method").and_then(Value::as_str).is_some()
+                                {
+                                    if let Ok(compact) = serde_json::to_string(&v) {
+                                        if let Ok(mut out) = stdout_shared.lock() {
+                                            if writeln!(out, "{compact}").is_err() || out.flush().is_err() {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+        if !status_ok {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]

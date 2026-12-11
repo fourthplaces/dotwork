@@ -14,6 +14,28 @@ export type EscalationItem = {
 
 export type DesignerTurnPhase = 'drafting' | 'watching' | 'refining';
 
+/**
+ * Explicit composer responder routing mode (eliminates silent split-brain between built-in
+ * Designer, connected external MCP agents, and human Room threads):
+ * - `'auto'` (default): external agent if one is active, else built-in fast designer
+ * - `'built-in'`: always run Studio's built-in fast designer (even if Claude/Cursor is connected)
+ * - `'external-agent'`: always route to connected external MCP agent (queued in Room inbox)
+ * - `'room-only'`: post as a Room discussion note without invoking any AI automatically
+ */
+export type ResponderMode = 'auto' | 'built-in' | 'external-agent' | 'room-only';
+
+/** Single source of truth used by both `designerReducer` and `designerEngine`. */
+export function shouldBuiltInDesignerHandle(
+  mode: ResponderMode,
+  hasLiveAgent: boolean,
+  text: string,
+): boolean {
+  const explicitInvoke = /\B@(chat|designer)\b/i.test(text);
+  if (mode === 'built-in') return true;
+  if (mode === 'external-agent' || mode === 'room-only') return explicitInvoke;
+  return !hasLiveAgent || explicitInvoke;
+}
+
 export type QueuedMessageAttachment = {
   id: string;
   name: string;
@@ -35,6 +57,7 @@ export type DesignerState = {
   ready: boolean;
   provider: string | null;
   model: string | null;
+  responderMode: ResponderMode;
   turn: null | {
     callId: string;
     projectId: string;
@@ -50,6 +73,7 @@ export const initialDesignerState: DesignerState = {
   ready: false,
   provider: null,
   model: null,
+  responderMode: 'auto',
   turn: null,
   queuedMessages: [],
   escalations: [],

@@ -44,6 +44,8 @@ export interface HistoryReelActions {
   setPlaybackSpeed: (speed: HistoryPlaybackSpeed) => void;
   toggleBlinkCommitted: () => void;
   selectTakeRef: (refName: string) => Promise<void>;
+  createTake: (refName: string, fromBeatId?: string) => Promise<void>;
+  deleteTake: (refName: string) => Promise<void>;
   enterElementTimeMachine: (target: {
     file: string;
     elementId: string;
@@ -948,6 +950,56 @@ export function useHistoryReel(deps: {
     }));
   }, [deps.sessionClient, state.prepared]);
 
+  const createTake = useCallback(
+    async (refName: string, fromBeatId?: string) => {
+      const client = deps.sessionClient;
+      if (!client) return;
+      try {
+        const created = await client.createHistoryTake(refName, fromBeatId);
+        const byId = new Map(stateRef.current.beats.map((b) => [b.id, b]));
+        const nextTakes: ActiveHistoryTakeSummary[] = Object.entries(created.refs)
+          .filter(([name]) => name !== 'main')
+          .map(([r, beatId]) => {
+            const b = byId.get(beatId);
+            return { refName: r, beatId, label: b?.label, author: b?.author };
+          });
+        setActiveTakes(nextTakes);
+        setState((prev) => ({ ...prev, refs: created.refs, activeRef: created.refName }));
+        deps.onNotice?.('info', `Created take "${created.refName}".`);
+      } catch (err) {
+        deps.onNotice?.('error', err instanceof Error ? err.message : 'Failed to create take.');
+      }
+    },
+    [deps],
+  );
+
+  const deleteTake = useCallback(
+    async (refName: string) => {
+      const client = deps.sessionClient;
+      if (!client || refName === 'main') return;
+      try {
+        const res = await client.deleteHistoryTake(refName);
+        const byId = new Map(stateRef.current.beats.map((b) => [b.id, b]));
+        const nextTakes: ActiveHistoryTakeSummary[] = Object.entries(res.refs)
+          .filter(([name]) => name !== 'main')
+          .map(([r, beatId]) => {
+            const b = byId.get(beatId);
+            return { refName: r, beatId, label: b?.label, author: b?.author };
+          });
+        setActiveTakes(nextTakes);
+        setState((prev) => ({
+          ...prev,
+          refs: res.refs,
+          activeRef: prev.activeRef === refName ? 'main' : prev.activeRef,
+        }));
+        deps.onNotice?.('info', `Deleted take "${refName}".`);
+      } catch (err) {
+        deps.onNotice?.('error', err instanceof Error ? err.message : 'Failed to delete take.');
+      }
+    },
+    [deps],
+  );
+
   const actions = useMemo<HistoryReelActions>(
     () => ({
       enterHistoryMode,
@@ -957,6 +1009,8 @@ export function useHistoryReel(deps: {
       setPlaybackSpeed,
       toggleBlinkCommitted,
       selectTakeRef,
+      createTake,
+      deleteTake,
       enterElementTimeMachine,
       clearElementTimeMachine,
       toggleBookmark,
@@ -977,6 +1031,8 @@ export function useHistoryReel(deps: {
       setPlaybackSpeed,
       toggleBlinkCommitted,
       selectTakeRef,
+      createTake,
+      deleteTake,
       enterElementTimeMachine,
       clearElementTimeMachine,
       toggleBookmark,

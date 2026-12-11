@@ -149,6 +149,8 @@ export function RightPanel(props: {
   const inspectorSections = useDotwork(selectInspectorSections);
   const attachments = useDotwork((s) => s.notes.attachments);
   const turn = useDotwork((s) => s.designer.turn);
+  const responderMode = useDotwork((s) => s.designer.responderMode);
+  const designerReady = useDotwork((s) => s.designer.ready);
   const queuedMessages = useDotwork((s) => s.designer.queuedMessages);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const readCursorsByThread = useDotwork((s) => s.session.readCursorsByThread);
@@ -1735,6 +1737,25 @@ export function RightPanel(props: {
         });
       }}
       onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
+      responderMode={responderMode}
+      responderStatusLabel={(() => {
+        const liveAgent = collaborators.find((c) => c.kind === 'agent');
+        if (responderMode === 'built-in') {
+          return designerReady ? 'Built-in Fast · ready' : 'Built-in Fast · offline';
+        }
+        if (responderMode === 'external-agent') {
+          return liveAgent ? `${liveAgent.name} · live-push` : 'External Agent · queued in Room';
+        }
+        if (responderMode === 'room-only') {
+          return 'Room Thread · note only';
+        }
+        return liveAgent
+          ? `Auto → ${liveAgent.name} · live-push`
+          : designerReady
+            ? 'Auto → Built-in Fast'
+            : 'Auto → Room · queued';
+      })()}
+      onSelectResponderMode={(mode) => send({ type: 'ui/responderModeSelected', mode })}
       inspectorSections={isMultiSelect || styleMixinInspectorNode ? [] : designSections}
       propertiesSections={isMultiSelect || styleMixinInspectorNode ? [] : propertiesSections}
       diagnosticsBanner={null}

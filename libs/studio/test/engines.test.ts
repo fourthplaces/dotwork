@@ -182,4 +182,82 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
 
     machine.dispose();
   });
+
+  it('explicit ResponderMode overrides silent collaborator split-brain cleanly', async () => {
+    const fakeHost = createFakeStageHost();
+    const seenTurns: string[] = [];
+
+    const machine = createMachine<
+      DotworkState,
+      DotworkEvent,
+      CatalogEngineDeps & StageEngineDeps & DesignerEngineDeps
+    >({
+      reducer: rootReducer,
+      engines: [catalogEngine, stageEngine, designerEngine],
+      initialState,
+      deps: {
+        getStageHost: () => fakeHost,
+        loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
+        supportsFrameCapture: () => false,
+        sessionStatus: async () => ({ ready: true, provider: 'anthropic', model: 'claude' }),
+        sessionTurn: async (prompt: string) => {
+          seenTurns.push(prompt);
+          return { reply: 'ok' };
+        },
+      },
+    });
+
+    machine.dispatch({ type: 'ui/appOpened', projectId: 'yang-yin', projects: [PROJ] });
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Attach a live external agent collaborator
+    machine.dispatch({
+      type: 'session/collaboratorsUpdated',
+      collaborators: [{ id: 'mcp:claude', kind: 'agent', name: 'Claude' }],
+    });
+
+    // In default 'auto' mode with live external agent, built-in designer stays passive
+    machine.dispatch({
+      type: 'ui/messageSubmitted',
+      projectId: 'yang-yin',
+      text: 'tighten spacing',
+      isRule: false,
+      entityId: null,
+      pinId: null,
+      attachments: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(seenTurns.length, 0);
+
+    // Explicit 'built-in' mode runs built-in fast designer even while Claude is connected
+    machine.dispatch({ type: 'ui/responderModeSelected', mode: 'built-in' });
+    machine.dispatch({
+      type: 'ui/messageSubmitted',
+      projectId: 'yang-yin',
+      text: 'warm up the palette',
+      isRule: false,
+      entityId: null,
+      pinId: null,
+      attachments: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(seenTurns, ['warm up the palette']);
+
+    // Explicit 'room-only' mode stays passive even with zero external agents
+    machine.dispatch({ type: 'session/collaboratorsUpdated', collaborators: [] });
+    machine.dispatch({ type: 'ui/responderModeSelected', mode: 'room-only' });
+    machine.dispatch({
+      type: 'ui/messageSubmitted',
+      projectId: 'yang-yin',
+      text: 'note for design review tomorrow',
+      isRule: false,
+      entityId: null,
+      pinId: null,
+      attachments: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(seenTurns.length, 1);
+
+    machine.dispose();
+  });
 });

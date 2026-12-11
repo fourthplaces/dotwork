@@ -392,8 +392,8 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             get(live_session_pc_tree),
         )
         .route("/api/dotwork/live/feedback", get(live_feedback_queue))
-        .route("/api/dotwork/mcp", post(mcp_rpc))
-        .route("/mcp", post(mcp_rpc))
+        .route("/api/dotwork/mcp", post(mcp_rpc).get(mcp_sse))
+        .route("/mcp", post(mcp_rpc).get(mcp_sse))
         .route("/studio", get(studio_redirect))
         .route("/studio/", get(studio_index))
         .route("/studio/{*path}", get(studio_asset))
@@ -2495,9 +2495,85 @@ async fn list_gallery_projects(State(store): State<Arc<SessionStore>>) -> Respon
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct McpQuery {
     #[serde(default)]
     profile: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+/// Streamable HTTP MCP `GET /mcp` SSE push channel.
+/// Streams unsolicited JSON-RPC 2.0 `notifications/dotwork/inbox` notifications whenever a human
+/// posts a Room message/pin, draws a doodle, or the dev app emits a runtime error — enabling
+/// zero-polling reactive agent wake-up over both HTTP MCP and `dotwork mcp --url` stdio bridges.
+async fn mcp_sse(
+    State(store): State<Arc<SessionStore>>,
+    Query(query): Query<McpQuery>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let rx = store.subscribe();
+    let filter_sid = query
+        .session_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let ready = stream::once(async move {
+        Ok(Event::default().comment("dotwork-mcp-sse-ready"))
+    });
+    let updates = stream::unfold(rx, move |mut rx| {
+        let filter_sid = filter_sid.clone();
+        async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        if let Some(ref want) = filter_sid {
+                            if ev.session_id != *want {
+                                continue;
+                            }
+                        }
+                        let push_worthy = matches!(
+                            ev.event_type.as_str(),
+                            "room_message"
+                                | "room_thread_created"
+                                | "doodle_updated"
+                                | "runtime_error"
+                                | "live_draft_pin_started"
+                        );
+                        if !push_worthy {
+                            continue;
+                        }
+                        // Suppress agent self-echoes so agents don't wake themselves on their own replies.
+                        if ev.event_type == "room_message" {
+                            let is_agent = ev
+                                .payload
+                                .get("message")
+                                .and_then(|m| m.get("actor").or_else(|| m.get("author")))
+                                .and_then(|a| a.get("kind"))
+                                .and_then(Value::as_str)
+                                == Some("agent");
+                            if is_agent {
+                                continue;
+                            }
+                        }
+                        let notif = json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/dotwork/inbox",
+                            "params": {
+                                "sessionId": ev.session_id,
+                                "eventType": ev.event_type,
+                                "rev": ev.rev,
+                                "payload": ev.payload,
+                            }
+                        })
+                        .to_string();
+                        return Some((Ok(Event::default().event("message").data(notif)), rx));
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return None,
+                }
+            }
+        }
+    });
+    Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
 }
 
 async fn mcp_rpc(

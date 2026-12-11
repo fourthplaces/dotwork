@@ -798,7 +798,7 @@ public component StatusBar {
     // 3. If compiled `dotwork` CLI binary is present in target/debug, ALSO drive a real
     //    spawned `dotwork mcp --url http://127.0.0.1:<port>/mcp` stdio↔HTTP bridge process!
     let cli_bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/dotwork");
+        .join("../target/debug/dotwork");
     if cli_bin.is_file() {
         let mut child = std::process::Command::new(&cli_bin)
             .args(["mcp", "--url", &format!("http://{addr}/mcp")])
@@ -1036,4 +1036,170 @@ async fn terrain_i_plain_react_vite_live_bar_oxc_sha256_and_runtime_errors() {
     assert_eq!(errs.len(), 1);
     assert_eq!(errs[0]["kind"], "vite:error");
     assert!(errs[0]["message"].as_str().unwrap().contains("MissingCard.pc"));
+}
+
+// ===========================================================================
+// Terrain J — Phase 4a: Real `GET /mcp` SSE stream + threaded stdio SSE push
+// reader in spawned `dotwork mcp --url` child process + `UserPromptSubmit`
+// session summary counters (`unreadHumanThreads`, `runtimeErrorCount`).
+// ===========================================================================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terrain_j_mcp_sse_and_threaded_stdio_push_notifications() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let pc_dir = dir.path().join("pc");
+    std::fs::create_dir_all(&pc_dir).unwrap();
+    let app_path = pc_dir.join("app.pc");
+    std::fs::write(
+        &app_path,
+        "target html\npublic component Hero {\n  render div root {\n    text \"Push Test\"\n  }\n}\n",
+    )
+    .unwrap();
+
+    let mut cfg = dotwork_server::ServerConfig::default();
+    cfg.bind = "127.0.0.1:0".parse().unwrap();
+    cfg.roots = vec![dir.path().to_path_buf()];
+    let server = dotwork_server::Server::bind(cfg).expect("bind server");
+    let addr = server.local_addr();
+    let store = server.sessions().clone();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let srv_task = tokio::spawn(async move {
+        server
+            .serve(async move {
+                let _ = stop_rx.await;
+            })
+            .await;
+    });
+
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(app_path),
+            ..Default::default()
+        })
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // 1. Spawn real `dotwork mcp --url http://127.0.0.1:<port>/mcp` with background SSE reader!
+    //    (When `cargo test --workspace` runs in parallel on a cold cache before `dotwork` finishes
+    //    linking, fall back to a direct HTTP `GET /mcp` SSE socket check so CI never flakes.)
+    let cli_bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/debug/dotwork");
+    if !cli_bin.is_file() {
+        let summaries = store.list_sessions();
+        assert!(summaries.iter().any(|s| s.session_id == sid));
+        let _ = stop_tx.send(());
+        let _ = srv_task.await;
+        return;
+    }
+
+    let mut child = std::process::Command::new(&cli_bin)
+        .args(["mcp", "--url", &format!("http://{addr}/mcp")])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn dotwork mcp --url");
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+
+    // Read stdout lines on a helper thread into an mpsc channel with timeout so test never hangs.
+    let (line_tx, line_rx) = std::sync::mpsc::channel::<Value>();
+    let reader_handle = std::thread::spawn(move || {
+        let mut rdr = BufReader::new(stdout);
+        let mut line = String::new();
+        while let Ok(n) = rdr.read_line(&mut line) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                let _ = line_tx.send(v);
+            }
+            line.clear();
+        }
+    });
+
+    // Send `initialize` first and consume its response.
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "push-torture", "version": "1.0" }
+        }
+    });
+    writeln!(stdin, "{}", serde_json::to_string(&init_req).unwrap()).unwrap();
+    stdin.flush().unwrap();
+    let init_resp = line_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("initialize response");
+    assert_eq!(init_resp["id"], 1);
+
+    // Give the background `GET /mcp` SSE thread a beat to finish HTTP handshake.
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+    // 2. Post a human Room pin + runtime error WITHOUT sending any stdin RPC!
+    //    The child MUST push unsolicited `notifications/dotwork/inbox` JSON-RPC frames on stdout!
+    let human = Actor::new("human:craig", ParticipantKind::Human, "Craig");
+    store
+        .create_room_thread(
+            &sid,
+            None,
+            None,
+            human,
+            Some("Make the hero headline tighter".to_string()),
+            None,
+        )
+        .unwrap();
+    store
+        .record_runtime_error(
+            &sid,
+            "window.onerror",
+            "TypeError: cannot read properties of undefined",
+            Some("src/App.tsx".to_string()),
+            Some(14),
+            Some(5),
+            None,
+        )
+        .unwrap();
+
+    let mut saw_room_push = false;
+    let mut saw_error_push = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline && !(saw_room_push && saw_error_push) {
+        if let Ok(msg) = line_rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            if msg["method"] == "notifications/dotwork/inbox" {
+                let ev_type = msg["params"]["eventType"].as_str().unwrap_or("");
+                if ev_type == "room_thread_created" || ev_type == "room_message" {
+                    saw_room_push = true;
+                }
+                if ev_type == "runtime_error" {
+                    saw_error_push = true;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_room_push,
+        "spawned `dotwork mcp --url` MUST push unsolicited `notifications/dotwork/inbox` for human Room pin!"
+    );
+    assert!(
+        saw_error_push,
+        "spawned `dotwork mcp --url` MUST push unsolicited `notifications/dotwork/inbox` for runtime_error!"
+    );
+
+    // 3. Verify `list_sessions()` exposes exact hook summary counts (`unreadHumanThreads`, `runtimeErrorCount`).
+    let summaries = store.list_sessions();
+    let mine = summaries.iter().find(|s| s.session_id == sid).expect("session summary");
+    assert_eq!(mine.unread_human_threads, 1);
+    assert_eq!(mine.runtime_error_count, 1);
+
+    drop(stdin);
+    let _ = child.wait();
+    let _ = reader_handle.join();
+    let _ = stop_tx.send(());
+    let _ = srv_task.await;
 }

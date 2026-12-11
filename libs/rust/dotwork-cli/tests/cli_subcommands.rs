@@ -576,8 +576,10 @@ fn mcp_bridges_to_remote_http_server_and_merges_local_tools() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock mcp server");
     let addr = listener.local_addr().unwrap();
     let server_handle = thread::spawn(move || {
-        // Expect 3 HTTP requests: tools/list, tools/call (remote), resources/list.
-        for _ in 0..3 {
+        // Expect 3 POST HTTP requests (tools/list, tools/call, resources/list); gracefully reject
+        // optional background `GET /mcp` SSE probes with 405 so the SSE thread exits cleanly.
+        let mut handled_posts = 0;
+        while handled_posts < 3 {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut raw = Vec::new();
             let mut chunk = [0u8; 4096];
@@ -590,6 +592,13 @@ fn mcp_bridges_to_remote_http_server_and_merges_local_tools() {
                 }
             };
             let headers = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            if headers.starts_with("GET /mcp ") {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                continue;
+            }
+            handled_posts += 1;
             assert!(
                 headers.starts_with("POST /mcp HTTP/1.1"),
                 "expected POST /mcp, got: {headers}"

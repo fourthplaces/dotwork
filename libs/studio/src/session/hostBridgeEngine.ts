@@ -8,15 +8,21 @@ import type { DotworkState } from '../app/state.ts';
 import type { DotworkEvent } from '../app/events.ts';
 import type { RightPanelTab } from '../domains/workspace/state.ts';
 import { selectInspectorSections, selectSelectedEntity } from '../app/selectors.ts';
+import { resolvePcNodeByRuntimeId } from './pcLayerTree.ts';
 import type { StudioRecentEdit, StudioTrigger } from './types.ts';
 
 export type HostSelectionContext = {
   label: string;
   data: {
     sessionId: string | null;
+    rev: number;
     entityId: string;
     name: string;
     parentId: string | null;
+    sourceFile: string | null;
+    sourceId: string | null;
+    componentName: string | null;
+    doodleCount: number;
   } | null;
 };
 
@@ -62,20 +68,28 @@ export const hostBridgeEngine: EngineCreator<DotworkState, DotworkEvent, HostBri
     handleEvent(_event, state) {
       syncSelfHostDomVariants(state);
 
-      // 1. Selection context callback for outer host / agent chrome
+      // 1. Rich selection context callback for outer host / Mothership / embedded agent chrome
       const selId = state.selection.entityId;
       if (selId !== lastSelectionId) {
         lastSelectionId = selId;
         const entity = selId ? selectSelectedEntity(state) : null;
+        const pcNode = entity
+          ? resolvePcNodeByRuntimeId(state.session.pcTree, entity.id, state.stage.sceneIndex)
+          : null;
         deps.onSelectionContext?.(
           entity
             ? {
                 label: entity.name || entity.id,
                 data: {
                   sessionId: deps.getSessionId?.() ?? null,
+                  rev: state.session.previewRevision,
                   entityId: entity.id,
                   name: entity.name,
                   parentId: entity.parentId ?? null,
+                  sourceFile: state.session.activePcPath ?? null,
+                  sourceId: pcNode?.sourceId ?? null,
+                  componentName: pcNode?.componentRef ?? null,
+                  doodleCount: state.session.doodleStrokes.length,
                 },
               }
             : { label: '', data: null },

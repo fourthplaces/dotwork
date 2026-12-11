@@ -1,6 +1,7 @@
 import type { Recipe } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { shouldBuiltInDesignerHandle } from './state.ts';
 
 export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
   const ds = draft.designer;
@@ -11,11 +12,14 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
       ds.model = event.model;
       return;
     }
+    case 'ui/responderModeSelected': {
+      ds.responderMode = event.mode;
+      return;
+    }
     case 'ui/pinSubmitted': {
       if (event.isRule) return;
       const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
-      const explicitInvoke = /\B@(chat|designer)\b/i.test(event.text);
-      if (!hasLiveAgent || explicitInvoke) {
+      if (shouldBuiltInDesignerHandle(ds.responderMode, hasLiveAgent, event.text)) {
         ds.turn = {
           callId: event.id,
           projectId: event.projectId,
@@ -28,9 +32,7 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
     }
     case 'ui/messageSubmitted': {
       const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
-      const explicitInvoke = /\B@(chat|designer)\b/i.test(event.text);
-      const handledByBuiltIn = !hasLiveAgent || explicitInvoke;
-      if (handledByBuiltIn) {
+      if (shouldBuiltInDesignerHandle(ds.responderMode, hasLiveAgent, event.text)) {
         ds.turn = {
           callId: event.id,
           projectId: event.projectId,
@@ -60,8 +62,7 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
     case 'ui/queuedMessageSteered': {
       ds.queuedMessages = ds.queuedMessages.filter((m) => m.id !== event.queueId);
       const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
-      const explicitInvoke = /\B@(chat|designer)\b/i.test(event.text);
-      if (!ds.turn && (!hasLiveAgent || explicitInvoke)) {
+      if (!ds.turn && shouldBuiltInDesignerHandle(ds.responderMode, hasLiveAgent, event.text)) {
         ds.turn = {
           callId: event.id,
           projectId: event.projectId,
@@ -76,9 +77,7 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
       const drained = new Set(event.drainedIds);
       ds.queuedMessages = ds.queuedMessages.filter((m) => !drained.has(m.id));
       const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
-      const explicitInvoke = /\B@(chat|designer)\b/i.test(event.text);
-      const handledByBuiltIn = !hasLiveAgent || explicitInvoke;
-      if (handledByBuiltIn) {
+      if (shouldBuiltInDesignerHandle(ds.responderMode, hasLiveAgent, event.text)) {
         ds.turn = {
           callId: event.id,
           projectId: event.projectId,

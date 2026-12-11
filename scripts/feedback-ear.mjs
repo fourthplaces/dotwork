@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
- * Dotwork Feedback Sidecar ("Ear") — universal bridge between Dotwork Studio's
- * Feedback Flywheel (`~/.dotwork/feedback.jsonl`) and any developer AI agent
- * (Antigravity, Claude Code, Codex, CI bots, or GitHub Issues).
+ * Dotwork Feedback Sidecar ("Ear") — push-driven bridge between Dotwork Studio's
+ * Feedback Flywheel (`~/.dotwork/feedback.jsonl` or live `dotwork-serve` SSE stream)
+ * and any developer AI agent (Antigravity, Claude Code, Codex, CI bots, or GitHub Issues).
+ *
+ * Uses OS `fs.watch` (zero 450ms polling!) and optional `--url http://127.0.0.1:8651`
+ * live SSE push streaming.
  *
  * Usage:
- *   node scripts/feedback-ear.mjs --once       # Wait for the next new feedback item, print JSON, and exit (ideal for reactive agent wakeup)
+ *   node scripts/feedback-ear.mjs --once       # Wait for the next new feedback item, print JSON, and exit
  *   node scripts/feedback-ear.mjs --list       # Print all open feedback items
- *   node scripts/feedback-ear.mjs --watch      # Stream every new feedback item as JSON lines
+ *   node scripts/feedback-ear.mjs --watch      # Stream every new feedback item as JSON lines (push-driven)
+ *   node scripts/feedback-ear.mjs --url http://127.0.0.1:8651 --watch  # Subscribe to live server SSE push
  *   node scripts/feedback-ear.mjs --pull-gh    # List open `dotwork-feedback` GitHub issues via `gh`
  */
 
@@ -16,7 +20,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-const args = new Set(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const args = new Set(argv);
+const urlFlagIdx = argv.indexOf('--url');
+const serverUrl =
+  (urlFlagIdx !== -1 ? argv[urlFlagIdx + 1] : null) || process.env.DOTWORK_SERVER_URL || null;
 const feedbackFile =
   process.env.DOTWORK_FEEDBACK_FILE || path.join(os.homedir(), '.dotwork', 'feedback.jsonl');
 
@@ -71,23 +79,100 @@ if (args.has('--list')) {
 
 const once = args.has('--once') || !args.has('--watch');
 const seenIds = new Set(readItems().map((i) => i.id));
-fs.mkdirSync(path.dirname(feedbackFile), { recursive: true });
+const feedbackDir = path.dirname(feedbackFile);
+const feedbackBase = path.basename(feedbackFile);
+fs.mkdirSync(feedbackDir, { recursive: true });
 
-const poll = () => {
-  const items = readItems();
-  const fresh = items.filter((i) => !seenIds.has(i.id));
-  if (fresh.length === 0) return;
-  for (const item of fresh) {
+const emitFresh = (items) => {
+  for (const item of items) {
+    if (!item || !item.id || seenIds.has(item.id)) continue;
     seenIds.add(item.id);
     process.stdout.write(`${JSON.stringify(item, null, 2)}\n`);
-  }
-  if (once) {
-    process.exit(0);
+    if (once) {
+      cleanup();
+      process.exit(0);
+    }
   }
 };
 
-const timer = setInterval(poll, 450);
+const flushFile = () => {
+  emitFresh(readItems());
+};
+
+const abortController = new AbortController();
+let watcher = null;
+try {
+  // Event-driven OS filesystem push (`fs.watch` on parent directory handles atomic renames & appends).
+  watcher = fs.watch(feedbackDir, (_eventType, filename) => {
+    if (!filename || filename === feedbackBase) {
+      flushFile();
+    }
+  });
+} catch {
+  // Fallback if OS watcher limit is exhausted
+}
+
+async function startSsePush(baseUrl) {
+  const endpoint = `${baseUrl.replace(/\/+$/, '')}/mcp`;
+  const headers = { Accept: 'text/event-stream' };
+  if (process.env.DOTWORK_AUTH_TOKEN) {
+    headers.Authorization = `Bearer ${process.env.DOTWORK_AUTH_TOKEN}`;
+  }
+  try {
+    const res = await fetch(endpoint, { headers, signal: abortController.signal });
+    if (!res.ok || !res.body) return;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (!abortController.signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        try {
+          const notif = JSON.parse(line.slice(5).trim());
+          if (notif && notif.method === 'notifications/dotwork/inbox') {
+            const ev = notif.params || {};
+            emitFresh([
+              {
+                id: `${ev.sessionId || 'session'}:${ev.eventType || 'inbox'}:${ev.rev ?? Date.now()}`,
+                source: 'mcp-sse',
+                ...ev,
+              },
+            ]);
+          }
+        } catch {
+          // ignore keepalive / non-JSON frame
+        }
+      }
+    }
+  } catch {
+    // Server offline or closed; OS fs.watch continues cleanly.
+  }
+}
+
+if (serverUrl) {
+  void startSsePush(serverUrl);
+}
+
+function cleanup() {
+  abortController.abort();
+  if (watcher) {
+    try {
+      watcher.close();
+    } catch {}
+  }
+}
+
 process.on('SIGINT', () => {
-  clearInterval(timer);
+  cleanup();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  cleanup();
   process.exit(0);
 });

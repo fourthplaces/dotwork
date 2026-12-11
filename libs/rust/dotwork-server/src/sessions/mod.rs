@@ -466,6 +466,8 @@ pub struct SessionSummaryInfo {
     pub design_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    pub unread_human_threads: usize,
+    pub runtime_error_count: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1176,6 +1178,19 @@ impl SessionStore {
                     .source_path
                     .as_ref()
                     .map(|p| p.to_string_lossy().to_string()),
+                unread_human_threads: s
+                    .room
+                    .threads
+                    .values()
+                    .filter(|t| {
+                        t.status == crate::room::ThreadStatus::Open
+                            && s.room
+                                .messages_for(Some(&t.id))
+                                .last()
+                                .is_some_and(|m| m.actor.kind == ParticipantKind::Human)
+                    })
+                    .count(),
+                runtime_error_count: s.runtime_errors.len(),
             })
             .collect();
         out.sort_by(|a, b| a.session_id.cmp(&b.session_id));

@@ -869,8 +869,22 @@ export class DotworkSessionClient {
     return this.dispatch('variations.propose', { variations }, 'designer');
   }
 
+  private variationPreviewTimer: ReturnType<typeof setTimeout> | null = null;
+
   async previewVariation(variationId: string | null): Promise<StudioSessionSnapshot> {
-    return this.dispatch('variations.preview', { variationId }, 'designer');
+    if (this.variationPreviewTimer) {
+      clearTimeout(this.variationPreviewTimer);
+      this.variationPreviewTimer = null;
+    }
+    if (variationId === null) {
+      return this.dispatch('variations.preview', { variationId: null }, 'designer');
+    }
+    return new Promise((resolve, reject) => {
+      this.variationPreviewTimer = setTimeout(() => {
+        this.variationPreviewTimer = null;
+        this.dispatch('variations.preview', { variationId }, 'designer').then(resolve, reject);
+      }, 60);
+    });
   }
 
   async applyVariation(variationId: string): Promise<StudioSessionSnapshot> {

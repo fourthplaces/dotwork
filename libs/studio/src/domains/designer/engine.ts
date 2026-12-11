@@ -8,7 +8,7 @@ import type { DotworkEvent } from '../../app/events.ts';
 import { selectActiveProject, selectEntityRows } from '../../app/selectors.ts';
 import { readThreadAnchorTarget } from '../../session/roomAnchors.ts';
 import { coalesceNextQueuedBatch } from './queue.ts';
-import type { QueuedMessageAttachment } from './state.ts';
+import { shouldBuiltInDesignerHandle, type QueuedMessageAttachment } from './state.ts';
 
 type DesignerPatch = DotworkState['stage']['overridesByProject'][string]['designerPatches'][number];
 type NoteReply = DotworkState['notes']['items'][number]['replies'][number];
@@ -436,13 +436,10 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
 
   function shouldRunBuiltInTurn(text: string, pinId: string | null, noteOnly = false): boolean {
     if (noteOnly) return false;
-    const explicitInvoke = /\B@(chat|designer)\b/i.test(text);
-    const hasExternalAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
-    // When an external MCP / Mothership participant is attached, stay passive unless explicitly @mentioned.
-    if (hasExternalAgent && !explicitInvoke) return false;
-    // In standalone mode (no external participant attached), respond cleanly to BOTH Chat and stage pins!
+    const st = getState();
+    const hasExternalAgent = st.session.collaborators.some((c) => c.kind === 'agent');
     void pinId;
-    return true;
+    return shouldBuiltInDesignerHandle(st.designer.responderMode, hasExternalAgent, text);
   }
 
   return {
@@ -469,9 +466,10 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
           });
           return;
         }
-        // If no built-in turn is active and a live external agent is connected, steer via Room/server.
-        const hasLiveAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
-        if (hasLiveAgent && !/\B@chat\b/i.test(event.text)) {
+        // If no built-in turn is active and responder routes to external agent, steer via Room/server.
+        const st = getState();
+        const hasLiveAgent = st.session.collaborators.some((c) => c.kind === 'agent');
+        if (!shouldBuiltInDesignerHandle(st.designer.responderMode, hasLiveAgent, event.text)) {
           void deps.sessionSteer?.(event.text, event.pinId ?? 'main').catch((err) => {
             console.warn('[designerEngine] steerDesignerTurn failed:', err);
           });

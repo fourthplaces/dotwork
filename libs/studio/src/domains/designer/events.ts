@@ -1,5 +1,10 @@
 import type { DotworkState } from '../../app/state.ts';
-import type { DesignerTurnPhase, EscalationItem, QueuedMessageAttachment } from './state.ts';
+import type {
+  DesignerTurnPhase,
+  EscalationItem,
+  QueuedMessageAttachment,
+  ResponderMode,
+} from './state.ts';
 
 type DesignerPatch = DotworkState['stage']['overridesByProject'][string]['designerPatches'][number];
 type NoteReply = DotworkState['notes']['items'][number]['replies'][number];
@@ -44,6 +49,7 @@ export type DesignerEvent =
       attachments?: QueuedMessageAttachment[];
     }
   | { type: 'ui/turnCancelled' }
+  | { type: 'ui/responderModeSelected'; mode: ResponderMode }
   | {
       type: 'ui/refinementFlagged';
       projectId: string;

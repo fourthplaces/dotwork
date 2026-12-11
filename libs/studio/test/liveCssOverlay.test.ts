@@ -137,7 +137,7 @@ test('LiveCssOverlayController replaces per-file sheets, disables Vite style, ha
   ctrl.dispose();
 });
 
-test('roomEngine routes main Chat messages directly to Room threadId "main" when a live external agent is connected', async () => {
+test('roomEngine always persists main Chat messages to Room threadId "main" (solo, agent, or human peer)', async () => {
   const { roomEngine } = await import('../src/domains/notes/roomEngine.ts');
   const { initialState } = await import('../src/app/state.ts');
 
@@ -164,7 +164,7 @@ test('roomEngine routes main Chat messages directly to Room threadId "main" when
     },
   );
 
-  // Without a live external agent, plain main Chat message does not route to Room directly
+  // Unified Room Persistence: even solo messages persist to Room `main` so late-connecting MCP agents see full history.
   const s0 = makeState();
   engine.handleEvent?.(
     {
@@ -179,7 +179,9 @@ test('roomEngine routes main Chat messages directly to Room threadId "main" when
     s0,
     s0,
   );
-  assert.equal(posted.length, 0);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0]!.threadId, 'main');
+  assert.equal(posted[0]!.text, 'Hello built-in LLM');
 
   // With a live external MCP agent connected, plain main Chat routes straight to threadId "main"
   collaborators = [{ id: 'mcp:antigravity', kind: 'agent', name: 'Antigravity' }];
@@ -197,9 +199,9 @@ test('roomEngine routes main Chat messages directly to Room threadId "main" when
     s1,
     s1,
   );
-  assert.equal(posted.length, 1);
-  assert.equal(posted[0]!.threadId, 'main');
-  assert.equal(posted[0]!.text, 'Make the inspector tighter');
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1]!.threadId, 'main');
+  assert.equal(posted[1]!.text, 'Make the inspector tighter');
 
   // Participant-neutral: a live human peer ALSO routes main Chat straight to threadId "main"
   collaborators = [{ id: 'sess-human-2', kind: 'human', name: 'Alice' }];
@@ -217,9 +219,9 @@ test('roomEngine routes main Chat messages directly to Room threadId "main" when
     s2,
     s2,
   );
-  assert.equal(posted.length, 2);
-  assert.equal(posted[1]!.threadId, 'main');
-  assert.equal(posted[1]!.text, 'Hey Alice, check the card spacing');
+  assert.equal(posted.length, 3);
+  assert.equal(posted[2]!.threadId, 'main');
+  assert.equal(posted[2]!.text, 'Hey Alice, check the card spacing');
 });
 
 test('canvas/targetFocused resolves direct artboards AND imported componentUsages and glides camera + selection', async () => {

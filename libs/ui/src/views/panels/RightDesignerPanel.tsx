@@ -136,6 +136,11 @@ export type RightDesignerPanelProps = {
   onRemoveQueuedMessage?: (queueId: string) => void;
   onSteerQueuedMessage?: (queueId: string) => void;
   onCancelTurn?: () => void;
+  /** Explicit composer responder mode (`auto | built-in | external-agent | room-only`). */
+  responderMode?: 'auto' | 'built-in' | 'external-agent' | 'room-only';
+  /** Honest transport status badge (e.g. "Claude · live-push" or "Built-in Fast" or "Room · queued"). */
+  responderStatusLabel?: string;
+  onSelectResponderMode?: (mode: 'auto' | 'built-in' | 'external-agent' | 'room-only') => void;
   /** Visual styling sections shown in the Design tab. */
   inspectorSections: InspectorSection[];
   /** Node/component props, inputs, and engine controls shown in the Properties tab. */
@@ -1301,6 +1306,68 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   ✕
                 </button>
               ) : null}
+            </div>
+          ) : null}
+
+          {props.onSelectResponderMode && !props.pinnedThreadView ? (
+            <div
+              data-testid="chat-responder-bar"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                padding: '3px 6px',
+                marginBottom: 5,
+                borderRadius: 7,
+                background: 'var(--dw-panel-hover)',
+                border: '1px solid var(--dw-border)',
+                fontSize: 10.5,
+              }}
+            >
+              <span
+                data-testid="chat-responder-status"
+                style={{
+                  color: 'var(--dw-muted)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {props.responderStatusLabel ?? 'Auto'}
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                {(
+                  [
+                    ['auto', 'Auto'],
+                    ['built-in', 'Built-in'],
+                    ['external-agent', 'External'],
+                    ['room-only', 'Room'],
+                  ] as const
+                ).map(([mode, label]) => {
+                  const active = (props.responderMode ?? 'auto') === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      data-testid={`responder-mode-${mode}`}
+                      onClick={() => props.onSelectResponderMode?.(mode)}
+                      style={{
+                        border: 'none',
+                        borderRadius: 5,
+                        padding: '2px 6px',
+                        fontSize: 10,
+                        fontWeight: active ? 600 : 500,
+                        cursor: 'pointer',
+                        background: active ? 'var(--dw-accent, #6366f1)' : 'transparent',
+                        color: active ? '#ffffff' : 'var(--dw-muted)',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </span>
             </div>
           ) : null}
 

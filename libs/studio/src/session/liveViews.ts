@@ -252,17 +252,30 @@ export function watchLiveView<Q, S, P = never>(
 
     void refresh();
     const unsubSignal = handlers.signalStream(scheduleRefresh);
-    const heartbeat = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-        void refresh();
+    // Push-driven resync ONLY on tab visibility / network reconnect — zero 8s background HTTP polling!
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        scheduleRefresh();
       }
-    }, 8000);
+    };
+    const onOnline = () => scheduleRefresh();
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', onOnline);
+    }
 
     return () => {
       controller.abort();
       unsubSignal();
       if (debounceTimer) clearTimeout(debounceTimer);
-      clearInterval(heartbeat);
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', onOnline);
+      }
     };
   }
 

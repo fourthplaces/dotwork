@@ -484,9 +484,13 @@ pub fn merge_mcp_json(existing: Option<&str>) -> Result<String, String> {
 }
 
 const POST_EDIT_HOOK_MARKER: &str = "dotwork verify --fix --json";
+const USER_PROMPT_HOOK_MARKER: &str = "dotwork-inbox-hook";
 
-/// Non-destructively merge a fast (~15ms) Claude Code `PostToolUse` hook into `.claude/settings.json`
-/// that automatically verifies & auto-fixes any edited `.pc` file.
+/// Non-destructively merge:
+/// 1. A fast (~15ms) Claude Code `PostToolUse` hook into `.claude/settings.json` that parses
+///    `$CLAUDE_TOOL_INPUT` safely as JSON and runs `dotwork verify --fix --json` on edited `.pc` files.
+/// 2. A lightweight `UserPromptSubmit` hook that surfaces unread Studio pins/messages & runtime
+///    errors from the active local `dotwork-serve` daemon (if running) on every user prompt turn.
 pub fn merge_claude_settings_hook(existing: Option<&str>) -> Result<String, String> {
     let mut root: Value = match existing {
         Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
@@ -532,7 +536,38 @@ pub fn merge_claude_settings_hook(existing: Option<&str>) -> Result<String, Stri
             "hooks": [
                 {
                     "type": "command",
-                    "command": "sh -c 'file=$(printf \"%s\" \"$CLAUDE_TOOL_INPUT\" | sed -n \"s/.*\\\"file_path\\\"[[:space:]]*:[[:space:]]*\\\"\\([^\\\"]*\\)\\\".*/\\1/p\"); case \"$file\" in *.pc) dotwork verify --fix --json \"$file\" ;; esac'"
+                    "command": "node -e 'try{const i=JSON.parse(process.env.CLAUDE_TOOL_INPUT||\"{}\");const f=i.file_path||i.path||\"\";if(typeof f===\"string\"&&f.endsWith(\".pc\")){require(\"node:child_process\").execFileSync(\"dotwork\",[\"verify\",\"--fix\",\"--json\",f],{stdio:\"inherit\"});}}catch(e){process.exitCode=e&&typeof e.status===\"number\"?e.status:0;}' # dotwork verify --fix --json"
+                }
+            ]
+        }));
+    }
+
+    let prompt_submit = hooks
+        .entry("UserPromptSubmit")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| {
+            "Refusing to overwrite `.claude/settings.json`: `hooks.UserPromptSubmit` must be an array."
+                .to_string()
+        })?;
+    let prompt_hook_installed = prompt_submit.iter().any(|entry| {
+        entry
+            .get("hooks")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().any(|h| {
+                    h.get("command")
+                        .and_then(Value::as_str)
+                        .is_some_and(|cmd| cmd.contains(USER_PROMPT_HOOK_MARKER))
+                })
+            })
+    });
+    if !prompt_hook_installed {
+        prompt_submit.push(json!({
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "node -e 'const fs=require(\"node:fs\"),os=require(\"node:os\"),path=require(\"node:path\");const dir=path.join(os.homedir(),\".dotwork\",\"daemons\");if(!fs.existsSync(dir))process.exit(0);const cwd=fs.realpathSync(process.cwd());for(const f of fs.readdirSync(dir)){if(!f.endsWith(\".json\"))continue;try{const d=JSON.parse(fs.readFileSync(path.join(dir,f),\"utf8\"));if(!d.endpoint||!d.root||!cwd.startsWith(d.root))continue;const hdrs=d.token?{Authorization:\"Bearer \"+d.token}:{};fetch(d.endpoint+\"/api/dotwork/sessions\",{headers:hdrs,signal:AbortSignal.timeout(350)}).then(r=>r.ok?r.json():null).then(s=>{const list=(s&&s.sessions)||[];for(const x of list){if((x.unreadHumanThreads||0)>0||(x.runtimeErrorCount||0)>0){console.log(\"[Dotwork Live] session=\"+(x.sessionId||x.id)+\" unreadPins=\"+(x.unreadHumanThreads||0)+\" runtimeErrors=\"+(x.runtimeErrorCount||0)+\" — call dotwork_context / dotwork_reply\");}}}).catch(()=>{});break;}catch{}}' # dotwork-inbox-hook"
                 }
             ]
         }));
