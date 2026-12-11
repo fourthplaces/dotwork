@@ -13,14 +13,30 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignerModelOption {
+    /// Canonical model spec accepted by `modelOverride` / `workerModels`, e.g. `"gemini:gemini-2.5-flash"`.
+    pub id: String,
+    pub provider: String,
+    pub model: String,
+    pub label: String,
+    /// `"smart"` or `"fast"`.
+    pub tier: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesignerCapabilities {
     pub ready: bool,
     pub provider: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fast_model: String,
     pub has_gemini: bool,
     pub has_anthropic: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_models: Vec<DesignerModelOption>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -129,6 +145,24 @@ pub trait DesignerProvider: Send + Sync {
     /// Name of the fast-tier model used by [`Self::fast_text_stream`] (for telemetry/receipts).
     fn fast_model(&self) -> String {
         self.capabilities().model
+    }
+
+    /// Model-parameterized streaming entry point for parallel multi-model swarm runs (`separate_versions`,
+    /// `divide_and_conquer`, `explore_variations`). When `model_override` is `None` or empty, routes to
+    /// [`Self::fast_text_stream`] (if `fast`) or [`Self::vision_text_stream`] (otherwise).
+    fn text_stream_with_model<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        _model_override: Option<&'a str>,
+        fast: bool,
+        on_delta: TokenDeltaCallback,
+    ) -> VisionTextFuture<'a> {
+        if fast {
+            self.fast_text_stream(system_prompt, user_prompt, on_delta)
+        } else {
+            self.vision_text_stream(system_prompt, user_prompt, &[], on_delta)
+        }
     }
 
     /// Opportunistically pre-warm up to `count` fast-tier worker slots (e.g. idle local
@@ -403,9 +437,160 @@ impl ResolvedLlmConfig {
             _ => false,
         }
     }
+
+    /// Enumerate all configured, callable provider/model pairs for Studio's multi-model Run Settings.
+    fn available_models(&self) -> Vec<DesignerModelOption> {
+        let mut out: Vec<DesignerModelOption> = Vec::new();
+        let mut push = |provider: &str, model: &str, label: &str, tier: &str| {
+            let m = model.trim();
+            if m.is_empty() {
+                return;
+            }
+            let id = format!("{provider}:{m}");
+            if out.iter().any(|existing| existing.id == id) {
+                return;
+            }
+            out.push(DesignerModelOption {
+                id,
+                provider: provider.to_string(),
+                model: m.to_string(),
+                label: label.to_string(),
+                tier: tier.to_string(),
+            });
+        };
+
+        // Put the currently active default smart & fast models first so pickers highlight them.
+        if self.is_ready() {
+            let smart_label = format!("{} (default)", self.model);
+            push(&self.provider, &self.model, &smart_label, "smart");
+            if !self.fast_model.is_empty() && self.fast_model != self.model {
+                let fast_label = format!("{} (fast)", self.fast_model);
+                push(&self.provider, &self.fast_model, &fast_label, "fast");
+            }
+        }
+
+        if self.gemini_key.is_some() {
+            push("gemini", "gemini-2.5-flash", "Gemini 2.5 Flash", "smart");
+            push("gemini", "gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite", "fast");
+            push("gemini", "gemini-2.5-pro", "Gemini 2.5 Pro", "smart");
+        }
+        if self.anthropic_key.is_some() {
+            push("anthropic", "claude-sonnet-4-20250514", "Claude Sonnet 4", "smart");
+            push("anthropic", "claude-haiku-4-5", "Claude Haiku 4.5", "fast");
+        }
+        if self.claude_bin.is_some() {
+            push("claude-cli", "sonnet", "Claude CLI · Sonnet", "smart");
+            push("claude-cli", "haiku", "Claude CLI · Haiku", "fast");
+            push("claude-cli", "opus", "Claude CLI · Opus", "smart");
+        }
+        if self.codex_bin.is_some() {
+            push("codex-cli", "default", "Codex CLI", "smart");
+        }
+        if self.apple_foundation_available {
+            push("apple-foundation", "apple-on-device", "Apple On-Device", "fast");
+        }
+        out
+    }
+
+    /// Resolve a per-call `"provider:model"` or bare `"model"` override against currently configured
+    /// credentials/binaries. Fails closed if the requested provider is unavailable.
+    fn with_model_override(&self, spec: &str) -> Result<Self, String> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Ok(self.clone());
+        }
+        let (raw_provider, raw_model) = match trimmed.split_once(':') {
+            Some((p, m)) => (Some(p.trim().to_ascii_lowercase()), m.trim()),
+            None => (None, trimmed),
+        };
+        if raw_model.is_empty() {
+            return Err(format!("Invalid model override \"{spec}\": missing model name."));
+        }
+        let target_provider = match raw_provider.as_deref() {
+            Some("gemini") => "gemini".to_string(),
+            Some("anthropic") => "anthropic".to_string(),
+            Some("claude-cli") | Some("claude") => "claude-cli".to_string(),
+            Some("codex-cli") | Some("codex") => "codex-cli".to_string(),
+            Some("apple") | Some("apple-foundation") => "apple-foundation".to_string(),
+            Some(other) => {
+                return Err(format!("Unsupported provider \"{other}\" in model override \"{spec}\"."));
+            }
+            None => {
+                let lower = raw_model.to_ascii_lowercase();
+                if lower.starts_with("gemini-") {
+                    "gemini".to_string()
+                } else if lower.starts_with("claude-") {
+                    if self.anthropic_key.is_some() {
+                        "anthropic".to_string()
+                    } else if self.claude_bin.is_some() {
+                        "claude-cli".to_string()
+                    } else {
+                        "anthropic".to_string()
+                    }
+                } else if matches!(lower.as_str(), "haiku" | "sonnet" | "opus") {
+                    "claude-cli".to_string()
+                } else if lower.starts_with("apple-") {
+                    "apple-foundation".to_string()
+                } else {
+                    self.provider.clone()
+                }
+            }
+        };
+
+        let mut next = self.clone();
+        next.provider = target_provider.clone();
+        next.model = raw_model.to_string();
+        next.fast_model = raw_model.to_string();
+        match target_provider.as_str() {
+            "gemini" => {
+                let Some(key) = self.gemini_key.clone() else {
+                    return Err(format!(
+                        "Model override \"{spec}\" requires GEMINI_API_KEY / GOOGLE_API_KEY."
+                    ));
+                };
+                next.api_key = key;
+            }
+            "anthropic" => {
+                let Some(key) = self.anthropic_key.clone() else {
+                    return Err(format!(
+                        "Model override \"{spec}\" requires ANTHROPIC_API_KEY."
+                    ));
+                };
+                next.api_key = key;
+            }
+            "claude-cli" => {
+                if self.claude_bin.is_none() {
+                    return Err(format!(
+                        "Model override \"{spec}\" requires a local `claude` CLI binary."
+                    ));
+                }
+                next.api_key.clear();
+            }
+            "codex-cli" => {
+                if self.codex_bin.is_none() {
+                    return Err(format!(
+                        "Model override \"{spec}\" requires a local `codex` CLI binary."
+                    ));
+                }
+                next.api_key.clear();
+            }
+            "apple-foundation" => {
+                if !self.apple_foundation_available {
+                    return Err(format!(
+                        "Model override \"{spec}\" requires Apple Intelligence on macOS 26+."
+                    ));
+                }
+                next.api_key.clear();
+            }
+            other => {
+                return Err(format!("Unsupported provider \"{other}\" in model override \"{spec}\"."));
+            }
+        }
+        Ok(next)
+    }
 }
 
-const MAX_CLAUDE_STANDBY_POOL: usize = 4;
+const MAX_CLAUDE_STANDBY_POOL: usize = 6;
 
 struct StandbyClaudeWorker {
     bin: PathBuf,
@@ -525,12 +710,15 @@ impl LlmDesignerProvider {
 impl DesignerProvider for LlmDesignerProvider {
     fn capabilities(&self) -> DesignerCapabilities {
         let cfg = self.resolve();
+        let available_models = cfg.available_models();
         DesignerCapabilities {
             ready: cfg.is_ready(),
             provider: cfg.provider,
             model: cfg.model,
+            fast_model: cfg.fast_model,
             has_gemini: cfg.has_gemini,
             has_anthropic: cfg.has_anthropic,
+            available_models,
         }
     }
 
@@ -662,6 +850,49 @@ impl DesignerProvider for LlmDesignerProvider {
 
     fn fast_model(&self) -> String {
         self.resolve().fast_model
+    }
+
+    fn text_stream_with_model<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        model_override: Option<&'a str>,
+        fast: bool,
+        on_delta: TokenDeltaCallback,
+    ) -> VisionTextFuture<'a> {
+        Box::pin(async move {
+            let base = self.resolve();
+            let mut cfg = match model_override.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(spec) => base.with_model_override(spec)?,
+                None => {
+                    if !base.is_ready() {
+                        return Err("No AI agent or API key available.".to_string());
+                    }
+                    let mut c = base;
+                    if fast && !c.fast_model.is_empty() {
+                        c.model = c.fast_model.clone();
+                    }
+                    c
+                }
+            };
+            if !cfg.is_ready() {
+                return Err("No AI agent or API key available.".to_string());
+            }
+            // Keep fast_model synced when an explicit override was supplied.
+            if model_override.is_some_and(|s| !s.trim().is_empty()) {
+                cfg.fast_model = cfg.model.clone();
+            }
+            self.call_text_provider_stream(
+                &cfg,
+                system_prompt,
+                user_prompt,
+                &[],
+                on_delta,
+                false,
+                fast,
+            )
+            .await
+        })
     }
 
     fn prewarm_fast_workers(&self, count: usize) {
@@ -2057,5 +2288,43 @@ EMPTY_KEY=
 
         let legacy_20 = build_gemini_generation_config("gemini-2.0-flash", false, true);
         assert!(legacy_20.get("thinkingConfig").is_none());
+    }
+
+    #[test]
+    fn model_override_resolves_multi_provider_specs_and_fails_closed() {
+        let cfg = ResolvedLlmConfig {
+            provider: "gemini".to_string(),
+            model: "gemini-2.5-flash".to_string(),
+            fast_model: "gemini-2.5-flash-lite".to_string(),
+            api_key: "gem-key".to_string(),
+            gemini_key: Some("gem-key".to_string()),
+            anthropic_key: Some("ant-key".to_string()),
+            claude_bin: None,
+            codex_bin: None,
+            apple_foundation_available: false,
+            image_model: "gemini-2.5-flash-image".to_string(),
+            has_gemini: true,
+            has_anthropic: true,
+        };
+
+        let models = cfg.available_models();
+        assert!(models.iter().any(|m| m.id == "gemini:gemini-2.5-flash"));
+        assert!(models.iter().any(|m| m.id == "anthropic:claude-haiku-4-5"));
+        assert_eq!(models[0].id, "gemini:gemini-2.5-flash");
+
+        let ant = cfg.with_model_override("anthropic:claude-haiku-4-5").unwrap();
+        assert_eq!(ant.provider, "anthropic");
+        assert_eq!(ant.model, "claude-haiku-4-5");
+        assert_eq!(ant.api_key, "ant-key");
+
+        let bare_claude = cfg.with_model_override("claude-sonnet-4-20250514").unwrap();
+        assert_eq!(bare_claude.provider, "anthropic");
+        assert_eq!(bare_claude.model, "claude-sonnet-4-20250514");
+
+        let err = cfg.with_model_override("claude-cli:sonnet").unwrap_err();
+        assert!(err.contains("claude"), "{err}");
+
+        let err_bad = cfg.with_model_override("unknown:foo").unwrap_err();
+        assert!(err_bad.contains("Unsupported provider"), "{err_bad}");
     }
 }

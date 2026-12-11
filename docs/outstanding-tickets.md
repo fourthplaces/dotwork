@@ -1024,7 +1024,7 @@ The gap audit & fallback design homework are reviewed, open architectural calls 
 ---
 
 ## T54 — Explore A2UI v1.0 Interop (Agent-Card Protocol & Paperclip Catalog Export) `[exploration]`
-**Priority:** Medium (P2) · **Size:** S (Research + Decision Memo)  
+**Priority:** Medium (P2) · **Size:** S (Research + Decision Memo) · *Superseded / concretized by `T66` for Prism UI & Omono integration*  
 **Scope:** `docs/agentic-canvas-capabilities-homework.md`, `libs/rust/paperclip`, `libs/code-runtime`, `libs/studio`
 
 ### Goal
@@ -1357,3 +1357,125 @@ Define crisp, Occam's-razor boundaries between **Paperclip (`.pc` visual templat
 
 ### Done when
 A short design homework doc (`docs/paperclip-template-boundary-homework.md`) settles the `each` vs. `slot` decision with concrete Web + SwiftUI + Compose examples and Studio canvas UX, and tracks 2–6 are prioritized into scoped implementation waves.
+
+---
+
+## T66 — Opinionated Generative UI Architecture (Paperclip Contracts → Curated A2UI v1.0 Catalogs for Prism UI & Omono)
+**Priority:** Medium (P2) · **Size:** M · **Tags:** `priority: medium`, `a2ui`, `generative-ui` *(Builds on `T53` & `T54`)*  
+**Scope:** `libs/rust/paperclip/src/a2ui.rs`, `libs/rust/dotwork-cli`, `examples/prism-phone`, shared `@fourthplaces/a2ui` runtime shell (Web + SwiftUI), kit-level catalog adapters (`@prism/a2ui-catalog`, `@omono/a2ui-catalog`), `libs/studio` (optional fixture preview)
+
+### Goal
+Establish a clean, layered integration between **Paperclip** (build-time multi-target UI compiler), **opinionated design systems** (**Prism UI** and **Omono's calm kit**), and **A2UI v1.0** (runtime generative UI wire protocol) — so agents in Omono, Prism, Mothership, and Dotwork Studio can stream native, on-brand, contrast-proved generative UIs across Web and SwiftUI without leaking A2UI runtime concerns into Paperclip core.
+
+### Core Architectural Boundary (Keep Paperclip Pure)
+1. **Layer 1 — Authoring (`Paperclip` + Dotwork Studio):** Pure build-time UI compiler. Zero A2UI syntax, wire state, or RPC concepts inside `.pc`. Authors opinionated kits (`tokens.pc`, `public type ...Props` contracts, `web/*.pc`, `ios/*.pc`, `compose/*.pc`, and portable `<Mount>` visual engines) and emits native Web/SwiftUI/Compose packages plus clean contract reflection metadata.
+2. **Layer 2 — Curated Catalog Adapter (Per-Kit Bridge, outside Paperclip core):** Thin adapter per design system (e.g., `@prism/a2ui-catalog`, `@omono/a2ui-catalog`) exposing an explicit allowlist of high-level, taste-locked components to LLMs — emitting spec-valid A2UI v1.0 `catalog.json` + LLM `instructions`, hiding host-injected props (e.g., Prism OKLCH `accentHex`/`groundHex` on `AgentThinkingBannerProps`), and binding `@path` data pointers, slots (`Child`/`ChildList`), two-way form bindings, and `userAction` callbacks onto compiled Paperclip components.
+3. **Layer 3 — Shared A2UI v1.0 Runtime Shell (`@fourthplaces/a2ui` + Swift package):** One small, reusable runtime shared across host apps managing surfaces (`createSurface`/`deleteSurface`), reactive JSON Pointer data store (`updateDataModel`/`@path`), flat adjacency-list composition (`updateComponents`), action/RPC dispatch (`userAction`/`@call`), and automatic plain-text fallback.
+4. **Layer 4 — Host Apps (`Omono`, `Prism`, `Mothership`, `Dotwork Studio`):** Each host advertises `supportedCatalogIds` fitting its surface (`omono/calm-v1`, `prism/editorial-v1`, `mothership/huddle-v1`, `dotwork/spatial-v1`) and injects its own active theme environment (e.g., Prism's 12×12 OKLCH Page × Accent × Dark mode).
+
+### Requirements
+- [ ] **Spec-accurate A2UI v1.0 contract export (`libs/rust/paperclip/src/a2ui.rs` & `dotwork build --a2ui`):**
+  - Align the prototype `a2ui.rs` output with the real A2UI v1.0 catalog schema (`protocolVersion: "1.0"`, `instructions`, component schemas using `DynamicString`/`DynamicNumber`/`DynamicBoolean`/`Child`/`ChildList` so props accept literals or `@path`/`@call`, `allowedParents`/`allowedChildren`, explicit `functions` map with `allowedCallers`/`requiresUserActivation`, UAX #31 names, and no catalog-level `theme`).
+  - Support a neutral contract manifest or explicit allowlist + hidden/host-injected prop configuration so kits never blindly expose internal components or raw theme-color props (`accentHex`/`groundHex`) to LLMs.
+- [ ] **Two-tier opinionated catalog pattern for Omono & Prism UI:**
+  - **Tier 1 (~10–15 high-level semantic blocks):** Taste-locked Paperclip/Prism components (`FeedStoryCard`, `StoryCallout`, `FilterChip`, `ChoiceCard`, `ComparisonMatrix`, `MetricStrip`, `ConfirmGate`, `AgentThinkingBanner`) so agents never burn tokens assembling generic raw `Row`/`Column`/`Text` trees.
+  - **Tier 2 (~4–5 restrained layout primitives + 1 escape hatch):** Token-bound `Stack`/`Grid`/`Section`/`Tabs` plus a single sandboxed escape-hatch component (Dotwork `<Mount>` visual engine or MCP App frame) for genuinely bespoke interactive visualizations outside the catalog.
+- [ ] **Minimal shared A2UI v1.0 subset runtime spike (`@fourthplaces/a2ui`):**
+  - Implement the core v1.0 subset (`createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`, `userAction`) in React first (with SwiftUI parity planned next) and bind 5–6 real Prism UI / Omono components as an end-to-end generative UI proof point.
+- [ ] **Dotwork Studio catalog QA hook (optional follow-up):**
+  - Allow previewing sample A2UI JSONL surface fixtures against a live `.pc` catalog inside Studio across Prism's 12×12 OKLCH palettes, Dark mode, Dynamic Type, and mobile/desktop viewports.
+- [ ] **Preserve hard protocol boundaries:**
+  - Keep spatial pointing/doodling, `.pc` AST mutations, and 60fps GPU/Metal/Brushwork streams (`SURFACE_STREAM_PROTOCOL`) strictly on Dotwork's native protocols rather than forcing them into A2UI.
+
+### Done when
+`a2ui.rs` emits spec-valid A2UI v1.0 catalog metadata without adding any A2UI concepts to `.pc` syntax, a curated 5–6 component Prism UI / Omono catalog adapter renders streaming A2UI v1.0 payloads natively via the shared `@fourthplaces/a2ui` runtime shell with host-injected OKLCH theming and plain-text fallback, and the final boundary is documented for Mothership & Dotwork Studio reuse.
+
+---
+
+## T67 — Omono A2UI v1.0 Playground & Rust-First Runtime Spike (`omono/calm-v1`)
+**Priority:** Medium (P2) · **Size:** S–M · **Tags:** `priority: medium`, `a2ui`, `omono`, `rust`, `spike` *(Builds on `T66`)*  
+**Scope:** Omono calm kit `.pc` contracts, `dotwork build --lib --a2ui`, pure zero-I/O Rust A2UI crate (`libs/rust/dotwork-a2ui` or equivalent), Omono Rust backend streaming endpoint + rich/plain-text client playground
+
+### Goal
+Give **Omono** a small, self-contained playground to test A2UI v1.0 end-to-end with a **100% Rust backend** and evaluate whether A2UI's curated catalog + JSONL streaming model feels right for Omono's calm workspace chat before committing to broader rollout across Unplug (Prism UI) and Mothership.
+
+### Why Omono First
+- Omono has the smallest, cleanest surface vocabulary (`ChoiceGroup`, `ConfirmGate`, `SummaryCard`, `StatusBanner`, plus `DotworkSurface` for `omono-icon-wgsl`) and a strict calm aesthetic where unconstrained LLM HTML/UI is unacceptable.
+- Omono spans both rich UI drawers and minimal/CLI text surfaces, making it the best testbed for A2UI's negotiated `supportedCatalogIds` (`["omono/calm-v1"]`) and automatic plain-text fallback.
+
+### Requirements
+- [ ] **Author a tiny `omono/calm-v1` Paperclip contract set (zero `.pc` DSL changes):**
+  - Define 5 calm Tier-1 contracts (`ChoiceGroupProps`, `ConfirmGateProps`, `SummaryCardProps`, `StatusBannerProps`, `DotworkSurfaceProps`) + 2 restrained Tier-2 layouts (`Stack`, `Section`).
+  - Export `a2ui/catalog.json` purely in Rust via `dotwork build --lib --a2ui --a2ui-allow ... --a2ui-hide-prop ...` (hiding host-injected theme props so the LLM cannot invent colors).
+- [ ] **Pure zero-I/O Rust A2UI v1.0 core (`dotwork-a2ui`, optional FFI/WASM):**
+  - Implement the A2UI v1.0 JSONL envelope validator, RFC 6901 JSON Pointer store (`createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`), budget-bounded adjacency-list tree resolver, fail-closed `allowedParents`/`allowedChildren`/`allowedCallers` guards, and plain-text renderer in pure Rust — so Omono's Rust backend, CLI/minimal surfaces, native SwiftUI (via FFI), and Web share one single source of truth instead of duplicating logic in TypeScript.
+- [ ] **End-to-end Rust backend ↔ Omono playground loop:**
+  - Wire a simple Rust `axum` SSE/WS (or stdio) endpoint that puts `a2ui/catalog.json` in the LLM prompt/tool schema, validates/streams A2UI JSONL lines to the client, and handles incoming `userAction` events (`choiceSelected`, `confirmAction`, etc.) to push incremental `updateDataModel` patches.
+  - Exercise both a **rich Omono drawer** (host-injected calm theme + compiled Paperclip components + optional `omono-icon-wgsl` `DotworkSurface`) and a **minimal/CLI text surface** (automatic plain-text degradation when unknown components arrive).
+- [ ] **Go / No-Go evaluation memo:**
+  - Measure LLM adherence to `omono/calm-v1` `catalog.json`, token/latency overhead vs. plain JSON tool calls, incremental `updateDataModel` responsiveness, and ergonomics of native SwiftUI/Rust rendering to decide whether to expand to Unplug (`prism/editorial-v1`) and Mothership (`mothership/huddle-v1`).
+
+### Done when
+Omono can stream live A2UI v1.0 JSONL from a Rust backend into a curated 5-component `omono/calm-v1` playground (with round-trip `userAction` → `updateDataModel` patching and automatic plain-text fallback), backed by a clear Go/No-Go recommendation for Unplug and Mothership.
+
+---
+
+## T68 — Live AI Canvas Cursors, Screen-Aware Presence & Multi-Mode Swarm Run Settings (Pen.dev Parity) `[area: designer]` *(Landed — Core)*
+**Priority:** Low (P3) · **Size:** M · **Tags:** `priority: low`, `area: designer`, `agentic`, `swarm` *(Builds on `T64`, `observe.rs`, `shotgun.rs` & `ToolsLayer.tsx`)*  
+**Scope:** `libs/rust/dotwork-server/src/sessions/presence.rs`, `libs/rust/dotwork-server/src/sessions/shotgun.rs`, `libs/rust/dotwork-server/src/designer.rs`, `libs/rust/dotwork-server/src/mcp.rs`, `libs/studio`, `libs/ui`
+
+### Goal
+Give Dotwork Studio the visual co-presence and parallel agent controls popularized by Pen.dev (`docs.pen.dev`): visibly gliding AI cursors driven by live scene-graph awareness (zero extra LLM pixel-math tokens) and user-configurable parallel swarm modes (**Divide & Conquer**, **Separate Versions**, and **Explore Variations**).
+
+### Background
+Dotwork already ships ~85% of the underlying primitives:
+- **Screen awareness (`observe.rs`):** `StudioFocus` already streams `active_pc_path`, `selected_entity_ids`, `viewport`, `rects` (live normalized bounding boxes), `live_ui` (spatial ARIA + `data-pc-source` screen map), `cursor`, `gesture_path`, `perf`, `runtime_errors`, and `preview_png`.
+- **Multiplayer cursor rendering (`Stage.tsx` + `ToolsLayer.tsx`):** Already renders `peerCursors` (with `🤖` agent badges and Figma-style `cursorChat` pills) and `peerSpotlights` whenever `peer.focus.cursor` is populated.
+- **Divide-and-Conquer parallel synthesis (`shotgun.rs` / `dotwork_shotgun`):** Already streams an Architect NDJSON blueprint and fans out up to 16 parallel fast-tier workers (`agent:shotgun-worker-{idx}`) onto ghost artboards at `@frame(x, y, w, h)` with 30fps live slice streaming.
+
+What is missing is wiring synthetic agent cursor coordinates into `set_agent_focus_connection` + Shotgun workers, and exposing Pen.dev-style competing-version / variation-axis controls in Studio's composer.
+
+### Requirements
+- [x] **Synthetic AI Canvas Cursors & `cursorChat` Pills (Zero Extra LLM Tokens):**
+  - Updated `SessionStore::set_agent_focus_connection` (`libs/rust/dotwork-server/src/sessions/presence.rs`) with `resolve_target_cursor_point` (fast `src.contains` pre-filter) + `set_agent_cursor_connection` to populate `focus.cursor: Some([x, y])` automatically from `s.focus.rects[target_id]` or `@frame(x, y, w, h)` (while cleanly clearing `focus` on explicit `None`).
+  - Wired per-file cursor filtering + agent `activity.label` → `cursorChat` fallback in `Stage.tsx` and smooth `240ms cubic-bezier(0.22, 1, 0.36, 1)` agent cursor gliding in `ToolsLayer.tsx`.
+- [x] **Live Swarm Cursors & Per-Worker Cancellation in `dotwork_shotgun`:**
+  - Every `agent:shotgun-worker-{idx}` publishes live gliding `🤖` cursor presence across its `@frame(x, y, w, h)` via `execute_slice_worker` + RAII `WorkerPresenceGuard` / `ShotgunRunRegistryGuard`.
+  - Level-triggered `tokio::sync::watch` per-worker and whole-run cancellation via `SessionStore::cancel_shotgun`, `POST /api/dotwork/sessions/{id}/shotgun/cancel`, MCP `dotwork_shotgun_cancel`, and `cancel_designer_turn`.
+- [x] **Multi-Mode Swarm, Per-Call Model Overrides & Composer Run Settings:**
+  - Added `DesignerProvider::text_stream_with_model`, `ResolvedLlmConfig::with_model_override` (fail-closed multi-provider routing), and `DesignerCapabilities.available_models` / `fast_model`.
+  - Extended `ShotgunRequest`, `dotwork_shotgun`, and Studio Chat `ChatRunSettings` with `mode` (`divide_and_conquer` | `separate_versions` | `explore_variations`), `workerModels`, `variationAxis` (`layout` | `style` | `creative`), and `experimentBold`.
+  - Added Composer **Run Settings** popover + live per-worker status & `Stop` (`×`) / `Stop all` roster in `RightDesignerPanel.tsx` / `RightPanel.tsx` / `wsSessionSync.ts`, verified by `swarm_cursors_e2e.rs` and full `pnpm check:all`.
+- [ ] **(Optional Spike) Opt-In OS Computer Use Boundary:**
+  - Evaluate whether Dotwork Desktop should ever support an opt-in macOS Accessibility + Screen Recording / browser automation bridge for inspecting or driving *external* apps (strictly off by default, cleanly separated from Studio's internal semantic `StudioFocus` + `live_ui` awareness).
+
+### Done when
+(1) Single-agent edits and `dotwork_shotgun` parallel workers visibly glide `🤖` cursors with `cursorChat` pills across their target artboards/nodes on the Studio canvas, and (2) Studio's composer Run Settings lets users switch between `Divide & Conquer`, `Separate Versions` (multi-model side-by-side comparison), and `Explore Variations` (`layout` / `style` / `creative`) with per-worker and whole-wave cancellation.
+
+---
+
+## T69 — Omono & Unplug Expressiveness Audit & 3-Tier Runtime UI Ladder (A2UI Bricks + `DotworkSurface` + Bespoke Escape Hatch)
+**Priority:** Medium (P2) · **Size:** S–M · **Tags:** `priority: medium`, `a2ui`, `omono`, `unplug`, `prism-ui`, `architecture` *(Builds on `T66` & `T67`)*  
+**Scope:** Real Omono & Unplug runtime UI inventory, `libs/rust/dotwork-a2ui` (promoted from `examples/omono-a2ui/rust-backend/src/a2ui_core.rs`), SwiftUI/Web A2UI client adapters, `ProseBlock` & editorial broadsheet catalog bricks, sandboxed bespoke escape hatch
+
+### Goal
+Audit every runtime/agent-generated UI surface currently built or planned in **Omono** and **Unplug** (broadsheets, streaming prose with citations, interactive charts/graphs, freeform mini-apps) against our **3-Tier Runtime UI Ladder** to verify neither product is ever boxed in or blocked by A2UI's LEGO-brick model.
+
+### The 3-Tier Ladder to Validate
+1. **Tier 1 — Curated Paperclip → A2UI LEGO Bricks (~85–90% of surfaces):** Multi-column editorial broadsheets (`BroadsheetMasthead`, `EditorialBand`, `LeadStory`, `BriefItem`, `PullQuote`), streaming `ProseBlock` (Markdown + inline citation chips), `ComparisonTable`, `FilterBar`, `ChoiceGroup`, `ConfirmGate` — 100% taste-locked, host-themed (OKLCH Light/Dark), multi-target (Web + SwiftUI + CLI plain-text).
+2. **Tier 2 — Sandboxed `DotworkSurface` Escape Hatch (inside A2UI):** Live 60fps Metal / WebGPU / WebGL2 visuals (`currents-wgsl`, `omono-icon-wgsl`, GPU charts `dotGL`/`heatmapGL`/`streamGL`, `Constellation` spatial graphs, Brushwork illustrations) receiving host-injected theme roles and calm-mode signals.
+3. **Tier 3 — Bespoke / One-Off Mini-App Escape Hatch (for the truly novel ~5%):** Evaluate a clean, sandboxed HTML/MCP-App frame brick (or design-time Paperclip promotion loop) for novel interactive widgets that cannot be composed from registered LEGO bricks.
+
+### Requirements
+- [ ] **Real-world expressiveness gap audit against live Omono & Unplug repos:**
+  - Inventory the most expressive UIs Omono and Unplug generate today (layouts, streaming markdown + citations, animations, charts, custom gestures/editors) and map each one explicitly to Tier 1 (brick), Tier 2 (`DotworkSurface`), or Tier 3 (bespoke escape hatch).
+  - Flag any interaction that genuinely hits friction with A2UI's `userAction` → `updateDataModel` round-trip (e.g., high-frequency local editing, drag/scrubbing, optimistic state) and define the clean local-state boundary for those bricks.
+- [ ] **Promote pure Rust `a2ui_core` into a shared workspace crate (`libs/rust/dotwork-a2ui`):**
+  - Extract the zero-I/O Rust A2UI v1.0 parser, RFC 6901 pointer engine, budget-bounded tree resolver, fail-closed policy guard, and plain-text renderer from the `T67` playground into a standalone pure Rust crate usable by Rust servers, CLI/minimal surfaces, native SwiftUI (via FFI), and Web (via WASM/TS).
+- [ ] **Broadsheet & conversational brick parity:**
+  - Design and validate `ProseBlock` (streaming markdown + inline citations) and a complete ~12–15 brick Unplug broadsheet / Omono calm catalog compiled from `.pc` to Web React, SwiftUI 6, and `a2ui/catalog.json`.
+- [ ] **Progressive LLM token-streaming benchmark:**
+  - Connect a real LLM JSONL stream directly into Rust's `parse_a2ui_line` and measure time-to-first-brick (masthead + lead story) vs. full-page generation and token overhead vs. raw HTML/JSX generation.
+
+### Done when
+Every current and planned Omono & Unplug generative UI flow is mapped onto Tier 1 / Tier 2 / Tier 3 with zero unaddressed expressiveness blockers, `dotwork-a2ui` is scoped (or extracted) as the shared Rust core across Web + native SwiftUI + CLI, and progressive JSONL broadsheet streaming is benchmarked against a real model.

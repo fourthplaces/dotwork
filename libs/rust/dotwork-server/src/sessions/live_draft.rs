@@ -1410,6 +1410,7 @@ impl SessionStore {
                 .unwrap_or_else(|| "Element".to_string());
             let anchor = ThreadAnchor::Html {
                 file: target.file.clone().unwrap_or_default(),
+                source_file: None,
                 component: target.component_name.clone().unwrap_or_default(),
                 source_id_hint: target.node_id.clone().or_else(|| target.src_hint.clone()),
                 instance_path: target.instance_path.clone(),

@@ -58,11 +58,6 @@ const desktopRecipe: Recipe<DesktopState, DesktopEvent> = (draft, event) => {
       draft.exportForm = { ...draft.exportForm, ...event.patch };
       return;
 
-    case 'ui/toastDismissed':
-      draft.notice = null;
-      draft.error = null;
-      return;
-
     case 'ui/exportJobDismissed':
       draft.exportJob = null;
       return;

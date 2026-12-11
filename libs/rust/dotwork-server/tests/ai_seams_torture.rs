@@ -406,6 +406,7 @@ async fn terrain_e_and_f_inbox_pin_non_autoresolve_and_all_remaining_coding_tool
             None,
             Some(ThreadAnchor::Html {
                 file: "app.pc".into(),
+                source_file: None,
                 component: "App".into(),
                 source_id_hint: None,
                 instance_path: None,

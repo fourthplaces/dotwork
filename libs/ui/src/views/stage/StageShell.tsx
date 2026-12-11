@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { Point, Transform } from '@dotwork/stage-protocol';
 import { normalizeWheel } from './normalizeWheel.ts';
@@ -18,7 +18,7 @@ type WebKitGestureEvent = Event & {
   clientY?: number;
 };
 
-export function StageShell(props: {
+function StageShellInner(props: {
   transform: Transform;
   leftPanelOpen?: boolean;
   rightPanelOpen?: boolean;
@@ -48,6 +48,102 @@ export function StageShell(props: {
     let lastGestureScale = 1;
     let lastPointerClient: Point = { x: 0, y: 0 };
     let hasPointer = false;
+
+    // Cached shell bounding rect updated via ResizeObserver to avoid forced layout reads on every wheel tick.
+    let cachedRect: { left: number; top: number; width: number; height: number } | null = null;
+    const readRect = () => {
+      if (cachedRect && cachedRect.width > 0 && cachedRect.height > 0) return cachedRect;
+      const r = el.getBoundingClientRect();
+      cachedRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+      return cachedRect;
+    };
+    const invalidateRect = () => {
+      cachedRect = null;
+    };
+    const resizeObs =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+            invalidateRect();
+          })
+        : null;
+    resizeObs?.observe(el);
+    window.addEventListener('resize', invalidateRect, { passive: true });
+
+    // rAF-coalesced wheel/pinch pipeline: combines multiple raw events per vsync into 1 pure dispatch.
+    let pendingPan: StageWheelPayload | null = null;
+    let pendingZoom: StageWheelPayload | null = null;
+    let flushRaf: number | null = null;
+    let movingTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const markCameraMoving = () => {
+      if (el.getAttribute('data-camera-moving') !== 'true') {
+        el.setAttribute('data-camera-moving', 'true');
+      }
+      if (movingTimer !== null) clearTimeout(movingTimer);
+      movingTimer = setTimeout(() => {
+        movingTimer = null;
+        el.removeAttribute('data-camera-moving');
+      }, 140);
+    };
+
+    const flushCameraQueue = () => {
+      flushRaf = null;
+      const handler = onWheelRef.current;
+      const pan = pendingPan;
+      const zoom = pendingZoom;
+      pendingPan = null;
+      pendingZoom = null;
+      if (!handler) return;
+      if (pan) handler(pan);
+      if (zoom) handler(zoom);
+    };
+
+    const enqueueCameraPayload = (payload: StageWheelPayload) => {
+      markCameraMoving();
+      const isZoom =
+        (typeof payload.zoomFactor === 'number' && Number.isFinite(payload.zoomFactor)) ||
+        payload.metaKey ||
+        payload.ctrlKey;
+
+      if (isZoom) {
+        if (!pendingZoom) {
+          pendingZoom = { ...payload, delta: { ...payload.delta }, mousePosition: { ...payload.mousePosition } };
+        } else if (
+          typeof payload.zoomFactor === 'number' &&
+          typeof pendingZoom.zoomFactor === 'number'
+        ) {
+          pendingZoom.zoomFactor *= payload.zoomFactor;
+          pendingZoom.mousePosition = payload.mousePosition;
+        } else if (
+          typeof payload.zoomFactor !== 'number' &&
+          typeof pendingZoom.zoomFactor !== 'number'
+        ) {
+          pendingZoom.delta.x += payload.delta.x;
+          pendingZoom.delta.y += payload.delta.y;
+          pendingZoom.mousePosition = payload.mousePosition;
+        } else {
+          // Mixed zoom mode (rare): flush previous immediately before queuing the new kind
+          onWheelRef.current?.(pendingZoom);
+          pendingZoom = { ...payload, delta: { ...payload.delta }, mousePosition: { ...payload.mousePosition } };
+        }
+      } else {
+        if (!pendingPan) {
+          pendingPan = { ...payload, delta: { ...payload.delta }, mousePosition: { ...payload.mousePosition } };
+        } else {
+          pendingPan.delta.x += payload.delta.x;
+          pendingPan.delta.y += payload.delta.y;
+          pendingPan.mousePosition = payload.mousePosition;
+        }
+      }
+
+      if (typeof requestAnimationFrame !== 'function') {
+        flushCameraQueue();
+        return;
+      }
+      if (flushRaf === null) {
+        flushRaf = requestAnimationFrame(flushCameraQueue);
+      }
+    };
 
     // Multi-touch gesture tracking (`T12`: 1-finger pan, 2-finger pinch-zoom, double-tap fit)
     const activeTouches = new Map<number, Point>();
@@ -86,7 +182,7 @@ export function StageShell(props: {
       const prev = activeTouches.get(ev.pointerId)!;
       const cur: Point = { x: ev.clientX, y: ev.clientY };
       activeTouches.set(ev.pointerId, cur);
-      const rect = el.getBoundingClientRect();
+      const rect = readRect();
 
       if (activeTouches.size === 1) {
         if (!touchPanning && touchPanStart) {
@@ -98,7 +194,7 @@ export function StageShell(props: {
         const dx = cur.x - prev.x;
         const dy = cur.y - prev.y;
         if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
-          onWheelRef.current({
+          enqueueCameraPayload({
             delta: { x: -dx, y: -dy },
             mousePosition: { x: cur.x - rect.left, y: cur.y - rect.top },
             metaKey: false,
@@ -118,7 +214,7 @@ export function StageShell(props: {
         lastPinchDist = dist;
         lastPinchMid = mid;
         if (Math.abs(midDx) > 0.1 || Math.abs(midDy) > 0.1) {
-          onWheelRef.current({
+          enqueueCameraPayload({
             delta: { x: -midDx, y: -midDy },
             mousePosition: { x: mid.x - rect.left, y: mid.y - rect.top },
             metaKey: false,
@@ -126,7 +222,7 @@ export function StageShell(props: {
           });
         }
         if (Number.isFinite(ratio) && Math.abs(ratio - 1) >= 1e-3) {
-          onWheelRef.current({
+          enqueueCameraPayload({
             delta: { x: 0, y: 0 },
             mousePosition: { x: mid.x - rect.left, y: mid.y - rect.top },
             metaKey: false,
@@ -173,10 +269,10 @@ export function StageShell(props: {
       // When macOS WebKit fires native `gesturechange`, avoid double-zooming from paired ctrl+wheel.
       if (gestureActive && (ev.ctrlKey || ev.metaKey)) return;
       const { pixelX, pixelY } = normalizeWheel(ev);
-      const rect = el.getBoundingClientRect();
+      const rect = readRect();
       lastPointerClient = { x: ev.clientX, y: ev.clientY };
       hasPointer = true;
-      onWheelRef.current({
+      enqueueCameraPayload({
         delta: { x: pixelX, y: pixelY },
         mousePosition: { x: ev.clientX - rect.left, y: ev.clientY - rect.top },
         metaKey: ev.metaKey,
@@ -200,7 +296,7 @@ export function StageShell(props: {
       const ratio = lastGestureScale > 0 ? scale / lastGestureScale : 1;
       lastGestureScale = scale;
       if (!Number.isFinite(ratio) || Math.abs(ratio - 1) < 1e-4) return;
-      const rect = el.getBoundingClientRect();
+      const rect = readRect();
       const cx =
         typeof ev.clientX === 'number' && (ev.clientX !== 0 || ev.clientY !== 0)
           ? ev.clientX
@@ -213,7 +309,7 @@ export function StageShell(props: {
           : hasPointer
             ? lastPointerClient.y
             : rect.top + rect.height * 0.5;
-      onWheelRef.current({
+      enqueueCameraPayload({
         delta: { x: 0, y: 0 },
         mousePosition: { x: cx - rect.left, y: cy - rect.top },
         metaKey: false,
@@ -226,6 +322,10 @@ export function StageShell(props: {
       raw.preventDefault();
       gestureActive = false;
       lastGestureScale = 1;
+      if (flushRaf !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(flushRaf);
+        flushCameraQueue();
+      }
     };
 
     el.addEventListener('pointerdown', handlePointerDown, { passive: true });
@@ -237,6 +337,17 @@ export function StageShell(props: {
     el.addEventListener('gesturechange', handleGestureChange, { passive: false });
     el.addEventListener('gestureend', handleGestureEnd, { passive: false });
     return () => {
+      resizeObs?.disconnect();
+      window.removeEventListener('resize', invalidateRect);
+      if (flushRaf !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(flushRaf);
+        flushRaf = null;
+      }
+      if (movingTimer !== null) {
+        clearTimeout(movingTimer);
+        movingTimer = null;
+      }
+      el.removeAttribute('data-camera-moving');
       el.removeEventListener('pointerdown', handlePointerDown);
       el.removeEventListener('pointermove', handlePointerMove);
       el.removeEventListener('pointerup', handlePointerUp);
@@ -249,6 +360,7 @@ export function StageShell(props: {
   }, []);
 
   const { x, y, z } = props.transform;
+  const layerTransform = `translate3d(${x}px, ${y}px, 0) scale(${z})`;
 
   return (
     <div
@@ -274,7 +386,7 @@ export function StageShell(props: {
       <div
         className="dw-render-layer"
         style={{
-          transform: `translateX(${x}px) translateY(${y}px) scale(${z}) translateZ(0)`,
+          transform: layerTransform,
           transformOrigin: 'top left',
         }}
       >
@@ -284,7 +396,7 @@ export function StageShell(props: {
         <div
           className="dw-board-stage"
           style={{
-            transform: `translateX(${x}px) translateY(${y}px) scale(${z}) translateZ(0)`,
+            transform: layerTransform,
             transformOrigin: 'top left',
           }}
         >
@@ -296,3 +408,5 @@ export function StageShell(props: {
     </div>
   );
 }
+
+export const StageShell = memo(StageShellInner);

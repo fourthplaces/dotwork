@@ -850,7 +850,7 @@ impl SessionStore {
                             ]),
                             lock_paths,
                         );
-                        s.awareness.upsert(
+                        s.roster.upsert_participant_presence(
                             ParticipantPresence {
                                 id: pid,
                                 connection_id: None,
@@ -896,12 +896,12 @@ impl SessionStore {
                             );
                         }
                     }
-                    s.awareness.upsert(presence, now);
+                    s.roster.upsert_participant_presence(presence, now);
                     let list = s.unified_presence_list(now);
                     let rev = s.rev;
                     let snap = s.snapshot_json();
                     drop(guard);
-                    self.emit(
+                    self.emit_ephemeral(
                         session_id,
                         "presence_changed",
                         rev,

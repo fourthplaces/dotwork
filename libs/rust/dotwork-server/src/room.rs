@@ -308,6 +308,8 @@ pub enum ThreadAnchor {
     Html {
         #[serde(default)]
         file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_file: Option<String>,
         #[serde(default)]
         component: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1169,12 +1171,14 @@ impl RoomState {
         for thread in self.threads.values_mut() {
             if let Some(ThreadAnchor::Html {
                 ref file,
+                ref source_file,
                 ref mut source_id_hint,
                 ref mut orphaned,
                 ..
             }) = thread.anchor
             {
-                let f_clean = file.trim_start_matches('/').trim_start_matches("pc/");
+                let target_file = source_file.as_deref().unwrap_or(file.as_str());
+                let f_clean = target_file.trim_start_matches('/').trim_start_matches("pc/");
                 if f_clean != clean {
                     continue;
                 }
@@ -1469,6 +1473,7 @@ mod tests {
             Some("pin-1".to_string()),
             Some(ThreadAnchor::Html {
                 file: "studio-showcase.pc".to_string(),
+                source_file: None,
                 component: "HomeGalleryCanvas".to_string(),
                 source_id_hint: Some("abc-1".to_string()),
                 instance_path: Some("frame:4".to_string()),

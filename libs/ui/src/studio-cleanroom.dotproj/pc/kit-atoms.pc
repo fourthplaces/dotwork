@@ -92,7 +92,7 @@ public component KitText {
 
 public component KitButton {
   variant tone = subtle | solid | accent | ghost | danger
-  variant size = sm | xs | md
+  variant size = sm | xs | md | bar
   variant shape = rounded | pill
 
   render button root(type: "button") {
@@ -143,6 +143,12 @@ public component KitButton {
       height: kt.controlMd
       padding: { x: kt.space6, y: 0 }
       font: { size: kt.textBody }
+    }
+    style variant bar {
+      height: 28px
+      padding: { x: kt.space5, y: 0 }
+      radius: kt.radiusPill
+      font: { size: kt.textCaption }
     }
     style variant pill { radius: kt.radiusPill }
 

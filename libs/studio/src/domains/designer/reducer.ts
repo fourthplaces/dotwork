@@ -10,6 +10,19 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
       ds.ready = event.ready;
       ds.provider = event.provider;
       ds.model = event.model;
+      ds.fastModel = event.fastModel ?? null;
+      ds.availableModels = event.availableModels ? [...event.availableModels] : [];
+      return;
+    }
+    case 'ui/swarmSettingsUpdated': {
+      ds.runSettings = {
+        ...ds.runSettings,
+        ...event.patch,
+        count: Math.max(1, Math.min(6, event.patch.count ?? ds.runSettings.count)),
+        workerModels: event.patch.workerModels
+          ? [...event.patch.workerModels]
+          : ds.runSettings.workerModels,
+      };
       return;
     }
     case 'ui/responderModeSelected': {

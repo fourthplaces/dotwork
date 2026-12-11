@@ -1,5 +1,8 @@
 // Pure named selectors over DotworkState.
 // ALL derived views and filtering live here (Unplug frontend.md Rule 1).
+// Every derived selector delegates to WeakMap-chained `memoize(...)` over its minimal
+// true input slices so untouched Immer paths guarantee O(1) cache hits and `Object.is`
+// referential stability across unrelated dispatches (e.g. 120Hz `canvas.transform` ticks).
 
 import {
   DEFAULT_STYLE_KNOBS,
@@ -21,7 +24,13 @@ import {
 import { findMountedArtifactEntry, resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import type { DotworkState } from './state.ts';
 import type { EditingScope } from '../domains/selection/state.ts';
-import { getEngineCapabilities, getInspectorAdapter, getPcStyleSchema } from './inspector.ts';
+import {
+  getEngineCapabilities,
+  getInspectorAdapter,
+  getInspectorRegistryVersion,
+  getPcStyleSchema,
+} from './inspector.ts';
+import { memoize } from './memo.ts';
 import {
   buildMountedInterfaceSections,
   buildPcInspectorSections,
@@ -29,7 +38,7 @@ import {
   extractColorTokenSwatches,
 } from '../session/pcInspector.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
-import type { ProjectOverrides } from '../domains/stage/state.ts';
+import type { ProjectOverrides, VariationBranch } from '../domains/stage/state.ts';
 import {
   listBookEntities,
   projectBook,
@@ -37,7 +46,6 @@ import {
   resolveBranchStateAtCursor,
 } from '../domains/stage/projectBook.ts';
 import { enrichSectionsWithPropertyStacks } from '../domains/stage/propResolution.ts';
-import type { VariationBranch } from '../domains/stage/state.ts';
 import type { NoteItem } from '../domains/notes/state.ts';
 
 export type EntityRow = RenderedEntity & {
@@ -53,73 +61,173 @@ export type ActiveScope =
   | { kind: 'selectedEntity'; entity: RenderedEntity }
   | { kind: 'project'; project: ProjectSummary };
 
+const EMPTY_ENTITY_ROWS: EntityRow[] = [];
+const EMPTY_EXTRA_BOXES: Array<{ id: string; label: string; box: Box }> = [];
+const EMPTY_NOTES: NoteItem[] = [];
+const EMPTY_PEER_SELECTIONS: ResolvedPeerSelection[] = [];
+const EMPTY_SECTIONS: InspectorSection[] = [];
+const EMPTY_STRINGS: string[] = [];
+
+const memoActiveProject = memoize(
+  (
+    projects: DotworkState['workspace']['projects'],
+    openProjectId: string | null,
+  ): ProjectSummary | null =>
+    openProjectId ? projects.find((p) => p.id === openProjectId) ?? null : null,
+);
+
 export const selectActiveProject = (s: DotworkState): ProjectSummary | null =>
-  s.workspace.openProjectId
-    ? s.workspace.projects.find((p) => p.id === s.workspace.openProjectId) ?? null
-    : null;
+  memoActiveProject(s.workspace.projects, s.workspace.openProjectId);
+
+const memoActiveOverrides = memoize(
+  (proj: ProjectSummary | null, existing: ProjectOverrides | undefined): ProjectOverrides => {
+    const autoOnly =
+      !proj?.pipeline?.canvas && Boolean(proj?.pipeline?.illustration || proj?.pipeline?.sketch);
+    return {
+      look: existing?.look ?? proj?.defaultLook ?? 'brushed',
+      knobs: { ...DEFAULT_STYLE_KNOBS, ...(existing?.knobs ?? {}) },
+      hiddenEntityIds: existing?.hiddenEntityIds ?? [],
+      entityTints: existing?.entityTints ?? {},
+      entityTransforms: existing?.entityTransforms ?? {},
+      designerPatches: existing?.designerPatches ?? [],
+      canvasSource: existing?.canvasSource ?? (autoOnly ? 'auto' : 'crafted'),
+      autoImageUrl:
+        existing?.autoImageUrl ?? proj?.pipeline?.illustration ?? proj?.pipeline?.sketch ?? null,
+      autoImageLabel: existing?.autoImageLabel ?? proj?.title ?? null,
+      activeBranchId: existing?.activeBranchId ?? (autoOnly ? 'v1' : 'crafted'),
+      branches: existing?.branches,
+    };
+  },
+);
 
 export const selectActiveOverrides = (s: DotworkState): ProjectOverrides => {
   const proj = selectActiveProject(s);
   const existing = proj ? s.stage.overridesByProject[proj.id] : undefined;
-  const autoOnly = !proj?.pipeline?.canvas && Boolean(proj?.pipeline?.illustration || proj?.pipeline?.sketch);
-  return {
-    look: existing?.look ?? proj?.defaultLook ?? 'brushed',
-    knobs: { ...DEFAULT_STYLE_KNOBS, ...(existing?.knobs ?? {}) },
-    hiddenEntityIds: existing?.hiddenEntityIds ?? [],
-    entityTints: existing?.entityTints ?? {},
-    entityTransforms: existing?.entityTransforms ?? {},
-    designerPatches: existing?.designerPatches ?? [],
-    canvasSource: existing?.canvasSource ?? (autoOnly ? 'auto' : 'crafted'),
-    autoImageUrl: existing?.autoImageUrl ?? proj?.pipeline?.illustration ?? proj?.pipeline?.sketch ?? null,
-    autoImageLabel: existing?.autoImageLabel ?? proj?.title ?? null,
-    activeBranchId: existing?.activeBranchId ?? (autoOnly ? 'v1' : 'crafted'),
-    branches: existing?.branches,
-  };
+  return memoActiveOverrides(proj, existing);
 };
 
+const memoActiveBranch = memoize((ov: ProjectOverrides): VariationBranch => resolveActiveBranch(ov));
+
 export const selectActiveBranch = (s: DotworkState): VariationBranch =>
-  resolveActiveBranch(selectActiveOverrides(s));
+  memoActiveBranch(selectActiveOverrides(s));
+
+const memoBranchStateAtCursor = memoize(
+  (ov: ProjectOverrides, sceneIndex: number) => resolveBranchStateAtCursor(ov, sceneIndex),
+);
+
+const memoBaseEntities = memoize(
+  (
+    baseBook: DotworkState['stage']['baseBook'],
+    sceneIndex: number,
+    ov: ProjectOverrides,
+    rects: DotworkState['stage']['rects'],
+    runtimePaintings: DotworkState['stage']['runtimePaintings'],
+    entities: DotworkState['stage']['entities'],
+  ): RenderedEntity[] =>
+    baseBook
+      ? listBookEntities(baseBook, sceneIndex, ov, rects, runtimePaintings)
+      : entities,
+);
+
+const memoEntityRow = memoize(
+  (
+    ent: RenderedEntity,
+    hidden: boolean,
+    selected: boolean,
+    hovered: boolean,
+    focused: boolean,
+  ): EntityRow => ({
+    ...ent,
+    hidden,
+    selected,
+    hovered,
+    focused,
+  }),
+);
+
+const memoEntityRows = memoize(
+  (
+    source: RenderedEntity[],
+    hiddenIds: Set<string>,
+    selectedEntityId: string | null,
+    hoveredEntityId: string | null,
+    focusedEntityId: string | null,
+  ): EntityRow[] => {
+    if (source.length === 0) return EMPTY_ENTITY_ROWS;
+    return source.map((ent) =>
+      memoEntityRow(
+        ent,
+        hiddenIds.has(ent.id),
+        selectedEntityId === ent.id,
+        hoveredEntityId === ent.id,
+        focusedEntityId === ent.id,
+      ),
+    );
+  },
+);
 
 export const selectEntityRows = (s: DotworkState): EntityRow[] => {
   const ov = selectActiveOverrides(s);
-  const { hiddenIds } = resolveBranchStateAtCursor(ov, s.stage.sceneIndex);
-  const source = s.stage.baseBook
-    ? listBookEntities(s.stage.baseBook, s.stage.sceneIndex, ov, s.stage.rects, s.stage.runtimePaintings)
-    : s.stage.entities;
-  return source.map((ent) => ({
-    ...ent,
-    hidden: hiddenIds.has(ent.id),
-    selected: s.selection.entityId === ent.id,
-    hovered: s.selection.hoveredEntityId === ent.id,
-    focused: s.selection.focusedEntityId === ent.id,
-  }));
+  const { hiddenIds } = memoBranchStateAtCursor(ov, s.stage.sceneIndex);
+  const source = memoBaseEntities(
+    s.stage.baseBook,
+    s.stage.sceneIndex,
+    ov,
+    s.stage.rects,
+    s.stage.runtimePaintings,
+    s.stage.entities,
+  );
+  return memoEntityRows(
+    source,
+    hiddenIds,
+    s.selection.entityId,
+    s.selection.hoveredEntityId,
+    s.selection.focusedEntityId,
+  );
 };
 
+const memoFindEntityById = memoize(
+  (rows: EntityRow[], id: string | null): RenderedEntity | null =>
+    id ? rows.find((e) => e.id === id) ?? null : null,
+);
+
 export const selectSelectedEntity = (s: DotworkState): RenderedEntity | null =>
-  s.selection.entityId
-    ? selectEntityRows(s).find((e) => e.id === s.selection.entityId) ?? null
-    : null;
+  s.selection.entityId ? memoFindEntityById(selectEntityRows(s), s.selection.entityId) : null;
 
 export const selectFocusedEntity = (s: DotworkState): RenderedEntity | null =>
   s.selection.focusedEntityId
-    ? selectEntityRows(s).find((e) => e.id === s.selection.focusedEntityId) ?? null
+    ? memoFindEntityById(selectEntityRows(s), s.selection.focusedEntityId)
     : null;
 
-function normToActiveSurfaceBox(norm: Box, s: DotworkState): Box {
-  const frames = s.canvas.frames;
-  if (frames.length > 0) {
-    const active = frames.find((f) => f.id === s.canvas.activeFrameId) ?? frames[0];
-    if (active) {
-      return {
-        x: active.x + norm.x * active.width,
-        y: active.y + norm.y * active.height,
-        width: norm.width * active.width,
-        height: norm.height * active.height,
-      };
+const memoNormToActiveSurfaceBox = memoize(
+  (
+    norm: Box,
+    frames: DotworkState['canvas']['frames'],
+    activeFrameId: string | null,
+    stageSize: DotworkState['canvas']['size'],
+  ): Box => {
+    if (frames.length > 0) {
+      const active = frames.find((f) => f.id === activeFrameId) ?? frames[0];
+      if (active) {
+        return {
+          x: active.x + norm.x * active.width,
+          y: active.y + norm.y * active.height,
+          width: norm.width * active.width,
+          height: norm.height * active.height,
+        };
+      }
     }
-  }
-  return normalizedBoxToStage(norm, s.canvas.size);
-}
+    return normalizedBoxToStage(norm, stageSize);
+  },
+);
+
+const memoPcNodeLookup = memoize(
+  (
+    pcTree: DotworkState['session']['pcTree'],
+    targetId: string,
+    sceneIndex: number | undefined,
+  ) => resolvePcNodeByRuntimeId(pcTree, targetId, sceneIndex),
+);
 
 /**
  * Single source of truth for resolving any selected/hovered node ID (`virtId`, `sourceId`,
@@ -132,7 +240,7 @@ export function selectNodeDisplayLabel(
 ): string | null {
   if (!targetId) return null;
 
-  const pcNode = resolvePcNodeByRuntimeId(s.session.pcTree, targetId, s.stage.sceneIndex);
+  const pcNode = memoPcNodeLookup(s.session.pcTree, targetId, s.stage.sceneIndex);
   if (pcNode) {
     if (pcNode.kind === 'insert') {
       return `slot ${pcNode.slotName ?? pcNode.label}${pcNode.slotState === 'fallback' ? ' (default)' : ''}`;
@@ -143,7 +251,7 @@ export function selectNodeDisplayLabel(
   const vLayer = (s.stage.runtimeLayers ?? []).find((l) => l.id === targetId);
   if (vLayer?.name) return vLayer.name;
 
-  const ent = selectEntityRows(s).find((e) => e.id === targetId);
+  const ent = memoFindEntityById(selectEntityRows(s), targetId);
   if (ent?.name) return ent.name;
 
   const inspected = s.stage.pcInspectedNode;
@@ -158,6 +266,30 @@ export function selectNodeDisplayLabel(
   return targetId;
 }
 
+const memoSurfacePcBox = memoize(
+  (
+    targetId: string,
+    directBox: Box,
+    resolvedId: string,
+    label: string,
+    color: string,
+  ): { entity: RenderedEntity; box: Box } => ({
+    entity: {
+      id: resolvedId,
+      name: label,
+      color,
+      dots: 0,
+      indent: 0,
+      bodyShape: null,
+      at: [directBox.x, directBox.y],
+      size: Math.max(directBox.width, directBox.height),
+      isBackdrop: false,
+      normRect: directBox,
+    },
+    box: directBox,
+  }),
+);
+
 /** Resolve a Paperclip node (`virtId`, `sourceId`, slot anchor, or `frame:N`) into a canvas box for any `world-px` engine. */
 function resolveSurfacePcBox(
   s: DotworkState,
@@ -168,7 +300,7 @@ function resolveSurfacePcBox(
   const caps = getEngineCapabilities(proj?.targetId);
   const usesWorldPx = isWorldPxRectSpace(caps ?? (proj ? { surfaceKind: proj.surfaceKind } : null));
   if (!usesWorldPx) return null;
-  const pcNode = resolvePcNodeByRuntimeId(s.session.pcTree, targetId);
+  const pcNode = memoPcNodeLookup(s.session.pcTree, targetId, undefined);
   const runtimeId = s.selection.selectedRef?.runtimeId;
   const directBox =
     (runtimeId &&
@@ -191,22 +323,18 @@ function resolveSurfacePcBox(
     ? (s.stage.runtimeLayers ?? []).find((l) => l.id === targetId) ?? null
     : null;
   const label = selectNodeDisplayLabel(s, targetId) ?? targetId;
-  return {
-    entity: {
-      id: pcNode?.virtId ?? targetId,
-      name: label,
-      color: vLayer?.color || '#6095ff',
-      dots: 0,
-      indent: 0,
-      bodyShape: null,
-      at: [directBox.x, directBox.y],
-      size: Math.max(directBox.width, directBox.height),
-      isBackdrop: false,
-      normRect: directBox,
-    },
-    box: directBox,
-  };
+  return memoSurfacePcBox(
+    targetId,
+    directBox,
+    pcNode?.virtId ?? targetId,
+    label,
+    vLayer?.color || '#6095ff',
+  );
 }
+
+const memoEntityBoxPair = memoize(
+  (entity: RenderedEntity, box: Box): { entity: RenderedEntity; box: Box } => ({ entity, box }),
+);
 
 /** Bounding box in stage pixel space for the currently selected entity. */
 export const selectSelectedBox = (s: DotworkState): { entity: RenderedEntity; box: Box } | null => {
@@ -214,13 +342,30 @@ export const selectSelectedBox = (s: DotworkState): { entity: RenderedEntity; bo
   if (!ent) {
     return resolveSurfacePcBox(s, s.selection.entityId);
   }
-  const { hiddenIds } = resolveBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
+  const { hiddenIds } = memoBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
   if (hiddenIds.has(ent.id)) return null;
 
   const norm = s.stage.rects[ent.id] ?? ent.normRect;
   if (!norm) return null;
-  return { entity: ent, box: normToActiveSurfaceBox(norm, s) };
+  const box = memoNormToActiveSurfaceBox(
+    norm,
+    s.canvas.frames,
+    s.canvas.activeFrameId,
+    s.canvas.size,
+  );
+  return memoEntityBoxPair(ent, box);
 };
+
+const memoDefaultNodeRef = memoize(
+  (targetId: string, id: string): NodeRef => ({
+    targetId,
+    surfaceId: 'main',
+    mountPath: [],
+    runtimeId: id,
+    virtId: id,
+    sourceId: id,
+  }),
+);
 
 /** Canonical derived `NodeRef` for the active selection (single source of truth across Stage & ToolsLayer). */
 export const selectSelectedRef = (s: DotworkState): NodeRef | null => {
@@ -235,14 +380,7 @@ export const selectSelectedRef = (s: DotworkState): NodeRef | null => {
   }
   const proj = selectActiveProject(s);
   const caps = getEngineCapabilities(proj?.targetId);
-  return {
-    targetId: proj?.targetId ?? caps?.targetId ?? 'unknown',
-    surfaceId: 'main',
-    mountPath: [],
-    runtimeId: id,
-    virtId: id,
-    sourceId: id,
-  };
+  return memoDefaultNodeRef(proj?.targetId ?? caps?.targetId ?? 'unknown', id);
 };
 
 export function sameNodeRef(a: NodeRef | null, b: NodeRef | null): boolean {
@@ -259,38 +397,120 @@ export function sameNodeRef(a: NodeRef | null, b: NodeRef | null): boolean {
   );
 }
 
+const memoExtraSelectedBoxes = memoize(
+  (
+    ids: DotworkState['selection']['entityIds'],
+    hiddenIds: Set<string>,
+    entities: DotworkState['stage']['entities'],
+    rects: DotworkState['stage']['rects'],
+    nodeRects: DotworkState['stage']['nodeRects'],
+    frames: DotworkState['canvas']['frames'],
+    activeFrameId: string | null,
+    canvasSize: DotworkState['canvas']['size'],
+    proj: ProjectSummary | null,
+    pcTree: DotworkState['session']['pcTree'],
+    sceneIndex: number,
+    runtimeLayers: DotworkState['stage']['runtimeLayers'],
+    pcInspectedNode: DotworkState['stage']['pcInspectedNode'],
+    selectedRef: DotworkState['selection']['selectedRef'],
+    selectedEntityId: string | null,
+    entityRows: EntityRow[],
+    registryVersion: number,
+  ): Array<{ id: string; label: string; box: Box }> => {
+    void registryVersion;
+    if (ids.length <= 1) return EMPTY_EXTRA_BOXES;
+    const caps = getEngineCapabilities(proj?.targetId);
+    const usesWorldPx = isWorldPxRectSpace(caps ?? (proj ? { surfaceKind: proj.surfaceKind } : null));
+    const out: Array<{ id: string; label: string; box: Box }> = [];
+    for (let i = 1; i < ids.length; i += 1) {
+      const id = ids[i]!;
+      const ent = entities.find((e) => e.id === id);
+      if (ent) {
+        if (hiddenIds.has(ent.id)) continue;
+        const norm = rects[ent.id] ?? ent.normRect;
+        if (!norm) continue;
+        out.push({
+          id: ent.id,
+          label: ent.name,
+          box: memoNormToActiveSurfaceBox(norm, frames, activeFrameId, canvasSize),
+        });
+      } else if (usesWorldPx) {
+        const pcNode = memoPcNodeLookup(pcTree, id, undefined);
+        const runtimeId = selectedRef?.runtimeId;
+        const directBox =
+          (runtimeId &&
+          (selectedEntityId === id ||
+            selectedRef?.sourceId === id ||
+            selectedRef?.virtId === id)
+            ? nodeRects[runtimeId]?.bounds ?? rects[runtimeId]
+            : undefined) ??
+          nodeRects[id]?.bounds ??
+          rects[id] ??
+          (pcNode
+            ? nodeRects[pcNode.virtId]?.bounds ??
+              rects[pcNode.virtId] ??
+              (pcNode.sourceId
+                ? nodeRects[pcNode.sourceId]?.bounds ?? rects[pcNode.sourceId]
+                : undefined)
+            : undefined);
+        if (directBox) {
+          const pcNodeForLabel = memoPcNodeLookup(pcTree, id, sceneIndex);
+          const vLayer = (runtimeLayers ?? []).find((l) => l.id === id);
+          const row = memoFindEntityById(entityRows, id);
+          const label =
+            (pcNodeForLabel
+              ? pcNodeForLabel.kind === 'insert'
+                ? `slot ${pcNodeForLabel.slotName ?? pcNodeForLabel.label}${pcNodeForLabel.slotState === 'fallback' ? ' (default)' : ''}`
+                : pcNodeForLabel.label
+              : null) ||
+            vLayer?.name ||
+            row?.name ||
+            (pcInspectedNode && (pcInspectedNode.virtId === id || pcInspectedNode.sourceId === id)
+              ? pcInspectedNode.name || pcInspectedNode.tag
+              : null) ||
+            nodeRects[id]?.label ||
+            id;
+          out.push({ id, label, box: directBox });
+        }
+      }
+    }
+    return out.length > 0 ? out : EMPTY_EXTRA_BOXES;
+  },
+);
+
 /** Secondary boxes in stage pixel space when Batch/AI multi-selection (`entityIds.length > 1`) is active. */
 export const selectExtraSelectedBoxes = (
   s: DotworkState,
 ): Array<{ id: string; label: string; box: Box }> => {
   const ids = s.selection.entityIds;
-  if (ids.length <= 1) return [];
-  const { hiddenIds } = resolveBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
-  const out: Array<{ id: string; label: string; box: Box }> = [];
-  for (let i = 1; i < ids.length; i += 1) {
-    const id = ids[i]!;
-    const ent = s.stage.entities.find((e) => e.id === id);
-    if (ent) {
-      if (hiddenIds.has(ent.id)) continue;
-      const norm = s.stage.rects[ent.id] ?? ent.normRect;
-      if (!norm) continue;
-      out.push({ id: ent.id, label: ent.name, box: normToActiveSurfaceBox(norm, s) });
-    } else {
-      const resolved = resolveSurfacePcBox(s, id);
-      if (resolved) {
-        out.push({
-          id,
-          label: selectNodeDisplayLabel(s, id) ?? resolved.entity.name,
-          box: resolved.box,
-        });
-      }
-    }
-  }
-  return out;
+  if (ids.length <= 1) return EMPTY_EXTRA_BOXES;
+  const ov = selectActiveOverrides(s);
+  const { hiddenIds } = memoBranchStateAtCursor(ov, s.stage.sceneIndex);
+  return memoExtraSelectedBoxes(
+    ids,
+    hiddenIds,
+    s.stage.entities,
+    s.stage.rects,
+    s.stage.nodeRects,
+    s.canvas.frames,
+    s.canvas.activeFrameId,
+    s.canvas.size,
+    selectActiveProject(s),
+    s.session.pcTree,
+    s.stage.sceneIndex,
+    s.stage.runtimeLayers,
+    s.stage.pcInspectedNode,
+    s.selection.selectedRef,
+    s.selection.entityId,
+    selectEntityRows(s),
+    getInspectorRegistryVersion(),
+  );
 };
 
 /** Hover preview box in stage pixel space (only when hovering a different entity than selected). */
-export const selectHighlightedBox = (s: DotworkState): { entity: RenderedEntity; box: Box } | null => {
+export const selectHighlightedBox = (
+  s: DotworkState,
+): { entity: RenderedEntity; box: Box } | null => {
   const hoverId = s.selection.hoveredEntityId;
   if (!hoverId || hoverId === s.selection.entityId || s.selection.entityIds.includes(hoverId)) {
     return null;
@@ -299,65 +519,129 @@ export const selectHighlightedBox = (s: DotworkState): { entity: RenderedEntity;
   if (!ent) {
     return resolveSurfacePcBox(s, hoverId);
   }
-  const { hiddenIds } = resolveBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
+  const { hiddenIds } = memoBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
   if (hiddenIds.has(ent.id)) return null;
   const norm = s.stage.rects[ent.id] ?? ent.normRect;
   if (!norm) return null;
-  return { entity: ent, box: normToActiveSurfaceBox(norm, s) };
+  const box = memoNormToActiveSurfaceBox(
+    norm,
+    s.canvas.frames,
+    s.canvas.activeFrameId,
+    s.canvas.size,
+  );
+  return memoEntityBoxPair(ent, box);
 };
+
+const memoPeerSelectionBoxes = memoize(
+  (
+    proj: ProjectSummary | null,
+    beaconAuthorId: string | null,
+    rawCollaborators: DotworkState['session']['collaborators'],
+    rects: DotworkState['stage']['rects'],
+    pcInterface: DotworkState['stage']['pcInterface'],
+    entities: DotworkState['stage']['entities'],
+    stageSize: DotworkState['canvas']['size'],
+    localActivePcPath: string | null,
+    registryVersion: number,
+  ): ResolvedPeerSelection[] => {
+    void registryVersion;
+    if (rawCollaborators.length === 0) return EMPTY_PEER_SELECTIONS;
+    const collaborators = beaconAuthorId
+      ? rawCollaborators.filter((c) => c.id !== beaconAuthorId)
+      : rawCollaborators;
+    if (collaborators.length === 0) return EMPTY_PEER_SELECTIONS;
+    const out = resolvePeerSelectionBoxes({
+      collaborators,
+      rects,
+      pcInterface,
+      entities,
+      isSurfaceEngine: isWorldPxRectSpace(
+        getEngineCapabilities(proj?.targetId) ?? (proj ? { surfaceKind: proj.surfaceKind } : null),
+      ),
+      stageSize,
+      localActivePcPath,
+    });
+    return out.length > 0 ? out : EMPTY_PEER_SELECTIONS;
+  },
+);
 
 /** Live collaborator selection boxes in stage pixel space (shared identically by humans and AI). */
-export const selectPeerSelectionBoxes = (s: DotworkState): ResolvedPeerSelection[] => {
-  const proj = selectActiveProject(s);
-  const beaconAuthorId = s.session.activeBeacon?.authorId ?? null;
-  const collaborators = beaconAuthorId
-    ? s.session.collaborators.filter((c) => c.id !== beaconAuthorId)
-    : s.session.collaborators;
-  return resolvePeerSelectionBoxes({
-    collaborators,
-    rects: s.stage.rects,
-    pcInterface: s.stage.pcInterface,
-    entities: s.stage.entities,
-    isSurfaceEngine: isWorldPxRectSpace(
-      getEngineCapabilities(proj?.targetId) ?? (proj ? { surfaceKind: proj.surfaceKind } : null),
-    ),
-    stageSize: s.canvas.size,
-    localActivePcPath: s.session.activePcPath,
-  });
-};
-
-export const selectActiveScope = (s: DotworkState): ActiveScope | null => {
-  const proj = selectActiveProject(s);
-  if (!proj) return null;
-
-  if (s.selection.pinId) {
-    const pin = s.notes.items.find((n) => n.id === s.selection.pinId);
-    if (pin && (!pin.resolved || s.notes.showCompleted)) {
-      const entityName = pin.entityId
-        ? s.stage.entities.find((e) => e.id === pin.entityId)?.name ?? pin.entityId
-        : null;
-      return { kind: 'pin', pin, entityName };
-    }
-  }
-  const focused = selectFocusedEntity(s);
-  if (focused) return { kind: 'focusedEntity', entity: focused };
-  const selected = selectSelectedEntity(s);
-  if (selected) return { kind: 'selectedEntity', entity: selected };
-  return { kind: 'project', project: proj };
-};
-
-export const selectScopedNotes = (s: DotworkState): NoteItem[] => {
-  const proj = selectActiveProject(s);
-  if (!proj) return [];
-  const all = s.notes.items.filter(
-    (n) => n.projectId === proj.id && (s.notes.showCompleted || !n.resolved),
+export const selectPeerSelectionBoxes = (s: DotworkState): ResolvedPeerSelection[] =>
+  memoPeerSelectionBoxes(
+    selectActiveProject(s),
+    s.session.activeBeacon?.authorId ?? null,
+    s.session.collaborators,
+    s.stage.rects,
+    s.stage.pcInterface,
+    s.stage.entities,
+    s.canvas.size,
+    s.session.activePcPath,
+    getInspectorRegistryVersion(),
   );
-  const scope = selectActiveScope(s);
-  if (!scope || scope.kind === 'project') return all;
-  if (scope.kind === 'pin') return [scope.pin];
-  const eid = scope.entity.id;
-  return all.filter((n) => n.entityId === eid);
-};
+
+const memoActiveScope = memoize(
+  (
+    proj: ProjectSummary | null,
+    pinId: string | null,
+    notesItems: DotworkState['notes']['items'],
+    showCompleted: boolean,
+    entities: DotworkState['stage']['entities'],
+    focused: RenderedEntity | null,
+    selected: RenderedEntity | null,
+  ): ActiveScope | null => {
+    if (!proj) return null;
+    if (pinId) {
+      const pin = notesItems.find((n) => n.id === pinId);
+      if (pin && (!pin.resolved || showCompleted)) {
+        const entityName = pin.entityId
+          ? entities.find((e) => e.id === pin.entityId)?.name ?? pin.entityId
+          : null;
+        return { kind: 'pin', pin, entityName };
+      }
+    }
+    if (focused) return { kind: 'focusedEntity', entity: focused };
+    if (selected) return { kind: 'selectedEntity', entity: selected };
+    return { kind: 'project', project: proj };
+  },
+);
+
+export const selectActiveScope = (s: DotworkState): ActiveScope | null =>
+  memoActiveScope(
+    selectActiveProject(s),
+    s.selection.pinId,
+    s.notes.items,
+    s.notes.showCompleted,
+    s.stage.entities,
+    selectFocusedEntity(s),
+    selectSelectedEntity(s),
+  );
+
+const memoScopedNotes = memoize(
+  (
+    proj: ProjectSummary | null,
+    notesItems: DotworkState['notes']['items'],
+    showCompleted: boolean,
+    scope: ActiveScope | null,
+  ): NoteItem[] => {
+    if (!proj) return EMPTY_NOTES;
+    const all = notesItems.filter(
+      (n) => n.projectId === proj.id && (showCompleted || !n.resolved),
+    );
+    if (!scope || scope.kind === 'project') return all.length > 0 ? all : EMPTY_NOTES;
+    if (scope.kind === 'pin') return [scope.pin];
+    const eid = scope.entity.id;
+    const filtered = all.filter((n) => n.entityId === eid);
+    return filtered.length > 0 ? filtered : EMPTY_NOTES;
+  },
+);
+
+export const selectScopedNotes = (s: DotworkState): NoteItem[] =>
+  memoScopedNotes(
+    selectActiveProject(s),
+    s.notes.items,
+    s.notes.showCompleted,
+    selectActiveScope(s),
+  );
 
 function normalizePcPinFile(path?: string | null): string {
   return (path ?? '')
@@ -367,58 +651,91 @@ function normalizePcPinFile(path?: string | null): string {
     .replace(/^pc\//, '');
 }
 
+const memoVisiblePins = memoize(
+  (
+    projectId: string | null,
+    notesItems: DotworkState['notes']['items'],
+    showCompleted: boolean,
+    activePcFile: string,
+  ): NoteItem[] => {
+    if (!projectId) return EMPTY_NOTES;
+    const out = notesItems.filter((n) => {
+      if (n.projectId !== projectId || !n.pin) return false;
+      if (!showCompleted && n.resolved) return false;
+      // Scope file-anchored pins strictly to the active `.pc` page so pins from other pages
+      // never bleed onto the current canvas.
+      if (activePcFile && n.anchor && 'file' in n.anchor) {
+        const anchorFile = normalizePcPinFile(n.anchor.file);
+        if (anchorFile && anchorFile !== activePcFile) return false;
+      }
+      return true;
+    });
+    return out.length > 0 ? out : EMPTY_NOTES;
+  },
+);
+
 export const selectVisiblePins = (s: DotworkState): NoteItem[] => {
   const proj = selectActiveProject(s);
-  if (!proj) return [];
+  if (!proj) return EMPTY_NOTES;
   const activePcFile = normalizePcPinFile(
     s.session.activePcPath ?? s.stage.pcInterface?.entry ?? proj.pcPath,
   );
-  return s.notes.items.filter((n) => {
-    if (n.projectId !== proj.id || !n.pin) return false;
-    if (!s.notes.showCompleted && n.resolved) return false;
-    // Scope file-anchored pins strictly to the active `.pc` page so pins from other pages
-    // never bleed onto the current canvas.
-    if (activePcFile && n.anchor && 'file' in n.anchor) {
-      const anchorFile = normalizePcPinFile(n.anchor.file);
-      if (anchorFile && anchorFile !== activePcFile) return false;
-    }
-    return true;
-  });
+  return memoVisiblePins(proj.id, s.notes.items, s.notes.showCompleted, activePcFile);
 };
 
-export const selectProjectSources = (s: DotworkState) => {
-  const pid = s.workspace.openProjectId;
-  return s.sources.items.filter((src) => !src.projectId || src.projectId === pid);
-};
+const memoProjectSources = memoize(
+  (items: DotworkState['sources']['items'], pid: string | null) =>
+    items.filter((src) => !src.projectId || src.projectId === pid),
+);
 
-export const selectProjectEscalations = (s: DotworkState) => {
-  const pid = s.workspace.openProjectId;
-  return s.designer.escalations.filter((e) => e.projectId === pid && e.status === 'open');
-};
+export const selectProjectSources = (s: DotworkState) =>
+  memoProjectSources(s.sources.items, s.workspace.openProjectId);
+
+const memoProjectEscalations = memoize(
+  (escalations: DotworkState['designer']['escalations'], pid: string | null) =>
+    escalations.filter((e) => e.projectId === pid && e.status === 'open'),
+);
+
+export const selectProjectEscalations = (s: DotworkState) =>
+  memoProjectEscalations(s.designer.escalations, s.workspace.openProjectId);
+
+const memoProjectedBook = memoize(
+  (
+    baseBook: DotworkState['stage']['baseBook'],
+    sceneIndex: number,
+    ov: ProjectOverrides,
+    focusedEntityId: string | null,
+    runtimePaintings: DotworkState['stage']['runtimePaintings'],
+  ): BookDocument | null => {
+    if (!baseBook) return null;
+    return projectBook(baseBook, sceneIndex, ov, focusedEntityId, runtimePaintings);
+  },
+);
 
 /**
  * Pure projection of the open project's Book + Studio overrides + Focus isolation
  * into a standard production BookDocument for the encapsulated renderer.
  */
-export const selectProjectedBook = (s: DotworkState): BookDocument | null => {
-  if (!s.stage.baseBook) return null;
-  const ov = selectActiveOverrides(s);
-  return projectBook(
+export const selectProjectedBook = (s: DotworkState): BookDocument | null =>
+  memoProjectedBook(
     s.stage.baseBook,
     s.stage.sceneIndex,
-    ov,
+    selectActiveOverrides(s),
     s.selection.focusedEntityId,
     s.stage.runtimePaintings,
   );
-};
 
-export const selectRenderStyle = (s: DotworkState): RenderStyle => {
-  const ov = selectActiveOverrides(s);
-  const { branch, look, styleOverrides } = resolveBranchStateAtCursor(ov, s.stage.sceneIndex);
-  return Object.keys(styleOverrides).length > 0
-    ? { look, knobs: branch.knobs, overrides: styleOverrides }
-    : { look, knobs: branch.knobs };
-};
+const memoRenderStyle = memoize(
+  (ov: ProjectOverrides, sceneIndex: number): RenderStyle => {
+    const { branch, look, styleOverrides } = memoBranchStateAtCursor(ov, sceneIndex);
+    return Object.keys(styleOverrides).length > 0
+      ? { look, knobs: branch.knobs, overrides: styleOverrides }
+      : { look, knobs: branch.knobs };
+  },
+);
+
+export const selectRenderStyle = (s: DotworkState): RenderStyle =>
+  memoRenderStyle(selectActiveOverrides(s), s.stage.sceneIndex);
 
 /** Active Component Workshop scope when `selection.scopeStack` top is a `'component'` frame. */
 export const selectActiveComponentScope = (s: DotworkState): EditingScope | null => {
@@ -427,22 +744,38 @@ export const selectActiveComponentScope = (s: DotworkState): EditingScope | null
   return top?.kind === 'component' ? top : null;
 };
 
+const memoActiveVariantCombo = memoize(
+  (
+    compScope: EditingScope | null,
+    playtestVariants: NonNullable<DotworkState['stage']['playtest']>['variants'] | undefined,
+    activeDocVariants: string[],
+  ): string[] => {
+    if (compScope) {
+      const merged = Array.from(
+        new Set([...(compScope.activeVariants ?? []), ...activeDocVariants]),
+      );
+      return merged.length > 0 ? merged : EMPTY_STRINGS;
+    }
+    const activeFlags = (playtestVariants ?? [])
+      .filter((v) => v.active && v.kind === 'flag')
+      .map((v) => v.id);
+    if (activeFlags.length > 0) return activeFlags;
+    return activeDocVariants.length > 0 ? activeDocVariants : EMPTY_STRINGS;
+  },
+);
+
 /**
  * Single canonical source of truth for the active Paperclip variant combo used across
  * `RightPanel`, `DotworkStudio`, `pcSyncEngine`, and `Stage`:
  * - Inside a Component Workshop: component-local `activeVariants` + any global `activeDocVariants`.
  * - Outside: active `playtest.variants` flags (if any), else global `activeDocVariants`.
  */
-export const selectActiveVariantCombo = (s: DotworkState): string[] => {
-  const compScope = selectActiveComponentScope(s);
-  if (compScope) {
-    return Array.from(new Set([...(compScope.activeVariants ?? []), ...s.stage.activeDocVariants]));
-  }
-  const activeFlags = (s.stage.playtest?.variants ?? [])
-    .filter((v) => v.active && v.kind === 'flag')
-    .map((v) => v.id);
-  return activeFlags.length > 0 ? activeFlags : s.stage.activeDocVariants;
-};
+export const selectActiveVariantCombo = (s: DotworkState): string[] =>
+  memoActiveVariantCombo(
+    selectActiveComponentScope(s),
+    s.stage.playtest?.variants,
+    s.stage.activeDocVariants,
+  );
 
 /** Build `{ root, scope }` payload for `ui/componentScopeEntered` from granular store slices (no full-state subscription). */
 export function buildComponentScopeFromParts(
@@ -563,135 +896,253 @@ export function buildComponentScope(
   );
 }
 
+const memoColorTokenSwatches = memoize((pcInterface: DotworkState['stage']['pcInterface']) =>
+  extractColorTokenSwatches(pcInterface),
+);
+
+const memoBaseInspectorSections = memoize(
+  (
+    hostSections: InspectorSection[],
+    activeCompScope: EditingScope | null,
+    targetId: string | null,
+    activeProjectTargetId: string | undefined,
+    baseBook: DotworkState['stage']['baseBook'],
+    sceneIndex: number,
+    ov: ProjectOverrides,
+    runtimePaintings: DotworkState['stage']['runtimePaintings'],
+    registryVersion: number,
+  ): InspectorSection[] => {
+    void registryVersion;
+    const adapter = getInspectorAdapter(activeProjectTargetId);
+    if (activeCompScope) {
+      return EMPTY_SECTIONS;
+    }
+    if (targetId && baseBook && adapter) {
+      const projected = memoProjectedBook(baseBook, sceneIndex, ov, null, runtimePaintings)!;
+      const style = memoRenderStyle(ov, sceneIndex);
+      const canvasTransitionSummary = hostSections.find((sec) => sec.role === 'transition')?.summary;
+      const entitySections = adapter.inspect(projected, sceneIndex, style, targetId, {
+        canvasTransitionSummary,
+      });
+      const hasEntityTransition = entitySections.some((sec) => sec.role === 'transition');
+      return hasEntityTransition
+        ? entitySections
+        : [...entitySections, ...hostSections.filter((sec) => sec.role === 'transition')];
+    }
+    if (hostSections.length > 0) {
+      return targetId
+        ? hostSections
+        : hostSections.filter((sec) => sec.scope !== 'entity' && !sec.targetId);
+    }
+    if (baseBook && adapter) {
+      const projected = memoProjectedBook(baseBook, sceneIndex, ov, null, runtimePaintings)!;
+      const style = memoRenderStyle(ov, sceneIndex);
+      return adapter.inspect(projected, sceneIndex, style, null);
+    }
+    return EMPTY_SECTIONS;
+  },
+);
+
+const memoEnrichedInspectorSections = memoize(
+  (
+    baseSections: InspectorSection[],
+    pcInterface: DotworkState['stage']['pcInterface'],
+    mountedArtifacts: DotworkState['stage']['mountedArtifacts'],
+    scopeStack: DotworkState['selection']['scopeStack'],
+    selectedRef: DotworkState['selection']['selectedRef'],
+    pcTree: DotworkState['session']['pcTree'],
+    pcInspectedNode: DotworkState['stage']['pcInspectedNode'],
+    targetId: string | null,
+    isVirtualLayerSelected: boolean,
+    activeProjectTargetId: string | undefined,
+    selectedLabel: string | null,
+    inspectedComputed: DotworkState['stage']['computedByVirtId'][string] | null,
+    computedSelectionRev: number,
+    registryVersion: number,
+  ): InspectorSection[] => {
+    void registryVersion;
+    const tokenSwatches = memoColorTokenSwatches(pcInterface);
+    const activeDrilledScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+    const callSiteArgs: Record<string, unknown> = {};
+    const rawCallSiteArgs =
+      (pcInspectedNode?.args && Object.keys(pcInspectedNode.args).length > 0
+        ? pcInspectedNode.args
+        : activeDrilledScope?.callSiteArgs) ?? null;
+    if (rawCallSiteArgs) {
+      for (const [k, ev] of Object.entries(rawCallSiteArgs)) {
+        callSiteArgs[k] = ev?.value;
+      }
+    }
+
+    let mountSections: InspectorSection[] = EMPTY_SECTIONS;
+    if (activeDrilledScope?.artifactKey && mountedArtifacts[activeDrilledScope.artifactKey]) {
+      mountSections = buildMountedInterfaceSections(
+        mountedArtifacts[activeDrilledScope.artifactKey]!,
+        callSiteArgs,
+        true,
+        tokenSwatches,
+      );
+    } else if (targetId && Object.keys(mountedArtifacts).length > 0) {
+      const outerMountId = targetId.includes('::')
+        ? targetId.split('::')[0]!
+        : selectedRef?.mountPath.length
+          ? selectedRef.mountPath[0]!
+          : targetId;
+      const selNode = memoPcNodeLookup(pcTree, outerMountId, undefined);
+      const compName =
+        selNode?.componentRef ?? selNode?.tagType ?? pcInspectedNode?.tag ?? null;
+      const matched = findMountedArtifactEntry(mountedArtifacts, compName)?.[1] ?? null;
+      if (matched) {
+        mountSections = buildMountedInterfaceSections(matched, callSiteArgs, false, tokenSwatches);
+      }
+    }
+
+    const activePcNode = !targetId || isVirtualLayerSelected ? null : pcInspectedNode;
+    const activeStyleTarget =
+      (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
+      activeProjectTargetId ??
+      pcInterface?.target ??
+      null;
+    const existingControlIds = new Set<string>();
+    for (const sec of mountSections) {
+      for (const ctrl of sec.controls) existingControlIds.add(ctrl.id);
+    }
+    for (const sec of baseSections) {
+      for (const ctrl of sec.controls) existingControlIds.add(ctrl.id);
+    }
+    const pcSections =
+      !isVirtualLayerSelected && pcInterface
+        ? buildPcInspectorSections(pcInterface, activePcNode, {
+            selectedLabel,
+            existingControlIds,
+          })
+        : EMPTY_SECTIONS;
+
+    const styleSchema = getPcStyleSchema(activeStyleTarget);
+    const engineStyleSections =
+      targetId && !isVirtualLayerSelected && styleSchema && pcInspectedNode
+        ? styleSchema.buildSections({
+            node: pcInspectedNode,
+            iface: pcInterface,
+            tokenSwatches,
+            computed: inspectedComputed,
+          })
+        : EMPTY_SECTIONS;
+
+    const rawMerged =
+      mountSections.length > 0 || pcSections.length > 0 || engineStyleSections.length > 0
+        ? [...mountSections, ...pcSections, ...engineStyleSections, ...baseSections]
+        : baseSections;
+    if (rawMerged.length === 0) return EMPTY_SECTIONS;
+
+    const seenSectionIds = new Set<string>();
+    const merged = rawMerged.filter((sec) => {
+      if (seenSectionIds.has(sec.id)) return false;
+      seenSectionIds.add(sec.id);
+      return true;
+    });
+    const enrichedSwatches = enrichSectionsWithTokenSwatches(
+      merged,
+      tokenSwatches,
+      pcInterface?.tokens,
+    );
+    return enrichSectionsWithPropertyStacks(enrichedSwatches, activePcNode, inspectedComputed, {
+      expectedSelectionRev: computedSelectionRev,
+    });
+  },
+);
+
+const memoApplyLiveOverrides = memoize(
+  (
+    enriched: InspectorSection[],
+    liveOverrides: DotworkState['stage']['liveControlOverrides'],
+    pcInterface: DotworkState['stage']['pcInterface'],
+    targetId: string | null,
+  ): InspectorSection[] => {
+    if (!liveOverrides || Object.keys(liveOverrides).length === 0) {
+      return enriched;
+    }
+    const tokenSwatches = memoColorTokenSwatches(pcInterface);
+    const swatchHexByRef = new Map<string, string>();
+    for (const sw of tokenSwatches) {
+      swatchHexByRef.set(sw.ref, sw.value);
+    }
+    let anyChanged = false;
+    const nextSections = enriched.map((sec) => {
+      const secTarget = sec.targetId ?? targetId ?? '';
+      let changed = false;
+      const nextControls = sec.controls.map((ctrl) => {
+        const ov =
+          liveOverrides[`${secTarget}|${ctrl.id}`] ??
+          (targetId ? liveOverrides[`${targetId}|${ctrl.id}`] : undefined) ??
+          liveOverrides[`|${ctrl.id}`];
+        if (!ov) return ctrl;
+        const v = ov.value;
+        if (ctrl.kind === 'slider' && typeof v === 'number' && Number.isFinite(v)) {
+          changed = true;
+          return { ...ctrl, value: v };
+        }
+        if (ctrl.kind === 'angle' && typeof v === 'number' && Number.isFinite(v)) {
+          changed = true;
+          return { ...ctrl, value: v };
+        }
+        if (ctrl.kind === 'number' && (typeof v === 'number' || typeof v === 'string')) {
+          changed = true;
+          return { ...ctrl, value: v };
+        }
+        if (ctrl.kind === 'color' && typeof v === 'string') {
+          const trimmed = v.trim();
+          const resolvedColor = swatchHexByRef.get(trimmed) ?? (trimmed || ctrl.value);
+          changed = true;
+          return { ...ctrl, value: resolvedColor };
+        }
+        if (ctrl.kind === 'toggle' && typeof v === 'boolean') {
+          changed = true;
+          return { ...ctrl, value: v };
+        }
+        if (ctrl.kind === 'select' && typeof v === 'string') {
+          changed = true;
+          return { ...ctrl, value: v };
+        }
+        if (ctrl.kind === 'text' && typeof v === 'string') {
+          changed = true;
+          return { ...ctrl, value: v };
+        }
+        return ctrl;
+      });
+      if (changed) {
+        anyChanged = true;
+        return { ...sec, controls: nextControls };
+      }
+      return sec;
+    });
+    return anyChanged ? nextSections : enriched;
+  },
+);
+
 export const selectInspectorSections = (s: DotworkState): InspectorSection[] => {
-  const hostSections = s.stage.renderInspectorSections;
+  const registryVersion = getInspectorRegistryVersion();
   const activeCompScope = selectActiveComponentScope(s);
   const targetId = s.selection.focusedEntityId ?? s.selection.entityId ?? null;
   const activeProject = selectActiveProject(s);
-  const adapter = getInspectorAdapter(activeProject?.targetId);
+  const ov = selectActiveOverrides(s);
 
-  let baseSections: InspectorSection[];
-  if (activeCompScope) {
-    // Inside a Component Workshop: never leak Book/document-level scene dials (`Look`, `Impasto`, `Brush`)
-    // that write to ephemeral runtime state instead of the Component's `.pc` AST.
-    baseSections = [];
-  } else if (targetId && s.stage.baseBook && adapter) {
-    const ov = selectActiveOverrides(s);
-    const projected = projectBook(
-      s.stage.baseBook,
-      s.stage.sceneIndex,
-      ov,
-      null,
-      s.stage.runtimePaintings,
-    );
-    const style = selectRenderStyle(s);
-    const canvasTransitionSummary = hostSections.find((sec) => sec.role === 'transition')?.summary;
-    const entitySections = adapter.inspect(
-      projected,
-      s.stage.sceneIndex,
-      style,
-      targetId,
-      { canvasTransitionSummary },
-    );
-    const hasEntityTransition = entitySections.some((sec) => sec.role === 'transition');
-    baseSections = hasEntityTransition
-      ? entitySections
-      : [...entitySections, ...hostSections.filter((sec) => sec.role === 'transition')];
-  } else if (hostSections.length > 0) {
-    baseSections = targetId
-      ? hostSections
-      : hostSections.filter((sec) => sec.scope !== 'entity' && !sec.targetId);
-  } else if (s.stage.baseBook && adapter) {
-    const ov = selectActiveOverrides(s);
-    const projected = projectBook(
-      s.stage.baseBook,
-      s.stage.sceneIndex,
-      ov,
-      null,
-      s.stage.runtimePaintings,
-    );
-    const style = selectRenderStyle(s);
-    baseSections = adapter.inspect(projected, s.stage.sceneIndex, style, null);
-  } else {
-    baseSections = [];
-  }
+  const baseSections = memoBaseInspectorSections(
+    s.stage.renderInspectorSections,
+    activeCompScope,
+    targetId,
+    activeProject?.targetId,
+    s.stage.baseBook,
+    s.stage.sceneIndex,
+    ov,
+    s.stage.runtimePaintings,
+    registryVersion,
+  );
 
-  const tokenSwatches = extractColorTokenSwatches(s.stage.pcInterface);
-
-  // Layer live mounted child engine interface (outer call-site args OR drilled-in component defaults
-  // with "Overridden at call site" provenance badges!).
-  const mountedArtifacts = s.stage.mountedArtifacts ?? {};
-  const scopeStack = s.selection.scopeStack;
-  const activeDrilledScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
-  const callSiteArgs: Record<string, unknown> = {};
-  const rawCallSiteArgs =
-    (s.stage.pcInspectedNode?.args && Object.keys(s.stage.pcInspectedNode.args).length > 0
-      ? s.stage.pcInspectedNode.args
-      : activeDrilledScope?.callSiteArgs) ?? null;
-  if (rawCallSiteArgs) {
-    for (const [k, ev] of Object.entries(rawCallSiteArgs)) {
-      callSiteArgs[k] = ev?.value;
-    }
-  }
-  let mountSections: InspectorSection[] = [];
-  if (activeDrilledScope?.artifactKey && mountedArtifacts[activeDrilledScope.artifactKey]) {
-    mountSections = buildMountedInterfaceSections(
-      mountedArtifacts[activeDrilledScope.artifactKey]!,
-      callSiteArgs,
-      true,
-      tokenSwatches,
-    );
-  } else if (targetId && Object.keys(mountedArtifacts).length > 0) {
-    const outerMountId = targetId.includes('::')
-      ? targetId.split('::')[0]!
-      : s.selection.selectedRef?.mountPath.length
-        ? s.selection.selectedRef.mountPath[0]!
-        : targetId;
-    const selNode = resolvePcNodeByRuntimeId(s.session.pcTree, outerMountId);
-    const compName =
-      selNode?.componentRef ??
-      selNode?.tagType ??
-      s.stage.pcInspectedNode?.tag ??
-      null;
-    const matched = findMountedArtifactEntry(mountedArtifacts, compName)?.[1] ?? null;
-    if (matched) {
-      mountSections = buildMountedInterfaceSections(matched, callSiteArgs, false, tokenSwatches);
-    }
-  }
-
-  // When a dynamic virtual sub-layer inside an external asset (e.g. Lottie/Rive/3D) is selected,
-  // show the engine's curated virtual-layer sections cleanly instead of stale AST node controls.
   const isVirtualLayerSelected = Boolean(
     targetId && (s.stage.runtimeLayers ?? []).some((l) => l.id === targetId),
   );
-
-  // Layer the target-agnostic Paperclip language layer (inferred typed props + docco controls)
-  // AND any engine-registered structured style schema (e.g. Layout/Spacing/Typography/Fill).
-  const activePcNode =
-    !targetId || isVirtualLayerSelected ? null : s.stage.pcInspectedNode;
-  const activeStyleTarget =
-    (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
-    activeProject?.targetId ??
-    s.stage.pcInterface?.target ??
-    null;
-  const existingControlIds = new Set<string>();
-  for (const sec of [...mountSections, ...baseSections]) {
-    for (const ctrl of sec.controls) {
-      existingControlIds.add(ctrl.id);
-    }
-  }
   const selectedLabel = selectNodeDisplayLabel(s, targetId);
-  const pcSections =
-    !isVirtualLayerSelected && s.stage.pcInterface
-      ? buildPcInspectorSections(s.stage.pcInterface, activePcNode, {
-          selectedLabel,
-          existingControlIds,
-        })
-      : [];
-
-  // Component props live in the Properties tab, so Design always exposes the consistent
-  // Figma/Webflow style sections for every editable element and component instance.
-  const styleSchema = getPcStyleSchema(activeStyleTarget);
   const inspectedComputed = s.stage.pcInspectedNode
     ? (s.stage.computedByVirtId[s.stage.pcInspectedNode.virtId] ??
         (s.stage.pcInspectedNode.sourceId
@@ -699,90 +1150,87 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
           : undefined) ??
         null)
     : null;
-  const engineStyleSections =
-    targetId && !isVirtualLayerSelected && styleSchema && s.stage.pcInspectedNode
-      ? styleSchema.buildSections({
-          node: s.stage.pcInspectedNode,
-          iface: s.stage.pcInterface,
-          tokenSwatches,
-          computed: inspectedComputed,
-        })
-      : [];
 
-  const rawMerged =
-    mountSections.length > 0 || pcSections.length > 0 || engineStyleSections.length > 0
-      ? [...mountSections, ...pcSections, ...engineStyleSections, ...baseSections]
-      : baseSections;
-  const seenSectionIds = new Set<string>();
-  const merged = rawMerged.filter((sec) => {
-    if (seenSectionIds.has(sec.id)) return false;
-    seenSectionIds.add(sec.id);
-    return true;
-  });
-  const enrichedSwatches = enrichSectionsWithTokenSwatches(
-    merged,
-    tokenSwatches,
-    s.stage.pcInterface?.tokens,
-  );
-  const enriched = enrichSectionsWithPropertyStacks(
-    enrichedSwatches,
-    activePcNode,
+  const enriched = memoEnrichedInspectorSections(
+    baseSections,
+    s.stage.pcInterface,
+    s.stage.mountedArtifacts,
+    s.selection.scopeStack,
+    s.selection.selectedRef,
+    s.session.pcTree,
+    s.stage.pcInspectedNode,
+    targetId,
+    isVirtualLayerSelected,
+    activeProject?.targetId,
+    selectedLabel,
     inspectedComputed,
-    { expectedSelectionRev: s.stage.computedSelectionRev },
+    s.stage.computedSelectionRev,
+    registryVersion,
   );
-  const liveOverrides = s.stage.liveControlOverrides;
-  if (!liveOverrides || Object.keys(liveOverrides).length === 0) {
-    return enriched;
-  }
-  const swatchHexByRef = new Map<string, string>();
-  for (const sw of tokenSwatches) {
-    swatchHexByRef.set(sw.ref, sw.value);
-  }
-  return enriched.map((sec) => {
-    const secTarget = sec.targetId ?? targetId ?? '';
-    let changed = false;
-    const nextControls = sec.controls.map((ctrl) => {
-      const ov =
-        liveOverrides[`${secTarget}|${ctrl.id}`] ??
-        (targetId ? liveOverrides[`${targetId}|${ctrl.id}`] : undefined) ??
-        liveOverrides[`|${ctrl.id}`];
-      if (!ov) return ctrl;
-      const v = ov.value;
-      if (ctrl.kind === 'slider' && typeof v === 'number' && Number.isFinite(v)) {
-        changed = true;
-        return { ...ctrl, value: v };
-      }
-      if (ctrl.kind === 'angle' && typeof v === 'number' && Number.isFinite(v)) {
-        changed = true;
-        return { ...ctrl, value: v };
-      }
-      if (ctrl.kind === 'number' && (typeof v === 'number' || typeof v === 'string')) {
-        changed = true;
-        return { ...ctrl, value: v };
-      }
-      if (ctrl.kind === 'color' && typeof v === 'string') {
-        const trimmed = v.trim();
-        const resolvedColor = swatchHexByRef.get(trimmed) ?? (trimmed || ctrl.value);
-        changed = true;
-        return { ...ctrl, value: resolvedColor };
-      }
-      if (ctrl.kind === 'toggle' && typeof v === 'boolean') {
-        changed = true;
-        return { ...ctrl, value: v };
-      }
-      if (ctrl.kind === 'select' && typeof v === 'string') {
-        changed = true;
-        return { ...ctrl, value: v };
-      }
-      if (ctrl.kind === 'text' && typeof v === 'string') {
-        changed = true;
-        return { ...ctrl, value: v };
-      }
-      return ctrl;
-    });
-    return changed ? { ...sec, controls: nextControls } : sec;
-  });
+
+  return memoApplyLiveOverrides(
+    enriched,
+    s.stage.liveControlOverrides,
+    s.stage.pcInterface,
+    targetId,
+  );
 };
 
 export const selectIsPending = (s: DotworkState): boolean =>
   Object.keys(s.store.pending).length > 0 || s.designer.turn !== null;
+
+const EMPTY_MULTI_SELECTED_ITEMS: Array<{ id: string; label: string; badge: string | null }> = [];
+
+const memoMultiSelectedItems = memoize(
+  (
+    ids: DotworkState['selection']['entityIds'],
+    pcTree: DotworkState['session']['pcTree'],
+    sceneIndex: number,
+    runtimeLayers: DotworkState['stage']['runtimeLayers'],
+    entityRows: EntityRow[],
+    pcInspectedNode: DotworkState['stage']['pcInspectedNode'],
+    nodeRects: DotworkState['stage']['nodeRects'],
+  ): Array<{ id: string; label: string; badge: string | null }> => {
+    if (ids.length <= 1) return EMPTY_MULTI_SELECTED_ITEMS;
+    return ids.map((id) => {
+      const node = memoPcNodeLookup(pcTree, id, sceneIndex);
+      const label =
+        (node
+          ? node.kind === 'insert'
+            ? `slot ${node.slotName ?? node.label}${node.slotState === 'fallback' ? ' (default)' : ''}`
+            : node.label
+          : null) ||
+        (runtimeLayers ?? []).find((l) => l.id === id)?.name ||
+        memoFindEntityById(entityRows, id)?.name ||
+        (pcInspectedNode && (pcInspectedNode.virtId === id || pcInspectedNode.sourceId === id)
+          ? pcInspectedNode.name || pcInspectedNode.tag
+          : null) ||
+        nodeRects[id]?.label ||
+        node?.label ||
+        id;
+      const badge = node?.isFallbackPreview
+        ? 'read-only'
+        : node?.kind === 'slot' || node?.kind === 'insert'
+          ? 'slot'
+          : node?.isDocumentRoot
+            ? 'root'
+            : null;
+      return { id, label, badge };
+    });
+  },
+);
+
+export const selectMultiSelectedItems = (
+  s: DotworkState,
+): Array<{ id: string; label: string; badge: string | null }> => {
+  if (s.selection.entityIds.length <= 1) return EMPTY_MULTI_SELECTED_ITEMS;
+  return memoMultiSelectedItems(
+    s.selection.entityIds,
+    s.session.pcTree,
+    s.stage.sceneIndex,
+    s.stage.runtimeLayers,
+    selectEntityRows(s),
+    s.stage.pcInspectedNode,
+    s.stage.nodeRects,
+  );
+};

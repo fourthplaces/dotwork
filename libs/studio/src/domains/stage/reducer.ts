@@ -1,8 +1,9 @@
-import type { Recipe } from '@fourthplaces/machine';
+import type { Stamped } from '@fourthplaces/machine';
 import { DEFAULT_STYLE_KNOBS } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { getInspectorAdapter } from '../../app/inspector.ts';
+import { assignReconciled, assignReconciledKeyed } from '../../app/reconcile.ts';
 import type { OpEntry, PatchOp, ProjectOverrides, VariationBranch } from './state.ts';
 import { prettyEntityName, projectBook, resolveBranchStateAtCursor } from './projectBook.ts';
 
@@ -128,8 +129,13 @@ function appendOpEntry(branch: VariationBranch, entry: OpEntry) {
   branch.cursor = branch.history.length;
 }
 
-export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+export const stageReducer = (
+  draft: DotworkState,
+  event: Stamped<DotworkEvent>,
+  prev: DotworkState = draft,
+): void => {
   const st = draft.stage;
+  const prevSt = prev.stage;
   switch (event.type) {
     case 'store/hydrated': {
       for (const [pid, ov] of Object.entries(event.overridesByProject)) {
@@ -334,19 +340,19 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'stage/rectsCaptured': {
-      st.rects = event.rects;
+      assignReconciled(st, prevSt, 'rects', event.rects);
       return;
     }
     case 'stage/nodeRectsCaptured': {
-      st.nodeRects = event.nodeRects;
+      assignReconciled(st, prevSt, 'nodeRects', event.nodeRects);
       return;
     }
     case 'stage/instanceRectsCaptured': {
-      st.instanceRects = event.instanceRects;
+      assignReconciled(st, prevSt, 'instanceRects', event.instanceRects);
       return;
     }
     case 'stage/playtestSynced': {
-      st.playtest = event.playtest;
+      assignReconciled(st, prevSt, 'playtest', event.playtest);
       st.sceneIndex = event.playtest.activeSceneIndex;
       const hasTimeline = Boolean(
         event.playtest.timeline && event.playtest.timeline.durationSeconds > 0,
@@ -402,11 +408,11 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'stage/inspectorUpdated': {
-      st.renderInspectorSections = event.sections;
+      assignReconciledKeyed(st, prevSt, 'renderInspectorSections', event.sections, (sec) => sec.id);
       return;
     }
     case 'stage/layersSynced': {
-      st.runtimeLayers = event.layers;
+      assignReconciledKeyed(st, prevSt, 'runtimeLayers', event.layers, (layer) => layer.id);
       return;
     }
     case 'stage/cueFlashed': {
@@ -832,40 +838,40 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'stage/pcInterfaceSynced': {
-      st.pcInterface = event.pcInterface;
+      assignReconciled(st, prevSt, 'pcInterface', event.pcInterface);
       return;
     }
     case 'stage/pcInspectedSynced': {
-      const prev = st.pcInspectedNode;
+      const prevNode = prevSt.pcInspectedNode;
       const next = event.pcInspectedNode;
       if (
-        prev &&
+        prevNode &&
         next &&
-        prev.virtId === next.virtId &&
-        prev.revision > 0 &&
+        prevNode.virtId === next.virtId &&
+        prevNode.revision > 0 &&
         next.revision > 0 &&
-        next.revision < prev.revision
+        next.revision < prevNode.revision
       ) {
         return;
       }
-      st.pcInspectedNode = next;
+      assignReconciled(st, prevSt, 'pcInspectedNode', next);
       return;
     }
     case 'ui/styleMixinSelected': {
-      const prev = st.selectedStyleMixin;
+      const prevMixin = st.selectedStyleMixin;
       st.selectedStyleMixin = event.mixin;
       if (
         !event.mixin ||
-        !prev ||
-        prev.file !== event.mixin.file ||
-        prev.name !== event.mixin.name
+        !prevMixin ||
+        prevMixin.file !== event.mixin.file ||
+        prevMixin.name !== event.mixin.name
       ) {
         st.pcInspectedStyleMixin = null;
       }
       return;
     }
     case 'stage/pcStyleMixinInspectedSynced': {
-      st.pcInspectedStyleMixin = event.pcInspectedStyleMixin;
+      assignReconciled(st, prevSt, 'pcInspectedStyleMixin', event.pcInspectedStyleMixin);
       return;
     }
     case 'stage/computedSynced': {
@@ -878,7 +884,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       if (event.selectionRev !== undefined) {
         st.computedSelectionRev = event.selectionRev;
       }
-      st.computedByVirtId = event.byNodeId;
+      assignReconciled(st, prevSt, 'computedByVirtId', event.byNodeId);
       return;
     }
     case 'ui/timelineSelected': {
@@ -888,7 +894,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'stage/pcDiagnosticsSynced': {
-      st.pcDiagnostics = event.diagnostics;
+      assignReconciled(st, prevSt, 'pcDiagnostics', event.diagnostics);
       return;
     }
     case 'stage/mountedArtifactsSynced': {

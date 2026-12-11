@@ -103,6 +103,7 @@ impl DesignerProvider for KitchenSinkDesigner {
             model: "gemini-2.5-pro-mock".into(),
             has_gemini: true,
             has_anthropic: false,
+            ..Default::default()
         }
     }
 

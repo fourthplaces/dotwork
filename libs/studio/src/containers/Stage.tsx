@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import {
   IDLE_CANVAS_TOOL_STATE,
   transitionCanvasToolState,
@@ -12,6 +12,7 @@ import {
   type SelectionManipulatorContext,
   type SelectionTransformPlan,
   type StageHost,
+  type Transform,
 } from '@dotwork/stage-protocol';
 import {
   BadgePill,
@@ -24,12 +25,14 @@ import {
   PreviewHud,
   StageChrome,
   StageShell,
+  StageZoomGroup,
   ToolsLayer,
   type PipelineLayerCardItem,
   type PipelineStudyOption,
   type PreviewCanvasOption,
   type StageFrameHeader,
   type StageMarqueeSelectPayload,
+  type StageWheelPayload,
 } from '@dotwork/ui';
 import {
   canMoveSelectedGroup,
@@ -126,6 +129,68 @@ function resolveActiveCanvasToolContext(opts: {
   };
 }
 
+const IDENTITY_TRANSFORM: Transform = { x: 0, y: 0, z: 1 };
+
+/**
+ * Isolated 120fps camera viewport subscriber.
+ * Keeps `s.canvas.transform` subscriptions out of the 2,300-line `Stage` container so
+ * zooming & panning only updates the GPU transform wrapper and lightweight overlay layer.
+ */
+function StageCameraViewport(props: {
+  previewMode: boolean;
+  leftPanelOpen: boolean;
+  rightPanelOpen: boolean;
+  previewViewport: 'fill' | '16:9' | 'desktop' | 'mobile';
+  smoothCamera: boolean;
+  onWheel?: (payload: StageWheelPayload) => void;
+  onDoubleTapZoomFit?: () => void;
+  onBackgroundClick?: () => void;
+  renderLayer: ReactNode;
+  chromeLayer?: ReactNode;
+  transformRef: MutableRefObject<Transform>;
+  renderBoard?: (transform: Transform) => ReactNode;
+  renderTools?: (transform: Transform) => ReactNode;
+}) {
+  const transform = useDotwork((s) => s.canvas.transform);
+  props.transformRef.current = transform;
+  const effectiveTransform = props.previewMode ? IDENTITY_TRANSFORM : transform;
+  return (
+    <StageShell
+      transform={effectiveTransform}
+      leftPanelOpen={props.leftPanelOpen}
+      rightPanelOpen={props.rightPanelOpen}
+      previewMode={props.previewMode}
+      previewViewport={props.previewViewport}
+      smoothCamera={props.smoothCamera}
+      onWheel={props.onWheel}
+      onDoubleTapZoomFit={props.onDoubleTapZoomFit}
+      onBackgroundClick={props.onBackgroundClick}
+      renderLayer={props.renderLayer}
+      boardLayer={props.renderBoard?.(effectiveTransform)}
+      toolsLayer={props.renderTools?.(transform) ?? null}
+      chromeLayer={props.chromeLayer}
+    />
+  );
+}
+
+/**
+ * Isolated zoom percentage pill subscriber.
+ * Subscribes only to the rounded integer zoom percentage so panning causes 0 renders
+ * and zooming never re-renders `StageBottomBar` or `StageChrome`.
+ */
+function StageZoomControls() {
+  const send = useSend();
+  const zoomPercent = useDotwork((s) => Math.round((s.canvas.transform.z || 1) * 100));
+  return (
+    <StageZoomGroup
+      zoomPercent={zoomPercent}
+      onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
+      onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
+      onZoomReset={() => send({ type: 'ui/canvasZoomReset' })}
+    />
+  );
+}
+
 export function Stage(props: {
   onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
   onSurfaceMount?: (el: HTMLElement | null) => void;
@@ -145,6 +210,7 @@ export function Stage(props: {
   historySpotlightIds?: string[];
   historyCommentContext?: { beatId: string; beatLabel: string; refName: string } | null;
   onRecordHistoryBeatNote?: (beatId: string, text: string, sourceId?: string | null) => void;
+  onCancelSwarmWorker?: (runId: string, workerId: string) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -161,7 +227,11 @@ export function Stage(props: {
   const pcTree = useDotwork((s) => s.session.pcTree);
   const peerSelections = useDotwork(selectPeerSelectionBoxes);
   const collaborators = useDotwork((s) => s.session.collaborators);
-  const followingPeer = useDotwork((s) => Boolean(s.session.followingPeerId));
+  const followingPeer = useDotwork(
+    (s) =>
+      Boolean(s.session.followingPeerId) ||
+      (s.session.followMode.kind !== 'off' && !s.session.followMode.paused),
+  );
   const localActivePcPath = useDotwork((s) => s.session.activePcPath);
   const doodleStrokes = useDotwork((s) => s.session.doodleStrokes);
   const doodleMode = useDotwork((s) => s.session.doodleMode);
@@ -183,23 +253,66 @@ export function Stage(props: {
         })),
     [collaborators],
   );
-  const peerCursors = useMemo(
-    () =>
-      collaborators
-        .filter((peer) => Array.isArray(peer.focus?.cursor) && peer.focus.cursor.length >= 2)
-        .map((peer) => ({
-          id: peer.id,
-          name: peer.name,
-          kind: peer.kind,
-          point: {
-            x: peer.focus!.cursor![0],
-            y: peer.focus!.cursor![1],
-          },
-          accentColor: peerNameColor(peer.name, peer.id),
-          cursorChat: peer.cursorChat ?? null,
-        })),
-    [collaborators],
-  );
+  const rawPendingArtboards = useDotwork((s) => s.session.pendingArtboards);
+  const pendingArtboards = useMemo(() => {
+    const activeDoc = (localActivePcPath ?? '').replace(/^pc\//, '');
+    return rawPendingArtboards
+      .filter((item) => {
+        const itemDoc = (item.file ?? '').replace(/^pc\//, '');
+        if (activeDoc && itemDoc && itemDoc !== activeDoc) return false;
+        return true;
+      })
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        box: {
+          x: item.frame[0],
+          y: item.frame[1],
+          width: item.frame[2],
+          height: item.frame[3],
+        },
+        agentName: item.agentName,
+        model: item.model ?? null,
+        label: item.label ?? null,
+        runId: item.runId ?? null,
+        workerId: item.workerId ?? null,
+        phase: item.phase,
+        accentColor: peerNameColor(item.agentName, item.id),
+      }));
+  }, [rawPendingArtboards, localActivePcPath]);
+  // Avoid overlapping a peer selection header directly on top of an active Artboard Preloader.
+  const visiblePeerSelections = useMemo(() => {
+    if (pendingArtboards.length === 0) return peerSelections;
+    const pendingNames = pendingArtboards.map((p) => p.name);
+    return peerSelections.filter(
+      (sel) => !pendingNames.some((n) => sel.id === n || sel.label.includes(n)),
+    );
+  }, [peerSelections, pendingArtboards]);
+  const peerCursors = useMemo(() => {
+    const activeDoc = (localActivePcPath ?? '').replace(/^pc\//, '');
+    return collaborators
+      .filter((peer) => {
+        // Honest presence: only human collaborators display a live mouse pointer.
+        // AI agents express presence via Artboard Preloaders, peer selection outlines,
+        // top-bar Follow Mode avatars, and explicit `dotwork_point` spotlights.
+        if (peer.kind === 'agent') return false;
+        if (!Array.isArray(peer.focus?.cursor) || peer.focus.cursor.length < 2) return false;
+        const peerDoc = (peer.focus?.activePcPath ?? '').replace(/^pc\//, '');
+        if (activeDoc && peerDoc && peerDoc !== activeDoc) return false;
+        return true;
+      })
+      .map((peer) => ({
+        id: peer.id,
+        name: peer.name,
+        kind: peer.kind,
+        point: {
+          x: peer.focus!.cursor![0],
+          y: peer.focus!.cursor![1],
+        },
+        accentColor: peerNameColor(peer.name, peer.id),
+        cursorChat: peer.cursorChat ?? null,
+      }));
+  }, [collaborators, localActivePcPath]);
   const peerSpotlights = useMemo(() => {
     const activeDoc = (localActivePcPath ?? '').replace(/^pc\//, '');
     return collaborators
@@ -285,7 +398,7 @@ export function Stage(props: {
     stageSize.width,
     stageSize.height,
   ]);
-  const transform = useDotwork((s) => s.canvas.transform);
+  const transformRef = useRef<Transform>(IDENTITY_TRANSFORM);
   const placingComment = useDotwork((s) => s.canvas.placingComment);
   const selected = useDotwork(selectSelectedBox);
   const extraSelected = useDotwork(selectExtraSelectedBoxes);
@@ -407,13 +520,15 @@ export function Stage(props: {
         entityLabel: selected.entity.name,
         box: selected.box,
         stageSize,
-        zoom: transform.z || 1,
+        zoom: transformRef.current.z || 1,
         inspectorSections,
         pcInterface,
         pcTree,
         rects: stageRects,
       }
     : null;
+  const liveManipulatorCtx = (): SelectionManipulatorContext | null =>
+    manipulatorCtx ? { ...manipulatorCtx, zoom: transformRef.current.z || 1 } : null;
 
   const selectionCaps =
     activeManipulator && manipulatorCtx
@@ -433,7 +548,7 @@ export function Stage(props: {
       manipulator: activeManipulator,
       items: multiMoveItems,
       stageSize,
-      zoom: transform.z || 1,
+      zoom: 1,
       inspectorSections,
       pcInterface,
       pcTree,
@@ -443,13 +558,13 @@ export function Stage(props: {
       activeManipulator,
       multiMoveItems,
       stageSize,
-      transform.z,
       inspectorSections,
       pcInterface,
       pcTree,
       stageRects,
     ],
   );
+  const liveMultiMoveCtx = () => ({ ...multiMoveCtx, zoom: transformRef.current.z || 1 });
 
   const canMoveGroup = useMemo(() => canMoveSelectedGroup(multiMoveCtx), [multiMoveCtx]);
 
@@ -735,8 +850,6 @@ export function Stage(props: {
     return out;
   }, [selected, selectedEntityIds, stageRects]);
 
-  const effectiveTransform = previewMode ? { x: 0, y: 0, z: 1 } : transform;
-
   const hitTestBoardEntity = (normPoint: { x: number; y: number }): { id: string; name: string } | null => {
     const hits: Array<{ id: string; name: string; area: number; isBackdrop: boolean }> = [];
     for (const ent of entityRows) {
@@ -819,19 +932,30 @@ export function Stage(props: {
     return false;
   };
 
+  const handleStageWheel = useCallback(
+    (payload: StageWheelPayload) => send({ type: 'ui/canvasPanned', ...payload }),
+    [send],
+  );
+  const handleStageDoubleTapZoomFit = useCallback(
+    () => send({ type: 'ui/canvasZoomReset' }),
+    [send],
+  );
+  const handleStageBackgroundClick = useCallback(
+    () => send({ type: 'ui/entitySelected', entityId: null }),
+    [send],
+  );
+
   return (
-    <StageShell
-      transform={effectiveTransform}
+    <StageCameraViewport
+      transformRef={transformRef}
       leftPanelOpen={previewMode ? false : leftPanelOpen}
       rightPanelOpen={previewMode ? false : rightPanelOpen}
       previewMode={previewMode}
       previewViewport={previewViewport}
       smoothCamera={followingPeer && !previewMode}
-      onWheel={previewMode ? undefined : (payload) => send({ type: 'ui/canvasPanned', ...payload })}
-      onDoubleTapZoomFit={previewMode ? undefined : () => send({ type: 'ui/canvasZoomReset' })}
-      onBackgroundClick={
-        previewMode ? undefined : () => send({ type: 'ui/entitySelected', entityId: null })
-      }
+      onWheel={previewMode ? undefined : handleStageWheel}
+      onDoubleTapZoomFit={previewMode ? undefined : handleStageDoubleTapZoomFit}
+      onBackgroundClick={previewMode ? undefined : handleStageBackgroundClick}
       renderLayer={
         isSurfaceEngine && props.onSurfaceMount ? (
           <div
@@ -856,74 +980,81 @@ export function Stage(props: {
           />
         )
       }
-      boardLayer={
-        canvases.length > 0 ? (
-          <CanvasBoardLayer
-            canvases={canvases}
-            activeCanvasId={activeCanvasId ?? ''}
-            zoom={effectiveTransform.z}
-            onSelectCanvas={
-              previewMode ? () => {} : (canvasId) => send({ type: 'ui/canvasSelected', canvasId })
-            }
-            onMoveCanvas={
-              previewMode
-                ? () => {}
-                : (canvasId, x, y) => send({ type: 'ui/canvasMoved', canvasId, x, y })
-            }
-            onCanvasElement={props.onBoardCanvasElement}
-            onSurfaceClick={
-              previewMode
-                ? undefined
-                : (canvasId, normPoint, altKey) => {
-                    const target = canvases.find((c) => c.id === canvasId);
-                    if (!target) return;
-                    const screenX =
-                      (target.x + normPoint.x * target.width) * transform.z + transform.x;
-                    const screenY =
-                      (target.y + normPoint.y * target.height) * transform.z + transform.y;
-                    send({ type: 'ui/canvasClicked', point: { x: screenX, y: screenY }, altKey });
-                  }
-            }
-            onSurfaceDoubleClick={
-              previewMode
-                ? undefined
-                : (_canvasId, normPoint) => {
-                    const hit = hitTestBoardEntity(normPoint);
-                    if (!hit) return;
-                    if (!enterComponentWorkshopForNode(hit.id)) {
-                      send({ type: 'ui/entitySelected', entityId: hit.id });
-                    }
-                  }
-            }
-            onSurfaceContextMenu={
-              previewMode
-                ? undefined
-                : (_canvasId, normPoint, clientPt) => {
-                    const hit = hitTestBoardEntity(normPoint);
-                    const targetId = hit?.id ?? selectedEntityId ?? null;
-                    if (hit) {
-                      send({ type: 'ui/entitySelected', entityId: hit.id });
-                    }
-                    const ref: NodeRef | null = targetId
-                      ? {
-                          targetId: activeScopeTargetId ?? project?.targetId ?? 'any',
-                          surfaceId: 'main',
-                          mountPath: [],
-                          runtimeId: targetId,
-                          sourceId: targetId,
+      renderBoard={
+        canvases.length > 0
+          ? (effectiveTransform) => (
+              <CanvasBoardLayer
+                canvases={canvases}
+                activeCanvasId={activeCanvasId ?? ''}
+                zoom={effectiveTransform.z}
+                onSelectCanvas={
+                  previewMode
+                    ? () => {}
+                    : (canvasId) => send({ type: 'ui/canvasSelected', canvasId })
+                }
+                onMoveCanvas={
+                  previewMode
+                    ? () => {}
+                    : (canvasId, x, y) => send({ type: 'ui/canvasMoved', canvasId, x, y })
+                }
+                onCanvasElement={props.onBoardCanvasElement}
+                onSurfaceClick={
+                  previewMode
+                    ? undefined
+                    : (canvasId, normPoint, altKey) => {
+                        const target = canvases.find((c) => c.id === canvasId);
+                        if (!target) return;
+                        const t = transformRef.current;
+                        const screenX = (target.x + normPoint.x * target.width) * t.z + t.x;
+                        const screenY = (target.y + normPoint.y * target.height) * t.z + t.y;
+                        send({
+                          type: 'ui/canvasClicked',
+                          point: { x: screenX, y: screenY },
+                          altKey,
+                        });
+                      }
+                }
+                onSurfaceDoubleClick={
+                  previewMode
+                    ? undefined
+                    : (_canvasId, normPoint) => {
+                        const hit = hitTestBoardEntity(normPoint);
+                        if (!hit) return;
+                        if (!enterComponentWorkshopForNode(hit.id)) {
+                          send({ type: 'ui/entitySelected', entityId: hit.id });
                         }
-                      : null;
-                    const menuW = 216;
-                    const menuH = 220;
-                    const x = Math.max(8, Math.min(clientPt.x, window.innerWidth - menuW));
-                    const y = Math.max(8, Math.min(clientPt.y, window.innerHeight - menuH));
-                    setCanvasMenu({ x, y, ref });
-                  }
-            }
-          />
-        ) : undefined
+                      }
+                }
+                onSurfaceContextMenu={
+                  previewMode
+                    ? undefined
+                    : (_canvasId, normPoint, clientPt) => {
+                        const hit = hitTestBoardEntity(normPoint);
+                        const targetId = hit?.id ?? selectedEntityId ?? null;
+                        if (hit) {
+                          send({ type: 'ui/entitySelected', entityId: hit.id });
+                        }
+                        const ref: NodeRef | null = targetId
+                          ? {
+                              targetId: activeScopeTargetId ?? project?.targetId ?? 'any',
+                              surfaceId: 'main',
+                              mountPath: [],
+                              runtimeId: targetId,
+                              sourceId: targetId,
+                            }
+                          : null;
+                        const menuW = 216;
+                        const menuH = 220;
+                        const x = Math.max(8, Math.min(clientPt.x, window.innerWidth - menuW));
+                        const y = Math.max(8, Math.min(clientPt.y, window.innerHeight - menuH));
+                        setCanvasMenu({ x, y, ref });
+                      }
+                }
+              />
+            )
+          : undefined
       }
-      toolsLayer={
+      renderTools={
         previewMode ||
         (canvases.length > 0 &&
           !canvasMenu &&
@@ -932,15 +1063,18 @@ export function Stage(props: {
           pinItems.length === 0 &&
           peerSelections.length === 0 &&
           peerCursors.length === 0 &&
+          pendingArtboards.length === 0 &&
           doodleMode === 'off' &&
           doodleStrokes.length === 0 &&
           liveDoodleStrokes.length === 0 &&
           !historySpotlightBoxes?.length &&
           !selected &&
-          !highlighted) ? null : (
-          <ToolsLayer
-            stageSize={stageSize}
-            transform={transform}
+          !highlighted)
+          ? undefined
+          : (transform) => (
+              <ToolsLayer
+                stageSize={stageSize}
+                transform={transform}
             placingComment={placingComment}
             interaction={canvases.length === 0 ? props.stageHost?.interaction ?? null : null}
             observeSelection={observeCanvasSelection}
@@ -970,9 +1104,14 @@ export function Stage(props: {
                 : null
             }
             snapTargets={siblingSnapTargets}
-            peerSelections={peerSelections}
+            peerSelections={visiblePeerSelections}
             peerCursors={peerCursors}
             peerSpotlights={peerSpotlights}
+            pendingArtboards={pendingArtboards}
+            onCancelPendingArtboard={props.onCancelSwarmWorker}
+            onPendingArtboardSettled={(id) =>
+              send({ type: 'session/pendingArtboardRemoved', id })
+            }
             historySpotlightBoxes={historySpotlightBoxes}
             pins={pinItems}
             draftPin={
@@ -1129,14 +1268,15 @@ export function Stage(props: {
             onMoveSelected={
               activeManipulator && manipulatorCtx && selectionCaps.canMove
                 ? (dxScreen, dyScreen, phase, coalesceKey) => {
+                    const ctx = liveManipulatorCtx()!;
                     if (phase === 'start') {
-                      transformStartBoxRef.current = { ...manipulatorCtx.box };
+                      transformStartBoxRef.current = { ...ctx.box };
                     }
-                    const startBox = transformStartBoxRef.current ?? manipulatorCtx.box;
+                    const startBox = transformStartBoxRef.current ?? ctx.box;
                     commitTransformPlan(
                       activeManipulator.planTransform(
                         { kind: 'move', dxScreen, dyScreen, phase, startBox, coalesceKey },
-                        manipulatorCtx,
+                        ctx,
                       ),
                     );
                     if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
@@ -1147,7 +1287,7 @@ export function Stage(props: {
               canMoveGroup
                 ? (dxWorld, dyWorld, phase) => {
                     if (phase !== 'end') return;
-                    const plans = planMultiSelectionMove(multiMoveCtx, {
+                    const plans = planMultiSelectionMove(liveMultiMoveCtx(), {
                       dxWorld,
                       dyWorld,
                       mode: 'move',
@@ -1161,7 +1301,7 @@ export function Stage(props: {
             onNudgeSelectedGroup={
               canMoveGroup
                 ? (dxPx, dyPx) => {
-                    const plans = planMultiSelectionMove(multiMoveCtx, {
+                    const plans = planMultiSelectionMove(liveMultiMoveCtx(), {
                       dxWorld: dxPx,
                       dyWorld: dyPx,
                       mode: 'nudge',
@@ -1178,7 +1318,7 @@ export function Stage(props: {
                     commitTransformPlan(
                       activeManipulator.planTransform(
                         { kind: 'resizeBox', nextBox, phase },
-                        manipulatorCtx,
+                        liveManipulatorCtx()!,
                       ),
                     );
                   }
@@ -1560,14 +1700,15 @@ export function Stage(props: {
             onResizeSelected={
               activeManipulator && manipulatorCtx && selectionCaps.canScale
                 ? (scaleRatio, phase, coalesceKey) => {
+                    const ctx = liveManipulatorCtx()!;
                     if (phase === 'start') {
-                      transformStartBoxRef.current = { ...manipulatorCtx.box };
+                      transformStartBoxRef.current = { ...ctx.box };
                     }
-                    const startBox = transformStartBoxRef.current ?? manipulatorCtx.box;
+                    const startBox = transformStartBoxRef.current ?? ctx.box;
                     commitTransformPlan(
                       activeManipulator.planTransform(
                         { kind: 'scale', scaleRatio, phase, startBox, coalesceKey },
-                        manipulatorCtx,
+                        ctx,
                       ),
                     );
                     if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
@@ -1577,14 +1718,15 @@ export function Stage(props: {
             onRotateSelected={
               activeManipulator && manipulatorCtx && selectionCaps.canRotate
                 ? (deltaDeg, phase, coalesceKey) => {
+                    const ctx = liveManipulatorCtx()!;
                     if (phase === 'start') {
-                      transformStartBoxRef.current = { ...manipulatorCtx.box };
+                      transformStartBoxRef.current = { ...ctx.box };
                     }
-                    const startBox = transformStartBoxRef.current ?? manipulatorCtx.box;
+                    const startBox = transformStartBoxRef.current ?? ctx.box;
                     commitTransformPlan(
                       activeManipulator.planTransform(
                         { kind: 'rotate', deltaDeg, phase, startBox, coalesceKey },
-                        manipulatorCtx,
+                        ctx,
                       ),
                     );
                     if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
@@ -1710,6 +1852,7 @@ export function Stage(props: {
                       worldX: draftPin.worldX,
                       worldY: draftPin.worldY,
                       entityId: draftPin.entityId,
+                      entryFile: localActivePcPath ?? pcInterface?.entry ?? project?.pcPath ?? null,
                       sourceId: draftPin.sourceId,
                       sourceFile: draftPin.sourceFile,
                       elementLabel: draftPin.entityName,
@@ -1882,7 +2025,7 @@ export function Stage(props: {
             hasGesturePath={false}
             filmstripFrames={filmstripFrames}
             filmstripLoading={filmstripLoading}
-            zoom={transform.z}
+            zoom={1}
             fps={0}
             dotCount={0}
             loadingText={progressText}
@@ -1967,7 +2110,6 @@ export function StageBottomBar(props: {
   const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
   const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
   const sessionCanRedo = useDotwork((s) => s.stage.sessionCanRedo);
-  const transform = useDotwork((s) => s.canvas.transform);
   const placingComment = useDotwork((s) => s.canvas.placingComment);
   const filmstripFrames = useDotwork((s) => s.session.filmstripFrames);
   const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
@@ -2281,7 +2423,8 @@ export function StageBottomBar(props: {
       hasGesturePath={docDoodleStrokes.some((st) => st.kind === 'arrow')}
       filmstripFrames={filmstripFrames}
       filmstripLoading={filmstripLoading}
-      zoom={transform.z}
+      zoom={1}
+      zoomControlsSlot={<StageZoomControls />}
       fps={fps}
       dotCount={dotCount}
       loadingText=""

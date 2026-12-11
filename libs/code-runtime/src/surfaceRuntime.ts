@@ -1201,6 +1201,7 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
             surfaceId: msg.surfaceId,
             point: { x: msg.x, y: msg.y },
             intent: msg.intent,
+            ...(msg.deep ? { deep: true } : {}),
           });
           postToParent({
             type: 'hitTestResult',

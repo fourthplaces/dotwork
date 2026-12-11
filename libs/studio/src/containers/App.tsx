@@ -4,7 +4,6 @@ import {
   HistoryTopBanner,
   HomeLibrary,
   ImpactGalleryDrawer,
-  StatusToast,
   StudioWorkspace,
   type HistoryReelBeatItem,
   type LeftEngineOption,
@@ -89,13 +88,13 @@ export function App(props: {
   attention?: SessionOverlayAttentionActions;
   resolveBlobUrl?: (sha256: string) => string;
   historyReel?: UseHistoryReelResult;
+  onCancelSwarmWorker?: (runId: string, workerId: string) => void;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const projects = useDotwork((s) => s.workspace.projects);
   const thumbnails = useDotwork((s) => s.workspace.thumbnails);
-  const notice = useDotwork((s) => s.store.notice);
   const placingComment = useDotwork((s) => s.canvas.placingComment);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
   const pcTree = useDotwork((s) => s.session.pcTree);
@@ -292,6 +291,7 @@ export function App(props: {
                       void historyReel.actions.addBeatNote(text, { beatId, sourceId })
                   : undefined
               }
+              onCancelSwarmWorker={props.onCancelSwarmWorker}
             />
           }
           leftPanel={
@@ -372,14 +372,6 @@ export function App(props: {
       )}
 
       <Modals />
-
-      {notice ? (
-        <StatusToast
-          kind={notice.kind}
-          text={notice.text}
-          onDismiss={() => send({ type: 'ui/noticeDismissed' })}
-        />
-      ) : null}
     </>
   );
 }

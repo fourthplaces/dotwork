@@ -10,7 +10,6 @@ import type {
   PcEntryInfo,
   PcLayerTree,
   PcProjectIndex,
-  PcRefactorSuggestion,
   StagingSet,
 } from '../../session/types.ts';
 
@@ -40,6 +39,34 @@ export type SessionSynthesisProgress = {
   fraction: number;
 };
 
+export type SessionSwarmWorker = {
+  workerId: string;
+  name: string;
+  model?: string | null;
+  status: 'running' | 'committed' | 'cancelled' | 'failed';
+  elapsedMs?: number;
+};
+
+export type SessionSwarmState = {
+  runId: string;
+  mode: string;
+  workers: SessionSwarmWorker[];
+};
+
+export type SessionPendingArtboard = {
+  id: string;
+  name: string;
+  file?: string | null;
+  frame: [number, number, number, number];
+  agentName: string;
+  model?: string | null;
+  label?: string | null;
+  runId?: string | null;
+  workerId?: string | null;
+  phase: 'loading' | 'settling';
+  startedAtMs: number;
+};
+
 export type SessionSliceState = {
   staging: StagingSet;
   pcTree: PcLayerTree | null;
@@ -55,9 +82,10 @@ export type SessionSliceState = {
   backStack: ViewRestoreSnapshot[];
   mutedSteeringPeers: string[];
   liveAgentSteps: SessionAgentStepItem[];
+  activeSwarm: SessionSwarmState | null;
+  pendingArtboards: SessionPendingArtboard[];
   filmstripFrames: SessionFilmstripFrame[];
   filmstripLoading: boolean;
-  refactorSuggestions: PcRefactorSuggestion[];
   doodleStrokes: DoodleStroke[];
   doodleMode: 'off' | 'stroke' | 'arrow';
   doodleColor: string;
@@ -82,9 +110,10 @@ export const initialSessionState: SessionSliceState = {
   backStack: [],
   mutedSteeringPeers: [],
   liveAgentSteps: [],
+  activeSwarm: null,
+  pendingArtboards: [],
   filmstripFrames: [],
   filmstripLoading: false,
-  refactorSuggestions: [],
   doodleStrokes: [],
   doodleMode: 'off',
   doodleColor: '#6ee7b7',

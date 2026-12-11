@@ -2,13 +2,10 @@ import { useCallback, useMemo, useState } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
   AttentionOverlay,
-  BadgePill,
   ComponentWorkshopBar,
   IconLayout,
   IconPlay,
   KitIconHistory,
-  InspectorNoticeActionBtn,
-  InspectorNoticeCard,
   PresenceAvatar,
   StageModeBtn,
   StagePresenceGroup,
@@ -96,7 +93,6 @@ export function StageTopBar(props: {
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const followMode = useDotwork((s) => s.session.followMode);
   const activeBeacon = useDotwork((s) => s.session.activeBeacon);
-  const attentionNudge = useDotwork((s) => s.session.attentionNudge);
   const backStack = useDotwork((s) => s.session.backStack);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
@@ -250,15 +246,6 @@ export function StageTopBar(props: {
           label: activeBeacon.label,
         }
       : null;
-
-  const attentionNudgeTargetLabel = attentionNudge
-    ? attentionNudge.stop.caption ||
-      ('id' in attentionNudge.stop.target
-        ? attentionNudge.stop.target.id
-        : 'file' in attentionNudge.stop.target && attentionNudge.stop.target.file
-          ? attentionNudge.stop.target.file
-          : 'canvas')
-    : null;
 
   const backLabel = backStack.length > 0 ? backStack[backStack.length - 1]!.label : null;
 
@@ -504,61 +491,7 @@ export function StageTopBar(props: {
       );
     }
 
-    // 5. MCP Agent "Pointed At" Nudge — morphs the single Top Bar
-    if (attentionNudge && attentionNudgeTargetLabel) {
-      return (
-        <StageToolbarPill
-          root={{
-            role: 'status',
-            'aria-label': 'Agent pointer notification',
-            'data-testid': 'attention-nudge-pill',
-            className: 'dw-top-bar-pill dw-top-mode-bar dw-top-mode-bar--attention',
-            style: {
-              position: 'relative',
-              zIndex: 36,
-              borderColor: attentionNudge.authorColor,
-            },
-          }}
-        >
-          <span
-            className="dw-attention-caption-dot"
-            style={{ background: attentionNudge.authorColor, marginLeft: 4 }}
-          />
-          <span className="dw-follow-banner-text">
-            <strong>{attentionNudge.authorName}</strong> pointed at {attentionNudgeTargetLabel}
-          </span>
-          <StageToolSep root={{ 'aria-hidden': true }} />
-          <StageModeBtn
-            active
-            root={{
-              'data-testid': 'attention-nudge-show-btn',
-              onClick: () => props.attention?.acceptNudge(),
-            }}
-          >
-            Show
-          </StageModeBtn>
-          <StageModeBtn
-            root={{
-              'data-testid': 'attention-nudge-mute-btn',
-              title: `Mute steering from ${attentionNudge.authorName}`,
-              onClick: () => props.attention?.mutePeer(attentionNudge.peerId),
-            }}
-          >
-            Mute
-          </StageModeBtn>
-          <button
-            type="button"
-            className="dw-top-mode-close"
-            aria-label="Dismiss nudge"
-            onClick={() => props.attention?.dismissNudge()}
-          >
-            ×
-          </button>
-        </StageToolbarPill>
-      );
-    }
-
-    // 6. Default Stage Top Bar (with optional inline `← Back` breadcrumb)
+    // 5. Default Stage Top Bar (with optional inline `← Back` breadcrumb)
     return (
       <StageToolbarPill
         root={{
@@ -1193,7 +1126,6 @@ export function SessionOverlays(props: {
   ) => Promise<PcRefactorResult | null>;
   attention?: SessionOverlayAttentionActions;
 }) {
-  const send = useSend();
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
   const leftPanelWidth = useDotwork((s) => s.workspace.leftPanelWidth);
@@ -1203,8 +1135,7 @@ export function SessionOverlays(props: {
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const followMode = useDotwork((s) => s.session.followMode);
   const activeBeacon = useDotwork((s) => s.session.activeBeacon);
-  const refactorSuggestions = useDotwork((s) => s.session.refactorSuggestions);
-  const { sessionClient, attention } = props;
+  const { attention } = props;
 
   const followedPeer = followingPeerId
     ? collaborators.find((p) => p.id === followingPeerId) ?? null
@@ -1224,87 +1155,6 @@ export function SessionOverlays(props: {
           style={{ boxShadow: `inset 0 0 0 2px ${followRingColor}` }}
           aria-hidden="true"
         />
-      ) : null}
-
-      {!previewMode && refactorSuggestions.length > 0 ? (
-        <div
-          data-testid="refactor-suggestions-stack"
-          style={{
-            position: 'fixed',
-            right: rightPanelOpen ? rightPanelWidth + 24 : 16,
-            bottom: 18,
-            zIndex: 60,
-            width: 320,
-            maxWidth: 'calc(100vw - 32px)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-            pointerEvents: 'auto',
-          }}
-        >
-          {refactorSuggestions.map((sugg) => {
-            const siteCount = sugg.impact?.sites?.length ?? 0;
-            const affectedFiles = new Set((sugg.impact?.sites ?? []).map((s) => s.file)).size;
-            return (
-              <InspectorNoticeCard
-                key={sugg.id}
-                tone="slot"
-                root={{ 'data-testid': `refactor-suggestion-${sugg.id}` }}
-                title="Refactor Suggestion"
-                badge={
-                  siteCount > 0 ? (
-                    <BadgePill>
-                      {siteCount} ref{siteCount === 1 ? '' : 's'}
-                    </BadgePill>
-                  ) : null
-                }
-                body={
-                  <div>
-                    <div>{sugg.title}</div>
-                    {siteCount > 0 ? (
-                      <div style={{ opacity: 0.72, marginTop: 2 }}>
-                        Updates {siteCount} reference{siteCount === 1 ? '' : 's'} across{' '}
-                        {Math.max(1, affectedFiles)} file{affectedFiles === 1 ? '' : 's'}.
-                      </div>
-                    ) : null}
-                  </div>
-                }
-                action={
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <InspectorNoticeActionBtn
-                      primary
-                      root={{
-                        'data-testid': `refactor-suggestion-apply-${sugg.id}`,
-                        onClick: () => {
-                          send({ type: 'ui/refactorSuggestionDismissed', suggestionId: sugg.id });
-                          if (props.onPcRefactor) {
-                            void props.onPcRefactor(sugg.suggestedOp);
-                          } else if (sessionClient) {
-                            void sessionClient
-                              .refactorPc(sugg.suggestedOp)
-                              .then(() => send({ type: 'session/pcPagesRefreshRequested' }))
-                              .catch((err) => console.warn('[SessionOverlays] refactorPc failed', err));
-                          }
-                        },
-                      }}
-                    >
-                      Apply Refactor
-                    </InspectorNoticeActionBtn>
-                    <InspectorNoticeActionBtn
-                      root={{
-                        'data-testid': `refactor-suggestion-dismiss-${sugg.id}`,
-                        onClick: () =>
-                          send({ type: 'ui/refactorSuggestionDismissed', suggestionId: sugg.id }),
-                      }}
-                    >
-                      Dismiss
-                    </InspectorNoticeActionBtn>
-                  </div>
-                }
-              />
-            );
-          })}
-        </div>
       ) : null}
 
       {/* Pure Platform-Agnostic Spatial Attention Overlay (`@dotwork/ui`) */}

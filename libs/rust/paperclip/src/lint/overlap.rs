@@ -311,9 +311,18 @@ pub fn run_overlap_analysis(
     }
 
     // 5. `duplicate-component`: "why are my buttons different?" near-duplicate component detector.
+    // Cluster duplicates under their earliest canonical component so N identical components emit
+    // O(N) findings instead of O(N^2) all-pairs warnings (prevents multi-MB blowups on 100+ artboards).
+    let mut matched_as_dup: BTreeSet<usize> = BTreeSet::new();
     for i in 0..comp_fps.len() {
+        if matched_as_dup.contains(&i) {
+            continue;
+        }
         let a = &comp_fps[i];
         for j in (i + 1)..comp_fps.len() {
+            if matched_as_dup.contains(&j) {
+                continue;
+            }
             let b = &comp_fps[j];
             if a.target != b.target || a.root_tag != b.root_tag {
                 continue;
@@ -337,6 +346,7 @@ pub fn run_overlap_analysis(
             let same_shape = a.slot_count == b.slot_count && a.child_tags == b.child_tags;
             let threshold = if same_shape { min_ratio } else { (min_ratio + 0.08).min(0.95) };
             if same.len() >= min_props && non_trivial_same >= 2 && similarity >= threshold {
+                matched_as_dup.insert(j);
                 stats.near_duplicate_components += 1;
                 let pct = (similarity * 100.0).round() as usize;
                 let drift_note = if drifted.is_empty() {

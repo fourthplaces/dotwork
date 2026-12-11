@@ -117,6 +117,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/designer/cancel", post(designer_cancel))
         .route("/api/dotwork/sessions/{id}/ui-slices", post(post_upsert_ui_slices))
         .route("/api/dotwork/sessions/{id}/shotgun", post(post_shotgun))
+        .route("/api/dotwork/sessions/{id}/shotgun/cancel", post(post_shotgun_cancel))
         .route("/api/dotwork/sessions/{id}/history", get(get_history))
         .route("/api/dotwork/sessions/{id}/history/beats", get(get_history_beats))
         .route(
@@ -1232,6 +1233,27 @@ async fn post_shotgun(
     }
 }
 
+async fn post_shotgun_cancel(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+        }
+    };
+    let run_id = val.get("runId").and_then(Value::as_str);
+    let worker_id = val.get("workerId").and_then(Value::as_str);
+    match store.cancel_shotgun(&id, run_id, worker_id) {
+        Ok(out) => ok_json(out),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 async fn designer_turn(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
@@ -1255,9 +1277,21 @@ async fn designer_turn(
         .get("threadId")
         .or_else(|| val.get("pinId"))
         .and_then(Value::as_str);
+    let run_settings: Option<crate::ChatRunSettings> = val
+        .get("runSettings")
+        .filter(|v| v.is_object())
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
 
     match store
-        .designer_turn_with_options(&id, prompt.to_string(), frames, mode, style_id, thread_id)
+        .designer_turn_with_run_settings(
+            &id,
+            prompt.to_string(),
+            frames,
+            mode,
+            style_id,
+            thread_id,
+            run_settings,
+        )
         .await
     {
         Ok((out, snapshot)) => ok_json(json!({

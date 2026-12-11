@@ -542,7 +542,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
               ? (el) => {
                   if (el && lastScrolledPathRef.current !== node.entry.path) {
                     lastScrolledPathRef.current = node.entry.path;
-                    el.scrollIntoView({ block: 'nearest' });
+                    el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
                   }
                 }
               : undefined

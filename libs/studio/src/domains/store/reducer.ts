@@ -46,8 +46,7 @@ export const storeReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     }
     case 'ui/projectOpened':
     case 'catalog/bookLoadStarted':
-    case 'stage/loaded':
-    case 'ui/noticeDismissed': {
+    case 'stage/loaded': {
       st.notice = null;
       return;
     }

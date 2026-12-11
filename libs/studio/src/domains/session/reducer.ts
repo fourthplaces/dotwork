@@ -1,6 +1,7 @@
-import type { Recipe } from '@fourthplaces/machine';
+import type { Stamped } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { assignReconciled, assignReconciledKeyed } from '../../app/reconcile.ts';
 import {
   resumeFollow,
   toggleAutoFollow,
@@ -8,11 +9,16 @@ import {
   yieldFollowOnUserInput,
 } from '../../session/followArbiter.ts';
 
-export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+export const sessionReducer = (
+  draft: DotworkState,
+  event: Stamped<DotworkEvent>,
+  prev: DotworkState = draft,
+): void => {
   const ss = draft.session;
+  const prevSs = prev.session;
   switch (event.type) {
     case 'session/stagingUpdated': {
-      ss.staging = event.staging;
+      assignReconciled(ss, prevSs, 'staging', event.staging);
       return;
     }
     case 'session/stagingPreviewChanged': {
@@ -20,11 +26,13 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       return;
     }
     case 'session/stagingCleared': {
-      ss.staging = { proposals: [], previewingId: null };
+      if (ss.staging.proposals.length > 0 || ss.staging.previewingId !== null) {
+        ss.staging = { proposals: [], previewingId: null };
+      }
       return;
     }
     case 'session/collaboratorsUpdated': {
-      ss.collaborators = event.collaborators;
+      assignReconciledKeyed(ss, prevSs, 'collaborators', event.collaborators, (p) => p.id);
       if (ss.followingPeerId && !event.collaborators.some((p) => p.id === ss.followingPeerId)) {
         ss.followingPeerId = null;
       }
@@ -93,7 +101,10 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
     case 'ui/canvasPanned':
     case 'ui/canvasZoomReset': {
       if (ss.followingPeerId) ss.followingPeerId = null;
-      ss.followMode = yieldFollowOnUserInput(ss.followMode);
+      const nextMode = yieldFollowOnUserInput(ss.followMode);
+      if (nextMode !== ss.followMode) {
+        ss.followMode = nextMode;
+      }
       return;
     }
     case 'ui/escapePressed': {
@@ -137,6 +148,72 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
     }
     case 'session/agentStepsCleared': {
       ss.liveAgentSteps = [];
+      ss.activeSwarm = null;
+      return;
+    }
+    case 'ui/turnCancelled': {
+      ss.activeSwarm = null;
+      return;
+    }
+    case 'session/swarmStarted': {
+      ss.activeSwarm = {
+        runId: event.runId,
+        mode: event.mode,
+        workers: [],
+      };
+      return;
+    }
+    case 'session/swarmWorkerUpdated': {
+      if (!ss.activeSwarm || ss.activeSwarm.runId !== event.runId) {
+        ss.activeSwarm = {
+          runId: event.runId,
+          mode: 'divide_and_conquer',
+          workers: [event.worker],
+        };
+        return;
+      }
+      const idx = ss.activeSwarm.workers.findIndex((w) => w.workerId === event.worker.workerId);
+      if (idx >= 0) {
+        ss.activeSwarm.workers[idx] = {
+          ...ss.activeSwarm.workers[idx]!,
+          ...event.worker,
+        };
+      } else {
+        ss.activeSwarm.workers.push(event.worker);
+      }
+      return;
+    }
+    case 'session/swarmFinished': {
+      if (ss.activeSwarm?.runId === event.runId) {
+        ss.activeSwarm = null;
+      }
+      ss.pendingArtboards = ss.pendingArtboards.filter((a) => a.runId !== event.runId);
+      return;
+    }
+    case 'session/pendingArtboardUpserted': {
+      const idx = ss.pendingArtboards.findIndex(
+        (a) => a.id === event.artboard.id || a.name === event.artboard.name,
+      );
+      if (idx >= 0) {
+        ss.pendingArtboards[idx] = {
+          ...ss.pendingArtboards[idx]!,
+          ...event.artboard,
+        };
+      } else {
+        ss.pendingArtboards.push(event.artboard);
+      }
+      return;
+    }
+    case 'session/pendingArtboardSettled': {
+      ss.pendingArtboards = ss.pendingArtboards.map((a) =>
+        a.id === event.id || a.name === event.id ? { ...a, phase: 'settling' as const } : a,
+      );
+      return;
+    }
+    case 'session/pendingArtboardRemoved': {
+      ss.pendingArtboards = ss.pendingArtboards.filter(
+        (a) => a.id !== event.id && a.name !== event.id,
+      );
       return;
     }
     case 'ui/filmstripCaptureStarted': {
@@ -154,33 +231,54 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       return;
     }
     case 'session/pcTreeUpdated': {
-      const prev = ss.pcTree;
+      const prevTree = prevSs.pcTree;
       const next = event.tree;
       if (
-        prev &&
+        prevTree &&
         next &&
-        prev.entry === next.entry &&
-        typeof prev.revision === 'number' &&
+        prevTree.entry === next.entry &&
+        typeof prevTree.revision === 'number' &&
         typeof next.revision === 'number' &&
-        prev.revision > 0 &&
+        prevTree.revision > 0 &&
         next.revision > 0 &&
-        next.revision < prev.revision
+        next.revision < prevTree.revision
       ) {
         return;
       }
-      ss.pcTree = next;
+      assignReconciled(ss, prevSs, 'pcTree', next);
+      if (next && ss.pendingArtboards.length > 0 && Array.isArray(next.nodes)) {
+        const committedNames = new Set<string>();
+        const collectLabels = (nodes: typeof next.nodes) => {
+          for (const n of nodes) {
+            if (n.label) committedNames.add(n.label);
+            if (n.componentRef) committedNames.add(n.componentRef);
+            if (Array.isArray(n.children) && n.children.length > 0) {
+              collectLabels(n.children);
+            }
+          }
+        };
+        collectLabels(next.nodes);
+        ss.pendingArtboards = ss.pendingArtboards.map((a) =>
+          a.phase === 'loading' && committedNames.has(a.name)
+            ? { ...a, phase: 'settling' as const }
+            : a,
+        );
+      }
       return;
     }
     case 'session/activePcPathChanged': {
       ss.activePcPath = event.path;
       if (event.path) {
-        ss.pcPages = ss.pcPages.map((e) => ({ ...e, active: e.path === event.path }));
+        for (const page of ss.pcPages) {
+          const isActive = page.path === event.path;
+          if (page.active !== isActive) page.active = isActive;
+        }
       }
       return;
     }
     case 'session/pcPagesLoaded': {
-      ss.pcPages = event.entries;
-      ss.pcProjectIndex = event.index;
+      assignReconciledKeyed(ss, prevSs, 'pcPages', event.entries, (e) => e.path);
+      assignReconciled(ss, prevSs, 'pcProjectIndex', event.index);
       if (!ss.activePcPath && event.entries.length > 0) {
         const activeEntry = event.entries.find((e) => e.active) ?? event.entries[0];
         if (activeEntry) {
@@ -193,23 +291,9 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       ss.previewRevision += 1;
       return;
     }
-    case 'session/refactorSuggestionsReceived': {
-      const byId = new Map(ss.refactorSuggestions.map((s) => [s.id, s]));
-      for (const s of event.suggestions) {
-        if (s?.id && s?.suggestedOp) {
-          byId.set(s.id, s);
-        }
-      }
-      ss.refactorSuggestions = [...byId.values()].slice(-6);
-      return;
-    }
-    case 'ui/refactorSuggestionDismissed': {
-      ss.refactorSuggestions = ss.refactorSuggestions.filter((s) => s.id !== event.suggestionId);
-      return;
-    }
     case 'session/doodleStrokesReplaced': {
-      ss.doodleStrokes = event.strokes;
-      if (event.strokes.length === 0) ss.doodlesDimmed = false;
+      assignReconciledKeyed(ss, prevSs, 'doodleStrokes', event.strokes, (st) => st.id);
+      if (event.strokes.length === 0 && ss.doodlesDimmed) ss.doodlesDimmed = false;
       return;
     }
     case 'session/doodleStrokeUpserted': {

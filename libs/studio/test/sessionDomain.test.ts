@@ -269,50 +269,6 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     assert.equal(m.getState().workspace.rightPanelOpen, true);
   });
 
-  it('deduplicates and dismisses cross-file RefactorSuggestions cleanly', () => {
-    const m = makeMachine();
-    assert.deepEqual(m.getState().session.refactorSuggestions, []);
-
-    m.dispatch({
-      type: 'session/refactorSuggestionsReceived',
-      suggestions: [
-        {
-          id: 'rename:Badge->Pill',
-          title: 'Rename Badge → Pill across 2 files',
-          confidence: 0.96,
-          impact: {
-            sites: [
-              { file: 'a.pc', component: 'Page', nodeId: 'n1', kind: 'instance', detail: 'ui.Badge' },
-            ],
-          },
-          suggestedOp: { op: 'renameComponent', file: 'ui.pc', oldName: 'Badge', newName: 'Pill' },
-        },
-      ],
-    });
-    assert.equal(m.getState().session.refactorSuggestions.length, 1);
-
-    // Re-receiving the same suggestion ID updates in place without duplicating
-    m.dispatch({
-      type: 'session/refactorSuggestionsReceived',
-      suggestions: [
-        {
-          id: 'rename:Badge->Pill',
-          title: 'Rename Badge → Pill across 3 files',
-          confidence: 0.99,
-          suggestedOp: { op: 'renameComponent', file: 'ui.pc', oldName: 'Badge', newName: 'Pill' },
-        },
-      ],
-    });
-    assert.equal(m.getState().session.refactorSuggestions.length, 1);
-    assert.equal(
-      m.getState().session.refactorSuggestions[0]?.title,
-      'Rename Badge → Pill across 3 files',
-    );
-
-    m.dispatch({ type: 'ui/refactorSuggestionDismissed', suggestionId: 'rename:Badge->Pill' });
-    assert.deepEqual(m.getState().session.refactorSuggestions, []);
-  });
-
   it('purely reduces doodle pen toggle, Escape exit, synthesisProgress, and readCursors', () => {
     const m = makeMachine();
 

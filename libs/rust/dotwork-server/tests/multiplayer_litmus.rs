@@ -469,6 +469,7 @@ fn l4_concurrent_pin_claim_race_and_server_minted_step_revision() {
             Some("pin-1".into()),
             Some(ThreadAnchor::Html {
                 file: "header.pc".into(),
+                source_file: None,
                 component: "HeaderCard".into(),
                 source_id_hint: Some("root".into()),
                 instance_path: None,
@@ -733,6 +734,7 @@ fn l7_external_disk_edit_ast_lowering_duplicate_id_remap_and_branch_switch_epoch
             Some("pin-title".into()),
             Some(ThreadAnchor::Html {
                 file: "header.pc".into(),
+                source_file: None,
                 component: "HeaderCard".into(),
                 source_id_hint: Some("title".into()),
                 instance_path: None,

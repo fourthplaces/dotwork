@@ -2,7 +2,6 @@ import type { Recipe } from '@fourthplaces/machine';
 import { centerTransformZoom, DEFAULT_TRANSFORM, type Box } from '@dotwork/stage-protocol';
 import {
   isDomSurfaceProject,
-  resolvePeerSelectionBoxes,
   resolveTargetSelectionBox,
 } from '../../session/peerSelection.ts';
 import { computeSmartFraming } from '../../session/smartFraming.ts';
@@ -50,15 +49,18 @@ function fitBoxIntoCanvas(
   preserveLowerZoom = false,
   leftWidth = DEFAULT_SIDEBAR_WIDTH,
   rightWidth = DEFAULT_SIDEBAR_WIDTH,
+  fillRatio?: { x: number; y: number },
 ): void {
   const w = Math.max(240, cv.size.width || 1000);
   const h = Math.max(200, cv.size.height || 700);
   const { visibleW, visibleH, centerX: visibleCenterX, centerY: visibleCenterY } =
     computeViewportInsets(w, h, leftOpen, rightOpen, leftWidth, rightWidth);
+  const rx = fillRatio?.x ?? 0.9;
+  const ry = fillRatio?.y ?? 0.88;
   const fitZ = Math.min(
     1,
-    box.width > 0 ? (visibleW * 0.9) / box.width : 1,
-    box.height > 0 ? (visibleH * 0.88) / box.height : 1,
+    box.width > 0 ? (visibleW * rx) / box.width : 1,
+    box.height > 0 ? (visibleH * ry) / box.height : 1,
   );
   const targetZ = preserveLowerZoom ? Math.min(cv.transform.z || 1, fitZ) : fitZ;
   const z = clampZoom(Number(targetZ.toFixed(3)));
@@ -150,70 +152,6 @@ function tryApplyPendingFit(
     cv.pendingFit = null;
   }
   return true;
-}
-
-function frameFollowedPeer(
-  draft: DotworkState,
-  collaborators: DotworkState['session']['collaborators'],
-  rects: DotworkState['stage']['rects'],
-  pcInterface: DotworkState['stage']['pcInterface'],
-  followId: string | null,
-): void {
-  if (!followId) return;
-  const peer = collaborators.find((p) => p.id === followId);
-  if (!peer) return;
-  const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
-  const resolved = resolvePeerSelectionBoxes({
-    collaborators,
-    rects,
-    pcInterface,
-    entities: draft.stage.entities,
-    isSurfaceEngine: isDomSurfaceProject(proj),
-    stageSize: draft.canvas.size,
-  }).find((p) => p.peerId === followId);
-  if (resolved) {
-    const framing = computeSmartFraming({
-      box: resolved.box,
-      viewportSize: draft.canvas.size,
-      currentTransform: draft.canvas.transform,
-      panels: {
-        leftOpen: draft.workspace.leftPanelOpen,
-        rightOpen: draft.workspace.rightPanelOpen,
-        leftWidth: draft.workspace.leftPanelWidth,
-        rightWidth: draft.workspace.rightPanelWidth,
-      },
-    });
-    if (framing.shouldMove) {
-      draft.canvas.transform = framing.targetTransform;
-    }
-    return;
-  }
-  // When following a collaborator who is panning/zooming without a selection box on this page,
-  // mirror their live viewport center + zoom into our canvas transform.
-  const vp = peer.focus?.viewport;
-  if (
-    vp &&
-    typeof vp.x === 'number' &&
-    typeof vp.y === 'number' &&
-    typeof vp.zoom === 'number' &&
-    Number.isFinite(vp.x) &&
-    Number.isFinite(vp.y) &&
-    Number.isFinite(vp.zoom) &&
-    vp.zoom > 0
-  ) {
-    const peerW = Math.max(240, vp.width || 1000);
-    const peerH = Math.max(200, vp.height || 700);
-    const worldCenterX = (peerW / 2 - vp.x) / vp.zoom;
-    const worldCenterY = (peerH / 2 - vp.y) / vp.zoom;
-    const myW = Math.max(240, draft.canvas.size.width || 1000);
-    const myH = Math.max(200, draft.canvas.size.height || 700);
-    const z = clampZoom(vp.zoom);
-    draft.canvas.transform = {
-      x: Math.round(myW / 2 - worldCenterX * z),
-      y: Math.round(myH / 2 - worldCenterY * z),
-      z,
-    };
-  }
 }
 
 export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
@@ -355,29 +293,10 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       }
       return;
     }
-    case 'session/followPeerToggled': {
+    case 'session/followPeerToggled':
+    case 'session/followResumed': {
+      // Smooth 60fps camera glide is owned by `attentionController.syncFollowedPeerCamera()`.
       cv.pendingFit = null;
-      const nextFollowId =
-        event.peerId === null || draft.session.followingPeerId === event.peerId
-          ? null
-          : event.peerId;
-      frameFollowedPeer(
-        draft,
-        draft.session.collaborators,
-        draft.stage.rects,
-        draft.stage.pcInterface,
-        nextFollowId,
-      );
-      return;
-    }
-    case 'session/collaboratorsUpdated': {
-      frameFollowedPeer(
-        draft,
-        event.collaborators,
-        draft.stage.rects,
-        draft.stage.pcInterface,
-        draft.session.followingPeerId,
-      );
       return;
     }
     case 'stage/rectsCaptured': {
@@ -386,23 +305,6 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
         // yet, keep `pendingFit` armed so the first `ui/canvasResized` snaps to exact screen dims.
         tryApplyPendingFit(draft, event.rects, cv.hasMeasuredSize);
       }
-      frameFollowedPeer(
-        draft,
-        draft.session.collaborators,
-        event.rects,
-        draft.stage.pcInterface,
-        draft.session.followingPeerId,
-      );
-      return;
-    }
-    case 'stage/pcInterfaceSynced': {
-      frameFollowedPeer(
-        draft,
-        draft.session.collaborators,
-        draft.stage.rects,
-        event.pcInterface,
-        draft.session.followingPeerId,
-      );
       return;
     }
     case 'ui/commentModeToggled': {

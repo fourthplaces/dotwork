@@ -722,11 +722,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               boardElsRef.current.values().next().value ??
               canvasRef.current;
             if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
-            try {
-              return candidate.toDataURL('image/png');
-            } catch {
-              return null;
-            }
+            return captureCanvasPngAsync(candidate);
           },
           registerPresenceSync: (fn) => {
             schedulePresenceSyncRef.current = fn;
@@ -1197,21 +1193,36 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           supportsFrameCapture: () =>
             Boolean(activeEngineId && engineRegistry.get(activeEngineId)?.capabilities?.supportsFrameCapture),
           sessionStatus: async () => {
-            if (!sessionClient) return { ready: false, provider: null, model: null };
+            if (!sessionClient) {
+              return {
+                ready: false,
+                provider: null,
+                model: null,
+                fastModel: null,
+                availableModels: [],
+              };
+            }
             const caps = await sessionClient.getCapabilities();
             return {
               ready: Boolean(caps?.designer?.ready),
               provider: caps?.designer?.provider ?? null,
               model: caps?.designer?.model ?? null,
+              fastModel: caps?.designer?.fastModel ?? null,
+              availableModels: caps?.designer?.availableModels ?? [],
             };
           },
-          sessionTurn: async (prompt, frames, threadId) => {
+          sessionTurn: async (prompt, frames, threadId, runSettings) => {
             if (!sessionClient) throw new Error('No session LLM backend connected.');
             machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
             const res = await sessionClient.designerTurn(
               prompt,
               frames,
-              threadId ? { threadId } : undefined,
+              threadId || runSettings
+                ? {
+                    ...(threadId ? { threadId } : {}),
+                    ...(runSettings ? { runSettings } : {}),
+                  }
+                : undefined,
             );
             machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
             syncSnapshotRef.current?.(res.snapshot);
@@ -1243,6 +1254,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!sessionClient) return;
             await sessionClient.cancelDesignerTurn();
             machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
+          },
+          sessionCancelWorker: async (runId, workerId) => {
+            if (!sessionClient) return;
+            await sessionClient.cancelShotgun(runId, workerId);
           },
         },
       });
@@ -2015,6 +2030,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       attentionHandleRef.current = ctrl;
       let prevCollab = machine.getState().session.collaborators;
       let prevRects = machine.getState().stage.rects;
+      let prevPendingArtboards = machine.getState().session.pendingArtboards;
+      let prevPcInterface = machine.getState().stage.pcInterface;
+      let prevFollowMode = machine.getState().session.followMode;
+      let prevFollowingPeerId = machine.getState().session.followingPeerId;
       let prevFollowKey: string | null = null;
       const resolveFollowPrincipal = (st: ReturnType<typeof machine.getState>): string | null => {
         const fm = st.session.followMode;
@@ -2027,13 +2046,35 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       };
       const unsub = machine.subscribe(() => {
         const st = machine.getState();
+        let shouldSyncFollowCamera = false;
         if (st.session.collaborators !== prevCollab) {
           prevCollab = st.session.collaborators;
           ctrl.onCollaboratorsChanged();
+          shouldSyncFollowCamera = true;
         }
         if (st.stage.rects !== prevRects) {
           prevRects = st.stage.rects;
           ctrl.onRectsCaptured();
+          shouldSyncFollowCamera = true;
+        }
+        if (st.session.pendingArtboards !== prevPendingArtboards) {
+          prevPendingArtboards = st.session.pendingArtboards;
+          shouldSyncFollowCamera = true;
+        }
+        if (st.stage.pcInterface !== prevPcInterface) {
+          prevPcInterface = st.stage.pcInterface;
+          shouldSyncFollowCamera = true;
+        }
+        if (
+          st.session.followMode !== prevFollowMode ||
+          st.session.followingPeerId !== prevFollowingPeerId
+        ) {
+          prevFollowMode = st.session.followMode;
+          prevFollowingPeerId = st.session.followingPeerId;
+          shouldSyncFollowCamera = true;
+        }
+        if (shouldSyncFollowCamera) {
+          ctrl.syncFollowedPeerCamera();
         }
         const nextFollow = resolveFollowPrincipal(st);
         if (nextFollow !== prevFollowKey) {

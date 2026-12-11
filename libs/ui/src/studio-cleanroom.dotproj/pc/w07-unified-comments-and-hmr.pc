@@ -1,0 +1,1046 @@
+target html
+
+import "./kit-tokens.pc" as kt
+import "./icons.pc" as i
+import "./kit-atoms.pc" as a
+import "./kit-inputs.pc" as inp
+import "./kit-chrome.pc" as kit
+import "./kit-chat.pc" as chat
+
+/**
+ * WAVE 7 · UNIFIED SPATIAL COMMENTING & LIVE HMR BAR (8 ARTBOARDS · 2 ROWS · 100% KIT)
+ *
+ * Zero Batch Queue. Zero Unsaved Draft / Save Staging.
+ * Every comment applies live via AI and records straight to History — revert inline or scrub History anytime.
+ *
+ *   Row 1 (y:  40) — Pin Anatomy (5 States), Studio Composer, HMR Composer, Thread (+ Inline Revert & Scope), Pins Index
+ *   Row 2 (y: 660) — Concentric Live HMR Bar (4 States), Live App Dark (Thread + Bar), Live App Daylight (History Scrubber)
+ */
+
+// ============================================================================
+// SHARED STAGE & MOCK APP STYLES (100% TOKEN-BOUND)
+// ============================================================================
+
+style stageRoot {
+  position: relative
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: kt.space5
+  width: 100%
+  height: 100%
+  padding: kt.space6
+  background: kt.bgCanvas
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  overflow: hidden
+}
+
+style barSep {
+  width: 1px
+  height: 16px
+  background: kt.borderHairline
+  margin: { x: kt.space1, y: 0 }
+  flexShrink: 0
+}
+
+style barLabel {
+  display: inline-flex
+  alignItems: center
+  gap: kt.space3
+  height: 28px
+  padding: { x: kt.space4, y: 0 }
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textCaption, weight: 500 }
+  whiteSpace: nowrap
+}
+
+style composerWell {
+  display: flex
+  flexDirection: column
+  gap: kt.space2
+  width: 100%
+  minHeight: 68px
+  padding: { x: kt.space4, y: kt.space3 }
+  radius: kt.radiusInput
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  lineHeight: 1.45
+}
+
+style contextBar {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space3
+  padding: { x: kt.space5, y: kt.space3 }
+  background: kt.bgPanelSubtle
+  borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style stateGrid5 {
+  display: grid
+  gridTemplateColumns: "1fr 1fr 1fr"
+  gap: kt.space4
+  width: 100%
+}
+
+style stateTile {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: kt.space3
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.border }
+}
+
+style targetBoxPc {
+  position: relative
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  width: 100%
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.accentSoft
+  border: { width: 1.5px, style: solid, color: kt.accent }
+}
+
+style targetBoxHost {
+  position: relative
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  width: 100%
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.propSoft
+  border: { width: 1.5px, style: solid, color: kt.prop }
+}
+
+style targetTag {
+  position: absolute
+  top: -24px
+  left: 0
+  display: inline-flex
+  alignItems: center
+  gap: kt.space2
+  height: 20px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusXs
+  background: kt.accent
+  color: kt.inkOnSolid
+  font: { family: kt.fontSans, size: kt.textSmall, weight: 600 }
+  whiteSpace: nowrap
+}
+
+style browserFrame {
+  position: relative
+  display: flex
+  flexDirection: column
+  width: 100%
+  height: 100%
+  radius: kt.radiusLg
+  background: kt.bgCanvas
+  border: { width: 1px, style: solid, color: kt.border }
+  shadow: { x: 0, y: 18px, blur: 48px, color: kt.shadowPanel }
+  overflow: hidden
+}
+
+style browserTop {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  height: 36px
+  padding: { x: kt.space5, y: 0 }
+  background: kt.bgPanel
+  borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+  flexShrink: 0
+}
+
+style urlPill {
+  display: inline-flex
+  alignItems: center
+  gap: kt.space2
+  height: 22px
+  padding: { x: kt.space4, y: 0 }
+  radius: kt.radiusPill
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+  color: kt.inkMuted
+  font: { family: kt.fontMono, size: kt.textSmall }
+}
+
+style appBody {
+  position: relative
+  display: flex
+  flexDirection: column
+  flex: 1
+  padding: kt.space7
+  gap: kt.space6
+  background: kt.bgCanvas
+  overflow: hidden
+}
+
+style appHeroCard {
+  position: relative
+  display: flex
+  flexDirection: column
+  gap: kt.space4
+  width: 396px
+  marginTop: kt.space6
+  padding: kt.space6
+  radius: kt.radiusLg
+  background: kt.bgPanel
+  border: { width: 1.5px, style: solid, color: kt.accent }
+  shadow: { x: 0, y: 12px, blur: 32px, color: kt.shadowPanel }
+}
+
+style appSubCard {
+  position: relative
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  width: 396px
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.border }
+}
+
+style floatingBottomWrap {
+  position: absolute
+  left: 50%
+  bottom: 18px
+  transform: translateX(-50%)
+  display: flex
+  alignItems: center
+  gap: kt.space3
+}
+
+style floatingThreadAnchor {
+  position: absolute
+  top: 72px
+  left: 432px
+}
+
+style floatingHistoryAnchor {
+  position: absolute
+  top: 72px
+  right: 28px
+}
+
+style specTable {
+  display: flex
+  flexDirection: column
+  width: 100%
+  radius: kt.radiusLg
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.border }
+  overflow: hidden
+}
+
+style specRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space5
+  minHeight: 88px
+  padding: { x: kt.space6, y: kt.space5 }
+  borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style specRowLast {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space5
+  minHeight: 88px
+  padding: { x: kt.space6, y: kt.space5 }
+}
+
+style specMeta {
+  display: flex
+  flexDirection: column
+  gap: kt.space1
+  width: 164px
+  flexShrink: 0
+}
+
+style specPreview {
+  display: flex
+  alignItems: center
+  justifyContent: flex-start
+  gap: kt.space4
+  flex: 1
+}
+
+style pinIndexRow {
+  display: flex
+  alignItems: flex-start
+  gap: kt.space3
+  padding: kt.space4
+  radius: kt.radiusMd
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style pinIndexRowActive {
+  display: flex
+  alignItems: flex-start
+  gap: kt.space3
+  padding: kt.space4
+  radius: kt.radiusMd
+  background: kt.accentSoft
+  border: { width: 1px, style: solid, color: kt.accentBorder }
+}
+
+style historyStepRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space3
+  padding: { x: kt.space4, y: kt.space3 }
+  radius: kt.radiusSm
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style historyStepActive {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space3
+  padding: { x: kt.space4, y: kt.space3 }
+  radius: kt.radiusSm
+  background: kt.accentSoft
+  border: { width: 1px, style: solid, color: kt.accentBorder }
+}
+
+// ============================================================================
+// ROW 1 · UNIFIED SPATIAL COMMENTING (IDENTICAL IN STUDIO & LIVE HMR)
+// ============================================================================
+
+/**
+ * 01 · Pin Marker States (5 States · Zero Queue) & 2-Color Hover Outlines
+ * @frame(x: 40, y: 40, width: 580, height: 540)
+ */
+public component W07_01_PinAnatomy {
+  render div root {
+    style extends stageRoot { justifyContent: flex-start; alignItems: stretch }
+
+    a.KitText(role: "micro", tone: "faint") { text "PIN MARKERS · STUDIO & HMR" }
+
+    div grid {
+      style extends stateGrid5
+
+      div t1 {
+        style extends stateTile
+        chat.KitPinMarker(state: "idle") { text "1" }
+        a.KitText(role: "small", tone: "muted") { text "Idle" }
+      }
+      div t2 {
+        style extends stateTile
+        chat.KitPinMarker(state: "active") { text "2" }
+        a.KitText(role: "small", tone: "accent", weight: "medium") { text "Active" }
+      }
+      div t3 {
+        style extends stateTile
+        div wRow {
+          style extends a.row { gap: kt.space2 }
+          chat.KitPinMarker(state: "working") { text "3" }
+          chat.KitPinActivityPill { text "Editing" }
+        }
+        a.KitText(role: "small", tone: "prop") { text "Working" }
+      }
+      div t4 {
+        style extends stateTile
+        chat.KitPinMarker(state: "resolved") { i.IconCheck(size: "xs") }
+        a.KitText(role: "small", tone: "muted") { text "Resolved" }
+      }
+      div t5 {
+        style extends stateTile
+        chat.KitPinMarker(state: "detached") { text "!" }
+        a.KitText(role: "small", tone: "warn") { text "Detached" }
+      }
+    }
+
+    a.KitText(role: "micro", tone: "faint") { text "TARGETING · 2-COLOR DISCIPLINE" }
+
+    div targets {
+      style extends a.col { gap: kt.space7; paddingTop: kt.space5 }
+
+      div pcBox {
+        style extends targetBoxPc
+        div pcTag {
+          style extends targetTag
+          i.IconComponent(size: "xs")
+          text "HeroCard · hero.pc"
+        }
+        a.KitText(role: "body", tone: "primary", weight: "medium") { text "Paperclip Element" }
+        a.KitBadge(tone: "accent") { text ".pc" }
+      }
+
+      div hostBox {
+        style extends targetBoxHost
+        div hostTag {
+          style extends targetTag { background: kt.prop }
+          i.IconCode(size: "xs")
+          text "AppHeader · App.tsx:42"
+        }
+        a.KitText(role: "body", tone: "primary", weight: "medium") { text "Host React / HTML Element" }
+        a.KitBadge(tone: "prop") { text "host" }
+      }
+    }
+  }
+}
+
+/**
+ * 02 · Unified Pin Composer — Studio Canvas (Breadcrumbs + Sketch Chip + Voice + Instant Pin)
+ * @frame(x: 680, y: 40, width: 420, height: 540)
+ */
+public component W07_02_ComposerStudio {
+  render div root {
+    style extends stageRoot
+
+    a.KitBadge(tone: "neutral") { text "Studio · KitPinCard" }
+
+    chat.KitPinCard(size: "composer") {
+      insert headerLeft {
+        chat.KitPinBreadcrumb { text "Home" }
+        i.IconChevronRight(size: "xs")
+        chat.KitPinBreadcrumb { text "HeroCard" }
+        i.IconChevronRight(size: "xs")
+        chat.KitPinBreadcrumb(active: true) { text "Button" }
+      }
+      insert headerRight {
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconClose(size: "xs") }
+      }
+      insert context {
+        div ctx {
+          style extends contextBar
+          a.KitBadge(tone: "prop") {
+            insert icon { i.IconPencil(size: "xs") }
+            text "2 sketch strokes"
+          }
+          a.KitText(role: "mono", tone: "faint") { text "hero.pc:24" }
+        }
+      }
+
+      div well {
+        style extends composerWell
+        a.KitText(role: "body", tone: "primary") { text "Match the rounded pill feel from the header and nudge icon gap to 6px." }
+      }
+
+      insert footerLeft {
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconMic(size: "xs") }
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconPencil(size: "xs") }
+        a.KitKbd { text "↵" }
+      }
+      insert footerRight {
+        a.KitButton(tone: "solid", size: "xs") {
+          insert icon { i.IconSend(size: "xs") }
+          text "Pin"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 03 · Unified Pin Composer — Live HMR Overlay (Exact Same KitPinCard · Instant AI · Zero Queue/Draft)
+ * @frame(x: 1160, y: 40, width: 420, height: 540)
+ */
+public component W07_03_ComposerHmr {
+  render div root {
+    style extends stageRoot
+
+    a.KitBadge(tone: "accent") { text "Live HMR · Same KitPinCard" }
+
+    chat.KitPinCard(size: "composer") {
+      insert headerLeft {
+        chat.KitPinBreadcrumb { text "FeedGrid" }
+        i.IconChevronRight(size: "xs")
+        chat.KitPinBreadcrumb(active: true) { text "HeroCard" }
+      }
+      insert headerRight {
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconArrowUpRight(size: "xs") }
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconClose(size: "xs") }
+      }
+      insert context {
+        div ctx {
+          style extends contextBar
+          div voiceLive {
+            style extends a.row { gap: kt.space2 }
+            a.KitDot(tone: "danger")
+            a.KitText(role: "small", tone: "danger", weight: "medium") { text "Listening…" }
+          }
+          a.KitText(role: "mono", tone: "faint") { text "hero.pc" }
+        }
+      }
+
+      div well {
+        style extends composerWell { border: { width: 1px, style: solid, color: kt.accentBorder } }
+        a.KitText(role: "body", tone: "primary") { text "Make the subtitle slightly calmer and give the CTA more breathing room" }
+      }
+
+      insert footerLeft {
+        a.KitIconButton(size: "xs", tone: "accent") { i.IconMic(size: "xs") }
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconPencil(size: "xs") }
+        a.KitKbd { text "↵" }
+      }
+      insert footerRight {
+        a.KitButton(tone: "solid", size: "xs") {
+          insert icon { i.IconSend(size: "xs") }
+          text "Pin"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 04 · Unified Thread Popover — Live AI Reply, Inline Revert & Conversational Scope Choice
+ * @frame(x: 1640, y: 40, width: 440, height: 540)
+ */
+public component W07_04_ThreadPopover {
+  render div root {
+    style extends stageRoot
+
+    chat.KitPinCard(size: "thread") {
+      insert headerLeft {
+        chat.KitPinMarker(state: "active") { text "2" }
+        a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "HeroCard" }
+        a.KitText(role: "mono", tone: "faint") { text "hero.pc" }
+      }
+      insert headerRight {
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconArrowUpRight(size: "xs") }
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconCheck(size: "xs") }
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconClose(size: "xs") }
+      }
+
+      chat.KitUserMessage {
+        text "Tighten padding to 14px and soften the primary CTA elevation."
+      }
+
+      chat.KitAgentMessage {
+        insert sender {
+          div sRow {
+            style extends a.row { gap: kt.space2; marginBottom: kt.space2 }
+            a.KitBadge(tone: "prop") { text "AI" }
+            a.KitText(role: "small", tone: "muted") { text "Applied · History #14" }
+          }
+        }
+        text "Updated HeroCard padding to space6 (14px). Used on 3 screens — keep shared or only here?"
+        insert widget {
+          chat.KitChatCard {
+            div diffRow {
+              style extends a.rowBetween
+              a.KitTokenPill {
+                insert name { text "space6" }
+                insert value { a.KitText(role: "mono", tone: "muted") { text "14px" } }
+              }
+              a.KitButton(tone: "subtle", size: "xs") {
+                insert icon { i.IconUndo(size: "xs") }
+                text "Revert"
+              }
+            }
+            chat.KitChatCardFooter {
+              div scopeBtns {
+                style extends a.row { gap: kt.space2; flex: 1 }
+                a.KitButton(tone: "accent", size: "xs") { text "All 3 screens" }
+                a.KitButton(tone: "subtle", size: "xs") { text "Only here" }
+              }
+            }
+          }
+        }
+      }
+
+      insert footerLeft {
+        chat.KitPinReplyBar {
+          insert placeholder { a.KitText(role: "caption", tone: "faint") { text "Reply to thread…" } }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 05 · Unified Pins Index (Open / Done Filter & Off-Screen Jump · Zero Batch Queue)
+ * @frame(x: 2140, y: 40, width: 460, height: 540)
+ */
+public component W07_05_PinsIndex {
+  render div root {
+    style extends stageRoot
+
+    chat.KitPinCard(size: "thread") {
+      insert headerLeft {
+        i.IconComment(size: "xs")
+        a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Pins" }
+        a.KitSegmentBar {
+          a.KitSegmentItem(active: true) { text "Open · 3" }
+          a.KitSegmentItem { text "Done · 2" }
+        }
+      }
+      insert headerRight {
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconClose(size: "xs") }
+      }
+
+      div list {
+        style extends a.col { gap: kt.space3 }
+
+        div row1 {
+          style extends pinIndexRowActive
+          chat.KitPinMarker(state: "active") { text "2" }
+          div c1 {
+            style extends a.col { gap: kt.space1; flex: 1 }
+            div h1 {
+              style extends a.rowBetween
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "HeroCard" }
+              a.KitBadge(tone: "accent") { text "Applied" }
+            }
+            a.KitText(role: "small", tone: "secondary") { text "Tighten padding to 14px and soften CTA." }
+          }
+        }
+
+        div row2 {
+          style extends pinIndexRow
+          chat.KitPinMarker(state: "working") { text "3" }
+          div c2 {
+            style extends a.col { gap: kt.space1; flex: 1 }
+            div h2 {
+              style extends a.rowBetween
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "NavBar" }
+              a.KitBadge(tone: "prop") { text "Editing…" }
+            }
+            a.KitText(role: "small", tone: "muted") { text "Lower nav border opacity to hairline." }
+          }
+        }
+
+        div row3 {
+          style extends pinIndexRow
+          chat.KitPinMarker(state: "idle") { text "4" }
+          div c3 {
+            style extends a.col { gap: kt.space1; flex: 1 }
+            div h3 {
+              style extends a.rowBetween
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Footer · off-screen" }
+              a.KitText(role: "small", tone: "faint") { text "2m" }
+            }
+            a.KitText(role: "small", tone: "muted") { text "Match mobile stack spacing to 12px." }
+          }
+        }
+      }
+
+      insert footerLeft {
+        a.KitText(role: "small", tone: "muted") { text "Synced with Studio" }
+      }
+      insert footerRight {
+        a.KitButton(tone: "ghost", size: "xs") {
+          insert icon { i.IconArrowUpRight(size: "xs") }
+          text "Studio"
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 2 · CONCENTRIC 4-STATE LIVE HMR BAR & FULL-APP DARK / DAYLIGHT PROOFS
+// ============================================================================
+
+/**
+ * 06 · `<dotwork-design-bar>` All 4 Concentric States (Zero Queue · Zero Save/Draft · History-Backed)
+ * @frame(x: 40, y: 660, width: 640, height: 600)
+ */
+public component W07_06_HmrBarStates {
+  render div root {
+    style extends stageRoot { padding: kt.space6 }
+
+    div table {
+      style extends specTable
+
+      // 1 · Dormant (Quiet 40×40 orb · or subtle dot if AI is mid-turn while minimized)
+      div r1 {
+        style extends specRow
+        div m1 {
+          style extends specMeta
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Dormant" }
+          a.KitText(role: "mono", tone: "faint") { text "⌘ . to arm" }
+        }
+        div p1 {
+          style extends specPreview
+          kit.KitFloatingPill {
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconSparkles(size: "sm") }
+          }
+          kit.KitFloatingPill {
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconSparkles(size: "sm") }
+            a.KitDot(tone: "prop")
+          }
+        }
+      }
+
+      // 2 · Armed (Pure Icons: Comment, Doodle | History, Studio ↗ | Close)
+      div r2 {
+        style extends specRow
+        div m2 {
+          style extends specMeta
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Armed" }
+          a.KitText(role: "small", tone: "muted") { text "Pin · Doodle · History · Studio" }
+        }
+        div p2 {
+          style extends specPreview
+          kit.KitFloatingPill {
+            a.KitIconButton(size: "pill", tone: "active") { i.IconComment(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconPencil(size: "sm") }
+            div sep2a { style extends barSep }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconArrowUpRight(size: "sm") }
+            div sep2b { style extends barSep }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "xs") }
+          }
+        }
+      }
+
+      // 3 · History Scrubber (Scrub back to any turn & Restore — exact Studio grammar)
+      div r3 {
+        style extends specRow
+        div m3 {
+          style extends specMeta
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "History" }
+          a.KitText(role: "small", tone: "muted") { text "Scrub & restore any turn" }
+        }
+        div p3 {
+          style extends specPreview
+          kit.KitFloatingPill(tone: "accent") {
+            a.KitIconButton(size: "pill", tone: "accent") { i.IconHistory(size: "sm") }
+            chat.KitDraftStep { text "1" }
+            chat.KitDraftStep(active: true) { text "2" }
+            chat.KitDraftStep { text "3" }
+            div sep3 { style extends barSep }
+            a.KitButton(tone: "solid", size: "bar") { text "Restore" }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "xs") }
+          }
+        }
+      }
+
+      // 4 · AI Working (Ambient status + concentric Stop pill)
+      div r4 {
+        style extends specRowLast
+        div m4 {
+          style extends specMeta
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Working" }
+          a.KitText(role: "small", tone: "muted") { text "AI applying change live" }
+        }
+        div p4 {
+          style extends specPreview
+          kit.KitFloatingPill {
+            div draftLbl {
+              style extends barLabel
+              a.KitDot(tone: "prop")
+              text "Editing HeroCard"
+            }
+            a.KitButton(tone: "subtle", size: "bar") { text "Stop" }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 07 · Live Web App (Obsidian Dark) — Instant AI Thread #2 & Ultra-Clean Icon Bar
+ * @frame(x: 740, y: 660, width: 900, height: 600)
+ */
+public component W07_07_LiveAppDark {
+  render div root {
+    style extends stageRoot { padding: kt.space5 }
+
+    div browser {
+      style extends browserFrame
+
+      div top {
+        style extends browserTop
+        div dots {
+          style extends a.row { gap: kt.space2 }
+          a.KitDot(tone: "muted")
+          a.KitDot(tone: "muted")
+          a.KitDot(tone: "muted")
+        }
+        div url {
+          style extends urlPill
+          text "localhost:5173/chapters/morning-light"
+        }
+        a.KitDot(tone: "live")
+      }
+
+      div page {
+        style extends appBody
+
+        div navRow {
+          style extends a.rowBetween
+          a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Finding Light" }
+          div navLinks {
+            style extends a.row { gap: kt.space4 }
+            a.KitText(role: "caption", tone: "muted") { text "Chapters" }
+            a.KitText(role: "caption", tone: "muted") { text "Notes" }
+          }
+        }
+
+        div hero {
+          style extends appHeroCard
+          div hTag {
+            style extends targetTag
+            i.IconComponent(size: "xs")
+            text "HeroCard · hero.pc"
+          }
+          div hHead {
+            style extends a.rowBetween
+            div hCopy {
+              style extends a.col { gap: kt.space1 }
+              a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Chapter 01 · Morning Light" }
+              a.KitText(role: "caption", tone: "muted") { text "Interactive brushwork & ambient typography" }
+            }
+            chat.KitPinMarker(state: "active") { text "2" }
+          }
+          div hFoot {
+            style extends a.rowBetween
+            a.KitButton(tone: "solid", size: "sm") { text "Begin Reading" }
+            a.KitText(role: "mono", tone: "faint") { text "14px · space6" }
+          }
+        }
+
+        div sub {
+          style extends appSubCard
+          div sCopy {
+            style extends a.col { gap: kt.space1 }
+            a.KitText(role: "body", tone: "primary", weight: "medium") { text "Color Study · Golden Hour" }
+            a.KitText(role: "small", tone: "muted") { text "3 brushwork layers · 60fps" }
+          }
+          chat.KitPinMarker(state: "resolved") { i.IconCheck(size: "xs") }
+        }
+
+        // Tightly anchored Thread Popover right beside Pin #2
+        div threadPos {
+          style extends floatingThreadAnchor
+          chat.KitPinCard(size: "thread") {
+            insert headerLeft {
+              chat.KitPinMarker(state: "active") { text "2" }
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "HeroCard" }
+              a.KitText(role: "mono", tone: "faint") { text "hero.pc" }
+            }
+            insert headerRight {
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconArrowUpRight(size: "xs") }
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconCheck(size: "xs") }
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconClose(size: "xs") }
+            }
+            chat.KitUserMessage {
+              text "Tighten padding to 14px and soften the primary CTA elevation."
+            }
+            chat.KitAgentMessage {
+              insert sender {
+                div sRow {
+                  style extends a.row { gap: kt.space2; marginBottom: kt.space2 }
+                  a.KitBadge(tone: "prop") { text "AI" }
+                  a.KitText(role: "small", tone: "muted") { text "Applied · History #14" }
+                }
+              }
+              text "Updated HeroCard padding to space6 (14px) and lowered button shadow."
+              insert widget {
+                chat.KitChatCard {
+                  div diffRow {
+                    style extends a.rowBetween
+                    a.KitTokenPill {
+                      insert name { text "space6" }
+                      insert value { a.KitText(role: "mono", tone: "muted") { text "14px" } }
+                    }
+                    a.KitButton(tone: "subtle", size: "xs") {
+                      insert icon { i.IconUndo(size: "xs") }
+                      text "Revert"
+                    }
+                  }
+                }
+              }
+            }
+            insert footerLeft {
+              chat.KitPinReplyBar {
+                insert placeholder { a.KitText(role: "caption", tone: "faint") { text "Reply to thread…" } }
+              }
+            }
+          }
+        }
+
+        // Ultra-Clean Concentric Live Bar (Zero Draft / Zero Save / Zero Queue)
+        div barWrap {
+          style extends floatingBottomWrap
+          kit.KitFloatingPill {
+            a.KitIconButton(size: "pill", tone: "active") { i.IconComment(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconPencil(size: "sm") }
+            div b1 { style extends barSep }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconArrowUpRight(size: "sm") }
+            div b2 { style extends barSep }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "xs") }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 08 · Live Web App (Paper Daylight) — Scrubbing History Directly on the Live Page
+ * @frame(x: 1700, y: 660, width: 900, height: 600)
+ */
+public component W07_08_LiveAppDaylightHistory {
+  render div root(mode: kt.daylight) {
+    style extends stageRoot { padding: kt.space5 }
+
+    div browser {
+      style extends browserFrame
+
+      div top {
+        style extends browserTop
+        div dots {
+          style extends a.row { gap: kt.space2 }
+          a.KitDot(tone: "muted")
+          a.KitDot(tone: "muted")
+          a.KitDot(tone: "muted")
+        }
+        div url {
+          style extends urlPill
+          text "localhost:5173/chapters/morning-light"
+        }
+        a.KitBadge(tone: "accent") { text "History #13" }
+      }
+
+      div page {
+        style extends appBody
+
+        div navRow {
+          style extends a.rowBetween
+          a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Finding Light" }
+          div navLinks {
+            style extends a.row { gap: kt.space4 }
+            a.KitText(role: "caption", tone: "muted") { text "Chapters" }
+            a.KitText(role: "caption", tone: "muted") { text "Notes" }
+          }
+        }
+
+        div hero {
+          style extends appHeroCard
+          div hTag {
+            style extends targetTag
+            i.IconHistory(size: "xs")
+            text "Previewing #13 · 2m ago"
+          }
+          div hHead {
+            style extends a.rowBetween
+            div hCopy {
+              style extends a.col { gap: kt.space1 }
+              a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Chapter 01 · Morning Light" }
+              a.KitText(role: "caption", tone: "muted") { text "Interactive brushwork & ambient typography" }
+            }
+            chat.KitPinMarker(state: "idle") { text "2" }
+          }
+          div hFoot {
+            style extends a.rowBetween
+            a.KitButton(tone: "solid", size: "sm") { text "Begin Reading" }
+            a.KitText(role: "mono", tone: "faint") { text "20px · space7" }
+          }
+        }
+
+        div sub {
+          style extends appSubCard
+          div sCopy {
+            style extends a.col { gap: kt.space1 }
+            a.KitText(role: "body", tone: "primary", weight: "medium") { text "Color Study · Golden Hour" }
+            a.KitText(role: "small", tone: "muted") { text "3 brushwork layers · 60fps" }
+          }
+          chat.KitPinMarker(state: "resolved") { i.IconCheck(size: "xs") }
+        }
+
+        // Compact History Timeline Card anchored cleanly on the right
+        div histPos {
+          style extends floatingHistoryAnchor
+          chat.KitPinCard(size: "thread") {
+            insert headerLeft {
+              i.IconHistory(size: "xs")
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "History" }
+              a.KitBadge(tone: "neutral") { text "hero.pc" }
+            }
+            insert headerRight {
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconClose(size: "xs") }
+            }
+
+            div steps {
+              style extends a.col { gap: kt.space2 }
+
+              div st3 {
+                style extends historyStepRow
+                div l3 {
+                  style extends a.col { gap: kt.space1 }
+                  a.KitText(role: "caption", tone: "primary", weight: "medium") { text "#14 · HeroCard padding 14px" }
+                  a.KitText(role: "small", tone: "muted") { text "AI · just now · latest" }
+                }
+                a.KitBadge(tone: "prop") { text "AI" }
+              }
+
+              div st2 {
+                style extends historyStepActive
+                div l2 {
+                  style extends a.col { gap: kt.space1 }
+                  a.KitText(role: "caption", tone: "accent", weight: "semibold") { text "#13 · Soften CTA elevation" }
+                  a.KitText(role: "small", tone: "secondary") { text "AI · 2m ago · previewing" }
+                }
+                a.KitBadge(tone: "accent") { text "Viewing" }
+              }
+
+              div st1 {
+                style extends historyStepRow
+                div l1 {
+                  style extends a.col { gap: kt.space1 }
+                  a.KitText(role: "caption", tone: "primary", weight: "medium") { text "#12 · Initial HeroCard layout" }
+                  a.KitText(role: "small", tone: "muted") { text "You · 8m ago" }
+                }
+                a.KitText(role: "mono", tone: "faint") { text "20px" }
+              }
+            }
+
+            insert footerLeft {
+              a.KitText(role: "small", tone: "muted") { text "Non-destructive restore" }
+            }
+            insert footerRight {
+              a.KitButton(tone: "solid", size: "xs") {
+                insert icon { i.IconUndo(size: "xs") }
+                text "Restore #13"
+              }
+            }
+          }
+        }
+
+        // Bottom Concentric History Scrubber Bar
+        div barWrap {
+          style extends floatingBottomWrap
+          kit.KitFloatingPill(tone: "accent") {
+            a.KitIconButton(size: "pill", tone: "accent") { i.IconHistory(size: "sm") }
+            chat.KitDraftStep { text "12" }
+            chat.KitDraftStep(active: true) { text "13" }
+            chat.KitDraftStep { text "14" }
+            div b1 { style extends barSep }
+            a.KitButton(tone: "solid", size: "bar") { text "Restore" }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "xs") }
+          }
+        }
+      }
+    }
+  }
+}

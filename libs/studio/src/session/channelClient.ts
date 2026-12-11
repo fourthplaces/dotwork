@@ -738,8 +738,15 @@ export function projectChannelSessionToPresence(
       ? (raw.principal as Record<string, unknown>)
       : {};
   const badge = String(principal.badge ?? 'local');
+  const explicitKind = raw.kind;
   const kind: ParticipantPresence['kind'] =
-    badge === 'delegated' ? 'agent' : badge === 'disk' ? 'tool' : 'human';
+    explicitKind === 'agent' || explicitKind === 'human' || explicitKind === 'tool'
+      ? explicitKind
+      : badge === 'delegated'
+        ? 'agent'
+        : badge === 'disk'
+          ? 'tool'
+          : 'human';
   const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name : 'Participant';
   const pres =
     raw.presence && typeof raw.presence === 'object'

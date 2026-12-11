@@ -625,6 +625,23 @@ test('HtmlInteractionHost: instance-first selection stops at component boundary 
   assert.equal(hitDeep.target?.ref.sourceFile, 'ui.pc');
   assert.deepEqual(hitDeep.target?.ref.instancePath, ['inst_card_1']);
 
+  // 2b. Hovering with `deep: true` (AI comment mode) bypasses the instance boundary to outline every nested rect
+  const hitDeepHover = await host.interaction.hitTest({
+    requestId: 110,
+    surfaceId: 'main',
+    point: { x: 250, y: 120 },
+    intent: 'hover',
+    deep: true,
+    currentSelection: null,
+  });
+  assert.equal(hitDeepHover.target?.ref.sourceId, 'card_inner');
+  assert.equal(hitDeepHover.target?.ref.sourceFile, 'ui.pc');
+  assert.deepEqual(hitDeepHover.target?.ref.instancePath, ['inst_card_1']);
+  assert.deepEqual(hitDeepHover.target?.overlays[0]?.shape, {
+    kind: 'rect',
+    box: { x: 30, y: 30, width: 300, height: 160 },
+  });
+
   // 3. Clicking a caller-slotted child (`callerBadge`, empty instancePath) selects it directly!
   const hitSlotted = await host.interaction.hitTest({
     requestId: 12,

@@ -10,12 +10,13 @@ import type {
   PcEntryInfo,
   PcLayerTree,
   PcProjectIndex,
-  PcRefactorSuggestion,
   StagingSet,
 } from '../../session/types.ts';
 import type {
   SessionAgentStepItem,
   SessionFilmstripFrame,
+  SessionPendingArtboard,
+  SessionSwarmWorker,
   SessionSynthesisProgress,
 } from './state.ts';
 
@@ -40,11 +41,15 @@ export type SessionDomainEvent =
   | { type: 'session/steeringPeerMuted'; peerId: string }
   | { type: 'session/agentStepReceived'; step: SessionAgentStepItem }
   | { type: 'session/agentStepsCleared' }
+  | { type: 'session/swarmStarted'; runId: string; mode: string }
+  | { type: 'session/swarmWorkerUpdated'; runId: string; worker: SessionSwarmWorker }
+  | { type: 'session/swarmFinished'; runId: string }
+  | { type: 'session/pendingArtboardUpserted'; artboard: SessionPendingArtboard }
+  | { type: 'session/pendingArtboardSettled'; id: string }
+  | { type: 'session/pendingArtboardRemoved'; id: string }
   | { type: 'ui/filmstripCaptureStarted' }
   | { type: 'session/filmstripCaptured'; frames: SessionFilmstripFrame[] }
   | { type: 'ui/filmstripCleared' }
-  | { type: 'session/refactorSuggestionsReceived'; suggestions: PcRefactorSuggestion[] }
-  | { type: 'ui/refactorSuggestionDismissed'; suggestionId: string }
   | { type: 'session/doodleStrokesReplaced'; strokes: DoodleStroke[] }
   | { type: 'session/doodleStrokeUpserted'; stroke: DoodleStroke }
   | { type: 'session/doodleStrokeErased'; strokeId: string }

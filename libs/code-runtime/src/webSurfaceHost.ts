@@ -415,6 +415,7 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
           x: request.point.x,
           y: request.point.y,
           intent: request.intent,
+          ...(request.deep ? { deep: true } : {}),
         });
       });
     },

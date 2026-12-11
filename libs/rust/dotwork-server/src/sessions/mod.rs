@@ -41,9 +41,9 @@ use crate::media_export::{
     ExportRequest, LoopMode,
 };
 use crate::observe::{
-    enforce_locks, now_epoch_ms, shared_live_bridge, ActivityStatus, AwarenessState, CaptureOutput,
-    CapturePlan, FrameRenderer, LiveStudioBridge, ParticipantActivity, ParticipantKind,
-    ParticipantPresence, SessionObservation, StagingSet, StudioFocus, VariationProposal,
+    enforce_locks, now_epoch_ms, shared_live_bridge, ActivityStatus, CaptureOutput, CapturePlan,
+    FrameRenderer, LiveStudioBridge, ParticipantActivity, ParticipantKind, ParticipantPresence,
+    SessionObservation, StagingSet, StudioFocus, VariationProposal,
 };
 use crate::reconciler::{
     Actor, ConflictPolicy, DesignFieldOp, FieldConflict, FieldLease, FieldPath, ReconcileDecision,
@@ -78,8 +78,8 @@ mod sources;
 mod ui_slices;
 
 pub use shotgun::{
-    ShotgunBlueprint, ShotgunContract, ShotgunOutcome, ShotgunRequest, ShotgunSliceOutcome,
-    ShotgunSlicePlan,
+    ChatRunSettings, ShotgunBlueprint, ShotgunContract, ShotgunMode, ShotgunOutcome,
+    ShotgunRequest, ShotgunSliceOutcome, ShotgunSlicePlan, VariationAxis,
 };
 pub use ui_slices::{UiSliceCommitResult, UpsertUiSlicesOutcome, UpsertUiSlicesRequest};
 #[cfg(test)]
@@ -261,11 +261,13 @@ pub struct Session {
     /// Ephemeral live-streaming `.pc` buffers keyed by `stream_id` so concurrent agents streaming
     /// the same file never overwrite or commit each other's partial buffers.
     pub streaming_pc_buffers: BTreeMap<String, StreamPcBuffer>,
+    /// Per-file last streaming overlay emit timestamp (ms) so N parallel workers streaming into
+    /// the same `.pc` file coalesce HTML diff projection to one 30fps cadence instead of N×30fps.
+    pub last_streaming_overlay_emit_ms: BTreeMap<String, u64>,
     pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
     pub room: RoomState,
     pub doodle: crate::doodle::DoodleBoard,
     pub focus: StudioFocus,
-    pub awareness: AwarenessState,
     pub roster: SessionRoster,
     pub staging: StagingSet,
     pub reconciler: SessionReconciler,
@@ -332,18 +334,10 @@ impl Session {
             .map(|(_, src)| src.as_str())
     }
 
-    /// Unified live collaborator list combining legacy `AwarenessState` entries and
-    /// active `WorkspaceChannel` `SessionRoster` participants with zero duplicates.
+    /// Project all active participants (humans, AI agents, MCP subagents, Swarm workers, tools)
+    /// directly from the single unified `SessionRoster`.
     pub fn unified_presence_list(&self, now_ms: u64) -> Vec<ParticipantPresence> {
-        let mut out = self.awareness.active_list(now_ms);
-        let mut seen: std::collections::HashSet<String> =
-            out.iter().map(|p| p.id.clone()).collect();
-        for p in self.roster.to_participant_presences() {
-            if seen.insert(p.id.clone()) {
-                out.push(p);
-            }
-        }
-        out
+        self.roster.to_participant_presences(now_ms)
     }
 }
 
@@ -607,6 +601,20 @@ impl<'a> Drop for ActiveTurnGuard<'a> {
     }
 }
 
+#[derive(Clone)]
+struct ActiveShotgunWorkerHandle {
+    worker_id: String,
+    name: String,
+    cancel_tx: tokio::sync::watch::Sender<bool>,
+}
+
+struct ActiveShotgunRun {
+    session_id: String,
+    run_id: String,
+    cancel_all_tx: tokio::sync::watch::Sender<bool>,
+    workers: HashMap<String, ActiveShotgunWorkerHandle>,
+}
+
 pub struct SessionStore {
     sessions: RwLock<HashMap<String, Session>>,
     next_id: AtomicU64,
@@ -622,6 +630,7 @@ pub struct SessionStore {
     cdp_pool: Arc<crate::cdp_pool::ChromeCdpPool>,
     active_exports: Mutex<HashMap<String, (String, ExportFormat)>>,
     active_turns: Mutex<HashMap<String, ActiveTurnHandle>>,
+    active_shotguns: Mutex<HashMap<String, ActiveShotgunRun>>,
     feedback: Arc<crate::feedback::FeedbackStore>,
     live_host: live_view::Host,
     grpc_enabled: bool,
@@ -674,6 +683,7 @@ impl SessionStore {
             cdp_pool: crate::cdp_pool::ChromeCdpPool::new(),
             active_exports: Mutex::new(HashMap::new()),
             active_turns: Mutex::new(HashMap::new()),
+            active_shotguns: Mutex::new(HashMap::new()),
             feedback: Arc::new(crate::feedback::FeedbackStore::from_env()),
             live_host: crate::live_views::build_live_host(),
             grpc_enabled,
@@ -1157,6 +1167,21 @@ impl SessionStore {
             }
         }
         let _ = self.events.send(ev);
+    }
+
+    /// Emit an ephemeral session event on `self.events` WITHOUT acquiring `self.sessions.write()`
+    /// and WITHOUT polluting `s.durable_log`. Used for high-frequency `presence_changed` cursor
+    /// frames and intra-slice streaming preview `pc_updated` ticks so they never block sibling
+    /// sessions or evict real durable events from the replay ring buffer.
+    fn emit_ephemeral(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let _ = self.events.send(SessionEvent {
+            seq,
+            session_id: session_id.to_string(),
+            event_type: event_type.to_string(),
+            rev,
+            payload,
+        });
     }
 
     /// Emit a best-effort Volatile Lane frame strictly on `volatile_events` (never enters
@@ -1765,10 +1790,10 @@ impl SessionStore {
             pc_ast_cache: paperclip::ParsedDocCache::new(),
             mount_index: crate::engine_policy::MountDependencyIndex::default(),
             streaming_pc_buffers: BTreeMap::new(),
+            last_streaming_overlay_emit_ms: BTreeMap::new(),
             conversations,
             room,
             focus: StudioFocus::default(),
-            awareness: AwarenessState::default(),
             roster: SessionRoster::new(),
             doodle,
             staging: StagingSet::default(),
@@ -2281,6 +2306,7 @@ impl Session {
         for thread in self.room.threads.values_mut() {
             let Some(ThreadAnchor::Html {
                 file,
+                source_file,
                 component,
                 source_id_hint,
                 orphaned,
@@ -2290,6 +2316,10 @@ impl Session {
                 continue;
             };
             let clean_file = file.trim_start_matches('/').trim_start_matches("pc/");
+            let clean_source_file = source_file
+                .as_deref()
+                .map(|f| f.trim_start_matches('/').trim_start_matches("pc/"))
+                .filter(|f| !f.is_empty());
             let matched = if !clean_file.is_empty() {
                 components_by_file.get(clean_file).and_then(|comps| {
                     if component.is_empty() {
@@ -2297,7 +2327,15 @@ impl Session {
                     } else {
                         comps.iter().find(|(name, _)| name == component).map(|(_, ids)| {
                             if let Some(hint) = source_id_hint.as_deref() {
-                                if !ids.iter().any(|id| id == hint) {
+                                let hint_exists_in_entry = ids.iter().any(|id| id == hint);
+                                let hint_exists_in_source = clean_source_file
+                                    .and_then(|sf| components_by_file.get(sf))
+                                    .is_some_and(|src_comps| {
+                                        src_comps
+                                            .iter()
+                                            .any(|(_, sids)| sids.iter().any(|id| id == hint))
+                                    });
+                                if !hint_exists_in_entry && !hint_exists_in_source {
                                     // Clear stale source_id_hint while staying anchored to the surviving component!
                                     *source_id_hint = None;
                                 }
@@ -2709,7 +2747,7 @@ impl Session {
             "historyCursor": self.workspace.history_cursor(),
             "history": self.workspace.history_summaries(),
             "focus": self.focus,
-            "awareness": self.awareness.active_list(now_epoch_ms()),
+            "awareness": self.roster.to_participant_presences(now_epoch_ms()),
             "staging": self.staging,
             "reconciler": {
                 "locks": self.reconciler.active_locks(),

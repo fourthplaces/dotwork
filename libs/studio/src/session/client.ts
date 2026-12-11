@@ -249,6 +249,7 @@ export class DotworkSessionClient {
       mode?: 'auto' | 'resynthesize' | 'refine' | 'agent' | 'patch';
       styleId?: string;
       threadId?: string;
+      runSettings?: import('./types.ts').ChatRunSettings;
     },
   ): Promise<DesignerTurnResult> {
     const res = await this.http(`${this.endpoint}/designer/turn`, {
@@ -260,6 +261,7 @@ export class DotworkSessionClient {
         ...(options?.mode ? { mode: options.mode } : {}),
         ...(options?.styleId ? { styleId: options.styleId } : {}),
         ...(options?.threadId ? { threadId: options.threadId } : {}),
+        ...(options?.runSettings ? { runSettings: options.runSettings } : {}),
       }),
     });
     const body = (await res.json()) as {
@@ -332,6 +334,22 @@ export class DotworkSessionClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{}',
+    });
+    const body = (await res.json()) as { ok?: boolean; cancelled?: boolean };
+    return { ok: Boolean(body.ok), cancelled: Boolean(body.cancelled) };
+  }
+
+  async cancelShotgun(
+    runId?: string,
+    workerId?: string,
+  ): Promise<{ ok: boolean; cancelled: boolean }> {
+    const res = await this.http(`${this.endpoint}/shotgun/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(runId ? { runId } : {}),
+        ...(workerId ? { workerId } : {}),
+      }),
     });
     const body = (await res.json()) as { ok?: boolean; cancelled?: boolean };
     return { ok: Boolean(body.ok), cancelled: Boolean(body.cancelled) };

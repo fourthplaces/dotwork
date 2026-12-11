@@ -1,3 +1,5 @@
+import type { ChatRunSettings, DesignerModelOption } from '../../session/types.ts';
+
 export type EscalationItem = {
   id: string;
   projectId: string;
@@ -53,10 +55,21 @@ export type QueuedMessage = {
   queuedAt: string;
 };
 
+export const DEFAULT_CHAT_RUN_SETTINGS: ChatRunSettings = {
+  mode: 'auto',
+  count: 2,
+  variationAxis: 'layout',
+  workerModels: [],
+  experimentBold: false,
+};
+
 export type DesignerState = {
   ready: boolean;
   provider: string | null;
   model: string | null;
+  fastModel: string | null;
+  availableModels: DesignerModelOption[];
+  runSettings: ChatRunSettings;
   responderMode: ResponderMode;
   turn: null | {
     callId: string;
@@ -73,6 +86,9 @@ export const initialDesignerState: DesignerState = {
   ready: false,
   provider: null,
   model: null,
+  fastModel: null,
+  availableModels: [],
+  runSettings: DEFAULT_CHAT_RUN_SETTINGS,
   responderMode: 'auto',
   turn: null,
   queuedMessages: [],

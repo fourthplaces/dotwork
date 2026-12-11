@@ -18,8 +18,6 @@ export function DesktopOverlays(): React.ReactElement {
   const customPluginsBySession = useDesktop((s) => s.customPluginsBySession);
   const activeTab = useDesktop(selectActiveTab);
   const exportJob = useDesktop((s) => s.exportJob);
-  const notice = useDesktop((s) => s.notice);
-  const error = useDesktop((s) => s.error);
 
   return (
     <>
@@ -263,15 +261,6 @@ export function DesktopOverlays(): React.ReactElement {
           ) : null}
 
           <div className="desk-export-progress-msg">{exportJob.message}</div>
-        </div>
-      ) : null}
-
-      {notice || error ? (
-        <div className={`desk-toast ${error ? 'err' : ''}`}>
-          <span>{error ?? notice}</span>
-          <button type="button" onClick={() => send({ type: 'ui/toastDismissed' })}>
-            ×
-          </button>
         </div>
       ) : null}
     </>

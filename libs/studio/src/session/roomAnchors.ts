@@ -38,6 +38,14 @@ function findEnclosingComponent(
   return null;
 }
 
+function normalizePcFilePath(path?: string | null): string {
+  return (path ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/^pc\//, '');
+}
+
 /**
  * Build a durable surface-typed `ThreadAnchor` when a user drops a pin at `(worldX, worldY)`
  * on an infinite Paperclip HTML canvas, anchoring directly to the clicked element when available.
@@ -48,6 +56,8 @@ export function buildHtmlPinAnchor(params: {
   entityId: string | null;
   rects: Record<string, Box>;
   pcInterface: PcGraphInterface | null;
+  /** Active canvas entry `.pc` file where the pin was dropped (defaults to `pcInterface?.entry`). */
+  entryFile?: string | null;
   sourceId?: string | null;
   sourceFile?: string | null;
   elementLabel?: string | null;
@@ -60,6 +70,7 @@ export function buildHtmlPinAnchor(params: {
     entityId,
     rects,
     pcInterface,
+    entryFile: explicitEntryFile,
     sourceId,
     sourceFile,
     elementLabel,
@@ -67,14 +78,12 @@ export function buildHtmlPinAnchor(params: {
     pcTree,
   } = params;
   const entryComps = entryComponentsOf(pcInterface);
-  const entryFile = pcInterface?.entry ?? '';
+  const entryFile = explicitEntryFile || pcInterface?.entry || '';
 
-  // 1. Prefer the exact clicked element (from live hitTest or measured rects), otherwise fall back
-  //    to the smallest artboard frame containing the point.
-  let matchedKey: string | null = entityId ?? null;
-  let anchorBox: Box | null =
-    targetBox ?? (entityId && rects[entityId] ? rects[entityId]! : null);
-  if (!anchorBox) {
+  // Helper: find the smallest top-level artboard frame containing `(worldX, worldY)`.
+  const findContainingFrame = (): { key: string; box: Box } | null => {
+    let bestKey: string | null = null;
+    let bestBox: Box | null = null;
     let bestArea = Number.POSITIVE_INFINITY;
     for (const [key, box] of Object.entries(rects)) {
       if (!/^frame:\d+$/.test(key)) continue;
@@ -87,15 +96,31 @@ export function buildHtmlPinAnchor(params: {
         const area = Math.max(1, box.width * box.height);
         if (area < bestArea) {
           bestArea = area;
-          if (!matchedKey) matchedKey = key;
-          anchorBox = box;
+          bestKey = key;
+          bestBox = box;
         }
       }
     }
+    return bestKey && bestBox ? { key: bestKey, box: bestBox } : null;
+  };
+
+  // 1. Prefer the exact clicked element (from live hitTest or measured rects), otherwise fall back
+  //    to the smallest artboard frame containing the point.
+  let matchedKey: string | null = entityId ?? null;
+  let anchorBox: Box | null =
+    targetBox ?? (entityId && rects[entityId] ? rects[entityId]! : null);
+  const containingFrame = findContainingFrame();
+  if (!anchorBox && containingFrame) {
+    if (!matchedKey) matchedKey = containingFrame.key;
+    anchorBox = containingFrame.box;
   }
 
+  // Always scope `anchor.file` to the active canvas entry page where the pin lives so
+  // `selectVisiblePins` renders nested-instance pins on the board where they were dropped.
+  // Preserve `sourceFile` separately when the pinned element is defined in an imported `.pc` file.
   let component = '';
-  let file = sourceFile || entryFile;
+  let file = entryFile || sourceFile || '';
+  let resolvedSourceFile: string | null = sourceFile || null;
   let sourceIdHint: string | null = sourceId ?? null;
   let resolvedLabel: string | null = elementLabel ?? null;
   let localUv: [number, number] = [0.5, 0.5];
@@ -118,7 +143,7 @@ export function buildHtmlPinAnchor(params: {
       const comp = entryComps[Number(frameMatch[1])];
       if (comp) {
         component = comp.name;
-        if (!sourceFile) file = comp.file || entryFile;
+        if (!file) file = comp.file || entryFile;
         if (!sourceIdHint) sourceIdHint = comp.rootSourceId ?? null;
         if (!resolvedLabel) resolvedLabel = comp.name;
       }
@@ -128,15 +153,33 @@ export function buildHtmlPinAnchor(params: {
       if (treeHit) {
         if (!component && treeHit.component) component = treeHit.component;
         if (!sourceIdHint && treeHit.sourceId) sourceIdHint = treeHit.sourceId;
-        if (!sourceFile && treeHit.sourceFile) file = treeHit.sourceFile;
+        if (!resolvedSourceFile && treeHit.sourceFile) resolvedSourceFile = treeHit.sourceFile;
+        if (!file && treeHit.sourceFile) file = treeHit.sourceFile;
         if (!resolvedLabel && treeHit.label) resolvedLabel = treeHit.label;
       }
     }
   }
 
+  // For deep nested shadow elements inside imported component instances, resolve `component`
+  // from the enclosing entry artboard frame so pins stay resilient across edits.
+  if (!component && containingFrame) {
+    const frameMatch = /^frame:(\d+)$/.exec(containingFrame.key);
+    const comp = frameMatch ? entryComps[Number(frameMatch[1])] : undefined;
+    if (comp) {
+      component = comp.name;
+      if (!file) file = comp.file || entryFile;
+    }
+  }
+
+  const normFile = normalizePcFilePath(file);
+  const normSource = normalizePcFilePath(resolvedSourceFile);
+  const distinctSourceFile =
+    resolvedSourceFile && normSource && normSource !== normFile ? resolvedSourceFile : null;
+
   return {
     surface: 'html',
     file,
+    ...(distinctSourceFile ? { sourceFile: distinctSourceFile } : {}),
     component,
     sourceIdHint,
     instancePath: matchedKey,
@@ -213,7 +256,7 @@ export function readThreadAnchorTarget(
       entityId: anchor.instancePath ?? null,
       elementLabel: anchor.elementLabel ?? null,
       sourceId: anchor.sourceIdHint ?? null,
-      sourceFile: anchor.file || null,
+      sourceFile: anchor.sourceFile || anchor.file || null,
       component: anchor.component || null,
       localUv: anchor.localUv ?? null,
     };

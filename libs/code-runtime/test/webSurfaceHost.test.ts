@@ -234,12 +234,13 @@ test('createWebSurfaceHost enforces distinct-origin & token validation, replays 
     );
     assert.ok(facts.some((f) => f.kind === 'rectsUpdated'));
 
-    // 5. hitTest round-trips over CanvasBridge including surfaceId
+    // 5. hitTest round-trips over CanvasBridge including surfaceId and deep flag
     const hitPromise = host.interaction!.hitTest({
       requestId: 7,
       surfaceId: 'main',
       point: { x: 40, y: 35 },
-      intent: 'select',
+      intent: 'hover',
+      deep: true,
     });
     const lastSent = (env.postedToIframe[env.postedToIframe.length - 1]!.data as {
       message: StudioToSurfaceMessage;
@@ -250,7 +251,8 @@ test('createWebSurfaceHost enforces distinct-origin & token validation, replays 
       surfaceId: 'main',
       x: 40,
       y: 35,
-      intent: 'select',
+      intent: 'hover',
+      deep: true,
     });
 
     env.dispatchFromIframe(

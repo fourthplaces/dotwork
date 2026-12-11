@@ -593,6 +593,7 @@ impl SynthesisHost for NullSynthesisHost {
             model: String::new(),
             has_gemini: false,
             has_anthropic: false,
+            ..Default::default()
         }
     }
 

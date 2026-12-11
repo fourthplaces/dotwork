@@ -697,11 +697,19 @@ pub struct ParticipantFeatures {
 }
 
 /// Public snapshot of a live (Connected or Suspended) ParticipantSession in the workspace roster.
+fn default_participant_kind() -> ParticipantKind {
+    ParticipantKind::Human
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParticipantSession {
     pub session_id: String,
     pub principal: Principal,
+    /// Explicit participant role enum (`human` | `agent` | `tool`) — all participants share one
+    /// unified roster, cursor, spotlight, and presence protocol regardless of kind.
+    #[serde(default = "default_participant_kind")]
+    pub kind: ParticipantKind,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_hash: Option<String>,
@@ -731,6 +739,11 @@ pub struct ParticipantSession {
 pub struct HelloProfile {
     #[serde(default)]
     pub name: String,
+    /// Optional self-announced participant kind (`human` | `agent` | `tool`). Note: authorization
+    /// (`ChannelPolicy` / `ToolPolicy`) is ALWAYS derived from the transport/auth boundary, never
+    /// from this display/presence role enum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ParticipantKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_hash: Option<String>,
     #[serde(default)]
@@ -1482,7 +1495,94 @@ struct SessionEntry {
     resume_token: String,
     suspended_until_ms: Option<u64>,
     stateless: bool,
+    /// Optional explicit idle TTL (ms) for ephemeral/stateless participants (HTTP/MCP callers,
+    /// transient Swarm workers). `None` means persistent WS/gRPC lifecycle (or default stateless TTL).
+    ttl_ms: Option<u64>,
+    /// Optional rich `StudioFocus` snapshot (bounding `rects`, `live_ui`, `layers`, `locked_params`)
+    /// co-located with `VolatilePresenceFrame` so every participant shares one backing store.
+    focus_snapshot: Option<StudioFocus>,
+    /// Optional connection discriminator for multi-tab / concurrent-turn ephemeral participants.
+    connection_id: Option<String>,
     topics: HashSet<FeedTopic>,
+}
+
+fn ephemeral_roster_key(participant_id: &str, connection_id: Option<&str>) -> String {
+    match connection_id.filter(|c| !c.is_empty()) {
+        Some(conn) => format!("eph:{participant_id}::{conn}"),
+        None => format!("eph:{participant_id}"),
+    }
+}
+
+fn kind_from_badge(badge: PrincipalBadge) -> ParticipantKind {
+    match badge {
+        PrincipalBadge::Disk => ParticipantKind::Tool,
+        PrincipalBadge::Delegated => ParticipantKind::Agent,
+        PrincipalBadge::Local | PrincipalBadge::Guest => ParticipantKind::Human,
+    }
+}
+
+fn badge_from_kind(kind: ParticipantKind) -> PrincipalBadge {
+    match kind {
+        ParticipantKind::Human => PrincipalBadge::Local,
+        ParticipantKind::Agent => PrincipalBadge::Delegated,
+        ParticipantKind::Tool => PrincipalBadge::Disk,
+    }
+}
+
+fn build_volatile_frame_from_presence(
+    participant_id: &str,
+    focus: Option<&StudioFocus>,
+    activity: Option<&ParticipantActivity>,
+    now_ms: u64,
+) -> Option<VolatilePresenceFrame> {
+    if focus.is_none() && activity.is_none() {
+        return None;
+    }
+    let active_document = focus.and_then(|f| f.active_pc_path.clone());
+    let selection: Vec<String> = focus
+        .map(|f| {
+            if !f.selected_entity_ids.is_empty() {
+                f.selected_entity_ids.clone()
+            } else if let Some(ref eid) = f.selected_entity_id {
+                vec![eid.clone()]
+            } else if let Some(ref lid) = f.selected_layer_id {
+                vec![lid.clone()]
+            } else {
+                Vec::new()
+            }
+        })
+        .unwrap_or_default();
+    let cursor = focus.and_then(|f| f.cursor).map(|[x, y]| CursorState {
+        x,
+        y,
+        visible: true,
+    });
+    let viewport = focus
+        .and_then(|f| f.viewport.as_ref())
+        .and_then(|v| serde_json::from_value::<ViewportState>(v.clone()).ok());
+    let session_activity = if let Some(act) = activity {
+        SessionActivity {
+            status: act.status,
+            scope: act.target_scope.as_ref().map(|scope| ActivityScope::Node {
+                document: active_document.clone().unwrap_or_default(),
+                source_id: scope.clone(),
+            }),
+            label: act.label.clone(),
+            expires_at_ms: None,
+        }
+    } else {
+        SessionActivity::default()
+    };
+    Some(VolatilePresenceFrame {
+        session_id: Some(participant_id.to_string()),
+        active_document,
+        selection,
+        cursor,
+        viewport,
+        activity: session_activity,
+        updated_at_ms: now_ms,
+        ..VolatilePresenceFrame::default()
+    })
 }
 
 /// Per-workspace live `SessionRoster` managing `Principal → Session → Channel` lifecycle,
@@ -1500,6 +1600,16 @@ pub struct JoinedChannel {
     pub resume_token: String,
     pub channel_id: String,
     pub resumed: bool,
+}
+
+/// Result of upserting an ephemeral or persistent participant's presence in [`SessionRoster`].
+/// Carries the exact `/channel` broadcast artifacts (`participant_joined` when newly inserted
+/// plus the canonical `VolatilePresenceFrame` for the 60Hz Volatile Lane).
+#[derive(Debug, Clone)]
+pub struct UpsertedPresence {
+    pub joined: bool,
+    pub session: ParticipantSession,
+    pub frame: Option<VolatilePresenceFrame>,
 }
 
 impl SessionRoster {
@@ -1609,9 +1719,14 @@ impl SessionRoster {
             self.pick_color(&format!("{}:{session_id}", principal.id))
         };
 
+        let kind = hello
+            .profile
+            .kind
+            .unwrap_or_else(|| kind_from_badge(principal.badge));
         let session = ParticipantSession {
             session_id: session_id.clone(),
             principal,
+            kind,
             name,
             avatar_hash: hello.profile.avatar_hash.clone(),
             color,
@@ -1630,6 +1745,9 @@ impl SessionRoster {
             resume_token: resume_token.clone(),
             suspended_until_ms: None,
             stateless: hello.stateless,
+            ttl_ms: None,
+            focus_snapshot: None,
+            connection_id: Some(channel_id.clone()),
             topics,
         };
         self.sessions.insert(session_id.clone(), entry);
@@ -1692,7 +1810,11 @@ impl SessionRoster {
                     continue;
                 }
             }
-            if entry.stateless {
+            if let Some(ttl) = entry.ttl_ms {
+                if now_ms.saturating_sub(entry.session.last_seen_ms) > ttl {
+                    to_evict.push(sid.clone());
+                }
+            } else if entry.stateless {
                 let idle = now_ms.saturating_sub(entry.session.last_seen_ms);
                 if idle >= STATELESS_EVICT_TTL_MS {
                     to_evict.push(sid.clone());
@@ -2628,34 +2750,276 @@ impl SessionRoster {
         }
     }
 
-    /// Project all connected `ParticipantSession`s into the unified `ParticipantPresence`
-    /// plane so `observe`, `session_brief`, Follow Mode, and canvas cursors share one truth.
-    pub fn to_participant_presences(&self) -> Vec<ParticipantPresence> {
+    /// Upsert an ephemeral/stateless participant (or enrich a matching live WS session's
+    /// `StudioFocus` snapshot in place) directly inside the unified `SessionRoster`.
+    pub fn upsert_participant_presence(
+        &mut self,
+        presence: ParticipantPresence,
+        now_ms: u64,
+    ) -> UpsertedPresence {
+        self.prune_expired(now_ms);
+        // If `presence.id` matches an already-connected persistent WS session, enrich it in place
+        // instead of creating a duplicate entry!
+        if let Some(entry) = self.sessions.get_mut(&presence.id) {
+            if !entry.stateless {
+                entry.session.last_seen_ms = now_ms;
+                if !presence.name.trim().is_empty() {
+                    entry.session.name = presence.name.clone();
+                }
+                if let Some(ref f) = presence.focus {
+                    entry.focus_snapshot = Some(f.clone());
+                }
+                if let Some(frame) = build_volatile_frame_from_presence(
+                    &entry.session.session_id,
+                    presence.focus.as_ref(),
+                    presence.activity.as_ref(),
+                    now_ms,
+                ) {
+                    if let Some(ref mut prev) = entry.session.presence {
+                        if frame.active_document.is_some() {
+                            prev.active_document = frame.active_document;
+                        }
+                        if !frame.selection.is_empty() {
+                            prev.selection = frame.selection;
+                        }
+                        if frame.cursor.is_some() {
+                            prev.cursor = frame.cursor;
+                        }
+                        if frame.viewport.is_some() {
+                            prev.viewport = frame.viewport;
+                        }
+                        if presence.activity.is_some() {
+                            prev.activity = frame.activity;
+                        }
+                        prev.updated_at_ms = now_ms;
+                    } else {
+                        entry.session.presence = Some(frame);
+                    }
+                }
+                return UpsertedPresence {
+                    joined: false,
+                    session: entry.session.clone(),
+                    frame: entry.session.presence.clone(),
+                };
+            }
+        }
+
+        let key = ephemeral_roster_key(&presence.id, presence.connection_id.as_deref());
+        let joined = !self.sessions.contains_key(&key);
+        let color = self
+            .sessions
+            .get(&key)
+            .map(|e| e.session.color.clone())
+            .unwrap_or_else(|| self.pick_color(&format!("{}:{}", presence.id, presence.name)));
+        let joined_at_ms = self
+            .sessions
+            .get(&key)
+            .map(|e| e.session.joined_at_ms)
+            .unwrap_or(now_ms);
+        let badge = badge_from_kind(presence.kind);
+        let policy = match presence.kind {
+            ParticipantKind::Human => ChannelPolicy::Owner,
+            ParticipantKind::Agent | ParticipantKind::Tool => ChannelPolicy::Editor,
+        };
+        let frame = build_volatile_frame_from_presence(
+            &presence.id,
+            presence.focus.as_ref(),
+            presence.activity.as_ref(),
+            now_ms,
+        );
+        let session = ParticipantSession {
+            session_id: presence.id.clone(),
+            principal: Principal {
+                id: presence.id.clone(),
+                policy,
+                on_behalf_of: None,
+                badge,
+            },
+            kind: presence.kind,
+            name: presence.name,
+            avatar_hash: None,
+            color,
+            capabilities: vec!["headless".to_string()],
+            features: ParticipantFeatures::default(),
+            state: SessionLifecycleState::Connected,
+            channel_id: presence.connection_id.clone(),
+            window_id: None,
+            window_bound: false,
+            joined_at_ms,
+            last_seen_ms: now_ms,
+            presence: frame.clone(),
+        };
+        self.sessions.insert(
+            key,
+            SessionEntry {
+                session: session.clone(),
+                resume_token: String::new(),
+                suspended_until_ms: None,
+                stateless: true,
+                ttl_ms: presence.ttl_ms,
+                focus_snapshot: presence.focus,
+                connection_id: presence.connection_id,
+                topics: default_topics().into_iter().collect(),
+            },
+        );
+        UpsertedPresence {
+            joined,
+            session,
+            frame,
+        }
+    }
+
+    /// Atomically update a participant's activity while preserving any active canvas focus/cursor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn patch_participant_activity(
+        &mut self,
+        participant_id: &str,
+        connection_id: Option<&str>,
+        kind: ParticipantKind,
+        name: String,
+        activity: ParticipantActivity,
+        ttl_ms: Option<u64>,
+        now_ms: u64,
+    ) -> UpsertedPresence {
+        self.prune_expired(now_ms);
+        let key = ephemeral_roster_key(participant_id, connection_id);
+        let existing_focus = self
+            .sessions
+            .get(&key)
+            .or_else(|| self.sessions.get(participant_id))
+            .and_then(|e| e.focus_snapshot.clone());
+        self.upsert_participant_presence(
+            ParticipantPresence {
+                id: participant_id.to_string(),
+                connection_id: connection_id.map(str::to_string),
+                kind,
+                name,
+                focus: existing_focus,
+                activity: Some(activity),
+                updated_at_ms: now_ms,
+                ttl_ms,
+            },
+            now_ms,
+        )
+    }
+
+    /// Remove all roster entries belonging to `participant_id` (both persistent & ephemeral).
+    pub fn remove_participant(&mut self, participant_id: &str) -> bool {
+        let keys: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(k, e)| k.as_str() == participant_id || e.session.session_id == participant_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut removed = false;
+        for k in keys {
+            if self.evict_session(&k).is_some() {
+                removed = true;
+            }
+        }
+        removed
+    }
+
+    /// Remove one connection-scoped ephemeral participant entry without disturbing sibling turns/tabs.
+    pub fn remove_participant_connection(
+        &mut self,
+        participant_id: &str,
+        connection_id: Option<&str>,
+    ) -> bool {
+        let key = ephemeral_roster_key(participant_id, connection_id);
+        if self.evict_session(&key).is_some() {
+            return true;
+        }
+        if connection_id.is_none() && self.evict_session(participant_id).is_some() {
+            return true;
+        }
+        false
+    }
+
+    /// Return the most recently active human participant's `StudioFocus`, if any.
+    pub fn primary_human_focus(&self, now_ms: u64) -> Option<StudioFocus> {
+        self.sessions
+            .values()
+            .filter(|e| {
+                e.session.state == SessionLifecycleState::Connected
+                    && e.session.kind == ParticipantKind::Human
+                    && !Self::is_entry_expired(e, now_ms)
+                    && (e.focus_snapshot.is_some() || e.session.presence.is_some())
+            })
+            .max_by_key(|e| e.session.last_seen_ms)
+            .and_then(|e| Self::entry_focus(e))
+    }
+
+    /// Return the current `StudioFocus` for one participant `id` (if connected & non-expired).
+    pub fn participant_focus(&self, participant_id: &str, now_ms: u64) -> Option<StudioFocus> {
+        self.sessions
+            .values()
+            .filter(|e| {
+                e.session.session_id == participant_id
+                    && e.session.state == SessionLifecycleState::Connected
+                    && !Self::is_entry_expired(e, now_ms)
+            })
+            .max_by_key(|e| e.session.last_seen_ms)
+            .and_then(Self::entry_focus)
+    }
+
+    fn is_entry_expired(entry: &SessionEntry, now_ms: u64) -> bool {
+        if let Some(ttl) = entry.ttl_ms {
+            return now_ms.saturating_sub(entry.session.last_seen_ms) > ttl;
+        }
+        if entry.stateless {
+            return now_ms.saturating_sub(entry.session.last_seen_ms) >= STATELESS_EVICT_TTL_MS;
+        }
+        false
+    }
+
+    fn entry_focus(entry: &SessionEntry) -> Option<StudioFocus> {
+        let has_pres_focus = entry.session.presence.as_ref().is_some_and(|pres| {
+            pres.active_document.is_some()
+                || !pres.selection.is_empty()
+                || pres.cursor.as_ref().is_some_and(|c| c.visible)
+                || pres.viewport.is_some()
+        });
+        let mut focus = match &entry.focus_snapshot {
+            Some(snap) => snap.clone(),
+            None if has_pres_focus => StudioFocus::default(),
+            None => return None,
+        };
+        if let Some(ref pres) = entry.session.presence {
+            if let Some(ref doc) = pres.active_document {
+                focus.active_pc_path = Some(doc.clone());
+            }
+            if !pres.selection.is_empty() && focus.selected_entity_id.is_none() {
+                focus.selected_entity_id = pres.selection.first().cloned();
+            }
+            if let Some(ref cur) = pres.cursor {
+                if cur.visible {
+                    focus.cursor = Some([cur.x, cur.y]);
+                }
+            }
+            if focus.viewport.is_none() {
+                focus.viewport = pres
+                    .viewport
+                    .as_ref()
+                    .and_then(|vp| serde_json::to_value(vp).ok());
+            }
+        }
+        Some(focus)
+    }
+
+    /// Project all active `ParticipantSession`s (humans, AI agents, MCP subagents, Swarm workers,
+    /// and tools) from ONE unified `SessionRoster` into `ParticipantPresence`.
+    pub fn to_participant_presences(&self, now_ms: u64) -> Vec<ParticipantPresence> {
         let mut out = Vec::new();
         for entry in self.sessions.values() {
             if entry.session.state != SessionLifecycleState::Connected {
                 continue;
             }
-            let kind = match entry.session.principal.badge {
-                PrincipalBadge::Disk => ParticipantKind::Tool,
-                PrincipalBadge::Delegated => ParticipantKind::Agent,
-                PrincipalBadge::Local | PrincipalBadge::Guest => ParticipantKind::Human,
-            };
-            let (focus, activity, updated_at_ms) = if let Some(ref pres) = entry.session.presence {
-                let focus = StudioFocus {
-                    active_pc_path: pres.active_document.clone(),
-                    selected_entity_id: pres.selection.first().cloned(),
-                    cursor: pres
-                        .cursor
-                        .as_ref()
-                        .filter(|c| c.visible)
-                        .map(|c| [c.x, c.y]),
-                    viewport: pres
-                        .viewport
-                        .as_ref()
-                        .and_then(|vp| serde_json::to_value(vp).ok()),
-                    ..StudioFocus::default()
-                };
+            if Self::is_entry_expired(entry, now_ms) {
+                continue;
+            }
+            let focus = Self::entry_focus(entry);
+            let (activity, updated_at_ms) = if let Some(ref pres) = entry.session.presence {
                 let act = if let Some(ref typing) = pres.typing {
                     ParticipantActivity {
                         status: ActivityStatus::Typing,
@@ -2666,22 +3030,24 @@ impl SessionRoster {
                     Self::to_legacy_activity(&pres.activity)
                 };
                 (
-                    Some(focus),
                     Some(act),
                     pres.updated_at_ms.max(entry.session.last_seen_ms),
                 )
             } else {
-                (None, None, entry.session.last_seen_ms)
+                (None, entry.session.last_seen_ms)
             };
             out.push(ParticipantPresence {
                 id: entry.session.session_id.clone(),
-                connection_id: entry.session.channel_id.clone(),
-                kind,
+                connection_id: entry
+                    .connection_id
+                    .clone()
+                    .or_else(|| entry.session.channel_id.clone()),
+                kind: entry.session.kind,
                 name: entry.session.name.clone(),
                 focus,
                 activity,
                 updated_at_ms,
-                ttl_ms: None,
+                ttl_ms: entry.ttl_ms,
             });
         }
         out

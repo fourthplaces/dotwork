@@ -84,6 +84,7 @@ impl DesignerProvider for ChaosDesigner {
             model: "gemini-2.5-pro-chaos".into(),
             has_gemini: true,
             has_anthropic: false,
+            ..Default::default()
         }
     }
 

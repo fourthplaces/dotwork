@@ -2383,6 +2383,7 @@ async fn ai_interactivity_brief_simulate_input_and_paint_asset_roundtrip() {
                 model: "mock-painter".to_string(),
                 has_gemini: false,
                 has_anthropic: false,
+                ..Default::default()
             }
         }
         fn turn<'a>(&'a self, _input: &'a DesignerTurnInput) -> DesignerFuture<'a> {
@@ -2606,6 +2607,7 @@ async fn structural_variations_and_multistep_chat_agent_loop_roundtrip() {
                 model: "scripted-agent".to_string(),
                 has_gemini: false,
                 has_anthropic: false,
+                ..Default::default()
             }
         }
         fn turn<'a>(&'a self, _input: &'a DesignerTurnInput) -> DesignerFuture<'a> {

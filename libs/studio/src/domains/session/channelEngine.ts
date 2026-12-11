@@ -51,6 +51,18 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
   // Buffer newest volatile frame per sessionId so out-of-order Volatile-before-Durable
   // (`presence_volatile` arriving 1ms before `participant_joined`) never drops a pointer or cursor.
   const latestVolatileBySid = new Map<string, { frame: Record<string, unknown>; seenAtMs: number }>();
+  const settleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const schedulePendingRemoval = (id: string) => {
+    const prevTimer = settleTimers.get(id);
+    if (prevTimer) clearTimeout(prevTimer);
+    settleTimers.set(
+      id,
+      setTimeout(() => {
+        settleTimers.delete(id);
+        dispatch({ type: 'session/pendingArtboardRemoved', id });
+      }, 380),
+    );
+  };
   let channel: WorkspaceChannelClient | null = null;
   let lastSentFollowTarget: string | null = null;
 
@@ -160,6 +172,65 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
         dispatch({ type: 'session/doodleCleared', docPath });
         return;
       }
+      if (ev.eventType === 'agent_frame_started') {
+        const p = ev.payload;
+        const id = typeof p.id === 'string' ? p.id : '';
+        const name = typeof p.name === 'string' ? p.name : id;
+        const file = typeof p.file === 'string' ? p.file : null;
+        const agentName = typeof p.agentName === 'string' ? p.agentName : 'AI Agent';
+        const model = typeof p.model === 'string' ? p.model : null;
+        const label = typeof p.label === 'string' ? p.label : null;
+        const rawFrame = Array.isArray(p.frame) ? p.frame : null;
+        const frame: [number, number, number, number] | null =
+          rawFrame &&
+          rawFrame.length === 4 &&
+          rawFrame.every((n) => typeof n === 'number' && Number.isFinite(n))
+            ? [rawFrame[0] as number, rawFrame[1] as number, rawFrame[2] as number, rawFrame[3] as number]
+            : null;
+        if ((id || name) && frame) {
+          dispatch({
+            type: 'session/pendingArtboardUpserted',
+            artboard: {
+              id: id || name,
+              name: name || id,
+              file,
+              frame,
+              agentName,
+              model,
+              label,
+              phase: 'loading',
+              startedAtMs: Date.now(),
+            },
+          });
+        }
+        return;
+      }
+      if (ev.eventType === 'agent_frame_settled') {
+        const p = ev.payload;
+        const id =
+          typeof p.id === 'string' && p.id
+            ? p.id
+            : typeof p.name === 'string'
+              ? p.name
+              : '';
+        if (id) {
+          dispatch({ type: 'session/pendingArtboardSettled', id });
+          schedulePendingRemoval(id);
+        }
+        return;
+      }
+      if (ev.eventType === 'shotgun_slice_ready') {
+        const p = ev.payload;
+        const runId = typeof p.runId === 'string' ? p.runId : '';
+        const workerId = typeof p.workerId === 'string' ? p.workerId : '';
+        const name = typeof p.name === 'string' ? p.name : workerId;
+        if (runId && (workerId || name)) {
+          const slotId = `${runId}:${workerId || name}`;
+          dispatch({ type: 'session/pendingArtboardSettled', id: slotId });
+          schedulePendingRemoval(slotId);
+        }
+        return;
+      }
       if (ev.eventType === 'synthesis_progress') {
         const p = ev.payload;
         if (p && typeof p.label === 'string') {
@@ -231,12 +302,29 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
   channel.connect();
 
   return {
-    handleEvent(_event, state) {
+    handleEvent(event, state) {
+      if (event.type === 'session/pendingArtboardSettled') {
+        schedulePendingRemoval(event.id);
+      } else if (event.type === 'session/pcTreeUpdated') {
+        for (const item of state.session.pendingArtboards) {
+          if (item.phase === 'settling') {
+            schedulePendingRemoval(item.id);
+          }
+        }
+      } else if (event.type === 'session/pendingArtboardRemoved') {
+        const prevTimer = settleTimers.get(event.id);
+        if (prevTimer) {
+          clearTimeout(prevTimer);
+          settleTimers.delete(event.id);
+        }
+      }
       const fm = state.session.followMode;
       const desired = fm.kind === 'peer' && !fm.paused ? fm.peerId : null;
       syncFollowTargetToServer(desired);
     },
     dispose() {
+      for (const t of settleTimers.values()) clearTimeout(t);
+      settleTimers.clear();
       unbindChannel();
       channel?.dispose();
       channel = null;

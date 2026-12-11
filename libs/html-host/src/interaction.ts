@@ -843,6 +843,7 @@ export function createHtmlInteractionHost(opts: {
         return entry.nonBlockingOverlay;
       };
 
+      const deep = request.intent === 'deep-select' || Boolean(request.deep);
       const topEntry = combined[combined.length - 1]!;
       let mountIdx = -1;
       for (let i = combined.length - 1; i >= 0; i--) {
@@ -853,7 +854,7 @@ export function createHtmlInteractionHost(opts: {
           mountIdx = i;
           break;
         }
-        if (request.intent !== 'deep-select') {
+        if (!deep) {
           let blockedByForeground = false;
           for (let j = i + 1; j < combined.length; j++) {
             const above = combined[j]!;
@@ -893,7 +894,7 @@ export function createHtmlInteractionHost(opts: {
 
           if (
             liveMount?.host?.interaction?.hitTest &&
-            (request.intent === 'deep-select' || (request.intent === 'drill-in' && alreadyInMount))
+            (deep || (request.intent === 'drill-in' && alreadyInMount))
           ) {
             const mountId =
               liveMount.virtId || mountCand.ref.virtId || mountCand.ref.sourceId || mountCand.ref.runtimeId;
@@ -905,7 +906,7 @@ export function createHtmlInteractionHost(opts: {
             if (tunneled) return tunneled;
           }
           // Shallow selection stops cleanly at the `<Mount>` boundary.
-          if (request.intent !== 'deep-select') {
+          if (!deep) {
             return {
               requestId: request.requestId,
               revision,
@@ -917,7 +918,7 @@ export function createHtmlInteractionHost(opts: {
       }
 
       // 4. 4-Tier Figma / Paperclip selection priority:
-      //    - `deep-select` (Cmd-click): always pick deepest leaf candidate.
+      //    - `deep-select` (Cmd-click) or `deep: true` (e.g., AI comment mode): always pick deepest leaf candidate.
       //    - `drill-in` (double-click): step one level deeper from currentSelection in merged path
       //      (allowing drill-in from Instance -> InstanceSlot even when filled!).
       //    - `hover` / `select`:
@@ -939,7 +940,7 @@ export function createHtmlInteractionHost(opts: {
         if (curIdx >= 0 && curIdx < path.length - 1) {
           winning = path[curIdx + 1]!;
         }
-      } else if (request.intent !== 'deep-select') {
+      } else if (!deep) {
         const deepestEl = [...path].reverse().find((c) => c.role !== 'slot') ?? null;
         const isCallerChild =
           deepestEl !== null &&
@@ -1312,9 +1313,13 @@ export function createHtmlInteractionHost(opts: {
       const tokens = surface.getCurrentTokens();
       const overlays: OverlayPrimitive[] = [];
       const b = fromRect.bounds;
+      const lazyInsets =
+        fromRect.padding || fromRect.margin
+          ? { padding: fromRect.padding, margin: fromRect.margin }
+          : surface.measureNodeBoxInsets(request.from.virtId ?? fromRect.nodeId);
 
       // 1. Padding bands (green translucent insets inside `from`)
-      const pad = fromRect.padding;
+      const pad = lazyInsets.padding;
       if (pad) {
         if (pad.top > 0) {
           overlays.push({
@@ -1370,7 +1375,7 @@ export function createHtmlInteractionHost(opts: {
       }
 
       // 2. Margin bands (amber translucent outsets outside `from`)
-      const mar = fromRect.margin;
+      const mar = lazyInsets.margin;
       if (mar) {
         if (mar.top > 0) {
           overlays.push({

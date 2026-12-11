@@ -160,6 +160,7 @@ import {
   selectActiveScope,
   selectActiveVariantCombo,
   selectEntityRows,
+  selectMultiSelectedItems,
   selectNodeDisplayLabel,
   selectInspectorSections,
   selectScopedNotes,
@@ -196,6 +197,7 @@ export function RightPanel(props: {
   const sessionSources = useDotwork((s) => s.stage.sessionSources);
   const staging = useDotwork((s) => s.session.staging);
   const liveAgentSteps = useDotwork((s) => s.session.liveAgentSteps);
+  const activeSwarm = useDotwork((s) => s.session.activeSwarm);
   const scope = useDotwork(selectActiveScope);
   const notes = useDotwork(selectScopedNotes);
   const inspectorSections = useDotwork(selectInspectorSections);
@@ -203,6 +205,8 @@ export function RightPanel(props: {
   const turn = useDotwork((s) => s.designer.turn);
   const responderMode = useDotwork((s) => s.designer.responderMode);
   const designerReady = useDotwork((s) => s.designer.ready);
+  const availableModels = useDotwork((s) => s.designer.availableModels);
+  const runSettings = useDotwork((s) => s.designer.runSettings);
   const queuedMessages = useDotwork((s) => s.designer.queuedMessages);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const readCursorsByThread = useDotwork((s) => s.session.readCursorsByThread);
@@ -215,22 +219,7 @@ export function RightPanel(props: {
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
   const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
   const isMultiSelect = selectedEntityIds.length > 1;
-  const multiSelectedItems = useDotwork((s) => {
-    const ids = s.selection.entityIds;
-    if (ids.length <= 1) return [];
-    return ids.map((id) => {
-      const node = resolvePcNodeByRuntimeId(s.session.pcTree, id, s.stage.sceneIndex);
-      const label = selectNodeDisplayLabel(s, id) ?? node?.label ?? id;
-      const badge = node?.isFallbackPreview
-        ? 'read-only'
-        : node?.kind === 'slot' || node?.kind === 'insert'
-          ? 'slot'
-          : node?.isDocumentRoot
-            ? 'root'
-            : null;
-      return { id, label, badge };
-    });
-  });
+  const multiSelectedItems = useDotwork(selectMultiSelectedItems);
   const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
   const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
   const playtest = useDotwork((s) => s.stage.playtest);
@@ -1926,6 +1915,13 @@ export function RightPanel(props: {
         });
       }}
       onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
+      activeSwarm={activeSwarm}
+      onCancelSwarmWorker={(runId, workerId) =>
+        send({ type: 'ui/swarmWorkerCancelled', runId, workerId })
+      }
+      runSettings={runSettings}
+      availableModels={availableModels}
+      onUpdateRunSettings={(patch) => send({ type: 'ui/swarmSettingsUpdated', patch })}
       responderMode={responderMode}
       responderStatusLabel={(() => {
         const liveAgent = collaborators.find((c) => c.kind === 'agent');

@@ -22,9 +22,14 @@ import {
 import {
   isDomSurfaceProject,
   peerNameColor,
+  resolvePeerSelectionBoxes,
   resolveTargetSelectionBox,
 } from './peerSelection.ts';
-import { computeSmartFraming, type ViewportTransform } from './smartFraming.ts';
+import {
+  computeSafeViewportRect,
+  computeSmartFraming,
+  type ViewportTransform,
+} from './smartFraming.ts';
 import {
   createWebAttentionAdapter,
   type SurfaceAttentionAdapter,
@@ -75,12 +80,15 @@ export interface StudioAttentionHandle {
   handleUrlNavigation: (url: string) => boolean;
   onCollaboratorsChanged: () => void;
   onRectsCaptured: () => void;
+  syncFollowedPeerCamera: () => void;
   cancelGlide: () => void;
   dispose: () => void;
 }
 
 const DEFAULT_SEEN_FADE_MS = 5_500;
 const GLIDE_DURATION_MS = 260;
+const FOLLOW_GLIDE_DURATION_MS = 420;
+const FRAME_HEADER_STRIP_HEIGHT = 28;
 
 function normalizePath(p?: string | null): string | null {
   if (!p) return null;
@@ -150,7 +158,7 @@ export function createStudioAttentionController(
     }
   };
 
-  const glideToTransform = (target: ViewportTransform) => {
+  const glideToTransform = (target: ViewportTransform, durationMs = GLIDE_DURATION_MS) => {
     cancelGlide();
     const cur = deps.getState().canvas.transform;
     if (
@@ -162,11 +170,135 @@ export function createStudioAttentionController(
       deps.dispatch({ type: 'canvas/transformSet', transform: target });
       return;
     }
-    cancelActiveGlide = adapter.animateTransform(cur, target, GLIDE_DURATION_MS, (transform) => {
+    cancelActiveGlide = adapter.animateTransform(cur, target, durationMs, (transform) => {
       if (!disposed) {
         deps.dispatch({ type: 'canvas/transformSet', transform });
       }
     });
+  };
+
+  let lastFollowGlideKey: string | null = null;
+
+  const computeFollowedPeerTargetTransform = (
+    st: DotworkState,
+  ): { key: string; transform: ViewportTransform } | null => {
+    const fm = st.session.followMode;
+    const followId =
+      fm.kind === 'peer'
+        ? fm.paused
+          ? null
+          : fm.peerId
+        : fm.kind === 'auto'
+          ? fm.paused
+            ? null
+            : fm.activePeerId
+          : st.session.followingPeerId;
+    if (!followId) return null;
+    const peer = st.session.collaborators.find((p) => p.id === followId);
+    if (!peer) return null;
+
+    const proj = st.workspace.projects.find((p) => p.id === st.workspace.openProjectId);
+    const resolved = resolvePeerSelectionBoxes({
+      collaborators: st.session.collaborators,
+      rects: st.stage.rects,
+      pcInterface: st.stage.pcInterface,
+      entities: st.stage.entities,
+      isSurfaceEngine: isDomSurfaceProject(proj),
+      stageSize: st.canvas.size,
+    }).find((p) => p.peerId === followId);
+
+    const peerTargetId =
+      peer.focus?.selectedEntityId ??
+      peer.focus?.selectedLayerId ??
+      peer.activity?.targetScope ??
+      null;
+    const activeDoc = normalizePath(st.session.activePcPath);
+    const matchedPending = st.session.pendingArtboards.find((p) => {
+      const pDoc = normalizePath(p.file);
+      if (activeDoc && pDoc && pDoc !== activeDoc) return false;
+      if (peerTargetId && (p.name === peerTargetId || p.id === peerTargetId)) return true;
+      return p.phase === 'loading' && p.agentName === peer.name;
+    });
+
+    const targetBox: Box | null = matchedPending
+      ? {
+          x: matchedPending.frame[0],
+          y: matchedPending.frame[1] - FRAME_HEADER_STRIP_HEIGHT,
+          width: matchedPending.frame[2],
+          height: matchedPending.frame[3] + FRAME_HEADER_STRIP_HEIGHT,
+        }
+      : resolved
+        ? {
+            x: resolved.box.x,
+            y: resolved.box.y - FRAME_HEADER_STRIP_HEIGHT,
+            width: resolved.box.width,
+            height: resolved.box.height + FRAME_HEADER_STRIP_HEIGHT,
+          }
+        : null;
+
+    if (targetBox && targetBox.width > 0 && targetBox.height > 0) {
+      const safe = computeSafeViewportRect(st.canvas.size, {
+        leftOpen: st.workspace.leftPanelOpen,
+        rightOpen: st.workspace.rightPanelOpen,
+        leftWidth: st.workspace.leftPanelWidth,
+        rightWidth: st.workspace.rightPanelWidth,
+      });
+      const fitZ = Math.min(
+        1,
+        (safe.width * 0.86) / targetBox.width,
+        (safe.height * 0.84) / targetBox.height,
+      );
+      const z = Math.max(0.1, Math.min(8, Number(fitZ.toFixed(3))));
+      const cx = targetBox.x + targetBox.width / 2;
+      const cy = targetBox.y + targetBox.height / 2;
+      const transform: ViewportTransform = {
+        x: Math.round(safe.centerX - cx * z),
+        y: Math.round(safe.centerY - cy * z),
+        z,
+      };
+      const key = `${followId}|${Math.round(targetBox.x)}|${Math.round(targetBox.y)}|${Math.round(targetBox.width)}|${Math.round(targetBox.height)}|${Math.round(safe.width)}|${Math.round(safe.height)}`;
+      return { key, transform };
+    }
+
+    const vp = peer.focus?.viewport;
+    if (
+      vp &&
+      typeof vp.x === 'number' &&
+      typeof vp.y === 'number' &&
+      typeof vp.zoom === 'number' &&
+      Number.isFinite(vp.x) &&
+      Number.isFinite(vp.y) &&
+      Number.isFinite(vp.zoom) &&
+      vp.zoom > 0
+    ) {
+      const peerW = Math.max(240, vp.width || 1000);
+      const peerH = Math.max(200, vp.height || 700);
+      const worldCenterX = (peerW / 2 - vp.x) / vp.zoom;
+      const worldCenterY = (peerH / 2 - vp.y) / vp.zoom;
+      const myW = Math.max(240, st.canvas.size.width || 1000);
+      const myH = Math.max(200, st.canvas.size.height || 700);
+      const z = Math.max(0.1, Math.min(8, vp.zoom));
+      const transform: ViewportTransform = {
+        x: Math.round(myW / 2 - worldCenterX * z),
+        y: Math.round(myH / 2 - worldCenterY * z),
+        z,
+      };
+      const key = `${followId}|vp|${transform.x}|${transform.y}|${z.toFixed(3)}`;
+      return { key, transform };
+    }
+    return null;
+  };
+
+  const syncFollowedPeerCamera = () => {
+    const st = deps.getState();
+    const next = computeFollowedPeerTargetTransform(st);
+    if (!next) {
+      lastFollowGlideKey = null;
+      return;
+    }
+    if (next.key === lastFollowGlideKey) return;
+    lastFollowGlideKey = next.key;
+    glideToTransform(next.transform, FOLLOW_GLIDE_DURATION_MS);
   };
 
   const pushBackSnapshot = () => {
@@ -886,6 +1018,7 @@ export function createStudioAttentionController(
         });
       }
     },
+    syncFollowedPeerCamera,
     cancelGlide,
     dispose() {
       disposed = true;

@@ -1079,6 +1079,23 @@ pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "dotwork_reserve_frame",
+            "description": "Reserve a non-overlapping artboard slot on the live canvas and display an honest Artboard Preloader while synthesizing a screen (settled automatically when `dotwork_upsert_ui_slices` commits that component).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "name": { "type": "string", "description": "Component/artboard name being generated (e.g. `\"OndaEqualizer\"`)." },
+                    "file": { "type": "string", "description": "Optional target `.pc` file (defaults to active session entry)." },
+                    "frame": { "type": "array", "items": { "type": "number" }, "description": "Optional `[x, y, width, height]` hint (auto-placed non-overlapping if colliding)." },
+                    "workerName": { "type": "string", "description": "Optional agent display name shown in the preloader badge." },
+                    "model": { "type": "string", "description": "Optional model label shown in the preloader badge." },
+                    "label": { "type": "string", "description": "Optional concise progress caption (e.g. `\"Synthesizing 10-band EQ…\"`)." }
+                },
+                "required": ["sessionId", "name"]
+            }
+        }),
+        json!({
             "name": "dotwork_upsert_ui_slices",
             "description": "Pure zero-LLM UI slice committer for external agents (Claude Code / Antigravity / Cursor): non-destructively merges shared `target any` tokens/dark overrides and cross-target `imports` (`./brushwork.pc`, `../engines/liquid-glass/scene.pc`), then compiles & commits 1..N component slices (native `.pc` for any target/engine OR optional `html` dialect) atomically via disjoint `MutationOp::UpsertComponentSource`.",
             "inputSchema": {
@@ -1089,29 +1106,47 @@ pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value
                     "file": { "type": "string", "description": "Optional target `.pc` file (defaults to active session entry)." },
                     "tokensFile": { "type": "string", "description": "Optional shared tokens file (defaults to `tokens.pc` / `theme.pc`, created as `target any`)." },
                     "foundation": { "type": "object", "description": "Optional `{ themeTokens, darkOverrides, imports }` merged non-destructively." },
-                    "slices": { "type": "array", "items": { "type": "object" }, "description": "Component slices: `[{ name, source: { dialect: \"pc\"|\"html\", source: \"...\" }, frame?, props?, variants?, imports? }]`." },
-                    "baseRev": { "type": "integer" }
+                    "slices": { "type": "array", "items": { "type": "object" }, "description": "Component slices: `[{ name, source: { dialect: \"pc\"|\"html\", source: \"...\" }, frame?, props?, variants?, imports? }]`. New components with colliding frames are automatically placed non-overlapping." },
+                    "baseRev": { "type": "integer" },
+                    "workerName": { "type": "string", "description": "Optional subagent display name (e.g. `\"Sidebar Agent\"`) when multiplexing parallel subagents over one MCP connection — gives each subagent its own colored canvas cursor and undo attribution." }
                 },
                 "required": ["sessionId"]
             }
         }),
         json!({
             "name": "dotwork_shotgun",
-            "description": "Pipelined parallel Shotgun UI synthesis: reads the <20ms Zoom-0 Live AST Map, streams 1 smart-tier NDJSON Architect plan, launches fast-tier KV-cached workers the instant each slice line arrives, and commits every slice live via `dotwork_upsert_ui_slices` without clobbering concurrent Studio edits.",
+            "description": "Pipelined parallel Shotgun/Swarm UI synthesis supporting `divide_and_conquer` (Architect decomposes slices for parallel workers), `separate_versions` (2..6 competing side-by-side versions with optional per-worker models), and `explore_variations` (iterative `layout`/`style`/`creative` exploration) — with live gliding AI cursors and per-worker cancellation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sessionId": { "type": "string" },
-                    "prompt": { "type": "string", "description": "Product/UI prompt to decompose and synthesize in parallel." },
+                    "prompt": { "type": "string", "description": "Product/UI prompt to decompose or explore in parallel." },
+                    "mode": { "type": "string", "enum": ["divide_and_conquer", "separate_versions", "explore_variations"], "description": "Swarm execution mode (default `divide_and_conquer`)." },
                     "target": { "type": "string", "description": "Optional target (`html`, `swiftui`, `compose`, `dotwork/brushwork`, `dotwork/skin`, `custom/*`)." },
                     "dialect": { "type": "string", "description": "Optional worker dialect: `pc` (native universal Paperclip) or `html` (fast-model HTML+Tailwind)." },
                     "file": { "type": "string", "description": "Optional target `.pc` file (defaults to active session entry)." },
                     "tokensFile": { "type": "string", "description": "Optional tokens file (defaults to `tokens.pc` or `theme.pc`)." },
-                    "maxWorkers": { "type": "integer", "description": "Max parallel slice workers (default 8, max 16)." },
-                    "planOnly": { "type": "boolean", "description": "If true, return only the Architect blueprint without spawning workers." },
+                    "maxWorkers": { "type": "integer", "description": "Parallel worker or version count (default 8 for divide_and_conquer, 2 for separate_versions, 3 for explore_variations)." },
+                    "workerModels": { "type": "array", "items": { "type": "string" }, "description": "Optional per-worker model specs (e.g. `[\"gemini:gemini-2.5-flash\", \"anthropic:claude-haiku-4-5\"]`)." },
+                    "variationAxis": { "type": "string", "enum": ["layout", "style", "creative"], "description": "Variation axis used by `explore_variations` (default `layout`)." },
+                    "experimentBold": { "type": "boolean", "description": "Encourage bolder creative direction while honoring explicit instructions & tokens." },
+                    "planOnly": { "type": "boolean", "description": "If true, return only the blueprint without spawning workers." },
                     "context": { "type": "string", "description": "Optional recent conversation / selection / layout context forwarded to Architect and workers." }
                 },
                 "required": ["sessionId", "prompt"]
+            }
+        }),
+        json!({
+            "name": "dotwork_shotgun_cancel",
+            "description": "Cancel either a single in-flight Shotgun worker (`workerId`) or an entire active Shotgun swarm wave on a session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "runId": { "type": "string", "description": "Optional Shotgun run ID (defaults to active run on the session)." },
+                    "workerId": { "type": "string", "description": "Optional single worker ID (e.g. `worker-1`) to stop only that worker while siblings continue." }
+                },
+                "required": ["sessionId"]
             }
         }),
         json!({
@@ -3897,11 +3932,158 @@ export default plugin;
             let result = store.pc_find(&sid, &query, limit, include_tokens)?;
             Ok(ToolReply::json(&serde_json::to_value(result).unwrap_or(Value::Null)))
         }
+        "dotwork_reserve_frame" => {
+            let sid = str_arg("sessionId")?;
+            let name = str_arg("name")?;
+            let req_file = args.get("file").and_then(Value::as_str);
+            let worker_name = args
+                .get("workerName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let model = args
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let label = args.get("label").and_then(Value::as_str);
+            let req_frame: Option<[f64; 4]> = args.get("frame").and_then(|v| {
+                let arr = v.as_array()?;
+                if arr.len() == 4 {
+                    Some([
+                        arr[0].as_f64()?,
+                        arr[1].as_f64()?,
+                        arr[2].as_f64()?,
+                        arr[3].as_f64()?,
+                    ])
+                } else {
+                    None
+                }
+            });
+            let (agent_id, conn_id, display_name) = if let Some(wn) = worker_name {
+                let slug: String = wn
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+                    .take(32)
+                    .collect();
+                (
+                    format!("{}:{slug}", ctx.actor.id),
+                    format!("{}:{slug}", ctx.connection_id),
+                    wn.to_string(),
+                )
+            } else {
+                (ctx.actor.id.clone(), ctx.connection_id.clone(), ctx.actor.name.clone())
+            };
+            let (file, placed) = store.reserve_agent_frame(
+                &sid,
+                &name,
+                req_file,
+                req_frame,
+                &agent_id,
+                Some(conn_id.as_str()),
+                &display_name,
+                model,
+                label,
+            )?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "id": name,
+                "name": name,
+                "file": file,
+                "frame": placed,
+                "agentName": display_name,
+            })))
+        }
         "dotwork_upsert_ui_slices" => {
             let sid = str_arg("sessionId")?;
+            let worker_name = args
+                .get("workerName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let (effective_actor, effective_conn) = if let Some(wn) = worker_name {
+                let slug: String = wn
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() {
+                            c.to_ascii_lowercase()
+                        } else {
+                            '-'
+                        }
+                    })
+                    .take(32)
+                    .collect();
+                (
+                    crate::reconciler::Actor::new(
+                        format!("{}:{slug}", ctx.actor.id),
+                        crate::observe::ParticipantKind::Agent,
+                        wn.to_string(),
+                    ),
+                    format!("{}:{slug}", ctx.connection_id),
+                )
+            } else {
+                (ctx.actor.clone(), ctx.connection_id.clone())
+            };
             let req: crate::UpsertUiSlicesRequest = serde_json::from_value(args.clone())
                 .map_err(|e| format!("Invalid dotwork_upsert_ui_slices args: {e}"))?;
-            let outcome = store.upsert_ui_slices(&sid, req, ctx.actor.clone())?;
+            // Project agent selection & focus before committing so Follow Mode stays anchored.
+            if let Some(first_slice) = req.slices.first() {
+                let pre_cursor = first_slice
+                    .frame
+                    .map(|[fx, fy, fw, fh]| [fx + fw * 0.25, fy + fh * 0.16]);
+                store.set_agent_cursor_connection(
+                    &sid,
+                    &effective_actor.id,
+                    Some(effective_conn.as_str()),
+                    &effective_actor.name,
+                    req.file.clone(),
+                    Some(first_slice.name.clone()),
+                    Some(first_slice.name.clone()),
+                    pre_cursor,
+                    ParticipantActivity {
+                        status: ActivityStatus::Editing,
+                        label: Some(format!("Designing {}…", first_slice.name)),
+                        target_scope: Some(first_slice.name.clone()),
+                    },
+                    Some(20_000),
+                );
+            }
+            let outcome = store.upsert_ui_slices(&sid, req, effective_actor.clone())?;
+            for committed in outcome.slices.iter().filter(|s| s.status == "committed") {
+                store.settle_agent_frame(
+                    &sid,
+                    &committed.name,
+                    &outcome.file,
+                    committed.frame,
+                    &effective_actor.name,
+                );
+            }
+            if let Some(last_ok) = outcome
+                .slices
+                .iter()
+                .rev()
+                .find(|s| s.status == "committed")
+            {
+                let explicit_cursor = last_ok
+                    .frame
+                    .map(|[fx, fy, fw, fh]| [fx + fw * 0.58, fy + fh * 0.28]);
+                store.set_agent_cursor_connection(
+                    &sid,
+                    &effective_actor.id,
+                    Some(effective_conn.as_str()),
+                    &effective_actor.name,
+                    Some(outcome.file.clone()),
+                    Some(last_ok.name.clone()),
+                    Some(last_ok.name.clone()),
+                    explicit_cursor,
+                    ParticipantActivity {
+                        status: ActivityStatus::Editing,
+                        label: Some(format!("Committed {}", last_ok.name)),
+                        target_scope: Some(last_ok.name.clone()),
+                    },
+                    Some(20_000),
+                );
+            }
             Ok(ToolReply::json(
                 &serde_json::to_value(outcome).unwrap_or(Value::Null),
             ))
@@ -3909,8 +4091,27 @@ export default plugin;
         "dotwork_shotgun" => {
             let sid = str_arg("sessionId")?;
             let prompt = str_arg("prompt")?;
+            let mode = args
+                .get("mode")
+                .and_then(|v| serde_json::from_value::<crate::ShotgunMode>(v.clone()).ok())
+                .unwrap_or_default();
+            let variation_axis = args
+                .get("variationAxis")
+                .and_then(|v| serde_json::from_value::<crate::VariationAxis>(v.clone()).ok())
+                .unwrap_or_default();
+            let worker_models: Vec<String> = args
+                .get("workerModels")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
             let req = crate::ShotgunRequest {
                 prompt,
+                mode,
                 target: args.get("target").and_then(Value::as_str).map(str::to_string),
                 file: args.get("file").and_then(Value::as_str).map(str::to_string),
                 tokens_file: args
@@ -3925,6 +4126,12 @@ export default plugin;
                     .get("maxWorkers")
                     .and_then(Value::as_u64)
                     .map(|n| n as usize),
+                worker_models,
+                variation_axis,
+                experiment_bold: args
+                    .get("experimentBold")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 plan_only: args
                     .get("planOnly")
                     .and_then(Value::as_bool)
@@ -3939,6 +4146,13 @@ export default plugin;
             Ok(ToolReply::json(
                 &serde_json::to_value(outcome).unwrap_or(Value::Null),
             ))
+        }
+        "dotwork_shotgun_cancel" => {
+            let sid = str_arg("sessionId")?;
+            let run_id = args.get("runId").and_then(Value::as_str);
+            let worker_id = args.get("workerId").and_then(Value::as_str);
+            let out = store.cancel_shotgun(&sid, run_id, worker_id)?;
+            Ok(ToolReply::json(&out))
         }
         "dotwork_pc_read_component" => {
             let sid = str_arg("sessionId")?;

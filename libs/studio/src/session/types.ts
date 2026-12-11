@@ -117,7 +117,10 @@ export interface RoomActor {
 export type ThreadAnchor =
   | {
       surface: 'html';
+      /** Owning canvas entry `.pc` file where the pin is displayed. */
       file: string;
+      /** Defining `.pc` file when the pinned nested element lives inside an imported component. */
+      sourceFile?: string | null;
       component: string;
       sourceIdHint?: string | null;
       instancePath?: string | null;
@@ -400,6 +403,25 @@ export interface StudioSessionSnapshot {
   idRemap?: Record<string, string>;
 }
 
+export interface DesignerModelOption {
+  id: string;
+  provider: string;
+  model: string;
+  label: string;
+  tier: string;
+}
+
+export type SwarmMode = 'auto' | 'divide_and_conquer' | 'separate_versions' | 'explore_variations';
+export type SwarmVariationAxis = 'layout' | 'style' | 'creative';
+
+export interface ChatRunSettings {
+  mode: SwarmMode;
+  count: number;
+  variationAxis: SwarmVariationAxis;
+  workerModels: string[];
+  experimentBold: boolean;
+}
+
 export interface StudioCapabilities {
   server: string;
   version: string;
@@ -409,8 +431,10 @@ export interface StudioCapabilities {
     ready: boolean;
     provider: string;
     model: string;
+    fastModel?: string;
     hasGemini: boolean;
     hasAnthropic: boolean;
+    availableModels?: DesignerModelOption[];
   };
   vision: {
     ready: boolean;

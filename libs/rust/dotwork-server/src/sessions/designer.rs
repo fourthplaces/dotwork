@@ -939,6 +939,7 @@ impl SessionStore {
                 None
             }
         };
+        let _ = self.cancel_shotgun(session_id, None, None);
         let rev = self
             .sessions
             .read()
@@ -994,6 +995,29 @@ impl SessionStore {
         mode: Option<&str>,
         explicit_style_id: Option<&str>,
         thread_id: Option<&str>,
+    ) -> Result<(ChatTurnOutcome, Value), String> {
+        self.designer_turn_with_run_settings(
+            session_id,
+            prompt,
+            frames_base64,
+            mode,
+            explicit_style_id,
+            thread_id,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn designer_turn_with_run_settings(
+        &self,
+        session_id: &str,
+        prompt: String,
+        frames_base64: Vec<String>,
+        mode: Option<&str>,
+        explicit_style_id: Option<&str>,
+        thread_id: Option<&str>,
+        run_settings: Option<ChatRunSettings>,
     ) -> Result<(ChatTurnOutcome, Value), String> {
         let now = now_epoch_ms();
         let (
@@ -1169,6 +1193,7 @@ impl SessionStore {
                     target_scope.clone(),
                     current_engine.clone(),
                     thread_id,
+                    run_settings.as_ref(),
                 )
                 .await
             {
@@ -1738,6 +1763,7 @@ impl SessionStore {
     /// action through the EXACT same canonical `crate::mcp::dispatch_session_tool` seam as `/mcp`
     /// (including `session_select` for Follow gliding, `dotwork_pc_stream`, `dotwork_pc_mutate`,
     /// `room_thread_*`, and `ToolPolicy::ScopedAgent` safety).
+    #[allow(clippy::too_many_arguments)]
     async fn run_chat_agent_loop(
         &self,
         session_id: &str,
@@ -1746,6 +1772,7 @@ impl SessionStore {
         target_scope: Option<String>,
         current_engine: Option<String>,
         thread_id: Option<&str>,
+        run_settings: Option<&ChatRunSettings>,
     ) -> Result<(ChatTurnOutcome, Value), String> {
         const MAX_AGENT_STEPS: usize = 7;
         const AGENT_SYSTEM_PROMPT: &str = r##"You are Dotwork Studio's interactive Design & Motion Agent — a live multiplayer member of this Design Room.
@@ -1927,7 +1954,10 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         && super::shotgun::pipeline_json_requires_interactive(p)
                 })
             });
-        let chat_route = if target_requires_interactive
+        let explicit_swarm_mode = run_settings.and_then(ChatRunSettings::explicit_shotgun_mode);
+        let chat_route = if explicit_swarm_mode.is_some() && !target_requires_interactive {
+            StudioChatRoute::Shotgun
+        } else if target_requires_interactive
             && matches!(raw_route, StudioChatRoute::Shotgun)
         {
             StudioChatRoute::FullAgent
@@ -2005,6 +2035,32 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 } else {
                     Some(ctx_parts.join("\n"))
                 };
+                let swarm_mode = explicit_swarm_mode.unwrap_or(ShotgunMode::DivideAndConquer);
+                let swarm_count = run_settings
+                    .and_then(|rs| rs.count)
+                    .or(Some(match swarm_mode {
+                        ShotgunMode::SeparateVersions => 2,
+                        ShotgunMode::ExploreVariations => 3,
+                        ShotgunMode::DivideAndConquer => 4,
+                    }));
+                let swarm_axis = run_settings
+                    .and_then(|rs| rs.variation_axis)
+                    .unwrap_or_default();
+                let swarm_models = run_settings
+                    .map(|rs| rs.worker_models.clone())
+                    .unwrap_or_default();
+                let swarm_bold = run_settings.is_some_and(|rs| rs.experiment_bold);
+                let planning_label = match swarm_mode {
+                    ShotgunMode::DivideAndConquer => "Planning parallel UI slices…".to_string(),
+                    ShotgunMode::SeparateVersions => format!(
+                        "Running {} competing versions…",
+                        swarm_count.unwrap_or(2)
+                    ),
+                    ShotgunMode::ExploreVariations => format!(
+                        "Exploring {} variations…",
+                        swarm_axis.as_str()
+                    ),
+                };
                 self.set_agent_activity_connection(
                     session_id,
                     &chat_ctx.actor.id,
@@ -2012,7 +2068,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                     &chat_ctx.actor.name,
                     ParticipantActivity {
                         status: ActivityStatus::Thinking,
-                        label: Some("Planning parallel UI slices…".to_string()),
+                        label: Some(planning_label),
                         target_scope: target_scope.clone(),
                     },
                     Some(90_000),
@@ -2021,9 +2077,13 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                     session_id,
                     ShotgunRequest {
                         prompt: prompt.to_string(),
+                        mode: swarm_mode,
                         target: Some(brief_target.to_string()),
                         file: Some(active_pc_file),
-                        max_workers: Some(4),
+                        max_workers: swarm_count,
+                        worker_models: swarm_models,
+                        variation_axis: swarm_axis,
+                        experiment_bold: swarm_bold,
                         context: shotgun_context,
                         ..Default::default()
                     },

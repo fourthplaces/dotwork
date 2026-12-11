@@ -90,6 +90,16 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
   let disposed = false;
   let unsubThreads: (() => void) | null = null;
   let unsubMessages: (() => void) | null = null;
+  const typingLastSentAt = new Map<string, number>();
+  const typingIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const clearTypingTimer = (threadId: string) => {
+    const t = typingIdleTimers.get(threadId);
+    if (t !== undefined) {
+      clearTimeout(t);
+      typingIdleTimers.delete(threadId);
+    }
+  };
 
   const client = deps.sessionClient ?? null;
   if (client) {
@@ -188,13 +198,42 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
       }
 
       if (event.type === 'ui/typingChanged' && deps.onRoomTyping) {
-        void deps
-          .onRoomTyping({ threadId: event.threadId, typing: event.typing })
-          .catch((err) => {
+        const { threadId, typing } = event;
+        const sendTyping = deps.onRoomTyping;
+        if (!typing) {
+          clearTypingTimer(threadId);
+          typingLastSentAt.delete(threadId);
+          void sendTyping({ threadId, typing: false }).catch((err) => {
             if (typeof console !== 'undefined' && console.warn) {
               console.warn('[roomEngine] typing failed', err);
             }
           });
+          return;
+        }
+        const now = Date.now();
+        const prev = typingLastSentAt.get(threadId) ?? 0;
+        if (now - prev >= 2000) {
+          typingLastSentAt.set(threadId, now);
+          void sendTyping({ threadId, typing: true }).catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] typing failed', err);
+            }
+          });
+        }
+        clearTypingTimer(threadId);
+        typingIdleTimers.set(
+          threadId,
+          setTimeout(() => {
+            typingIdleTimers.delete(threadId);
+            typingLastSentAt.delete(threadId);
+            if (disposed) return;
+            void sendTyping({ threadId, typing: false }).catch((err) => {
+              if (typeof console !== 'undefined' && console.warn) {
+                console.warn('[roomEngine] typing idle clear failed', err);
+              }
+            });
+          }, 2600),
+        );
         return;
       }
 
@@ -338,6 +377,9 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
     },
     dispose() {
       disposed = true;
+      for (const t of typingIdleTimers.values()) clearTimeout(t);
+      typingIdleTimers.clear();
+      typingLastSentAt.clear();
       unsubThreads?.();
       unsubMessages?.();
       unsubThreads = null;

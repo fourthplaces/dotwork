@@ -1,4 +1,4 @@
-import { useMemo, useReducer, useRef, useState } from 'react';
+import { memo, useMemo, useReducer, useRef, useState } from 'react';
 import type { LayerNode } from '@dotwork/stage-protocol';
 import { FloatingPanel } from '../../primitives/FloatingPanel.tsx';
 import { IconButton } from '../../primitives/IconButton.tsx';
@@ -80,7 +80,7 @@ export type {
   LeftSidebarSectionItem,
 };
 
-export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
+function LeftEntitiesPanelInner(props: LeftEntitiesPanelProps) {
   const [ui, dispatch] = useReducer(leftEntitiesUiReducer, INITIAL_LEFT_ENTITIES_UI);
   const [tabSelection, setTabSelection] = useState<{
     tab: 'layers' | 'files' | 'system';
@@ -1595,10 +1595,23 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                               ? (el) => {
                                   if (el && lastScrolledSigRef.current !== layerKey) {
                                     lastScrolledSigRef.current = layerKey;
-                                    el.scrollIntoView({
-                                      block: 'nearest',
-                                      behavior: 'smooth',
-                                    });
+                                    // Defer scrollIntoView out of React's commit phase to avoid forcing a
+                                    // synchronous full-document layout flush on every canvas click.
+                                    if (typeof requestAnimationFrame === 'function') {
+                                      requestAnimationFrame(() => {
+                                        if (el.isConnected) {
+                                          el.scrollIntoView({
+                                            block: 'nearest',
+                                            behavior: 'instant',
+                                          });
+                                        }
+                                      });
+                                    } else {
+                                      el.scrollIntoView({
+                                        block: 'nearest',
+                                        behavior: 'instant',
+                                      });
+                                    }
                                   }
                                 }
                               : undefined
@@ -2002,3 +2015,5 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
     </FloatingPanel>
   );
 }
+
+export const LeftEntitiesPanel = memo(LeftEntitiesPanelInner);

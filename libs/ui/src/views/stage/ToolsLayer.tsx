@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type {
   DragEvent as ReactDragEvent,
   MouseEvent as ReactMouseEvent,
@@ -27,6 +27,11 @@ import {
 } from './Selectable.tsx';
 import { toSurfacePoint } from './stageGeometry.ts';
 import { MarqueeOverlay, type LiveMarqueeState } from './MarqueeOverlay.tsx';
+import {
+  FrameHeadersLayer,
+  type DraggingFrameState,
+  type StageFrameHeader,
+} from './FrameHeadersLayer.tsx';
 import { MultiSelectionGroupBox, type GroupDragOffset } from './MultiSelectionGroupBox.tsx';
 import {
   createMarqueeController,
@@ -40,12 +45,7 @@ export type { StageDoodleStroke, StageDraftPin, StagePinItem };
 
 export const DOTWORK_COMPONENT_DRAG_MIME = 'application/x-dotwork-component';
 
-export type StageFrameHeader = {
-  id: string;
-  label: string;
-  box: Box;
-  selected?: boolean;
-};
+export type { StageFrameHeader };
 
 export type CanvasClickTarget = {
   ref?: NodeRef | null;
@@ -59,6 +59,8 @@ export type ToolsLayerProps = {
   stageSize: Size;
   transform: Transform;
   placingComment: boolean;
+  /** When true, hit-testing bypasses component-instance and `<Mount>` boundaries to outline & target every nested element (defaults to `placingComment`). */
+  deepHitTest?: boolean;
   /** Preview-only comment overlay mode: passes pointer input through to Preview unless placing a comment pin. */
   previewCommentOnly?: boolean;
   selected: { id: string; label: string; box: Box; rotationDeg?: number } | null;
@@ -75,6 +77,8 @@ export type ToolsLayerProps = {
   selectedRef?: NodeRef | null;
   /** Top-level artboard frame headers rendered cleanly above each frame (Paperclip/Figma style). */
   frameHeaders?: StageFrameHeader[];
+  /** Stage viewport dimensions from ResizeObserver state (used for zero-DOM-read viewport culling). */
+  viewportSize?: { width: number; height: number };
   /** Current document revision used to fence drop targets against mid-drag mutations. */
   documentRevision?: number;
   /** External drag source (set when dragging from Component Library while DataTransfer types are hidden during dragover). */
@@ -100,6 +104,21 @@ export type ToolsLayerProps = {
     label?: string | null;
     accentColor?: SelectableAccentColor;
   }>;
+  /** Honest architectural Artboard Preloaders for screens currently being synthesized by AI agents. */
+  pendingArtboards?: Array<{
+    id: string;
+    name: string;
+    box: Box;
+    agentName: string;
+    model?: string | null;
+    label?: string | null;
+    runId?: string | null;
+    workerId?: string | null;
+    phase: 'loading' | 'settling';
+    accentColor?: SelectableAccentColor;
+  }>;
+  onCancelPendingArtboard?: (runId: string, workerId: string) => void;
+  onPendingArtboardSettled?: (id: string) => void;
   /** Non-interactive amber spotlight boxes highlighting elements changed at the active History Mode beat. */
   historySpotlightBoxes?: Array<{ id: string; box: Box }>;
   pins: StagePinItem[];
@@ -225,7 +244,29 @@ export type ToolsLayerProps = {
   }) => void;
 };
 
-export function ToolsLayer(props: ToolsLayerProps) {
+const EMPTY_OVERLAYS: OverlayPrimitive[] = [];
+
+function overlayListSignature(overlays: readonly OverlayPrimitive[]): string {
+  if (overlays.length === 0) return '';
+  let sig = '';
+  for (let i = 0; i < overlays.length; i += 1) {
+    const ov = overlays[i]!;
+    sig += `${ov.id}|${ov.tone}|${ov.label ?? ''}|${ov.shape.kind}|`;
+    if (ov.shape.kind === 'rect') {
+      const b = ov.shape.box;
+      sig += `${Math.round(b.x * 2)},${Math.round(b.y * 2)},${Math.round(b.width * 2)},${Math.round(b.height * 2)};`;
+    } else if (ov.shape.kind === 'point') {
+      sig += `${Math.round(ov.shape.x * 2)},${Math.round(ov.shape.y * 2)};`;
+    } else if ('points' in ov.shape) {
+      sig += `${ov.shape.points.length};`;
+    } else {
+      sig += 'full;';
+    }
+  }
+  return sig;
+}
+
+function ToolsLayerInner(props: ToolsLayerProps) {
   const [inlineDraft, setInlineDraft] = useState('');
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
   const toolsRef = useRef<HTMLDivElement | null>(null);
@@ -266,20 +307,21 @@ export function ToolsLayer(props: ToolsLayerProps) {
   }, [props.inlineTextEdit?.id, props.inlineTextEdit?.text]);
 
   // Target-agnostic live overlay state (bypassing Redux for 60fps hover, measurements, & drag)
-  const [hoverOverlays, setHoverOverlays] = useState<OverlayPrimitive[]>([]);
-  const [measureOverlays, setMeasureOverlays] = useState<OverlayPrimitive[]>([]);
-  const [observedOverlays, setObservedOverlays] = useState<OverlayPrimitive[]>([]);
+  const [hoverOverlays, setHoverOverlaysRaw] = useState<OverlayPrimitive[]>(EMPTY_OVERLAYS);
+  const lastHoverSigRef = useRef('');
+  const setHoverOverlays = (next: OverlayPrimitive[]) => {
+    const sig = overlayListSignature(next);
+    if (sig === lastHoverSigRef.current) return;
+    lastHoverSigRef.current = sig;
+    setHoverOverlaysRaw(next.length === 0 ? EMPTY_OVERLAYS : next);
+  };
+  const [measureOverlays, setMeasureOverlays] = useState<OverlayPrimitive[]>(EMPTY_OVERLAYS);
+  const [observedOverlays, setObservedOverlays] = useState<OverlayPrimitive[]>(EMPTY_OVERLAYS);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [snapGuides, setSnapGuides] = useState<SelectableSnapGuides | null>(null);
   const [selectionGestureActive, setSelectionGestureActive] = useState(false);
   const [altHeld, setAltHeld] = useState(false);
-  const [draggingFrame, setDraggingFrame] = useState<{
-    id: string;
-    label: string;
-    box: Box;
-    dxWorld: number;
-    dyWorld: number;
-  } | null>(null);
+  const [draggingFrame, setDraggingFrame] = useState<DraggingFrameState | null>(null);
   const [liveToolStroke, setLiveToolStroke] = useState<Array<readonly [number, number]> | null>(
     null,
   );
@@ -398,6 +440,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
 
   const hoverAllowed =
     !props.toolMode || props.toolMode === 'idle' || props.toolMode === 'selecting';
+  const isDeepHitTest = props.deepHitTest ?? props.placingComment;
 
   const runHoverHitTest = (screenPt: Point) => {
     if (
@@ -417,7 +460,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
         requestId: reqId,
         surfaceId: 'main',
         point: surfacePt,
-        intent: isComment ? 'select' : 'hover',
+        intent: 'hover',
+        deep: isDeepHitTest,
         currentSelection: isComment ? null : (props.selectedRef ?? null),
       })
       .then((res) => {
@@ -496,13 +540,15 @@ export function ToolsLayer(props: ToolsLayerProps) {
         const xf = props.previewCommentOnly ? syncPreviewOffset() : props.transform;
         const surfacePt = toSurfacePoint(screenPt, xf);
         const reqId = ++clickReqSeqRef.current;
-        const intent = ev.metaKey || ev.ctrlKey ? 'deep-select' : 'select';
+        const deep = isDeepHitTest || ev.metaKey || ev.ctrlKey;
+        const intent = deep ? 'deep-select' : 'select';
         void props.interaction
           .hitTest({
             requestId: reqId,
             surfaceId: 'main',
             point: surfacePt,
             intent,
+            deep,
             currentSelection: null,
           })
           .then((res) => {
@@ -543,7 +589,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
 
     const surfacePt = toSurfacePoint(screenPt, props.transform);
     const reqId = ++clickReqSeqRef.current;
-    const intent = ev.metaKey || ev.ctrlKey ? 'deep-select' : 'select';
+    const deep = isDeepHitTest || ev.metaKey || ev.ctrlKey;
+    const intent = deep ? 'deep-select' : 'select';
     const additive = ev.shiftKey;
     void props.interaction
       .hitTest({
@@ -551,6 +598,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
         surfaceId: 'main',
         point: surfacePt,
         intent,
+        deep,
         currentSelection: props.selectedRef ?? null,
       })
       .then((res) => {
@@ -1256,116 +1304,16 @@ export function ToolsLayer(props: ToolsLayerProps) {
         selectedCount={(props.selected ? 1 : 0) + (props.extraSelected?.length ?? 0)}
       />
 
-      {/* Crisp artboard frame title strips (Paperclip / Figma style — click to select, drag to move) */}
-      {(props.frameHeaders ?? []).map((fh) => {
-        const isDraggingThis = draggingFrame?.id === fh.id;
-        const isGroupDraggingThis = Boolean(groupDragOffset && fh.selected);
-        const dxW = isDraggingThis
-          ? draggingFrame.dxWorld
-          : isGroupDraggingThis
-            ? (groupDragOffset?.dxWorld ?? 0)
-            : 0;
-        const dyW = isDraggingThis
-          ? draggingFrame.dyWorld
-          : isGroupDraggingThis
-            ? (groupDragOffset?.dyWorld ?? 0)
-            : 0;
-        const left = (fh.box.x + dxW) * props.transform.z + props.transform.x;
-        const top = (fh.box.y + dyW) * props.transform.z + props.transform.y - 22;
-        return (
-          <button
-            key={`fh-${fh.id}`}
-            type="button"
-            className={`dw-frame-header${fh.selected || isDraggingThis ? ' dw-frame-header--selected' : ''}`}
-            style={{
-              left: `${left}px`,
-              top: `${top}px`,
-              cursor: props.onMoveFrame ? (isDraggingThis ? 'grabbing' : 'grab') : 'pointer',
-            }}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-            }}
-            onMouseDown={(e) => {
-              if (e.button !== 0 || !props.onMoveFrame || e.shiftKey) return;
-              e.stopPropagation();
-              const startX = e.clientX;
-              const startY = e.clientY;
-              const scale = Math.max(0.1, props.transform.z || 1);
-              let moved = false;
-              let latestDx = 0;
-              let latestDy = 0;
-
-              const onMove = (ev: MouseEvent) => {
-                const dxScreen = ev.clientX - startX;
-                const dyScreen = ev.clientY - startY;
-                if (!moved && Math.hypot(dxScreen, dyScreen) < 3) return;
-                moved = true;
-                latestDx = Math.round(dxScreen / scale);
-                latestDy = Math.round(dyScreen / scale);
-                setDraggingFrame({
-                  id: fh.id,
-                  label: fh.label,
-                  box: fh.box,
-                  dxWorld: latestDx,
-                  dyWorld: latestDy,
-                });
-              };
-
-              const onUp = () => {
-                window.removeEventListener('mousemove', onMove);
-                window.removeEventListener('mouseup', onUp);
-                setDraggingFrame(null);
-                props.onSelectFrame?.(fh.id, { additive: false });
-                if (moved && (latestDx !== 0 || latestDy !== 0)) {
-                  props.onMoveFrame?.(
-                    fh.id,
-                    {
-                      x: Math.round(fh.box.x + latestDx),
-                      y: Math.round(fh.box.y + latestDy),
-                      width: Math.max(80, Math.round(fh.box.width)),
-                      height: Math.max(40, Math.round(fh.box.height)),
-                    },
-                    fh.label,
-                  );
-                }
-              };
-
-              window.addEventListener('mousemove', onMove);
-              window.addEventListener('mouseup', onUp);
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!props.onMoveFrame || e.shiftKey) {
-                props.onSelectFrame?.(fh.id, { additive: e.shiftKey });
-              }
-            }}
-          >
-            {fh.label}
-            {isDraggingThis
-              ? ` · ${Math.round(fh.box.x + dxW)}, ${Math.round(fh.box.y + dyW)}`
-              : ''}
-          </button>
-        );
-      })}
-
-      {/* Live ghost preview outline while dragging an artboard frame */}
-      {draggingFrame ? (
-        <div
-          data-testid="frame-drag-ghost"
-          style={{
-            position: 'absolute',
-            left: `${(draggingFrame.box.x + draggingFrame.dxWorld) * props.transform.z + props.transform.x}px`,
-            top: `${(draggingFrame.box.y + draggingFrame.dyWorld) * props.transform.z + props.transform.y}px`,
-            width: `${draggingFrame.box.width * props.transform.z}px`,
-            height: `${draggingFrame.box.height * props.transform.z}px`,
-            border: '1.5px dashed #6095ff',
-            background: 'rgba(96, 149, 255, 0.08)',
-            borderRadius: 8,
-            pointerEvents: 'none',
-            zIndex: 20,
-          }}
-        />
-      ) : null}
+      <FrameHeadersLayer
+        frameHeaders={props.frameHeaders}
+        transform={props.transform}
+        viewportSize={props.viewportSize ?? props.stageSize}
+        draggingFrame={draggingFrame}
+        groupDragOffset={groupDragOffset}
+        onDraggingFrameChange={setDraggingFrame}
+        onSelectFrame={props.onSelectFrame}
+        onMoveFrame={props.onMoveFrame}
+      />
 
       {/* Incompatible drop target dimming veil + rejection badge */}
       {dropTarget && dropTarget.acceptance.status === 'rejected' ? (
@@ -1427,6 +1375,97 @@ export function ToolsLayer(props: ToolsLayerProps) {
         />
       ))}
 
+      {(props.pendingArtboards ?? []).map((pending) => {
+        const sx = pending.box.x * props.transform.z + props.transform.x;
+        const sy = pending.box.y * props.transform.z + props.transform.y;
+        const sw = Math.max(24, pending.box.width * props.transform.z);
+        const sh = Math.max(24, pending.box.height * props.transform.z);
+        const accent = pending.accentColor?.stroke ?? '#7dd3fc';
+        const chipBg = pending.accentColor?.chipBg ?? accent;
+        const chipInk = pending.accentColor?.chipInk ?? '#0a0b0e';
+        const radius = Math.max(6, Math.min(20, Math.round(14 * props.transform.z)));
+        const settling = pending.phase === 'settling';
+        const showCenterBadge = sw >= 96 && sh >= 64;
+        const showWireframe = sw >= 100 && sh >= 110;
+        const statusText =
+          pending.label?.trim() ||
+          (pending.model ? `Generating · ${pending.model}` : 'Synthesizing screen…');
+        return (
+          <div
+            key={`pending-artboard-${pending.id}`}
+            data-testid={`pending-artboard-${pending.id}`}
+            className={
+              settling
+                ? 'dw-artboard-preloader dw-artboard-preloader--settling'
+                : 'dw-artboard-preloader'
+            }
+            onTransitionEnd={(e) => {
+              if (settling && e.propertyName === 'opacity') {
+                props.onPendingArtboardSettled?.(pending.id);
+              }
+            }}
+            style={{
+              left: Math.round(sx),
+              top: Math.round(sy),
+              width: Math.round(sw),
+              height: Math.round(sh),
+              borderRadius: radius,
+              borderColor: accent,
+              boxShadow: `0 0 0 1px ${accent}33, 0 16px 40px rgba(0, 0, 0, 0.36)`,
+              ['--dw-preloader-accent' as string]: accent,
+            }}
+          >
+            <div className="dw-artboard-preloader-header">
+              <span className="dw-artboard-preloader-title">{pending.name}</span>
+              <span
+                className="dw-artboard-preloader-agent"
+                style={{ background: chipBg, color: chipInk }}
+              >
+                <span className="dw-artboard-preloader-dot" />
+                <span>{pending.agentName}</span>
+                {pending.model ? (
+                  <span className="dw-artboard-preloader-model">· {pending.model}</span>
+                ) : null}
+              </span>
+              {pending.runId && pending.workerId && props.onCancelPendingArtboard ? (
+                <button
+                  type="button"
+                  className="dw-artboard-preloader-stop"
+                  title={`Stop ${pending.agentName}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onCancelPendingArtboard?.(pending.runId!, pending.workerId!);
+                  }}
+                >
+                  ×
+                </button>
+              ) : null}
+            </div>
+
+            <div className="dw-artboard-preloader-surface" style={{ borderRadius: radius }}>
+              <div className="dw-artboard-preloader-grid" />
+              <div className="dw-artboard-preloader-shimmer" />
+              {showWireframe ? (
+                <div className="dw-artboard-preloader-skeleton" aria-hidden="true">
+                  <div className="dw-artboard-skel-bar dw-artboard-skel-bar--sm" />
+                  <div className="dw-artboard-skel-block" />
+                  <div className="dw-artboard-skel-row">
+                    <div className="dw-artboard-skel-tile" />
+                    <div className="dw-artboard-skel-tile" />
+                  </div>
+                </div>
+              ) : null}
+              {showCenterBadge ? (
+                <div className="dw-artboard-preloader-badge">
+                  <span className="dw-artboard-preloader-spinner" style={{ borderTopColor: accent }} />
+                  <span className="dw-artboard-preloader-status">{statusText}</span>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+
       {(props.peerCursors ?? []).map((cursor) => {
         const sx = cursor.point.x * props.transform.z + props.transform.x;
         const sy = cursor.point.y * props.transform.z + props.transform.y;
@@ -1442,7 +1481,10 @@ export function ToolsLayer(props: ToolsLayerProps) {
               left: 0,
               top: 0,
               transform: `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0)`,
-              transition: 'transform 90ms linear',
+              transition:
+                cursor.kind === 'agent'
+                  ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)'
+                  : 'transform 90ms linear',
               pointerEvents: 'none',
               zIndex: 18,
               display: 'inline-flex',
@@ -1748,3 +1790,5 @@ export function ToolsLayer(props: ToolsLayerProps) {
     </div>
   );
 }
+
+export const ToolsLayer = memo(ToolsLayerInner);

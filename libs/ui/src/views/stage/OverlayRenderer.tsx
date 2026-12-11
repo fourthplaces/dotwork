@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { OverlayPrimitive, OverlayTone, Size, Transform } from '@dotwork/stage-protocol';
 
 const TONE_STYLES: Record<
@@ -62,7 +63,7 @@ function toScreenY(y: number, transform: Transform): number {
   return y * transform.z + transform.y;
 }
 
-export function OverlayRenderer(props: {
+function OverlayRendererInner(props: {
   overlays: readonly OverlayPrimitive[];
   transform: Transform;
   stageSize: Size;
@@ -247,3 +248,5 @@ export function OverlayRenderer(props: {
     </div>
   );
 }
+
+export const OverlayRenderer = memo(OverlayRendererInner);

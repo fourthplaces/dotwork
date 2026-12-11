@@ -147,6 +147,7 @@ impl DesignerProvider for ScriptedMixedMediaDesigner {
             model: "gemini-2.5-pro-mock".into(),
             has_gemini: true,
             has_anthropic: false,
+            ..Default::default()
         }
     }
 

@@ -38,7 +38,7 @@ function pulseDomElement(el: Element | null, accentColor: string): boolean {
   try {
     el.scrollIntoView({
       block: 'nearest',
-      behavior: webPrefersReducedMotion() ? 'auto' : 'smooth',
+      behavior: 'instant',
     });
   } catch {
     // Ignore in headless/non-browser environments.

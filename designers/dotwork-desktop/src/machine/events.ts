@@ -31,7 +31,6 @@ export type DesktopEvent =
   | { type: 'ui/projectDrawerToggled'; open?: boolean }
   | { type: 'ui/exportPopoverToggled'; open?: boolean }
   | { type: 'ui/exportFormUpdated'; patch: Partial<ExportFormState> }
-  | { type: 'ui/toastDismissed' }
   | { type: 'ui/exportJobDismissed' }
   | { type: 'ui/dragStateChanged'; target: 'gallery' | 'blank'; dragging: boolean }
   // Project / File commands

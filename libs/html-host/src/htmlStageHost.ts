@@ -592,7 +592,7 @@ export function createHtmlStageHost(
           handled = true;
         }
       }
-      if (handled) emitRectsAll();
+      if (handled) scheduleEmitRectsAll();
       return handled;
     },
     clearPreviewControl: () => {

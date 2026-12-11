@@ -87,6 +87,8 @@ export type HitTestRequest = {
   /** Surface-local logical CSS pixels (origin top-left, y-down). */
   point: Point;
   intent: HitIntent;
+  /** When true (e.g., AI comment mode), bypass component-instance and `<Mount>` boundaries to hit every nested element directly. */
+  deep?: boolean;
   currentSelection?: NodeRef | null;
   currentScope?: NodeRef | null;
 };

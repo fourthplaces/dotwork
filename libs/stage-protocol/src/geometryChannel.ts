@@ -343,11 +343,12 @@ export function createStageGeometryChannel(
       });
 
       // Universal Figma / Paperclip instance-boundary selection contract (mirrors `html-host`):
-      //  - `deep-select` (Cmd-click): always pick deepest leaf candidate.
+      //  - `deep-select` (Cmd-click) or `deep: true` (e.g., AI comment mode): always pick deepest leaf candidate.
       //  - `drill-in` (double-click): step one level deeper from `currentSelection` in `path`.
       //  - `hover` / `select` (1-click): hitting internal shadow chrome of a component instance
       //    selects the outermost owning call-site instance unless `currentSelection` is already
       //    drilled inside that instance (in which case selection stays inside at `curDepth`).
+      const deep = request.intent === 'deep-select' || Boolean(request.deep);
       let target = path.length > 0 ? path[path.length - 1]! : null;
       let steppedDrillIn = false;
       if (request.intent === 'drill-in' && request.currentSelection && path.length > 0) {
@@ -366,7 +367,7 @@ export function createStageGeometryChannel(
       }
       if (
         !steppedDrillIn &&
-        request.intent !== 'deep-select' &&
+        !deep &&
         target &&
         target.ref.instancePath &&
         target.ref.instancePath.length > 0

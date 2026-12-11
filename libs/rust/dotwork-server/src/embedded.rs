@@ -364,6 +364,7 @@ impl SessionBackend {
                             ready: false,
                             has_gemini: false,
                             has_anthropic: false,
+                            ..Default::default()
                         },
                         vision: VisionCapabilities {
                             provider: "remote".to_string(),

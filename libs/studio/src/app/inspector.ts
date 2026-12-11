@@ -14,6 +14,12 @@ const adaptersByTarget = new Map<string, InspectorAdapter<unknown>>();
 const styleSchemasByTarget = new Map<string, EnginePcStyleSchema>();
 const capabilitiesByTarget = new Map<string, EngineCapabilities>();
 let defaultAdapter: InspectorAdapter<unknown> | null = null;
+let registryVersion = 0;
+
+/** Monotonic version incremented whenever an engine adapter, schema, or capability is registered. */
+export function getInspectorRegistryVersion(): number {
+  return registryVersion;
+}
 
 export function registerInspectorAdapter<T = unknown>(
   targetId: string,
@@ -25,6 +31,7 @@ export function registerInspectorAdapter<T = unknown>(
   if (options?.isDefault || !defaultAdapter) {
     defaultAdapter = erased;
   }
+  registryVersion += 1;
 }
 
 /** Register an engine plugin's optional inspector adapter and Paperclip style schema. */
@@ -41,6 +48,7 @@ export function registerEnginePluginMeta(
     styleSchemasByTarget.set(plugin.targetId, plugin.pcStyleSchema);
   }
   capabilitiesByTarget.set(plugin.targetId, plugin.capabilities);
+  registryVersion += 1;
 }
 
 export function getEngineCapabilities(targetId?: string | null): EngineCapabilities | null {
@@ -52,6 +60,7 @@ export function getEngineCapabilities(targetId?: string | null): EngineCapabilit
 
 export function registerPcStyleSchema(targetId: string, schema: EnginePcStyleSchema): void {
   styleSchemasByTarget.set(targetId, schema);
+  registryVersion += 1;
 }
 
 export function getInspectorAdapter(targetId?: string | null): InspectorAdapter<unknown> | null {

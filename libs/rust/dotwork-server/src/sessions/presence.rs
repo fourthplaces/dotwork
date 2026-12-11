@@ -28,13 +28,7 @@ impl SessionStore {
         if s.roster.has_any_live_ui_session() {
             if let Some(sess) = s.roster.resolve_ui_session_for_caller(window_id) {
                 live_studio_attached = self.live_bridge.has_client(session_id, &sess.session_id);
-                if let Some(tab_focus) = s
-                    .awareness
-                    .active_list(now)
-                    .into_iter()
-                    .find(|p| p.id == sess.session_id)
-                    .and_then(|p| p.focus)
-                {
+                if let Some(tab_focus) = s.roster.participant_focus(&sess.session_id, now) {
                     focus = tab_focus;
                 }
                 if let Some(pres) = sess.presence.as_ref() {
@@ -65,6 +59,44 @@ impl SessionStore {
         })
     }
 
+    /// Broadcast a unified roster upsert across BOTH transports:
+    /// 1. Canonical `/channel` (`participant_joined` when new + 60Hz Volatile Lane `presence_volatile`)
+    /// 2. Legacy `/ws` (`presence_changed`)
+    fn emit_unified_presence_upsert(
+        &self,
+        session_id: &str,
+        rev: u64,
+        upserted: crate::channel::UpsertedPresence,
+        roster_snapshot: Vec<crate::channel::ParticipantSession>,
+        legacy_list: Vec<ParticipantPresence>,
+    ) {
+        if upserted.joined {
+            self.emit_ephemeral(
+                session_id,
+                "participant_joined",
+                rev,
+                json!({
+                    "session": upserted.session,
+                    "roster": roster_snapshot,
+                }),
+            );
+        }
+        if let Some(frame) = upserted.frame {
+            self.emit_volatile(
+                session_id,
+                "presence_volatile",
+                rev,
+                json!({ "frame": frame }),
+            );
+        }
+        self.emit_ephemeral(
+            session_id,
+            "presence_changed",
+            rev,
+            json!({ "participants": legacy_list }),
+        );
+    }
+
     /// Upsert one participant's ephemeral presence on a session (never bumps `rev` or undo).
     /// Also syncs `Session.focus` when a `Human` participant publishes focus state, and optionally
     /// updates the cached `preview_png`.
@@ -75,7 +107,7 @@ impl SessionStore {
         preview_png: Option<Vec<u8>>,
     ) -> Result<Vec<ParticipantPresence>, String> {
         let now = now_epoch_ms();
-        let (rev, list) = {
+        let (rev, upserted, roster_snapshot, list) = {
             let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
@@ -88,15 +120,15 @@ impl SessionStore {
             if let Some(png) = preview_png {
                 s.set_preview_png_silent(&png);
             }
-            s.awareness.upsert(presence, now);
-            (s.rev, s.unified_presence_list(now))
+            let upserted = s.roster.upsert_participant_presence(presence, now);
+            let roster_snapshot = if upserted.joined {
+                s.roster.list()
+            } else {
+                Vec::new()
+            };
+            (s.rev, upserted, roster_snapshot, s.unified_presence_list(now))
         };
-        self.emit(
-            session_id,
-            "presence_changed",
-            rev,
-            json!({ "participants": list }),
-        );
+        self.emit_unified_presence_upsert(session_id, rev, upserted, roster_snapshot, list.clone());
         Ok(list)
     }
 
@@ -106,13 +138,13 @@ impl SessionStore {
         let changed = {
             let mut guard = self.sessions.write();
             if let Some(s) = guard.get_mut(session_id) {
-                let removed = s.awareness.remove(participant_id);
-                let pruned = s.awareness.prune_expired(now);
+                let removed = s.roster.remove_participant(participant_id);
+                let pruned = !s.roster.prune_expired(now).is_empty();
                 if removed || pruned {
-                    if let Some(human_focus) = s.awareness.primary_human_focus(now).cloned() {
+                    if let Some(human_focus) = s.roster.primary_human_focus(now) {
                         s.focus = human_focus;
                     }
-                    Some((s.rev, s.unified_presence_list(now)))
+                    Some((s.rev, s.roster.list(), s.unified_presence_list(now)))
                 } else {
                     None
                 }
@@ -120,8 +152,17 @@ impl SessionStore {
                 None
             }
         };
-        if let Some((rev, list)) = changed {
-            self.emit(
+        if let Some((rev, roster_snapshot, list)) = changed {
+            self.emit_ephemeral(
+                session_id,
+                "participant_left",
+                rev,
+                json!({
+                    "sessionId": participant_id,
+                    "roster": roster_snapshot,
+                }),
+            );
+            self.emit_ephemeral(
                 session_id,
                 "presence_changed",
                 rev,
@@ -141,13 +182,15 @@ impl SessionStore {
         let changed = {
             let mut guard = self.sessions.write();
             if let Some(s) = guard.get_mut(session_id) {
-                let removed = s.awareness.remove_connection(participant_id, connection_id);
-                let pruned = s.awareness.prune_expired(now);
+                let removed = s
+                    .roster
+                    .remove_participant_connection(participant_id, connection_id);
+                let pruned = !s.roster.prune_expired(now).is_empty();
                 if removed || pruned {
-                    if let Some(human_focus) = s.awareness.primary_human_focus(now).cloned() {
+                    if let Some(human_focus) = s.roster.primary_human_focus(now) {
                         s.focus = human_focus;
                     }
-                    Some((s.rev, s.unified_presence_list(now)))
+                    Some((s.rev, s.roster.list(), s.unified_presence_list(now)))
                 } else {
                     None
                 }
@@ -155,8 +198,17 @@ impl SessionStore {
                 None
             }
         };
-        if let Some((rev, list)) = changed {
-            self.emit(
+        if let Some((rev, roster_snapshot, list)) = changed {
+            self.emit_ephemeral(
+                session_id,
+                "participant_left",
+                rev,
+                json!({
+                    "sessionId": participant_id,
+                    "roster": roster_snapshot,
+                }),
+            );
+            self.emit_ephemeral(
                 session_id,
                 "presence_changed",
                 rev,
@@ -192,7 +244,7 @@ impl SessionStore {
         let emitted = {
             let mut guard = self.sessions.write();
             guard.get_mut(session_id).map(|s| {
-                s.awareness.patch_activity_connection(
+                let upserted = s.roster.patch_participant_activity(
                     agent_id,
                     connection_id,
                     ParticipantKind::Agent,
@@ -201,16 +253,16 @@ impl SessionStore {
                     ttl_ms,
                     now,
                 );
-                (s.rev, s.unified_presence_list(now))
+                let roster_snapshot = if upserted.joined {
+                    s.roster.list()
+                } else {
+                    Vec::new()
+                };
+                (s.rev, upserted, roster_snapshot, s.unified_presence_list(now))
             })
         };
-        if let Some((rev, list)) = emitted {
-            self.emit(
-                session_id,
-                "presence_changed",
-                rev,
-                json!({ "participants": list }),
-            );
+        if let Some((rev, upserted, roster_snapshot, list)) = emitted {
+            self.emit_unified_presence_upsert(session_id, rev, upserted, roster_snapshot, list);
         }
     }
 
@@ -312,6 +364,160 @@ impl SessionStore {
         );
     }
 
+    /// Resolve a world-space canvas cursor `[x, y]` for a component/node target without needing
+    /// any extra LLM tokens:
+    /// 1. Live Studio bounding boxes (`s.focus.rects[target_id]`, handling both world-pixel boxes
+    ///    and normalized `0..1` stage rects when `viewport` is known).
+    /// 2. Parsed `@frame(x, y, width, height)` annotation on `component <target_id>` in `.pc`.
+    /// 3. Existing agent cursor if still on the same `.pc` file.
+    pub fn resolve_target_cursor_point(
+        &self,
+        session_id: &str,
+        target_id: Option<&str>,
+        resolved_pc_path: Option<&str>,
+    ) -> Option<[f64; 2]> {
+        let tid = target_id?.trim();
+        if tid.is_empty() {
+            return None;
+        }
+        let guard = self.sessions.read();
+        let s = guard.get(session_id)?;
+
+        // 1. Live Studio `focus.rects` (exact rendered bounding box for entities, layers, artboards).
+        let rect_lookup = s.focus.rects.get(tid).or_else(|| {
+            // Also check `pc:ComponentName` or trailing segment match if `tid` is a bare component name.
+            s.focus.rects.iter().find_map(|(k, v)| {
+                let tail = k.rsplit(':').next().unwrap_or(k);
+                (k == tid || tail == tid).then_some(v)
+            })
+        });
+        if let Some(rect) = rect_lookup {
+            let x = rect.get("x").and_then(Value::as_f64);
+            let y = rect.get("y").and_then(Value::as_f64);
+            let w = rect
+                .get("w")
+                .or_else(|| rect.get("width"))
+                .and_then(Value::as_f64);
+            let h = rect
+                .get("h")
+                .or_else(|| rect.get("height"))
+                .and_then(Value::as_f64);
+            if let (Some(x), Some(y), Some(w), Some(h)) = (x, y, w, h) {
+                if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() {
+                    let is_normalized =
+                        (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) && w <= 1.0 && h <= 1.0;
+                    if is_normalized {
+                        if let Some(vp) = s.focus.viewport.as_ref() {
+                            let vw = vp.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                            let vh = vp.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                            if vw > 1.0 && vh > 1.0 {
+                                return Some([(x + w * 0.5) * vw, (y + h * 0.25) * vh]);
+                            }
+                        }
+                    }
+                    return Some([x + w * 0.5, y + h * 0.25]);
+                }
+            }
+        }
+
+        // 2. Parsed `@frame(x, y, width, height)` directly from session `.pc` files.
+        let files = s.effective_pc_files();
+        let target_norm = resolved_pc_path.and_then(Self::normalize_pc_focus_path);
+        for (path, src) in &files {
+            if let Some(ref want) = target_norm {
+                let norm = Self::normalize_pc_focus_path(path);
+                if norm.as_deref() != Some(want.as_str()) {
+                    continue;
+                }
+            }
+            if !src.contains(tid) {
+                continue;
+            }
+            let Ok(doc) = paperclip::parse_document(src, path) else {
+                continue;
+            };
+            for comp in &doc.components {
+                if comp.name == tid {
+                    if let Some(ann) = comp.doc.as_ref().and_then(|d| d.annotation("frame")) {
+                        let get = |k: &str, default: f64| -> f64 {
+                            ann.args
+                                .iter()
+                                .find(|a| a.name.as_deref() == Some(k))
+                                .and_then(|a| a.value.as_f64())
+                                .unwrap_or(default)
+                        };
+                        let fx = get("x", 40.0);
+                        let fy = get("y", 40.0);
+                        let fw = get("width", 400.0).max(80.0);
+                        let fh = get("height", 300.0).max(60.0);
+                        return Some([fx + fw * 0.5, fy + fh * 0.22]);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Publish an AI agent's live canvas cursor + focus + activity onto the unified presence plane.
+    /// Used by parallel Swarm/Shotgun workers and explicit pointing helpers so agents visibly glide
+    /// across their target artboards without bumping document rev or undo history.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_agent_cursor_connection(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        connection_id: Option<&str>,
+        name: &str,
+        active_pc_path: Option<String>,
+        target_id: Option<String>,
+        target_label: Option<String>,
+        cursor: Option<[f64; 2]>,
+        activity: ParticipantActivity,
+        ttl_ms: Option<u64>,
+    ) {
+        let resolved_pc_path = active_pc_path
+            .as_deref()
+            .and_then(Self::normalize_pc_focus_path)
+            .or_else(|| {
+                target_id
+                    .as_deref()
+                    .and_then(|tid| self.resolve_pc_file_for_target(session_id, tid))
+            });
+        let resolved_cursor = cursor.or_else(|| {
+            self.resolve_target_cursor_point(
+                session_id,
+                target_id.as_deref(),
+                resolved_pc_path.as_deref(),
+            )
+        });
+        let focus = if target_id.is_some()
+            || resolved_pc_path.is_some()
+            || resolved_cursor.is_some()
+        {
+            Some(StudioFocus {
+                active_pc_path: resolved_pc_path,
+                selected_layer_id: target_id.clone(),
+                selected_entity_id: target_id.clone(),
+                selected_layer_name: target_label.clone().or(target_id),
+                cursor: resolved_cursor,
+                ..StudioFocus::default()
+            })
+        } else {
+            None
+        };
+        let presence = ParticipantPresence {
+            id: agent_id.to_string(),
+            connection_id: connection_id.map(str::to_string),
+            kind: ParticipantKind::Agent,
+            name: name.to_string(),
+            focus,
+            activity: Some(activity),
+            updated_at_ms: now_epoch_ms(),
+            ttl_ms,
+        };
+        let _ = self.update_presence(session_id, presence, None);
+    }
+
     /// Unified multiplayer focus + file + selection publisher for AI agents — shares the exact
     /// same `ParticipantPresence` + `StudioFocus` + `presence_changed` plane as human collaborators
     /// so clicking an agent's avatar follows them across files, artboards, and edits seamlessly.
@@ -343,21 +549,46 @@ impl SessionStore {
                 let now = now_epoch_ms();
                 let guard = self.sessions.read();
                 guard.get(session_id).and_then(|s| {
-                    s.awareness
-                        .active_list(now)
-                        .into_iter()
-                        .find(|p| p.id == agent_id)
-                        .and_then(|p| p.focus)
+                    s.roster
+                        .participant_focus(agent_id, now)
                         .and_then(|f| f.active_pc_path)
                 })
             });
 
-        let focus = if target_id.is_some() || resolved_pc_path.is_some() {
+        let resolved_cursor = if target_id.is_none() && resolved_pc_path.is_none() {
+            None
+        } else {
+            self.resolve_target_cursor_point(
+                session_id,
+                target_id.as_deref(),
+                resolved_pc_path.as_deref(),
+            )
+            .or_else(|| {
+                let now = now_epoch_ms();
+                let guard = self.sessions.read();
+                guard.get(session_id).and_then(|s| {
+                    s.roster
+                        .participant_focus(agent_id, now)
+                        .filter(|f| {
+                            f.active_pc_path.is_none()
+                                || resolved_pc_path.is_none()
+                                || f.active_pc_path == resolved_pc_path
+                        })
+                        .and_then(|f| f.cursor)
+                })
+            })
+        };
+
+        let focus = if target_id.is_some()
+            || resolved_pc_path.is_some()
+            || resolved_cursor.is_some()
+        {
             Some(StudioFocus {
                 active_pc_path: resolved_pc_path,
                 selected_layer_id: target_id.clone(),
                 selected_entity_id: target_id.clone(),
                 selected_layer_name: target_label.clone().or(target_id),
+                cursor: resolved_cursor,
                 ..StudioFocus::default()
             })
         } else {

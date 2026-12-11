@@ -48,7 +48,10 @@ pub use code_bundler::{
     CodeDiagnostic,
 };
 pub use config::{ServerConfig, DEFAULT_PORT, PROJECTS_ENV, ROOTS_ENV, USAGE};
-pub use designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, LlmDesignerProvider};
+pub use designer::{
+    DesignerCapabilities, DesignerModelOption, DesignerPatch, DesignerProvider,
+    LlmDesignerProvider,
+};
 pub use dotwork_paperclip::scaffold::{
     app_starters, find_app_starter, scaffold_app_files, AppStarterInfo, AppStarterSpec,
     ScaffoldFile, ScaffoldedApp,
@@ -93,10 +96,11 @@ pub use room::{
     BlobRef, GalleryItem, MessageBlock, PromptAnswer, PromptKind, PromptOption, PromptSliderSpec,
 };
 pub use sessions::{
-    ChannelBatchOutcome, DiskIngestOutcome, ExportedDotwork, OpenSessionInput, ReconcileOutcome,
-    ReconcileStatus, ServerCapabilities, SessionEvent, SessionStore, ShotgunBlueprint,
-    ShotgunContract, ShotgunOutcome, ShotgunRequest, ShotgunSliceOutcome, ShotgunSlicePlan,
-    TriggerInfo, UiSliceCommitResult, UpsertUiSlicesOutcome, UpsertUiSlicesRequest,
+    ChannelBatchOutcome, ChatRunSettings, DiskIngestOutcome, ExportedDotwork, OpenSessionInput,
+    ReconcileOutcome, ReconcileStatus, ServerCapabilities, SessionEvent, SessionStore,
+    ShotgunBlueprint, ShotgunContract, ShotgunMode, ShotgunOutcome, ShotgunRequest,
+    ShotgunSliceOutcome, ShotgunSlicePlan, TriggerInfo, UiSliceCommitResult,
+    UpsertUiSlicesOutcome, UpsertUiSlicesRequest, VariationAxis,
 };
 pub use vision::{AutoVisionProvider, VisionCapabilities, VisionOp, VisionProvider, VisionResult};
 

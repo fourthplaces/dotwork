@@ -1,4 +1,4 @@
-import { useReducer } from 'react';
+import { memo, useReducer } from 'react';
 import type {
   InspectorControlDiagnostic,
   InspectorControlProvenance,
@@ -354,7 +354,7 @@ function pcPropsUiReducer(state: PcPropsUiState, action: PcPropsUiAction): PcPro
   }
 }
 
-export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
+function PcPropertiesPanelInner(props: PcPropertiesPanelProps) {
   const {
     mode = 'all',
     nodeId,
@@ -1724,3 +1724,5 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     </div>
   );
 }
+
+export const PcPropertiesPanel = memo(PcPropertiesPanelInner);

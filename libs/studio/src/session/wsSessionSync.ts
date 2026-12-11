@@ -40,7 +40,6 @@ import {
   type DoodleStroke,
   type ParticipantPresence,
   type PcDiagnosticItem,
-  type PcRefactorSuggestion,
   type StudioExportProgress,
   type StudioSessionSnapshot,
   type VariationProposal,
@@ -602,12 +601,6 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             diagnostics: payload.diagnostics as PcDiagnosticItem[],
           });
         }
-        if (Array.isArray(payload.refactorSuggestions) && payload.refactorSuggestions.length > 0) {
-          deps.dispatch({
-            type: 'session/refactorSuggestionsReceived',
-            suggestions: payload.refactorSuggestions as PcRefactorSuggestion[],
-          });
-        }
         const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
         const activeEntryPath = deps.getState().session.activePcPath ?? activeProj.pcPath;
         if (payload.streaming !== true) {
@@ -709,6 +702,165 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             text,
             streaming: payload.streaming !== false,
           });
+        }
+        return;
+      }
+
+      if (ev.eventType === 'shotgun_started') {
+        const runId = typeof payload.runId === 'string' ? payload.runId : '';
+        const mode = typeof payload.mode === 'string' ? payload.mode : 'divide_and_conquer';
+        if (runId) {
+          deps.dispatch({ type: 'session/swarmStarted', runId, mode });
+        }
+        return;
+      }
+
+      if (ev.eventType === 'shotgun_worker_started') {
+        const runId = typeof payload.runId === 'string' ? payload.runId : '';
+        const workerId = typeof payload.workerId === 'string' ? payload.workerId : '';
+        const name = typeof payload.name === 'string' ? payload.name : workerId;
+        const model = typeof payload.model === 'string' ? payload.model : null;
+        const file = typeof payload.file === 'string' ? payload.file : null;
+        const rawFrame = Array.isArray(payload.frame) ? payload.frame : null;
+        const frame: [number, number, number, number] | null =
+          rawFrame &&
+          rawFrame.length === 4 &&
+          rawFrame.every((n) => typeof n === 'number' && Number.isFinite(n))
+            ? [rawFrame[0] as number, rawFrame[1] as number, rawFrame[2] as number, rawFrame[3] as number]
+            : null;
+        if (runId && workerId) {
+          deps.dispatch({
+            type: 'session/swarmWorkerUpdated',
+            runId,
+            worker: { workerId, name, model, status: 'running' },
+          });
+          if (frame) {
+            deps.dispatch({
+              type: 'session/pendingArtboardUpserted',
+              artboard: {
+                id: `${runId}:${workerId}`,
+                name,
+                file,
+                frame,
+                agentName: name,
+                model,
+                label: model ? `Generating with ${model}…` : 'Generating…',
+                runId,
+                workerId,
+                phase: 'loading',
+                startedAtMs: Date.now(),
+              },
+            });
+          }
+        }
+        return;
+      }
+
+      if (ev.eventType === 'shotgun_slice_ready') {
+        const runId = typeof payload.runId === 'string' ? payload.runId : '';
+        const workerId = typeof payload.workerId === 'string' ? payload.workerId : '';
+        const name = typeof payload.name === 'string' ? payload.name : workerId;
+        const model = typeof payload.model === 'string' ? payload.model : null;
+        const elapsedMs = typeof payload.elapsedMs === 'number' ? payload.elapsedMs : undefined;
+        if (runId && (workerId || name)) {
+          const slotId = `${runId}:${workerId || name}`;
+          deps.dispatch({
+            type: 'session/swarmWorkerUpdated',
+            runId,
+            worker: {
+              workerId: workerId || name,
+              name,
+              model,
+              status: 'committed',
+              elapsedMs,
+            },
+          });
+          deps.dispatch({ type: 'session/pendingArtboardSettled', id: slotId });
+        }
+        return;
+      }
+
+      if (ev.eventType === 'shotgun_worker_cancelled') {
+        const runId = typeof payload.runId === 'string' ? payload.runId : '';
+        const workerId = typeof payload.workerId === 'string' ? payload.workerId : '';
+        const name = typeof payload.name === 'string' ? payload.name : workerId;
+        if (runId && workerId) {
+          deps.dispatch({
+            type: 'session/swarmWorkerUpdated',
+            runId,
+            worker: { workerId, name, status: 'cancelled' },
+          });
+          deps.dispatch({ type: 'session/pendingArtboardRemoved', id: `${runId}:${workerId}` });
+        }
+        return;
+      }
+
+      if (ev.eventType === 'shotgun_worker_failed') {
+        const runId = typeof payload.runId === 'string' ? payload.runId : '';
+        const workerId = typeof payload.workerId === 'string' ? payload.workerId : '';
+        const name = typeof payload.name === 'string' ? payload.name : workerId;
+        const model = typeof payload.model === 'string' ? payload.model : null;
+        if (runId && workerId) {
+          deps.dispatch({
+            type: 'session/swarmWorkerUpdated',
+            runId,
+            worker: { workerId, name, model, status: 'failed' },
+          });
+          deps.dispatch({ type: 'session/pendingArtboardRemoved', id: `${runId}:${workerId}` });
+        }
+        return;
+      }
+
+      if (ev.eventType === 'agent_frame_started') {
+        const id = typeof payload.id === 'string' ? payload.id : '';
+        const name = typeof payload.name === 'string' ? payload.name : id;
+        const file = typeof payload.file === 'string' ? payload.file : null;
+        const agentName = typeof payload.agentName === 'string' ? payload.agentName : 'AI Agent';
+        const model = typeof payload.model === 'string' ? payload.model : null;
+        const label = typeof payload.label === 'string' ? payload.label : null;
+        const rawFrame = Array.isArray(payload.frame) ? payload.frame : null;
+        const frame: [number, number, number, number] | null =
+          rawFrame &&
+          rawFrame.length === 4 &&
+          rawFrame.every((n) => typeof n === 'number' && Number.isFinite(n))
+            ? [rawFrame[0] as number, rawFrame[1] as number, rawFrame[2] as number, rawFrame[3] as number]
+            : null;
+        if ((id || name) && frame) {
+          deps.dispatch({
+            type: 'session/pendingArtboardUpserted',
+            artboard: {
+              id: id || name,
+              name: name || id,
+              file,
+              frame,
+              agentName,
+              model,
+              label,
+              phase: 'loading',
+              startedAtMs: Date.now(),
+            },
+          });
+        }
+        return;
+      }
+
+      if (ev.eventType === 'agent_frame_settled') {
+        const id =
+          typeof payload.id === 'string' && payload.id
+            ? payload.id
+            : typeof payload.name === 'string'
+              ? payload.name
+              : '';
+        if (id) {
+          deps.dispatch({ type: 'session/pendingArtboardSettled', id });
+        }
+        return;
+      }
+
+      if (ev.eventType === 'shotgun_completed') {
+        const runId = typeof payload.runId === 'string' ? payload.runId : '';
+        if (runId) {
+          deps.dispatch({ type: 'session/swarmFinished', runId });
         }
         return;
       }

@@ -38,6 +38,7 @@ export type StudioToSurfaceMessage =
       x: number;
       y: number;
       intent: HitIntent;
+      deep?: boolean;
     };
 
 export type SurfaceToStudioMessage =
@@ -135,7 +136,8 @@ export function isStudioToSurfaceMessage(value: unknown): value is StudioToSurfa
         typeof m.surfaceId === 'string' &&
         typeof m.x === 'number' &&
         typeof m.y === 'number' &&
-        (m.intent === 'hover' || m.intent === 'select' || m.intent === 'deep-select')
+        (m.intent === 'hover' || m.intent === 'select' || m.intent === 'deep-select') &&
+        (m.deep === undefined || typeof m.deep === 'boolean')
       );
     default:
       return false;

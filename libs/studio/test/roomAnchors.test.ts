@@ -1,7 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '@fourthplaces/machine';
-import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../src/session/roomAnchors.ts';
+import {
+  buildHtmlPinAnchor,
+  readThreadAnchorTarget,
+  resolveHtmlPinWorldPosition,
+} from '../src/session/roomAnchors.ts';
+import { selectVisiblePins } from '../src/app/selectors.ts';
 import { initialState, type DotworkState } from '../src/app/state.ts';
 import type { DotworkEvent } from '../src/app/events.ts';
 import { rootReducer } from '../src/app/reducer.ts';
@@ -586,5 +591,96 @@ describe('Room HTML pin anchoring & thread projection', () => {
     assert.equal(m.getState().selection.draftPin?.worldX, 320);
     assert.equal(m.getState().selection.draftPin?.worldY, 180);
     assert.equal(m.getState().selection.draftPin?.entityId, 'el-heading');
+  });
+
+  it('keeps pins dropped on nested imported component instances visible on the active canvas while preserving defining sourceFile', () => {
+    const boardIface: PcGraphInterface = {
+      entry: 'previews/board.pc',
+      target: 'html',
+      tokens: [],
+      components: [
+        {
+          name: 'BoardCanvas',
+          file: 'previews/board.pc',
+          isPublic: true,
+          rootTag: 'div',
+          rootSourceId: 'board-root',
+          props: [],
+          variants: [],
+          slots: [],
+        },
+      ],
+    };
+    const rects = {
+      'frame:0': { x: 0, y: 0, width: 1200, height: 800 },
+      'inst-1.child-2.row-span': { x: 100, y: 200, width: 160, height: 24 },
+    };
+
+    const anchor = buildHtmlPinAnchor({
+      worldX: 180,
+      worldY: 212,
+      entityId: 'inst-1.child-2.row-span',
+      entryFile: 'previews/board.pc',
+      sourceId: 'row-span',
+      sourceFile: 'previews/parts.pc',
+      elementLabel: 'r1 <span>',
+      targetBox: rects['inst-1.child-2.row-span'],
+      rects,
+      pcInterface: boardIface,
+      pcTree: null,
+    });
+
+    assert.equal(anchor.file, 'previews/board.pc');
+    assert.equal(anchor.sourceFile, 'previews/parts.pc');
+    assert.equal(anchor.component, 'BoardCanvas');
+    assert.equal(anchor.instancePath, 'inst-1.child-2.row-span');
+    assert.equal(anchor.sourceIdHint, 'row-span');
+    assert.deepEqual(anchor.localUv, [0.5, 0.5]);
+
+    const target = readThreadAnchorTarget(anchor);
+    assert.equal(target?.sourceFile, 'previews/parts.pc');
+    assert.equal(target?.entityId, 'inst-1.child-2.row-span');
+
+    const resolved = resolveHtmlPinWorldPosition({
+      anchor,
+      rects,
+      pcInterface: boardIface,
+    });
+    assert.equal(resolved.worldX, 180);
+    assert.equal(resolved.worldY, 212);
+    assert.equal(resolved.orphaned, false);
+
+    // Verify `selectVisiblePins` renders the pin on `previews/board.pc` and scopes it away from other pages.
+    const state = structuredClone(initialState);
+    state.workspace.openProjectId = 'p1';
+    state.workspace.projects = [
+      {
+        id: 'p1',
+        title: 'Board',
+        targetId: 'html',
+        pcPath: 'previews/board.pc',
+        branches: [],
+        activeBranchId: 'v1',
+      } as unknown as DotworkState['workspace']['projects'][number],
+    ];
+    state.session.activePcPath = 'previews/board.pc';
+    state.stage.pcInterface = boardIface;
+    state.notes.items = [
+      {
+        id: 'pin-nested-1',
+        projectId: 'p1',
+        text: 'Tighten row padding',
+        entityId: 'inst-1.child-2.row-span',
+        pin: { x: 0.2, y: 0.3 },
+        anchor,
+        resolved: false,
+        replies: [],
+      } as unknown as DotworkState['notes']['items'][number],
+    ];
+
+    assert.equal(selectVisiblePins(state).map((p) => p.id).join(','), 'pin-nested-1');
+
+    state.session.activePcPath = 'previews/other.pc';
+    assert.deepEqual(selectVisiblePins(state), []);
   });
 });

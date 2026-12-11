@@ -443,13 +443,23 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             selectionRev: fact.selectionRev,
           });
           return;
-        case 'computedUpdated':
+        case 'computedUpdated': {
+          // Skip redundant single-node dispatch if `computedBatchUpdated` already synced this node+rev.
+          const st = getState().stage;
+          if (
+            fact.state.selectionRev !== undefined &&
+            st.computedSelectionRev === fact.state.selectionRev &&
+            st.computedByVirtId[fact.state.nodeId] !== undefined
+          ) {
+            return;
+          }
           dispatch({
             type: 'stage/computedSynced',
             byNodeId: { [fact.state.nodeId]: fact.state },
             selectionRev: fact.state.selectionRev,
           });
           return;
+        }
         case 'boardSynced':
           dispatch({
             type: 'stage/boardSynced',

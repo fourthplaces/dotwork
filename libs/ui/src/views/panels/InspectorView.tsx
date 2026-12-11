@@ -1,4 +1,4 @@
-import { useReducer, useState } from 'react';
+import { memo, useReducer, useState } from 'react';
 import type {
   InspectorControlProvenance,
   InspectorControlSpec,
@@ -48,7 +48,7 @@ import {
 export type { InspectorViewProps };
 
 
-export function InspectorView(props: InspectorViewProps) {
+function InspectorViewInner(props: InspectorViewProps) {
   const [collapsedById, setCollapsedAction] = useReducer(
     (
       prev: Record<string, boolean>,
@@ -623,3 +623,5 @@ export function InspectorView(props: InspectorViewProps) {
     </ProvenanceInspectContext.Provider>
   );
 }
+
+export const InspectorView = memo(InspectorViewInner);

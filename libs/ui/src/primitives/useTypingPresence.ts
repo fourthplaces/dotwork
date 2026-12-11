@@ -1,70 +1,33 @@
-import { useCallback, useEffect, useRef } from 'react';
-
-const TYPING_RENEW_MS = 2000;
-const TYPING_IDLE_CLEAR_MS = 2600;
+import { useCallback, useRef } from 'react';
 
 /**
- * Edge-triggered + TTL-renewed typing presence hook.
+ * Pure, clockless typing presence hook for `@dotwork/ui`.
  *
- * Instead of dispatching a global state event & network RPC on every single keystroke,
- * emits `onTypingChange(true)` once when typing starts, renews at most every 2s while
- * actively typing (comfortably inside the 3.5s server TTL), and emits `false` on clear,
- * submit, unmount, or 2.6s of inactivity.
+ * - Emits `onTypingChange(true)` on active keystrokes so downstream engines (`roomEngine`)
+ *   can accurately reset their idle TTL timer for both fast and slow typists (while
+ *   `roomEngine` throttles network RPCs to <= 1 per 2s and `rootReducer` treats
+ *   `ui/typingChanged` as a zero-state-write no-op -> 0 React re-renders).
+ * - Deduplicates `onTypingChange(false)` so repeated clear/blur calls only emit once
+ *   when transitioning from active -> idle.
+ * - Keeps `@dotwork/ui` completely free of clocks and `useEffect`.
  */
 export function useTypingPresence(onTypingChange?: (typing: boolean) => void) {
   const cbRef = useRef(onTypingChange);
   cbRef.current = onTypingChange;
   const activeRef = useRef(false);
-  const lastSentAtRef = useRef(0);
-  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const clearTimer = () => {
-    if (idleTimerRef.current !== null) {
-      clearTimeout(idleTimerRef.current);
-      idleTimerRef.current = null;
-    }
-  };
-
-  const notifyTyping = useCallback((hasContent: boolean) => {
+  return useCallback((hasContent: boolean) => {
     const cb = cbRef.current;
     if (!cb) return;
     if (!hasContent) {
-      clearTimer();
       if (activeRef.current) {
         activeRef.current = false;
-        lastSentAtRef.current = 0;
         cb(false);
       }
       return;
     }
 
-    const now = Date.now();
-    if (!activeRef.current || now - lastSentAtRef.current >= TYPING_RENEW_MS) {
-      activeRef.current = true;
-      lastSentAtRef.current = now;
-      cb(true);
-    }
-
-    clearTimer();
-    idleTimerRef.current = setTimeout(() => {
-      idleTimerRef.current = null;
-      if (activeRef.current) {
-        activeRef.current = false;
-        lastSentAtRef.current = 0;
-        cbRef.current?.(false);
-      }
-    }, TYPING_IDLE_CLEAR_MS);
+    activeRef.current = true;
+    cb(true);
   }, []);
-
-  useEffect(() => {
-    return () => {
-      clearTimer();
-      if (activeRef.current) {
-        activeRef.current = false;
-        cbRef.current?.(false);
-      }
-    };
-  }, []);
-
-  return notifyTyping;
 }

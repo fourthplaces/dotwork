@@ -13,7 +13,7 @@ export type SessionEngineDeps = {
   sessionClient?: DotworkSessionClient | null;
   getFallbackPcPath?: () => string | null;
   buildFocusContext?: (state: DotworkState) => StudioFocus;
-  capturePresencePng?: (state: DotworkState) => string | null;
+  capturePresencePng?: (state: DotworkState) => Promise<string | null> | string | null;
   registerPresenceSync?: (fn: ((forcePreview?: boolean) => void) | null) => void;
   onFollowSwitchPcPage?: (path: string, targetNodeId?: string) => void;
 };
@@ -101,7 +101,7 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
       .catch((err) => logSessionWarn('listPcFiles failed', err));
   };
 
-  // 4. Studio -> Server eyes & presence sync (debounced on high-frequency churn, immediate on selection/message)
+  // 4. Studio -> Server eyes & presence sync (debounced on high-frequency churn, non-blocking async PNG)
   const flushPresenceSync = (forcePreview = false) => {
     if (disposed || !deps.buildFocusContext) return;
     if (syncTimer) {
@@ -112,20 +112,37 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
     const focus = deps.buildFocusContext(st);
     const now = Date.now();
     const wantPreview = forcePreview || now - lastPreviewAt > 2500;
-    const png = wantPreview ? (deps.capturePresencePng?.(st) ?? null) : null;
-    if (png) lastPreviewAt = now;
+    if (!wantPreview || !deps.capturePresencePng) {
+      void client
+        .syncContext(focus, null)
+        .catch((err) => logSessionWarn('syncContext failed', err));
+      return;
+    }
+    const captured = deps.capturePresencePng(st);
+    if (captured && typeof (captured as Promise<string | null>).then === 'function') {
+      void (captured as Promise<string | null>)
+        .then((png) => {
+          if (disposed) return;
+          if (png) lastPreviewAt = Date.now();
+          return client.syncContext(focus, png);
+        })
+        .catch((err) => logSessionWarn('syncContext failed', err));
+      return;
+    }
+    const syncPng = (captured as string | null) ?? null;
+    if (syncPng) lastPreviewAt = now;
     void client
-      .syncContext(focus, png)
+      .syncContext(focus, syncPng)
       .catch((err) => logSessionWarn('syncContext failed', err));
   };
 
-  const schedulePresenceSync = (forcePreview = false) => {
+  const schedulePresenceSync = (forcePreview = false, delayMs = 160) => {
     if (disposed || !deps.buildFocusContext) return;
     if (syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(() => {
       syncTimer = null;
       flushPresenceSync(forcePreview);
-    }, 160);
+    }, delayMs);
   };
 
   deps.registerPresenceSync?.(schedulePresenceSync);
@@ -174,9 +191,15 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
           break;
         case 'ui/entitySelected':
         case 'ui/entitySelectionRemoved':
+          // Defer out of the click frame so element selection paints in <16ms without waiting on focus serialization.
+          schedulePresenceSync(false, 40);
+          return;
+        case 'ui/typingChanged':
+          // Typing presence is routed via roomEngine; never rebuild full StudioFocus per typing pulse.
+          return;
         case 'ui/messageSubmitted':
         case 'ui/pinSubmitted':
-          flushPresenceSync(event.type === 'ui/messageSubmitted' || event.type === 'ui/pinSubmitted');
+          flushPresenceSync(true);
           return;
         default:
           break;

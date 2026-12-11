@@ -1429,3 +1429,97 @@ test('HtmlPatchSurface replays bidirectional History PatchTape forward and backw
 
   surface.dispose();
 });
+
+test('HtmlPatchSurface.measureNodeRects skips getComputedStyle for unrotated elements and resolves insets lazily', () => {
+  let computedStyleCalls = 0;
+  const doc = new MockDocument();
+  (doc as unknown as { defaultView: unknown }).defaultView = {
+    getComputedStyle(el: MockElement) {
+      computedStyleCalls += 1;
+      const isRotated = el.attrs.get('data-pc-node-id') === 'frame:0/1';
+      return {
+        transform: isRotated ? 'matrix(0.70710678, 0.70710678, -0.70710678, 0.70710678, 0, 0)' : 'none',
+        paddingTop: '8px',
+        paddingRight: '12px',
+        paddingBottom: '8px',
+        paddingLeft: '12px',
+        marginTop: '4px',
+        marginRight: '0px',
+        marginBottom: '6px',
+        marginLeft: '0px',
+      };
+    },
+  };
+  const host = doc.createElement('div');
+  const surface = new HtmlPatchSurface(host as unknown as HTMLElement, {
+    registry: new RenderEngineRegistry(),
+    doc: doc as unknown as Document,
+    useShadowDom: false,
+  });
+
+  surface.renderInitial({
+    components: [
+      {
+        name: 'Card',
+        isPublic: true,
+        variants: [],
+        frame: { x: 0, y: 0, width: 400, height: 300 },
+        rootClass: 'card_0',
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'div',
+          className: 'card_0',
+          children: [
+            { kind: 'element', sourceId: 'plain', tag: 'div', className: '', children: [] },
+            { kind: 'element', sourceId: 'rotated', tag: 'div', className: '', children: [] },
+          ],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  });
+
+  const nodes = host.querySelectorAll('[data-pc-node-id]');
+  for (const el of nodes) {
+    const id = el.getAttribute('data-pc-node-id');
+    // MockElement.getBoundingClientRect() returns width: 200, height: 100.
+    // Unrotated elements match AABB; rotated element has smaller offsetWidth/offsetHeight so AABB diverges.
+    if (id === 'frame:0/1') {
+      Object.defineProperty(el, 'offsetWidth', { value: 100, configurable: true });
+      Object.defineProperty(el, 'offsetHeight', { value: 100, configurable: true });
+    } else {
+      Object.defineProperty(el, 'offsetWidth', { value: 200, configurable: true });
+      Object.defineProperty(el, 'offsetHeight', { value: 100, configurable: true });
+    }
+  }
+
+  computedStyleCalls = 0;
+  const measured = surface.measureNodeRects();
+  // Only the 1 rotated element (not the unrotated root or sibling) should query getComputedStyle.
+  assert.equal(computedStyleCalls, 1);
+  assert.equal(measured.nodeRects['frame:0/0']?.padding, undefined);
+  assert.equal(measured.nodeRects['frame:0/0']?.margin, undefined);
+  // Rotated element's bounds are un-rotated to its offsetWidth x offsetHeight (100x100)
+  assert.equal(Math.round(measured.nodeRects['frame:0/1']?.bounds.width ?? 0), 100);
+  assert.equal(Math.round(measured.nodeRects['frame:0/1']?.bounds.height ?? 0), 100);
+
+  // Option-hover lazy box insets read padding & margin on demand for a single node.
+  const rootEl = surface.getRootElement() as unknown as MockElement & {
+    querySelector?: (sel: string) => MockElement | null;
+  };
+  rootEl.querySelector = (sel: string) => {
+    const match = /\[data-pc-(?:virt|node)-id="([^"]+)"\]/.exec(sel);
+    if (!match) return null;
+    return nodes.find((n) => n.getAttribute('data-pc-node-id') === match[1]) ?? null;
+  };
+  const insets = surface.measureNodeBoxInsets('frame:0/0');
+  assert.deepEqual(insets.padding, { top: 8, right: 12, bottom: 8, left: 12 });
+  assert.deepEqual(insets.margin, { top: 4, right: 0, bottom: 6, left: 0 });
+  assert.equal(computedStyleCalls, 2);
+
+  surface.dispose();
+});

@@ -536,7 +536,6 @@ function StageChromeInner(props: StageChromeProps) {
 
   const dotsLabel =
     props.dotCount >= 1000 ? `${(props.dotCount / 1000).toFixed(1)}k` : String(props.dotCount);
-  const zoomPct = `${Math.round(props.zoom * 100)}%`;
 
   const renderMode = props.renderOnly ?? 'all';
   const showLoader = renderMode !== 'toolbar';

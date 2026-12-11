@@ -159,10 +159,13 @@ test('StageGeometryChannel: epoch purge, stale revision guard, clipping, instanc
 });
 
 test('StageGeometryChannel enforces Figma/Paperclip component-instance boundary on 1-click, drill-in, and deep-select', () => {
+  const events: unknown[] = [];
   const channel = createStageGeometryChannel({
     targetId: 'swiftui',
     space: 'world-px',
-    emit: () => {},
+    emit: (ev) => {
+      events.push(ev);
+    },
   });
 
   channel.commit({
@@ -263,6 +266,20 @@ test('StageGeometryChannel enforces Figma/Paperclip component-instance boundary 
   });
   assert.equal(deepSub.target?.ref.runtimeId, '61c99246-1/2fa824ee-1');
   assert.deepEqual(deepSub.target?.ref.instancePath, ['61c99246-1']);
+
+  // 3b. Hovering with `deep: true` (AI comment mode) bypasses the instance boundary without selection side effects
+  const eventsBeforeDeepHover = events.length;
+  const deepHoverTitle = channel.hitTest({
+    requestId: 40,
+    surfaceId: 'main',
+    point: { x: 110, y: 560 },
+    intent: 'hover',
+    deep: true,
+    currentSelection: null,
+  });
+  assert.equal(deepHoverTitle.target?.ref.runtimeId, '61c99246-1/title-1');
+  assert.deepEqual(deepHoverTitle.target?.ref.instancePath, ['61c99246-1']);
+  assert.equal(events.length, eventsBeforeDeepHover);
 
   // 4. Once deep-selected inside `61c99246-1`, normal 1-click on a sibling shadow child stays inside
   const clickSiblingInside = channel.hitTest({

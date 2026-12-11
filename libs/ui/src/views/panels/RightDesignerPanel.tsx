@@ -677,7 +677,6 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
   const [feedbackMode, setFeedbackMode] = useState(false);
   const [feedbackGithub, setFeedbackGithub] = useState(false);
   const [feedbackContext, setFeedbackContext] = useState<string | null>(null);
-  const [feedbackSentNote, setFeedbackSentNote] = useState<string | null>(null);
   const [runSettingsOpen, setRunSettingsOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -882,18 +881,13 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
       const gh = feedbackGithub;
       setFeedbackMode(false);
       setFeedbackContext(null);
-      setFeedbackSentNote('Sending feedback…');
       void Promise.resolve(
         props.onSendFeedback(msg, {
           category: ctx ? 'chat-response' : 'studio-feedback',
           fileGithubIssue: gh,
           contextText: ctx,
         }),
-      ).then((res) => {
-        const ghLabel = res && res.githubIssueUrl ? ' + GitHub issue filed' : '';
-        setFeedbackSentNote(`Feedback delivered to sidecar${ghLabel}`);
-        setTimeout(() => setFeedbackSentNote(null), 3500);
-      });
+      );
       return true;
     }
     const clean = raw || props.pendingAttachments.map((a) => a.name).join(', ');
@@ -1647,13 +1641,6 @@ function RightDesignerPanelInner(props: RightDesignerPanelProps) {
             hidden
             onChange={onFileChange}
           />
-
-          {feedbackSentNote ? (
-            <div className="dw-feedback-toast" role="status">
-              <span className="dw-feedback-toast-dot" aria-hidden="true" />
-              <span>{feedbackSentNote}</span>
-            </div>
-          ) : null}
 
           {feedbackMode ? (
             <div className="dw-feedback-mode-bar" data-testid="chat-feedback-mode">

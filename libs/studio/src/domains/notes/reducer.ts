@@ -1,6 +1,7 @@
-import type { Recipe } from '@fourthplaces/machine';
+import type { Stamped } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { assignReconciledKeyed } from '../../app/reconcile.ts';
 import type { NoteItem, VariationChoice } from './state.ts';
 
 function buildSeedNote(draft: DotworkState, projectId: string, at: string): NoteItem | null {
@@ -59,8 +60,13 @@ function ensureProjectSeed(draft: DotworkState, projectId: string | null, at: st
   if (seed) draft.notes.items.unshift(seed);
 }
 
-export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+export const notesReducer = (
+  draft: DotworkState,
+  event: Stamped<DotworkEvent>,
+  prev: DotworkState = draft,
+): void => {
   const ns = draft.notes;
+  const prevNs = prev.notes;
   switch (event.type) {
     case 'ui/appOpened': {
       ensureProjectSeed(draft, draft.workspace.openProjectId, event.at);
@@ -320,7 +326,13 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
         pendingLocal.push(local);
       }
 
-      ns.items = [...existingSeeds, ...projected, ...pendingLocal];
+      assignReconciledKeyed(
+        ns,
+        prevNs,
+        'items',
+        [...existingSeeds, ...projected, ...pendingLocal],
+        (n) => n.id,
+      );
       ensureProjectSeed(draft, draft.workspace.openProjectId, event.at);
       return;
     }

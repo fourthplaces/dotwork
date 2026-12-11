@@ -7,11 +7,18 @@
   "designs": [],
   "pcEntries": [
     {
+      "id": "w07-unified-comments-and-hmr",
+      "path": "w07-unified-comments-and-hmr.pc",
+      "target": "html",
+      "label": "W7 · Unified Commenting & Live HMR Design Bar (8 Views · 100% Kit)",
+      "active": true
+    },
+    {
       "id": "w00-studio-overview",
       "path": "w00-studio-overview.pc",
       "target": "html",
       "label": "Overview · All 22 Major Studio Screens on One Canvas",
-      "active": true
+      "active": false
     },
     {
       "id": "w06-full-studio-and-storytelling",

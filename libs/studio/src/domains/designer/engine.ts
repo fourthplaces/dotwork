@@ -18,9 +18,20 @@ export type DesignerEngineDeps = {
   /** Optional capability probe (Wall 20): when false, skip `captureFrames` in 0ms instead of waiting 4s. */
   supportsFrameCapture?: () => boolean;
   /** Optional host-injected status probe (e.g. embedded dotwork-server session capabilities). */
-  sessionStatus?: () => Promise<{ ready: boolean; provider: string | null; model: string | null }>;
+  sessionStatus?: () => Promise<{
+    ready: boolean;
+    provider: string | null;
+    model: string | null;
+    fastModel?: string | null;
+    availableModels?: import('../../session/types.ts').DesignerModelOption[];
+  }>;
   /** Optional host-injected LLM turn adapter (e.g. embedded dotwork-server session designer/turn). */
-  sessionTurn?: (prompt: string, framesBase64: string[], threadId?: string) => Promise<{
+  sessionTurn?: (
+    prompt: string,
+    framesBase64: string[],
+    threadId?: string,
+    runSettings?: import('../../session/types.ts').ChatRunSettings,
+  ) => Promise<{
     reply: string;
     provider?: string;
     model?: string;
@@ -43,6 +54,8 @@ export type DesignerEngineDeps = {
   sessionSteer?: (text: string, threadId?: string) => Promise<{ steeredActiveTurn?: boolean }>;
   /** Optional host-injected cooperative turn cancellation (`POST /designer/cancel`). */
   sessionCancel?: () => Promise<void>;
+  /** Optional host-injected per-worker Shotgun cancellation (`POST /shotgun/cancel`). */
+  sessionCancelWorker?: (runId: string, workerId: string) => Promise<void>;
 };
 
 type RawHoldPatch = {
@@ -301,6 +314,8 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
         ready: Boolean(data.ready),
         provider: data.provider ?? null,
         model: data.model ?? null,
+        fastModel: data.fastModel ?? null,
+        availableModels: data.availableModels ?? [],
       });
     } catch {
       dispatch({ type: 'designer/statusLoaded', ready: false, provider: null, model: null });
@@ -354,7 +369,25 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
             ? `[Pinned comment target — ${contextParts.join(', ')}]\n\n${event.text}`
             : event.text;
 
-        const res = await deps.sessionTurn(promptForAi, preFrames, event.pinId ?? undefined);
+        const trimmedWorkerModels = state.designer.runSettings.workerModels.slice(
+          0,
+          state.designer.runSettings.count,
+        );
+        const activeRunSettings =
+          state.designer.runSettings.mode !== 'auto' ||
+          state.designer.runSettings.experimentBold ||
+          trimmedWorkerModels.some((m) => m.trim().length > 0)
+            ? {
+                ...state.designer.runSettings,
+                workerModels: trimmedWorkerModels,
+              }
+            : undefined;
+        const res = await deps.sessionTurn(
+          promptForAi,
+          preFrames,
+          event.pinId ?? undefined,
+          activeRunSettings,
+        );
         if (cancelledCallIds.has(callId)) return;
         const host = deps.getStageHost();
         if (host && res.patch) {
@@ -455,6 +488,12 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
         }
         void deps.sessionCancel?.().catch((err) => {
           console.warn('[designerEngine] cancelDesignerTurn failed:', err);
+        });
+        return;
+      }
+      if (event.type === 'ui/swarmWorkerCancelled') {
+        void deps.sessionCancelWorker?.(event.runId, event.workerId).catch((err) => {
+          console.warn('[designerEngine] cancelShotgunWorker failed:', err);
         });
         return;
       }

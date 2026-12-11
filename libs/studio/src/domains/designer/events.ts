@@ -1,4 +1,5 @@
 import type { DotworkState } from '../../app/state.ts';
+import type { ChatRunSettings, DesignerModelOption } from '../../session/types.ts';
 import type {
   DesignerTurnPhase,
   EscalationItem,
@@ -10,7 +11,14 @@ type DesignerPatch = DotworkState['stage']['overridesByProject'][string]['design
 type NoteReply = DotworkState['notes']['items'][number]['replies'][number];
 
 export type DesignerEvent =
-  | { type: 'designer/statusLoaded'; ready: boolean; provider: string | null; model: string | null }
+  | {
+      type: 'designer/statusLoaded';
+      ready: boolean;
+      provider: string | null;
+      model: string | null;
+      fastModel?: string | null;
+      availableModels?: DesignerModelOption[];
+    }
   | { type: 'designer/phaseChanged'; callId: string; phase: DesignerTurnPhase }
   | {
       type: 'designer/patchProposed';
@@ -49,6 +57,8 @@ export type DesignerEvent =
       attachments?: QueuedMessageAttachment[];
     }
   | { type: 'ui/turnCancelled' }
+  | { type: 'ui/swarmWorkerCancelled'; runId: string; workerId: string }
+  | { type: 'ui/swarmSettingsUpdated'; patch: Partial<ChatRunSettings> }
   | { type: 'ui/responderModeSelected'; mode: ResponderMode }
   | {
       type: 'ui/refinementFlagged';
