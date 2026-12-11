@@ -1,8 +1,8 @@
 {
-  "estimatedTokens": 2126,
+  "estimatedTokens": 2134,
   "profile": "coding",
   "schemaVersion": 1,
-  "surfaceDigest": "391d04725f31c8d06f0b7d4e1084bd958174dd33b571eb6894c473c224d2bc59",
+  "surfaceDigest": "3c6dc4a5ed1b76f4d93e6c485e1abd5f132be441fbba163f84bdba07e8d9ba2d",
   "toolCount": 13,
   "tools": [
     {
@@ -436,6 +436,9 @@
           "name": {
             "type": "string"
           },
+          "sessionId": {
+            "type": "string"
+          },
           "target": {
             "enum": [
               "html",
@@ -617,5 +620,5 @@
       "name": "dotwork_reply"
     }
   ],
-  "wireBytes": 8504
+  "wireBytes": 8534
 }

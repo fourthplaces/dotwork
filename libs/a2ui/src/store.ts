@@ -39,6 +39,10 @@ export interface A2uiStoreOptions {
   functions?: A2uiFunctionMap;
   /** Optional declared named slot props per component (e.g. `{ Card: ['header', 'footer'] }`). */
   slotPropsByComponent?: Record<string, string[]>;
+  /** Maximum resolved nodes emitted per `resolveTree` call (defeats diamond DAG amplification). */
+  maxResolvedNodes?: number;
+  /** Maximum tree nesting depth per `resolveTree` call. */
+  maxTreeDepth?: number;
 }
 
 export interface A2uiSurfaceState {
@@ -63,6 +67,10 @@ export interface ResolvedA2uiNode {
 }
 
 const CANONICAL_ARRAY_INDEX_RE = /^(?:0|[1-9][0-9]*)$/;
+const MAX_ARRAY_INDEX = 10_000;
+const MAX_SPARSE_GAP = 64;
+const DEFAULT_MAX_RESOLVED_NODES = 10_000;
+const DEFAULT_MAX_TREE_DEPTH = 64;
 
 export function isForbiddenObjectKey(seg: string): boolean {
   return seg === '__proto__' || seg === 'constructor' || seg === 'prototype';
@@ -72,18 +80,34 @@ function hasOwn(obj: object, key: string): boolean {
   return !isForbiddenObjectKey(key) && Object.prototype.hasOwnProperty.call(obj, key);
 }
 
+/** Defines an own data property on a plain `{}` without invoking prototype setters or losing `Object.prototype` primitive coercion. */
+function defineSafeProp(obj: Record<string, unknown>, key: string, value: unknown): void {
+  if (isForbiddenObjectKey(key)) return;
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function safeCopyObject(src: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = Object.create(null);
+  const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(src)) {
     if (isForbiddenObjectKey(k)) continue;
-    out[k] = safeDeepSanitize(v);
+    defineSafeProp(out, k, safeDeepSanitize(v));
   }
   return out;
 }
 
 function safeDeepSanitize(value: unknown): unknown {
   if (Array.isArray(value)) {
-    return value.map(safeDeepSanitize);
+    const limit = Math.min(value.length, MAX_ARRAY_INDEX);
+    const out: unknown[] = [];
+    for (let i = 0; i < limit; i += 1) {
+      out.push(safeDeepSanitize(value[i]));
+    }
+    return out;
   }
   if (value !== null && typeof value === 'object') {
     return safeCopyObject(value as Record<string, unknown>);
@@ -99,6 +123,10 @@ function parseArrayIndex(seg: string): number | null {
   if (!CANONICAL_ARRAY_INDEX_RE.test(seg)) return null;
   const n = Number(seg);
   return Number.isSafeInteger(n) ? n : null;
+}
+
+function isBoundedArrayWriteIndex(idx: number, currentLen: number): boolean {
+  return idx >= 0 && idx < MAX_ARRAY_INDEX && idx <= currentLen + MAX_SPARSE_GAP;
 }
 
 export function splitJsonPointer(pointer: string): string[] {
@@ -148,42 +176,42 @@ export function setPointer(
   if (segments.length === 0) {
     return safeVal !== null && typeof safeVal === 'object' && !Array.isArray(safeVal)
       ? (safeVal as Record<string, unknown>)
-      : Object.create(null);
+      : {};
   }
   const clone = safeCopyObject(root);
+  if (segments.some(isForbiddenObjectKey)) {
+    return clone;
+  }
   let cur: Record<string, unknown> | unknown[] = clone;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const seg = segments[i]!;
     const nextSeg = segments[i + 1]!;
-    if (isForbiddenObjectKey(seg)) return clone;
-    const nextIsArray = nextSeg === '-' || parseArrayIndex(nextSeg) !== null;
+    const nextIdx = nextSeg === '-' ? 0 : parseArrayIndex(nextSeg);
+    const nextIsBoundedArray = nextIdx !== null && isBoundedArrayWriteIndex(nextIdx, 0);
     if (Array.isArray(cur)) {
       const idx = seg === '-' ? cur.length : parseArrayIndex(seg);
-      if (idx === null) return clone;
+      if (idx === null || !isBoundedArrayWriteIndex(idx, cur.length)) return clone;
       const existing = cur[idx];
       if (existing === null || existing === undefined || typeof existing !== 'object') {
-        cur[idx] = nextIsArray ? [] : Object.create(null);
-      } else if (nextIsArray && !Array.isArray(existing)) {
-        cur[idx] = [];
+        cur[idx] = nextIsBoundedArray ? [] : {};
       }
       cur = cur[idx] as Record<string, unknown> | unknown[];
     } else {
       const existing = hasOwn(cur, seg) ? cur[seg] : undefined;
       if (existing === null || existing === undefined || typeof existing !== 'object') {
-        cur[seg] = nextIsArray ? [] : Object.create(null);
-      } else if (nextIsArray && !Array.isArray(existing)) {
-        cur[seg] = [];
+        defineSafeProp(cur, seg, nextIsBoundedArray ? [] : {});
       }
       cur = cur[seg] as Record<string, unknown> | unknown[];
     }
   }
   const leaf = segments[segments.length - 1]!;
-  if (isForbiddenObjectKey(leaf)) return clone;
   if (Array.isArray(cur)) {
     const idx = leaf === '-' ? cur.length : parseArrayIndex(leaf);
-    if (idx !== null) cur[idx] = safeVal;
+    if (idx !== null && isBoundedArrayWriteIndex(idx, cur.length)) {
+      cur[idx] = safeVal;
+    }
   } else {
-    cur[leaf] = safeVal;
+    defineSafeProp(cur, leaf, safeVal);
   }
   return clone;
 }
@@ -194,7 +222,7 @@ export function deletePointer(
   pointer: string,
 ): Record<string, unknown> {
   const segments = splitJsonPointer(pointer);
-  if (segments.length === 0) return Object.create(null);
+  if (segments.length === 0) return {};
   const clone = safeCopyObject(root);
   let cur: unknown = clone;
   for (let i = 0; i < segments.length - 1; i += 1) {
@@ -253,20 +281,17 @@ export function resolveDynamicValue(
       functions instanceof Map ? functions : normalizeFunctionsMap(functions);
     const entry = fnMap.get(raw.call);
     if (!entry) return undefined;
-    // Enforce A2UI v1.0 `allowedCallers` & `requiresUserActivation` for model-driven `@call` props.
+    // Enforce A2UI v1.0 `allowedCallers` (fail-closed) & `requiresUserActivation` for model-driven `@call` props.
     if (entry.spec) {
       if (entry.spec.requiresUserActivation) return undefined;
-      if (
-        entry.spec.allowedCallers.length > 0 &&
-        !entry.spec.allowedCallers.includes('model')
-      ) {
+      if (!entry.spec.allowedCallers.includes('model')) {
         return undefined;
       }
     }
-    const resolvedArgs: Record<string, unknown> = Object.create(null);
+    const resolvedArgs: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(raw.args ?? {})) {
       if (isForbiddenObjectKey(k)) continue;
-      resolvedArgs[k] = resolveDynamicValue(v, dataModel, fnMap, scopeData);
+      defineSafeProp(resolvedArgs, k, resolveDynamicValue(v, dataModel, fnMap, scopeData));
     }
     try {
       return entry.evaluate(resolvedArgs, dataModel);
@@ -278,14 +303,39 @@ export function resolveDynamicValue(
     return raw.map((item) => resolveDynamicValue(item, dataModel, functions, scopeData));
   }
   if (raw !== null && typeof raw === 'object') {
-    const out: Record<string, unknown> = Object.create(null);
+    const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
       if (isForbiddenObjectKey(k)) continue;
-      out[k] = resolveDynamicValue(v, dataModel, functions, scopeData);
+      defineSafeProp(out, k, resolveDynamicValue(v, dataModel, functions, scopeData));
     }
     return out;
   }
   return raw;
+}
+
+function isRegisteredFunctionEntry(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as Record<string, unknown>).evaluate === 'function'
+  );
+}
+
+function isStoreOptionsObject(input: A2uiStoreOptions | A2uiFunctionMap): input is A2uiStoreOptions {
+  const rec = input as Record<string, unknown>;
+  const fnField = hasOwn(rec, 'functions') ? rec.functions : undefined;
+  const slotField = hasOwn(rec, 'slotPropsByComponent') ? rec.slotPropsByComponent : undefined;
+  const maxNodesField = hasOwn(rec, 'maxResolvedNodes') ? rec.maxResolvedNodes : undefined;
+  const maxDepthField = hasOwn(rec, 'maxTreeDepth') ? rec.maxTreeDepth : undefined;
+  const hasFunctionsOpt =
+    fnField !== undefined && typeof fnField !== 'function' && !isRegisteredFunctionEntry(fnField);
+  const hasSlotsOpt =
+    slotField !== undefined &&
+    typeof slotField !== 'function' &&
+    !isRegisteredFunctionEntry(slotField);
+  const hasLimitOpt = typeof maxNodesField === 'number' || typeof maxDepthField === 'number';
+  return hasFunctionsOpt || hasSlotsOpt || hasLimitOpt;
 }
 
 /**
@@ -299,13 +349,14 @@ export class A2uiStore {
   private readonly surfaceListeners = new Map<string, Set<() => void>>();
   private readonly functions: Map<string, A2uiRegisteredFunction>;
   private readonly slotPropsByComponent: Map<string, Set<string>>;
+  private readonly maxResolvedNodes: number;
+  private readonly maxTreeDepth: number;
   private revision = 0;
+  private surfaceRevisionSeq = 0;
 
   constructor(optionsOrFunctions: A2uiStoreOptions | A2uiFunctionMap = {}) {
-    const isOptions =
-      'functions' in optionsOrFunctions || 'slotPropsByComponent' in optionsOrFunctions;
-    const opts: A2uiStoreOptions = isOptions
-      ? (optionsOrFunctions as A2uiStoreOptions)
+    const opts: A2uiStoreOptions = isStoreOptionsObject(optionsOrFunctions)
+      ? optionsOrFunctions
       : { functions: optionsOrFunctions as A2uiFunctionMap };
     this.functions = normalizeFunctionsMap(opts.functions);
     this.slotPropsByComponent = new Map();
@@ -314,6 +365,11 @@ export class A2uiStore {
         this.slotPropsByComponent.set(comp, new Set(slots));
       }
     }
+    this.maxResolvedNodes = Math.max(
+      1,
+      Math.floor(opts.maxResolvedNodes ?? DEFAULT_MAX_RESOLVED_NODES),
+    );
+    this.maxTreeDepth = Math.max(1, Math.floor(opts.maxTreeDepth ?? DEFAULT_MAX_TREE_DEPTH));
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -368,13 +424,14 @@ export class A2uiStore {
   apply(message: A2uiServerMessage): void {
     switch (message.type) {
       case 'createSurface': {
+        this.surfaceRevisionSeq += 1;
         this.surfaces.set(message.surfaceId, {
           surfaceId: message.surfaceId,
           catalogId: message.catalogId,
           rootId: message.rootId ?? 'root',
           components: new Map(),
-          dataModel: message.dataModel ? safeCopyObject(message.dataModel) : Object.create(null),
-          revision: 1,
+          dataModel: message.dataModel ? safeCopyObject(message.dataModel) : {},
+          revision: this.surfaceRevisionSeq,
         });
         this.notify(message.surfaceId);
         break;
@@ -391,7 +448,8 @@ export class A2uiStore {
           // Deep-clone stored nodes so external caller mutations cannot corrupt store state.
           surface.components.set(node.id, structuredClone(node));
         }
-        surface.revision += 1;
+        this.surfaceRevisionSeq += 1;
+        surface.revision = this.surfaceRevisionSeq;
         this.notify(message.surfaceId);
         break;
       }
@@ -403,7 +461,8 @@ export class A2uiStore {
         surface.dataModel = message.delete
           ? deletePointer(surface.dataModel, message.path)
           : setPointer(surface.dataModel, message.path, message.value);
-        surface.revision += 1;
+        this.surfaceRevisionSeq += 1;
+        surface.revision = this.surfaceRevisionSeq;
         this.notify(message.surfaceId);
         break;
       }
@@ -424,11 +483,12 @@ export class A2uiStore {
     return msgs.length;
   }
 
-  /** Resolves the flat adjacency list for `surfaceId` into a cycle-safe tree with bound props & slots. */
+  /** Resolves the flat adjacency list for `surfaceId` into a cycle-safe, budget-bounded tree with bound props & slots. */
   resolveTree(surfaceId: string): ResolvedA2uiNode | null {
     const surface = this.surfaces.get(surfaceId);
     if (!surface) return null;
-    return this.resolveNode(surface, surface.rootId, new Set(), undefined, 'root');
+    const budget = { remaining: this.maxResolvedNodes };
+    return this.resolveNode(surface, surface.rootId, new Set(), undefined, 'root', 0, budget);
   }
 
   private resolveChildListValue(
@@ -437,8 +497,11 @@ export class A2uiStore {
     ancestors: Set<string>,
     scopeData: unknown,
     pathPrefix: string,
+    depth: number,
+    budget: { remaining: number },
   ): ResolvedA2uiNode[] {
     const out: ResolvedA2uiNode[] = [];
+    if (budget.remaining <= 0 || depth > this.maxTreeDepth) return out;
     if (typeof childSpec === 'string') {
       const child = this.resolveNode(
         surface,
@@ -446,10 +509,12 @@ export class A2uiStore {
         ancestors,
         scopeData,
         `${pathPrefix}/${childSpec}#0`,
+        depth,
+        budget,
       );
       if (child) out.push(child);
     } else if (Array.isArray(childSpec)) {
-      for (let i = 0; i < childSpec.length; i += 1) {
+      for (let i = 0; i < childSpec.length && budget.remaining > 0; i += 1) {
         const cid = childSpec[i];
         if (typeof cid === 'string') {
           const child = this.resolveNode(
@@ -458,6 +523,8 @@ export class A2uiStore {
             ancestors,
             scopeData,
             `${pathPrefix}/${cid}#${i}`,
+            depth,
+            budget,
           );
           if (child) out.push(child);
         }
@@ -465,13 +532,17 @@ export class A2uiStore {
     } else if (isChildListTemplate(childSpec)) {
       const listVal = resolvePointer(surface.dataModel, childSpec.path, scopeData);
       if (Array.isArray(listVal)) {
-        for (let i = 0; i < listVal.length; i += 1) {
+        const limit = Math.min(listVal.length, MAX_ARRAY_INDEX);
+        for (let i = 0; i < limit && budget.remaining > 0; i += 1) {
+          if (!(i in listVal)) continue;
           const child = this.resolveNode(
             surface,
             childSpec.componentId,
             ancestors,
             listVal[i],
             `${pathPrefix}/${childSpec.componentId}[${i}]`,
+            depth,
+            budget,
           );
           if (child) out.push(child);
         }
@@ -486,17 +557,21 @@ export class A2uiStore {
     ancestors: Set<string>,
     scopeData: unknown,
     instanceKey: string,
+    depth: number,
+    budget: { remaining: number },
   ): ResolvedA2uiNode | null {
+    if (budget.remaining <= 0 || depth > this.maxTreeDepth) return null;
     if (ancestors.has(nodeId)) return null;
     const raw = surface.components.get(nodeId);
     if (!raw) return null;
+    budget.remaining -= 1;
 
     const nextAncestors = new Set(ancestors);
     nextAncestors.add(nodeId);
 
     const declaredSlots = this.slotPropsByComponent.get(raw.component);
-    const resolvedProps: Record<string, unknown> = Object.create(null);
-    const slots: Record<string, ResolvedA2uiNode[]> = Object.create(null);
+    const resolvedProps: Record<string, unknown> = {};
+    const slots: Record<string, ResolvedA2uiNode[]> = {};
 
     for (const [k, v] of Object.entries(raw.props ?? {})) {
       if (isForbiddenObjectKey(k) || k === 'children') continue;
@@ -509,16 +584,26 @@ export class A2uiStore {
           (Array.isArray(v) && v.every((item) => typeof item === 'string')) ||
           isChildListTemplate(v));
       if (isImplicitRefSlot || isImplicitTemplateSlot) {
-        slots[k] = this.resolveChildListValue(
-          surface,
-          v,
-          nextAncestors,
-          scopeData,
-          `${instanceKey}:slot(${k})`,
+        defineSafeProp(
+          slots,
+          k,
+          this.resolveChildListValue(
+            surface,
+            v,
+            nextAncestors,
+            scopeData,
+            `${instanceKey}:slot(${k})`,
+            depth + 1,
+            budget,
+          ),
         );
         continue;
       }
-      resolvedProps[k] = resolveDynamicValue(v, surface.dataModel, this.functions, scopeData);
+      defineSafeProp(
+        resolvedProps,
+        k,
+        resolveDynamicValue(v, surface.dataModel, this.functions, scopeData),
+      );
     }
 
     const childSpec = raw.children ?? raw.props?.children;
@@ -528,6 +613,8 @@ export class A2uiStore {
       nextAncestors,
       scopeData,
       instanceKey,
+      depth + 1,
+      budget,
     );
 
     return {
@@ -600,7 +687,11 @@ export function renderNodePlainText(
   return lines.join('\n');
 }
 
-export function renderSurfacePlainText(store: A2uiStore, surfaceId: string): string {
+export function renderSurfacePlainText(
+  store: A2uiStore,
+  surfaceId: string,
+  propSanitizer?: (component: string, raw: Record<string, unknown>) => Record<string, unknown>,
+): string {
   const tree = store.resolveTree(surfaceId);
-  return tree ? renderNodePlainText(tree) : '';
+  return tree ? renderNodePlainText(tree, 0, propSanitizer) : '';
 }

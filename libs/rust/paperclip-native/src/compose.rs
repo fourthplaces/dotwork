@@ -2393,7 +2393,51 @@ impl<'a> ComposeCtx<'a> {
                     .unwrap_or_else(|| "\"default\"".to_string());
                 let mut args_out = vec![format!("bundleName = {bundle}")];
                 let mut role_pairs = Vec::new();
+                let color_to_hex_kt = |kt_color_expr: String| -> String {
+                    format!(
+                        "{kt_color_expr}.let {{ c -> \"#%02X%02X%02X\".format((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()) }}"
+                    )
+                };
                 let resolve_compose_role_hex = |v: &Expr| -> String {
+                    if let Expr::Var(path) | Expr::Reference(path) = v {
+                        if let Some((tok_file, tok)) = self.graph.resolve_token(file, path) {
+                            let key = path
+                                .segments
+                                .last()
+                                .cloned()
+                                .unwrap_or_else(|| tok.name.clone());
+                            if self.in_composable_body.get() {
+                                if let Some(env_info) = self.env_themes.get(&tok_file) {
+                                    if let Some(field) = env_info
+                                        .fields
+                                        .get(&key)
+                                        .or_else(|| env_info.fields.get(&tok.name))
+                                    {
+                                        return color_to_hex_kt(format!(
+                                            "{}.current.{field}",
+                                            env_info.local_name
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        if path.segments.len() == 1 {
+                            let pname = &path.segments[0];
+                            let is_color_prop = comp.all_props().iter().any(|(_, p)| {
+                                p.name == *pname
+                                    && matches!(
+                                        p.type_expr,
+                                        Some(TypeExpr::Primitive {
+                                            primitive: PrimitiveType::Color
+                                        })
+                                    )
+                            });
+                            if is_color_prop {
+                                let kt_expr = self.kotlin_prop_or_expr(file, comp, v, None);
+                                return color_to_hex_kt(kt_expr);
+                            }
+                        }
+                    }
                     let resolved = self.graph.resolve_expr(file, v);
                     if let Some(hex) = crate::color::color_expr_to_hex(&resolved) {
                         return format!("\"{}\"", hex.replace('"', "\\\""));

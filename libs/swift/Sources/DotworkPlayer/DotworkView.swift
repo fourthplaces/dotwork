@@ -60,6 +60,14 @@ public struct DotworkView: View {
         return copy
     }
 
+    public func param(_ id: String, _ value: Int) -> DotworkView {
+        param(id, Double(value))
+    }
+
+    public func param(_ id: String, _ value: CGFloat) -> DotworkView {
+        param(id, Double(value))
+    }
+
     public func param(_ id: String, _ value: String) -> DotworkView {
         var copy = self
         copy.params[id] = .string(value)
@@ -117,13 +125,10 @@ public struct DotworkView: View {
     }
 
     /// Declares an explicit preferred fallback tier (`"metal"`, `"static-svg"`, `"calm"`).
-    /// Setting `"calm"` automatically forces calm-mode rendering when no GPU fallback is desired.
+    /// Setting `"calm"` forces calm-mode rendering regardless of modifier order.
     public func fallback(_ tier: String?) -> DotworkView {
         var copy = self
         copy.fallbackTier = tier
-        if tier?.lowercased() == "calm" && copy.calm == nil {
-            copy.calm = true
-        }
         return copy
     }
 
@@ -146,7 +151,9 @@ public struct DotworkView: View {
     }
 
     private var config: DotworkViewConfig {
-        DotworkViewConfig(
+        let effectiveCalm: Bool? =
+            (fallbackTier?.lowercased() == "calm") ? true : calm
+        return DotworkViewConfig(
             source: source,
             params: params,
             roles: roles,
@@ -155,7 +162,7 @@ public struct DotworkView: View {
             sceneTransition: sceneTransition,
             cueTrigger: cueTrigger,
             playing: playing,
-            calm: calm,
+            calm: effectiveCalm,
             allowOutsideSweet: allowOutsideSweet,
             stopAtPass: stopAtPass,
             onCue: onCueHandler

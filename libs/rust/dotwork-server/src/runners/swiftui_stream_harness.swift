@@ -6,6 +6,7 @@ import Foundation
 import Network
 import SwiftUI
 import VideoToolbox
+/*__DW_EXTRA_IMPORTS__*/
 
 // MARK: - Dotwork Stream Host Hook (timers + hot-reload state preservation)
 // Paired with `SurfaceStreamCore.swift` (`SurfaceWire`, `SurfaceH264Encoder`, `SurfaceWebSocketHub`)
@@ -131,6 +132,7 @@ public struct DotworkView: View {
     private var roleColors: [String: Color] = [:]
     private var params: [String: Double] = [:]
     private var isCalm: Bool = false
+    private var fallbackTier: String? = nil
 
     public enum BundleSource: Sendable {
         case module(String)
@@ -168,26 +170,25 @@ public struct DotworkView: View {
 
     public func fallback(_ tier: String?) -> DotworkView {
         var copy = self
-        if tier?.lowercased() == "calm" {
-            copy.isCalm = true
-        }
+        copy.fallbackTier = tier
         return copy
     }
 
-    public func calm(_ enabled: Bool) -> DotworkView {
+    public func calm(_ enabled: Bool?) -> DotworkView {
         var copy = self
-        copy.isCalm = enabled
+        copy.isCalm = enabled ?? false
         return copy
     }
 
     public var body: some View {
+        let effectiveCalm = isCalm || (fallbackTier?.lowercased() == "calm")
         let accent = roleColors["accent"] ?? Color.accentColor
         let ground = roleColors["ground"] ?? Color.black.opacity(0.15)
         ZStack {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [ground, accent.opacity(isCalm ? 0.35 : 0.65), ground],
+                        colors: [ground, accent.opacity(effectiveCalm ? 0.35 : 0.65), ground],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )

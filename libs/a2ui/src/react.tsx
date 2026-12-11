@@ -30,8 +30,20 @@ function hasOwn(obj: object | undefined, key: string): boolean {
   );
 }
 
+function defineSafeProp(obj: Record<string, unknown>, key: string, value: unknown): void {
+  if (isForbiddenObjectKey(key)) return;
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 export interface A2uiComponentRenderProps<THostContext = Record<string, unknown>> {
   id: string;
+  /** Unique rendered instance key (distinguishes repeated items inside a `ChildList` template). */
+  instanceKey: string;
   props: Record<string, unknown>;
   children: React.ReactNode;
   /** Rendered named `Child` / `ChildList` slots declared on this component. */
@@ -77,7 +89,12 @@ export interface CuratedCatalogAdapter<THostContext = Record<string, unknown>> {
   renderNode: (
     node: ResolvedA2uiNode,
     hostContext: THostContext,
-    emitAction: (componentId: string, action: string, payload?: Record<string, unknown>) => void,
+    emitAction: (
+      componentId: string,
+      action: string,
+      payload?: Record<string, unknown>,
+      instanceKey?: string,
+    ) => void,
     parentComponent?: string,
   ) => React.ReactNode;
 }
@@ -97,10 +114,10 @@ export function createCuratedCatalogAdapter<THostContext = Record<string, unknow
       ? config.hiddenPropsByComponent![componentName]!
       : [];
     const compHidden = new Set(compHiddenList);
-    const clean: Record<string, unknown> = Object.create(null);
+    const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(rawProps)) {
       if (isForbiddenObjectKey(k) || globalHidden.has(k) || compHidden.has(k)) continue;
-      clean[k] = v;
+      defineSafeProp(clean, k, v);
     }
     return clean;
   };
@@ -115,7 +132,7 @@ export function createCuratedCatalogAdapter<THostContext = Record<string, unknow
     const injected = config.injectHostProps(componentName, clean, hostContext);
     for (const [k, v] of Object.entries(injected)) {
       if (!isForbiddenObjectKey(k)) {
-        clean[k] = v;
+        defineSafeProp(clean, k, v);
       }
     }
     return clean;
@@ -125,13 +142,39 @@ export function createCuratedCatalogAdapter<THostContext = Record<string, unknow
     if (!config.functions) return true;
     if (!hasOwn(config.functions, action)) return false;
     const spec = config.functions[action]!;
-    return spec.allowedCallers.length === 0 || spec.allowedCallers.includes('user');
+    // Fail-closed: empty `allowedCallers: []` permits no caller.
+    return spec.allowedCallers.includes('user');
   };
+
+  const renderFallbackPre = (
+    node: ResolvedA2uiNode,
+    reason: 'unregistered' | 'disallowed-parent' | 'disallowed-child' | 'render-error',
+  ): React.ReactNode =>
+    React.createElement(
+      'pre',
+      {
+        key: node.instanceKey,
+        'data-a2ui-fallback': node.component,
+        'data-a2ui-fallback-reason': reason,
+        style: {
+          margin: 0,
+          whiteSpace: 'pre-wrap',
+          fontFamily: 'inherit',
+          fontSize: 'inherit',
+        },
+      },
+      renderNodePlainText(node, 0, stripHiddenProps),
+    );
 
   const renderNode = (
     node: ResolvedA2uiNode,
     hostContext: THostContext,
-    emitAction: (componentId: string, action: string, payload?: Record<string, unknown>) => void,
+    emitAction: (
+      componentId: string,
+      action: string,
+      payload?: Record<string, unknown>,
+      instanceKey?: string,
+    ) => void,
     parentComponent?: string,
   ): React.ReactNode => {
     const renderer = hasOwn(config.components, node.component)
@@ -154,55 +197,47 @@ export function createCuratedCatalogAdapter<THostContext = Record<string, unknow
       parentAllowedChildList !== undefined && !parentAllowedChildList.includes(node.component);
 
     if (!renderer || parentDisallowed || childDisallowed) {
-      return React.createElement(
-        'pre',
-        {
-          key: node.instanceKey,
-          'data-a2ui-fallback': node.component,
-          'data-a2ui-fallback-reason': !renderer
-            ? 'unregistered'
-            : parentDisallowed
-              ? 'disallowed-parent'
-              : 'disallowed-child',
-          style: {
-            margin: 0,
-            whiteSpace: 'pre-wrap',
-            fontFamily: 'inherit',
-            fontSize: 'inherit',
-          },
-        },
-        renderNodePlainText(node, 0, stripHiddenProps),
+      return renderFallbackPre(
+        node,
+        !renderer ? 'unregistered' : parentDisallowed ? 'disallowed-parent' : 'disallowed-child',
       );
     }
 
     const renderedChildren = node.children.map((child) =>
       renderNode(child, hostContext, emitAction, node.component),
     );
-    const renderedSlots: Record<string, React.ReactNode> = Object.create(null);
+    const renderedSlots: Record<string, React.ReactNode> = {};
     for (const [slotName, slotNodes] of Object.entries(node.slots)) {
       if (isForbiddenObjectKey(slotName)) continue;
-      renderedSlots[slotName] = slotNodes.map((child) =>
-        renderNode(child, hostContext, emitAction, node.component),
+      defineSafeProp(
+        renderedSlots,
+        slotName,
+        slotNodes.map((child) => renderNode(child, hostContext, emitAction, node.component)),
       );
     }
     const finalProps = sanitizeProps(node.component, node.props, hostContext);
 
-    return React.createElement(
-      React.Fragment,
-      { key: node.instanceKey },
-      renderer({
-        id: node.id,
-        props: finalProps,
-        children: renderedChildren.length > 0 ? renderedChildren : null,
-        slots: renderedSlots,
-        hostContext,
-        emitAction: (action, payload) => {
-          if (isActionAllowed(action)) {
-            emitAction(node.id, action, payload);
-          }
-        },
-      }),
-    );
+    try {
+      return React.createElement(
+        React.Fragment,
+        { key: node.instanceKey },
+        renderer({
+          id: node.id,
+          instanceKey: node.instanceKey,
+          props: finalProps,
+          children: renderedChildren.length > 0 ? renderedChildren : null,
+          slots: renderedSlots,
+          hostContext,
+          emitAction: (action, payload) => {
+            if (isActionAllowed(action)) {
+              emitAction(node.id, action, payload, node.instanceKey);
+            }
+          },
+        }),
+      );
+    } catch {
+      return renderFallbackPre(node, 'render-error');
+    }
   };
 
   return {
@@ -264,11 +299,17 @@ export function A2uiSurface<THostContext = Record<string, unknown>>({
     );
   }
 
-  const emitAction = (componentId: string, action: string, payload?: Record<string, unknown>) => {
+  const emitAction = (
+    componentId: string,
+    action: string,
+    payload?: Record<string, unknown>,
+    instanceKey?: string,
+  ) => {
     onUserAction?.({
       type: 'userAction',
       surfaceId,
       componentId,
+      ...(instanceKey ? { instanceKey } : {}),
       action,
       payload,
       timestampMs: Date.now(),

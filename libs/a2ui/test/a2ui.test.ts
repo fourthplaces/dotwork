@@ -7,6 +7,7 @@ import {
   createCuratedCatalogAdapter,
   deletePointer,
   isCallBinding,
+  isChildListTemplate,
   parseA2uiJsonl,
   parseA2uiLine,
   renderSurfacePlainText,
@@ -318,4 +319,161 @@ test('A2uiSurface defends against prototype component names, __proto__ props, le
   assert.match(mismatchHtml, /data-a2ui-catalog-mismatch/);
   assert.match(mismatchHtml, /Visible Text/);
   assert.doesNotMatch(mismatchHtml, /MUST_NOT_LEAK/);
+});
+
+test('Pass-2 hardening: object coercion safety, numeric-key objects, DoS bounds, monotonic reset, fail-closed callers & instanceKey', () => {
+  // 1. Numeric-keyed plain objects are NEVER wiped into sparse arrays by setPointer
+  const byYear = setPointer(
+    { byYear: { '2025': { rev: 10 }, '2026': { rev: 20 } } },
+    '/byYear/2026/rev',
+    99,
+  );
+  assert.equal(Array.isArray(byYear.byYear), false);
+  assert.equal(resolvePointer(byYear, '/byYear/2025/rev'), 10);
+  assert.equal(resolvePointer(byYear, '/byYear/2026/rev'), 99);
+
+  // 2. Sparse-array DoS writes are rejected & forbidden path segments create zero partial branches
+  const bounded = setPointer({}, '/items/1000000', 'boom');
+  assert.equal(Array.isArray(bounded.items), false);
+  const noPartial = setPointer({}, '/newBranch/__proto__/x', 1);
+  assert.equal(Object.prototype.hasOwnProperty.call(noPartial, 'newBranch'), false);
+
+  // 3. Empty rootId rejected & prototype-inherited isChildListTemplate rejected
+  assert.throws(() =>
+    parseA2uiLine('{"type":"createSurface","surfaceId":"s1","catalogId":"c1","rootId":""}'),
+  );
+  assert.throws(() =>
+    parseA2uiLine(
+      '{"type":"updateComponents","surfaceId":"s1","rootId":"","components":[]}',
+    ),
+  );
+  const fakeTpl = Object.assign(Object.create({ path: '/a', componentId: 'b' }), { x: 1, y: 2 });
+  assert.equal(isChildListTemplate(fakeTpl), false);
+
+  // 4. Constructor accepts a function literally named `functions` and enforces fail-closed `allowedCallers: []`
+  const fnStore = new A2uiStore({
+    functions: () => 'fn-named-functions',
+    disabled: {
+      evaluate: () => 'SHOULD_NOT_RUN',
+      spec: { allowedCallers: [], requiresUserActivation: false },
+    },
+    allowed: {
+      evaluate: () => 'ALLOWED_OK',
+      spec: { allowedCallers: ['model'], requiresUserActivation: false },
+    },
+  });
+  fnStore.apply({ type: 'createSurface', surfaceId: 'fn-s', catalogId: 'test/v1' });
+  fnStore.apply({
+    type: 'updateComponents',
+    surfaceId: 'fn-s',
+    components: [
+      {
+        id: 'root',
+        component: 'Box',
+        props: {
+          a: { call: 'functions' },
+          b: { call: 'disabled' },
+          c: { call: 'allowed' },
+        },
+      },
+    ],
+  });
+  const fnTree = fnStore.resolveTree('fn-s');
+  assert.equal(fnTree?.props.a, 'fn-named-functions');
+  assert.equal(fnTree?.props.b, undefined);
+  assert.equal(fnTree?.props.c, 'ALLOWED_OK');
+
+  // 5. Monotonic surface revision on `createSurface` reset (prevents useSyncExternalStore skipped updates)
+  const resetStore = new A2uiStore({ maxResolvedNodes: 100 });
+  resetStore.apply({ type: 'createSurface', surfaceId: 's-reset', catalogId: 'test/v1' });
+  const rev1 = resetStore.getSurfaceRevision('s-reset');
+  resetStore.apply({ type: 'createSurface', surfaceId: 's-reset', catalogId: 'test/v1' });
+  const rev2 = resetStore.getSurfaceRevision('s-reset');
+  assert.notEqual(rev1, rev2);
+  assert.ok(rev2 > rev1);
+
+  // 6. Diamond DAG amplification is strictly bounded by maxResolvedNodes
+  const dagComps = [];
+  for (let i = 0; i < 20; i += 1) {
+    dagComps.push({
+      id: i === 0 ? 'root' : `n${i}`,
+      component: 'Box',
+      children: i < 19 ? [`n${i + 1}`, `n${i + 1}`] : undefined,
+    });
+  }
+  resetStore.apply({ type: 'updateComponents', surfaceId: 's-reset', components: dagComps });
+  const countNodes = (node: ReturnType<A2uiStore['resolveTree']>): number => {
+    if (!node) return 0;
+    return 1 + node.children.reduce((acc, c) => acc + countNodes(c), 0);
+  };
+  assert.ok(countNodes(resetStore.resolveTree('s-reset')) <= 100);
+
+  // 7. Object props do NOT throw `Cannot convert object to primitive value`, throwing renderers degrade cleanly,
+  //    and `allowedCallers: []` fails closed for user actions while ChildList exposes unique `instanceKey`.
+  const seenKeys: string[] = [];
+  const actions: UserActionEvent[] = [];
+  const catalog = createCuratedCatalogAdapter<Record<string, never>>({
+    catalogId: 'test/v1',
+    functions: {
+      pick: { allowedCallers: ['user'], requiresUserActivation: true },
+      locked: { allowedCallers: [], requiresUserActivation: true },
+    },
+    components: {
+      Stack: ({ children }) => React.createElement('div', null, children),
+      SafeCard: ({ instanceKey, props, emitAction }) => {
+        // Stringifying an object prop must NOT throw TypeError!
+        const coerced = String(props.nestedObj ?? '');
+        seenKeys.push(instanceKey);
+        emitAction('pick', { item: props.title });
+        emitAction('locked', { item: props.title });
+        return React.createElement('article', { 'data-coerced': coerced }, String(props.title ?? ''));
+      },
+      ExplodingCard: () => {
+        throw new Error('intentional renderer boom');
+      },
+    },
+  });
+  const s = new A2uiStore();
+  s.apply({
+    type: 'createSurface',
+    surfaceId: 's-render',
+    catalogId: 'test/v1',
+    dataModel: {
+      items: [
+        { title: 'First', nested: { a: 1 } },
+        { title: 'Second', nested: { a: 2 } },
+      ],
+    },
+  });
+  s.apply({
+    type: 'updateComponents',
+    surfaceId: 's-render',
+    components: [
+      { id: 'root', component: 'Stack', children: ['list', 'boom'] },
+      { id: 'list', component: 'Stack', children: { path: '/items', componentId: 'tpl' } },
+      {
+        id: 'tpl',
+        component: 'SafeCard',
+        props: { title: { path: 'title' }, nestedObj: { path: 'nested' } },
+      },
+      { id: 'boom', component: 'ExplodingCard', props: { title: 'Still Visible Fallback' } },
+    ],
+  });
+  const html = renderA2uiSurfaceToStaticMarkup({
+    surfaceId: 's-render',
+    store: s,
+    catalog,
+    hostContext: {},
+    onUserAction: (ev) => actions.push(ev),
+  });
+  assert.match(html, /First/);
+  assert.match(html, /Second/);
+  assert.match(html, /data-a2ui-fallback="ExplodingCard"/);
+  assert.match(html, /data-a2ui-fallback-reason="render-error"/);
+  assert.match(html, /Still Visible Fallback/);
+  assert.equal(seenKeys.length, 2);
+  assert.notEqual(seenKeys[0], seenKeys[1]);
+  assert.equal(actions.length, 2);
+  assert.equal(actions.every((a) => a.action === 'pick'), true);
+  assert.notEqual(actions[0]?.instanceKey, actions[1]?.instanceKey);
 });

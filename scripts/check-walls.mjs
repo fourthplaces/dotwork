@@ -272,6 +272,28 @@ for (const f of all) {
       }
     }
   }
+  // Wall 5b (A2UI host-agnostic & React-optional boundary): libs/a2ui/src/ must never import
+  // @dotwork/* or sibling workspace libs; protocol.ts & store.ts stay React-free; react-dom/server stays isolated in server.ts.
+  if (f.pkgRoot === 'libs/a2ui' && isSrc(f)) {
+    for (const imp of f.imports) {
+      if (
+        imp.spec.startsWith('@dotwork/') ||
+        imp.spec === '@fourthplaces/machine' ||
+        (imp.target.startsWith('libs/') && !imp.target.startsWith('libs/a2ui/'))
+      ) {
+        fail(5, f, `libs/a2ui must stay host-agnostic (disallowed import ${imp.spec})`);
+      }
+      if (
+        (f.rel === 'libs/a2ui/src/protocol.ts' || f.rel === 'libs/a2ui/src/store.ts') &&
+        (imp.spec === 'react' || imp.spec.startsWith('react/') || imp.spec === 'react-dom' || imp.spec.startsWith('react-dom/'))
+      ) {
+        fail(5, f, `${f.rel} must stay React-free (disallowed import ${imp.spec})`);
+      }
+      if (f.rel !== 'libs/a2ui/src/server.ts' && imp.spec === 'react-dom/server') {
+        fail(5, f, `react-dom/server must stay isolated in libs/a2ui/src/server.ts (found in ${f.rel})`);
+      }
+    }
+  }
   // Wall 15: libs/rust/dotwork-runtime/src/ stays pure & zero-I/O (no std::fs/net/process, naga, zip, image, wgpu, studio),
   // and libs/rust/dotwork-wasm must never depend on dotwork-player-ffi (uses dotwork-runtime directly).
   if (f.rel.startsWith('libs/rust/dotwork-runtime/')) {

@@ -107,9 +107,17 @@ impl Default for A2uiCatalogOptions {
     }
 }
 
+fn is_forbidden_js_identifier(name: &str) -> bool {
+    matches!(name, "__proto__" | "constructor" | "prototype")
+}
+
 /// Validates a catalog component or function name against UAX #31 identifier syntax
-/// (`XID_Start` / `_` followed by zero or more `XID_Continue` characters).
+/// (`XID_Start` / `_` followed by zero or more `XID_Continue` characters), excluding
+/// JavaScript prototype-chain hazards (`__proto__`, `constructor`, `prototype`).
 pub fn is_uax31_identifier(name: &str) -> bool {
+    if is_forbidden_js_identifier(name) {
+        return false;
+    }
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -232,6 +240,31 @@ fn normalize_source_file(file: &str, base_dir: Option<&str>) -> String {
     norm
 }
 
+fn collect_all_type_decls<'a>(
+    types: &'a [TypeDecl],
+    namespaces: &'a [crate::ast::NamespaceDecl],
+    prefix: &str,
+    out: &mut BTreeMap<String, &'a TypeDecl>,
+) {
+    for td in types {
+        let qualified = if prefix.is_empty() {
+            td.name.clone()
+        } else {
+            format!("{prefix}.{}", td.name)
+        };
+        out.entry(qualified).or_insert(td);
+        out.entry(td.name.clone()).or_insert(td);
+    }
+    for ns in namespaces {
+        let next_prefix = if prefix.is_empty() {
+            ns.name.clone()
+        } else {
+            format!("{prefix}.{}", ns.name)
+        };
+        collect_all_type_decls(&ns.types, &ns.namespaces, &next_prefix, out);
+    }
+}
+
 /// Export a spec-accurate A2UI v1.0 `catalog.json` [`Value`] from one or more loaded [`PcGraph`]s.
 pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Value {
     // 1. Deduplicate all documents across all provided graphs
@@ -242,14 +275,11 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
         }
     }
 
-    // 2. Collect non-`*Props` `public type` declarations for `$defs` resolution so `$ref` never dangles
+    // 2. Collect ALL type declarations across documents & namespaces (including private helpers
+    //    and referenced `*Props` contracts) so emitted `$ref`s never dangle in `$defs`.
     let mut named_type_decls: BTreeMap<String, &TypeDecl> = BTreeMap::new();
     for doc in docs_by_file.values() {
-        for td in &doc.types {
-            if td.is_public && component_name_from_contract(td).is_none() {
-                named_type_decls.entry(td.name.clone()).or_insert(td);
-            }
-        }
+        collect_all_type_decls(&doc.types, &doc.namespaces, "", &mut named_type_decls);
     }
 
     // 3. Index every `public component` that `implements` a shared `public type ...Props`
@@ -310,10 +340,21 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
             let mut props_map = Map::new();
             let mut required: Vec<String> = Vec::new();
             let mut inferred_variants = Map::new();
+            let mut slots: Vec<String> = Vec::new();
 
             for field in fields {
                 if is_prop_hidden(opts, &comp_name, &field.name) {
                     continue;
+                }
+                let inner_ty = unwrap_optional(&field.ty);
+                if matches!(
+                    inner_ty,
+                    TypeExpr::Primitive {
+                        primitive: PrimitiveType::Slot
+                    }
+                ) && !slots.contains(&field.name)
+                {
+                    slots.push(field.name.clone());
                 }
                 let mut schema =
                     type_expr_to_a2ui_schema(&field.ty, &field.name, &mut referenced_defs);
@@ -326,15 +367,14 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
                     required.push(field.name.clone());
                 }
                 if is_opt {
-                    let inner = unwrap_optional(&field.ty);
                     if matches!(
-                        inner,
+                        inner_ty,
                         TypeExpr::Primitive {
                             primitive: PrimitiveType::Bool
                         }
                     ) {
                         inferred_variants.insert(field.name.clone(), json!({ "kind": "boolean" }));
-                    } else if let Some(opts_enum) = string_literal_union(inner) {
+                    } else if let Some(opts_enum) = string_literal_union(inner_ty) {
                         inferred_variants.insert(
                             field.name.clone(),
                             json!({ "kind": "enum", "values": opts_enum }),
@@ -363,11 +403,17 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
                 }
             }
 
-            let slots: Vec<String> = matched_impl.map(|m| m.slots.clone()).unwrap_or_default();
-            for slot_name in &slots {
-                if !is_prop_hidden(opts, &comp_name, slot_name) && !props_map.contains_key(slot_name)
-                {
-                    props_map.insert(slot_name.clone(), slot_schema_for_name(slot_name));
+            if let Some(m) = matched_impl {
+                for slot_name in &m.slots {
+                    if is_prop_hidden(opts, &comp_name, slot_name) {
+                        continue;
+                    }
+                    if !slots.contains(slot_name) {
+                        slots.push(slot_name.clone());
+                    }
+                    if !props_map.contains_key(slot_name) {
+                        props_map.insert(slot_name.clone(), slot_schema_for_name(slot_name));
+                    }
                 }
             }
 
@@ -428,9 +474,21 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
             }
             let mut props_map = Map::new();
             let mut required: Vec<String> = Vec::new();
-            for p in &comp.props {
+            let mut slots: Vec<String> = Vec::new();
+            for (_, p) in comp.all_props() {
                 if is_prop_hidden(opts, &comp.name, &p.name) {
                     continue;
+                }
+                if p.type_expr.as_ref().is_some_and(|te| {
+                    matches!(
+                        unwrap_optional(te),
+                        TypeExpr::Primitive {
+                            primitive: PrimitiveType::Slot
+                        }
+                    )
+                }) && !slots.contains(&p.name)
+                {
+                    slots.push(p.name.clone());
                 }
                 let mut schema = p
                     .type_expr
@@ -449,11 +507,17 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
                 }
             }
             let summary = impls_by_name.get(&comp.name);
-            let slots: Vec<String> = summary.map(|s| s.slots.clone()).unwrap_or_default();
-            for slot_name in &slots {
-                if !is_prop_hidden(opts, &comp.name, slot_name) && !props_map.contains_key(slot_name)
-                {
-                    props_map.insert(slot_name.clone(), slot_schema_for_name(slot_name));
+            if let Some(s) = summary {
+                for slot_name in &s.slots {
+                    if is_prop_hidden(opts, &comp.name, slot_name) {
+                        continue;
+                    }
+                    if !slots.contains(slot_name) {
+                        slots.push(slot_name.clone());
+                    }
+                    if !props_map.contains_key(slot_name) {
+                        props_map.insert(slot_name.clone(), slot_schema_for_name(slot_name));
+                    }
                 }
             }
             let variants: Map<String, Value> = summary
@@ -530,7 +594,7 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
         }
     }
 
-    // 6. Populate transitive `$defs` for any referenced named `public type` declarations
+    // 6. Populate transitive `$defs` for any referenced named type declarations
     let mut visited_defs: BTreeSet<String> = BTreeSet::new();
     let mut queue: Vec<String> = referenced_defs.into_iter().collect();
     while let Some(def_name) = queue.pop() {
@@ -538,9 +602,12 @@ pub fn export_a2ui_catalog(graphs: &[&PcGraph], opts: &A2uiCatalogOptions) -> Va
             continue;
         }
         let lookup = def_name.rsplit('.').next().unwrap_or(&def_name);
-        if let Some(td) = named_type_decls.get(lookup) {
+        if let Some(td) = named_type_decls
+            .get(&def_name)
+            .or_else(|| named_type_decls.get(lookup))
+        {
             let mut nested = BTreeSet::new();
-            let mut schema = type_expr_to_a2ui_schema(&td.ty, lookup, &mut nested);
+            let mut schema = type_expr_to_def_schema(&td.ty, lookup, &mut nested);
             if let Some(doc_str) = doc_summary(&td.doc) {
                 attach_description(&mut schema, doc_str);
             }
@@ -708,44 +775,33 @@ fn string_literal_union(ty: &TypeExpr) -> Option<Vec<String>> {
     }
 }
 
-fn type_expr_to_a2ui_schema(
+fn wrap_dynamic_binding(schema: Value) -> Value {
+    json!({
+        "anyOf": [
+            schema,
+            {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": { "call": { "type": "string" }, "args": { "type": "object" } },
+                "required": ["call"],
+                "additionalProperties": false
+            }
+        ]
+    })
+}
+
+fn type_expr_to_def_schema(
     ty: &TypeExpr,
     field_name: &str,
     referenced_defs: &mut BTreeSet<String>,
 ) -> Value {
     match ty {
-        TypeExpr::Optional { inner } => type_expr_to_a2ui_schema(inner, field_name, referenced_defs),
-        TypeExpr::Primitive { primitive } => match primitive {
-            PrimitiveType::String | PrimitiveType::Seed | PrimitiveType::Asset => {
-                json!({ "$ref": "#/$defs/DynamicString" })
-            }
-            PrimitiveType::Int => json!({ "$ref": "#/$defs/DynamicInteger" }),
-            PrimitiveType::Number
-            | PrimitiveType::Length
-            | PrimitiveType::Percent
-            | PrimitiveType::Angle => json!({ "$ref": "#/$defs/DynamicNumber" }),
-            PrimitiveType::Bool => json!({ "$ref": "#/$defs/DynamicBoolean" }),
-            PrimitiveType::Color => json!({ "$ref": "#/$defs/DynamicString", "format": "color" }),
-            PrimitiveType::Insets => json!({ "type": "object" }),
-            PrimitiveType::Vec2 => {
-                json!({ "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 })
-            }
-            PrimitiveType::Vec3 => {
-                json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 })
-            }
-            PrimitiveType::Slot => slot_schema_for_name(field_name),
-        },
-        TypeExpr::Literal { value } => match value {
-            TypeLiteral::Str(s) => json!({ "const": s }),
-            TypeLiteral::Int(i) => json!({ "const": i }),
-            TypeLiteral::Number(n) => json!({ "const": n }),
-            TypeLiteral::Bool(b) => json!({ "const": b }),
-        },
-        TypeExpr::Named { path } => {
-            let name = path.display();
-            referenced_defs.insert(name.clone());
-            json!({ "$ref": format!("#/$defs/{name}") })
-        }
+        TypeExpr::Optional { inner } => type_expr_to_def_schema(inner, field_name, referenced_defs),
         TypeExpr::Record { fields } => {
             let mut props = Map::new();
             let mut req = Vec::new();
@@ -768,22 +824,64 @@ fn type_expr_to_a2ui_schema(
             "type": "array",
             "items": type_expr_to_a2ui_schema(element, field_name, referenced_defs),
         }),
-        TypeExpr::Tuple { elements } => json!({
+        _ => type_expr_to_a2ui_schema(ty, field_name, referenced_defs),
+    }
+}
+
+fn type_expr_to_a2ui_schema(
+    ty: &TypeExpr,
+    field_name: &str,
+    referenced_defs: &mut BTreeSet<String>,
+) -> Value {
+    match ty {
+        TypeExpr::Optional { inner } => type_expr_to_a2ui_schema(inner, field_name, referenced_defs),
+        TypeExpr::Primitive { primitive } => match primitive {
+            PrimitiveType::String | PrimitiveType::Seed | PrimitiveType::Asset => {
+                json!({ "$ref": "#/$defs/DynamicString" })
+            }
+            PrimitiveType::Int => json!({ "$ref": "#/$defs/DynamicInteger" }),
+            PrimitiveType::Number
+            | PrimitiveType::Length
+            | PrimitiveType::Percent
+            | PrimitiveType::Angle => json!({ "$ref": "#/$defs/DynamicNumber" }),
+            PrimitiveType::Bool => json!({ "$ref": "#/$defs/DynamicBoolean" }),
+            PrimitiveType::Color => json!({ "$ref": "#/$defs/DynamicString", "format": "color" }),
+            PrimitiveType::Insets => wrap_dynamic_binding(json!({ "type": "object" })),
+            PrimitiveType::Vec2 => wrap_dynamic_binding(
+                json!({ "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }),
+            ),
+            PrimitiveType::Vec3 => wrap_dynamic_binding(
+                json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }),
+            ),
+            PrimitiveType::Slot => slot_schema_for_name(field_name),
+        },
+        TypeExpr::Literal { value } => match value {
+            TypeLiteral::Str(s) => json!({ "const": s }),
+            TypeLiteral::Int(i) => json!({ "const": i }),
+            TypeLiteral::Number(n) => json!({ "const": n }),
+            TypeLiteral::Bool(b) => json!({ "const": b }),
+        },
+        TypeExpr::Named { path } => {
+            let name = path.display();
+            referenced_defs.insert(name.clone());
+            wrap_dynamic_binding(json!({ "$ref": format!("#/$defs/{name}") }))
+        }
+        TypeExpr::Record { .. } => {
+            wrap_dynamic_binding(type_expr_to_def_schema(ty, field_name, referenced_defs))
+        }
+        TypeExpr::Array { .. } => {
+            wrap_dynamic_binding(type_expr_to_def_schema(ty, field_name, referenced_defs))
+        }
+        TypeExpr::Tuple { elements } => wrap_dynamic_binding(json!({
             "type": "array",
             "prefixItems": elements
                 .iter()
                 .map(|el| type_expr_to_a2ui_schema(el, field_name, referenced_defs))
                 .collect::<Vec<_>>(),
-        }),
+        })),
         TypeExpr::Union { variants } => {
             if let Some(opts) = string_literal_union(ty) {
-                json!({
-                    "anyOf": [
-                        { "type": "string", "enum": opts },
-                        { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"], "additionalProperties": false },
-                        { "type": "object", "properties": { "call": { "type": "string" }, "args": { "type": "object" } }, "required": ["call"], "additionalProperties": false }
-                    ]
-                })
+                wrap_dynamic_binding(json!({ "type": "string", "enum": opts }))
             } else {
                 json!({
                     "anyOf": variants

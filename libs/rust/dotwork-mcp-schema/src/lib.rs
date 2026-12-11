@@ -284,6 +284,7 @@ pub fn coding_tools_list() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "add"] },
+                    "sessionId": { "type": "string" },
                     "name": { "type": "string" },
                     "target": { "type": "string", "enum": ["html", "swiftui", "compose", "all"] },
                     "dir": { "type": "string" },

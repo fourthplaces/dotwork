@@ -2268,34 +2268,45 @@ impl<'a> SwiftCtx<'a> {
                     out.push_str(&format!("{pad}DotworkView(\"{safe_stem}\")"));
                     for (k, v) in &el.args {
                         let safe_k = escape_swift_str(k);
-                        match v {
-                            Expr::Bool(b) => {
-                                if k == "calm" {
-                                    out.push_str(&format!("\n{pad}.calm({b})"));
-                                } else {
+                        match k.as_str() {
+                            "calm" => {
+                                let c_expr = self.swift_prop_or_expr(file, comp, v, None);
+                                out.push_str(&format!("\n{pad}.calm({c_expr})"));
+                            }
+                            "scene" => {
+                                let sc = self.swift_prop_or_expr(file, comp, v, None);
+                                out.push_str(&format!("\n{pad}.scene({sc})"));
+                            }
+                            "fallback" => {
+                                let fb = self.swift_prop_or_expr(file, comp, v, None);
+                                out.push_str(&format!("\n{pad}.fallback({fb})"));
+                            }
+                            "accentRole" | "groundRole" => {
+                                let role_name = if k == "accentRole" { "accent" } else { "ground" };
+                                let hex_expr = self.swift_prop_or_expr(file, comp, v, None);
+                                out.push_str(&format!("\n{pad}.role(\"{role_name}\", {hex_expr})"));
+                            }
+                            _ => match v {
+                                Expr::Bool(b) => {
                                     out.push_str(&format!("\n{pad}.param(\"{safe_k}\", {b})"));
                                 }
-                            }
-                            Expr::Number(n) => {
-                                let num_s = if n.fract() == 0.0 {
-                                    format!("{n:.1}")
-                                } else {
-                                    format!("{n}")
-                                };
-                                out.push_str(&format!("\n{pad}.param(\"{safe_k}\", {num_s})"));
-                            }
-                            Expr::Str(s) => {
-                                let safe_v = escape_swift_str(s);
-                                if k == "scene" {
-                                    out.push_str(&format!("\n{pad}.scene(\"{safe_v}\")"));
-                                } else {
+                                Expr::Number(n) => {
+                                    let num_s = if n.fract() == 0.0 {
+                                        format!("{n:.1}")
+                                    } else {
+                                        format!("{n}")
+                                    };
+                                    out.push_str(&format!("\n{pad}.param(\"{safe_k}\", {num_s})"));
+                                }
+                                Expr::Str(s) => {
+                                    let safe_v = escape_swift_str(s);
                                     out.push_str(&format!("\n{pad}.param(\"{safe_k}\", \"{safe_v}\")"));
                                 }
-                            }
-                            other => {
-                                let val = self.swift_expr_for_type(file, other, None);
-                                out.push_str(&format!("\n{pad}.param(\"{safe_k}\", {val})"));
-                            }
+                                other => {
+                                    let val = self.swift_prop_or_expr(file, comp, other, None);
+                                    out.push_str(&format!("\n{pad}.param(\"{safe_k}\", {val})"));
+                                }
+                            },
                         }
                     }
                     self.emit_style_modifiers(
@@ -3054,15 +3065,15 @@ impl<'a> SwiftCtx<'a> {
                     let sc = self.swift_prop_or_expr(file, comp, scene, None);
                     out.push_str(&format!("\n{pad}.scene({sc})"));
                 }
-                if let Some((_, fallback)) = el.args.iter().find(|(k, _)| k == "fallback") {
-                    let fb = self.swift_prop_or_expr(file, comp, fallback, None);
-                    out.push_str(&format!("\n{pad}.fallback({fb})"));
-                }
                 if let Some((_, calm)) = el.args.iter().find(|(k, _)| k == "calm") {
                     let c_expr = self.swift_prop_or_expr(file, comp, calm, None);
                     out.push_str(&format!("\n{pad}.calm({c_expr})"));
                 } else {
                     out.push_str(&format!("\n{pad}.calm(_pcReduceMotion)"));
+                }
+                if let Some((_, fallback)) = el.args.iter().find(|(k, _)| k == "fallback") {
+                    let fb = self.swift_prop_or_expr(file, comp, fallback, None);
+                    out.push_str(&format!("\n{pad}.fallback({fb})"));
                 }
                 self.emit_style_modifiers(
                     StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },

@@ -87,6 +87,8 @@ export interface UserActionEvent {
   type: 'userAction';
   surfaceId: string;
   componentId: string;
+  /** Unique rendered instance key (distinguishes repeated items inside a `ChildList` template). */
+  instanceKey?: string;
   action: string;
   payload?: Record<string, unknown>;
   timestampMs: number;
@@ -158,6 +160,8 @@ export function isChildListTemplate(value: unknown): value is A2uiChildListTempl
   const keys = Object.keys(value);
   return (
     keys.length === 2 &&
+    Object.prototype.hasOwnProperty.call(value, 'path') &&
+    Object.prototype.hasOwnProperty.call(value, 'componentId') &&
     typeof value.path === 'string' &&
     typeof value.componentId === 'string'
   );
@@ -199,8 +203,8 @@ function validateServerMessage(type: ServerMsgType, body: Record<string, unknown
       if (typeof body.catalogId !== 'string' || body.catalogId.length === 0) {
         throw new Error('A2UI "createSurface" requires a non-empty string "catalogId".');
       }
-      if (body.rootId !== undefined && typeof body.rootId !== 'string') {
-        throw new Error('A2UI "createSurface" "rootId" must be a string.');
+      if (body.rootId !== undefined && (typeof body.rootId !== 'string' || body.rootId.length === 0)) {
+        throw new Error('A2UI "createSurface" "rootId" must be a non-empty string.');
       }
       if (body.dataModel !== undefined && !isPlainObject(body.dataModel)) {
         throw new Error('A2UI "createSurface" "dataModel" must be a JSON object.');
@@ -214,8 +218,8 @@ function validateServerMessage(type: ServerMsgType, body: Record<string, unknown
       };
     }
     case 'updateComponents': {
-      if (body.rootId !== undefined && typeof body.rootId !== 'string') {
-        throw new Error('A2UI "updateComponents" "rootId" must be a string.');
+      if (body.rootId !== undefined && (typeof body.rootId !== 'string' || body.rootId.length === 0)) {
+        throw new Error('A2UI "updateComponents" "rootId" must be a non-empty string.');
       }
       if (!Array.isArray(body.components) || !body.components.every(isValidComponentNode)) {
         throw new Error(

@@ -135,7 +135,7 @@ pub fn clamp_dimensions(width: Option<u32>, height: Option<u32>, scale: Option<f
     (w, h, safe_s)
 }
 
-/// Parse `swiftc` stderr lines (`<path>:<line>:<col>: error|warning: <message>`) into structured diagnostics.
+/// Strip top-level Swift `import` statements before embedding into a combined harness.
 pub(crate) fn strip_swift_imports(src: &str) -> String {
     src.lines()
         .filter(|line| {
@@ -144,6 +144,44 @@ pub(crate) fn strip_swift_imports(src: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Extracts and deduplicates extra `import <Module>` lines from generated/companion Swift
+/// sources so valid framework imports (`simd`, `MapKit`, `Charts`, `Combine`, etc.) are
+/// preserved at the top of combined preview harnesses while filtering platform-inappropriate
+/// or already-emitted modules.
+pub(crate) fn extract_extra_swift_imports(sources: &[&str], excluded_modules: &[&str]) -> String {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = String::new();
+    for src in sources {
+        for line in src.lines() {
+            let trimmed = line.trim();
+            let rest = trimmed
+                .strip_prefix("@_exported import ")
+                .or_else(|| trimmed.strip_prefix("import "));
+            let Some(module_expr) = rest else {
+                continue;
+            };
+            let module_root = module_expr
+                .split(|c: char| c.is_whitespace() || c == '.' || c == ';')
+                .next()
+                .unwrap_or("")
+                .trim();
+            if module_root.is_empty()
+                || excluded_modules.iter().any(|ex| ex == &module_root)
+                || !module_root
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            if seen.insert(trimmed.to_string()) {
+                out.push_str(trimmed);
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 pub fn parse_swiftc_diagnostics(stderr: &str) -> Vec<NativePreviewDiagnostic> {
@@ -325,10 +363,24 @@ fn build_shared_harness_source(
     } else {
         format!("{fallback}()")
     };
+    let companion_refs: Vec<&str> = companion_sources.iter().map(|(_, s)| s.as_str()).collect();
+    let extra_imports = extract_extra_swift_imports(
+        &companion_refs,
+        &[
+            "SwiftUI",
+            "AppKit",
+            "Foundation",
+            "ImageIO",
+            "UniformTypeIdentifiers",
+            "UIKit",
+            "DotworkPlayer",
+        ],
+    );
     format!(
         r#"import AppKit
 import ImageIO
 import UniformTypeIdentifiers
+{extra_imports}
 
 public enum DotworkStreamHost {{
     public static var onDirty: (() -> Void)?
@@ -455,6 +507,7 @@ public struct DotworkView: View {{
     public let bundleName: String
     private var roleColors: [String: Color] = [:]
     private var isCalm: Bool = false
+    private var fallbackTier: String? = nil
 
     public init(_ name: String) {{
         self.bundleName = name
@@ -471,22 +524,23 @@ public struct DotworkView: View {{
 
     public func fallback(_ tier: String?) -> DotworkView {{
         var copy = self
-        if tier?.lowercased() == "calm" {{ copy.isCalm = true }}
+        copy.fallbackTier = tier
         return copy
     }}
 
-    public func calm(_ enabled: Bool) -> DotworkView {{
+    public func calm(_ enabled: Bool?) -> DotworkView {{
         var copy = self
-        copy.isCalm = enabled
+        copy.isCalm = enabled ?? false
         return copy
     }}
 
     public var body: some View {{
+        let effectiveCalm = isCalm || (fallbackTier?.lowercased() == "calm")
         let accent = roleColors["accent"] ?? Color.accentColor
         let ground = roleColors["ground"] ?? Color.black.opacity(0.15)
         ZStack {{
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(LinearGradient(colors: [ground, accent.opacity(isCalm ? 0.35 : 0.65), ground], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .fill(LinearGradient(colors: [ground, accent.opacity(effectiveCalm ? 0.35 : 0.65), ground], startPoint: .topLeading, endPoint: .bottomTrailing))
             Text("\(bundleName) · Metal")
                 .font(.caption.monospaced())
                 .foregroundStyle(.primary.opacity(0.85))
@@ -734,7 +788,7 @@ fn build_preview_sandbox_profile(tmp_dir: &Path) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn run_command_with_timeout(
+pub(crate) fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: std::time::Duration,
     label: &str,
@@ -860,17 +914,16 @@ pub fn render_swiftui_native_preview(
     #[cfg(target_os = "macos")]
     {
         let dispatch_components = normalized_dispatch_components(&req);
+        let source = build_shared_harness_source(
+            &req.instrumented_swift,
+            &req.companion_sources,
+            &dispatch_components,
+        );
         let module_key = crate::dotproj::sha256_hex(
-            format!(
-                "v4-bin|{}|{}|{}",
-                dispatch_components.join(","),
-                req.instrumented_swift,
-                companion_fp,
-            )
-            .as_bytes(),
+            format!("v5-bin|{companion_fp}|{source}").as_bytes(),
         );
 
-        // Compile ONE shared content-addressed preview binary per (source, components) module
+        // Compile ONE shared content-addressed preview binary per rendered harness source
         // under ~/Library/Caches/Dotwork/native-preview-bins/ with single-flight deduplication
         // and atomic rename so parallel multi-screen requests & server restarts incur 0 ms compile!
         let cached_bin_path = persistent_binary_path(&module_key);
@@ -901,12 +954,7 @@ pub fn render_swiftui_native_preview(
                     &module_key[..24.min(module_key.len())]
                 ));
 
-                let source = build_shared_harness_source(
-                    &req.instrumented_swift,
-                    &req.companion_sources,
-                    &dispatch_components,
-                );
-                std::fs::write(&swift_path, source).map_err(|e| NativePreviewError {
+                std::fs::write(&swift_path, &source).map_err(|e| NativePreviewError {
                     error: format!("Failed to write Swift preview source: {e}"),
                     diagnostics: Vec::new(),
                     unavailable: false,

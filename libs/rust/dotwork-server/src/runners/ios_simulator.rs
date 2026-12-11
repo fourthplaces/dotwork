@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -20,11 +20,12 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::native_preview::{
-    is_valid_swift_ident, parse_swiftc_diagnostics, strip_swift_imports, NativePreviewError,
-    NativePreviewRect, NativePreviewRequest, NativePreviewResult,
+    extract_extra_swift_imports, is_valid_swift_ident, parse_swiftc_diagnostics,
+    strip_swift_imports, NativePreviewError, NativePreviewRect, NativePreviewRequest,
+    NativePreviewResult,
 };
 
-const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v3";
+const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v4";
 /// Fixed bundle ID serialized per UDID by `sim_device_lock` so CoreSimulator never accumulates
 /// hundreds of orphaned preview apps across iterative `.pc` edits.
 const IOS_SIM_BUNDLE_ID: &str = "com.fourthplaces.dotwork.preview";
@@ -66,36 +67,44 @@ fn cache_mutation_lock() -> &'static Mutex<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn run_cmd_with_timeout(cmd: &mut Command, timeout: Duration, label: &str) -> Result<Output, String> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn {label}: {e}"))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("Failed to read output from {label}: {e}"));
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("{label} timed out after {timeout:?}"));
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Failed waiting for {label}: {e}"));
+fn in_use_bundles() -> &'static Mutex<HashMap<PathBuf, usize>> {
+    static PINNED: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    PINNED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+struct InUseBundleGuard {
+    path: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl InUseBundleGuard {
+    fn pin(path: PathBuf) -> Arc<Self> {
+        let mut map = in_use_bundles().lock();
+        *map.entry(path.clone()).or_insert(0) += 1;
+        Arc::new(Self { path })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for InUseBundleGuard {
+    fn drop(&mut self) {
+        let mut map = in_use_bundles().lock();
+        if let Some(count) = map.get_mut(&self.path) {
+            if *count <= 1 {
+                map.remove(&self.path);
+            } else {
+                *count -= 1;
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn run_cmd_with_timeout(cmd: &mut Command, timeout: Duration, label: &str) -> Result<Output, String> {
+    // Delegate to pipe-draining runner so large `simctl list` / `swiftc` output never deadlocks.
+    crate::native_preview::run_command_with_timeout(cmd, timeout, label)
 }
 
 #[cfg(target_os = "macos")]
@@ -103,11 +112,17 @@ fn prune_cached_ios_sim_apps_locked(cache_root: &Path, keep_app: &Path) {
     let Ok(entries) = std::fs::read_dir(cache_root) else {
         return;
     };
+    let pinned: std::collections::HashSet<PathBuf> = in_use_bundles()
+        .lock()
+        .keys()
+        .cloned()
+        .collect();
     let mut apps: Vec<(SystemTime, PathBuf)> = entries
         .filter_map(|e| e.ok().map(|de| de.path()))
         .filter(|p| {
             p.is_dir()
                 && p != keep_app
+                && !pinned.contains(p)
                 && p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|name| name.starts_with("DotworkPreview-") && name.ends_with(".app"))
@@ -146,10 +161,13 @@ pub struct CompiledIosSimulatorApp {
     pub dotwork_player_linked: bool,
     pub compile_ms: u64,
     pub cached: bool,
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    pin: Option<Arc<InUseBundleGuard>>,
 }
 
-/// Returns `true` when the Swift source uses iOS-only SwiftUI 6 APIs or Metal `DotworkView`
-/// surfaces that require compiling against the `iphonesimulator` SDK rather than macOS AppKit.
+/// Returns `true` when the Swift source uses iOS-only SwiftUI 6 APIs that require compiling
+/// against the `iphonesimulator` SDK rather than macOS AppKit.
 pub fn requires_ios_simulator(swift_src: &str, companions: &[(String, String)]) -> bool {
     const IOS_ONLY_MARKERS: &[&str] = &[
         ".navigationBarTitleDisplayMode(",
@@ -161,7 +179,6 @@ pub fn requires_ios_simulator(swift_src: &str, companions: &[(String, String)]) 
         "import UIKit",
         "UIColor(",
         "UIApplication.shared",
-        "DotworkView(",
     ];
     let check = |src: &str| IOS_ONLY_MARKERS.iter().any(|m| src.contains(m));
     check(swift_src) || companions.iter().any(|(_, s)| check(s))
@@ -322,6 +339,16 @@ pub fn build_ios_simulator_harness_source(
     default_component: &str,
     link_dotwork_player: bool,
 ) -> String {
+    let mut import_sources: Vec<&str> = vec![instrumented_swift];
+    for (_, src) in companion_sources {
+        import_sources.push(src.as_str());
+    }
+    let mut excluded_imports = vec!["Foundation", "MetalKit", "SwiftUI", "UIKit", "AppKit"];
+    if !link_dotwork_player {
+        excluded_imports.push("DotworkPlayer");
+    }
+    let extra_imports = extract_extra_swift_imports(&import_sources, &excluded_imports);
+
     let mut combined = strip_swift_imports(instrumented_swift);
     for (name, src) in companion_sources {
         let safe_name = name.replace(['\r', '\n'], " ");
@@ -414,7 +441,7 @@ public struct DotworkView: View {
     private var roles: [String: String] = [:]
     private var sceneName: String? = nil
     private var calmMode: Bool = false
-    private var fallbackMode: String = "metal,webgpu,webgl2,static-svg,calm"
+    private var fallbackTier: String? = nil
 
     public init(_ bundleName: String) {
         self.bundleName = bundleName
@@ -432,18 +459,15 @@ public struct DotworkView: View {
         return copy
     }
 
-    public func calm(_ enabled: Bool) -> DotworkView {
+    public func calm(_ enabled: Bool?) -> DotworkView {
         var copy = self
-        copy.calmMode = enabled
+        copy.calmMode = enabled ?? false
         return copy
     }
 
     public func fallback(_ mode: String?) -> DotworkView {
         var copy = self
-        if let mode {
-            copy.fallbackMode = mode
-            if mode.lowercased() == "calm" { copy.calmMode = true }
-        }
+        copy.fallbackTier = mode
         return copy
     }
 
@@ -452,15 +476,16 @@ public struct DotworkView: View {
     }
 
     public var body: some View {
+        let effectiveCalm = calmMode || (fallbackTier?.lowercased() == "calm")
         let accent = Self.parseColor(roles["accent"] ?? "#6366f1")
         ZStack {
             _DWMetalPreviewCanvas(
                 accentHex: roles["accent"] ?? "#6366f1",
                 groundHex: roles["ground"] ?? "#111827",
-                calm: calmMode
+                calm: effectiveCalm
             )
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(accent.opacity(calmMode ? 0.35 : 0.75), lineWidth: 1.5)
+                .strokeBorder(accent.opacity(effectiveCalm ? 0.35 : 0.75), lineWidth: 1.5)
         }
         .accessibilityLabel("DotworkView:\(bundleName)")
     }
@@ -486,6 +511,7 @@ import MetalKit
 import SwiftUI
 import UIKit
 {dotwork_import}
+{extra_imports}
 
 public enum DotworkStreamHost {{
     public static var onDirty: (() -> Void)?
@@ -601,6 +627,17 @@ private struct _DWIosPreviewHost: View {{
         if let data = try? JSONEncoder().encode(entries) {{
             try? data.write(to: outUrl, options: .atomic)
         }}
+        let activeScreen = UIApplication.shared.connectedScenes
+            .compactMap {{ $0 as? UIWindowScene }}
+            .first?.screen ?? UIScreen.main
+        let screenPayload: [String: Double] = [
+            "width": Double(activeScreen.bounds.width),
+            "height": Double(activeScreen.bounds.height),
+            "scale": Double(activeScreen.scale)
+        ]
+        if let screenData = try? JSONSerialization.data(withJSONObject: screenPayload) {{
+            try? screenData.write(to: docs.appendingPathComponent("dw-screen.json"), options: .atomic)
+        }}
     }}
 }}
 
@@ -696,12 +733,14 @@ pub fn compile_ios_simulator_app(
     {
         let _cache_guard = cache_mutation_lock().lock();
         if exec_path.is_file() && plist_path.is_file() {
+            let pin = InUseBundleGuard::pin(app_bundle.clone());
             return Ok(CompiledIosSimulatorApp {
                 app_bundle,
                 bundle_id,
                 dotwork_player_linked,
                 compile_ms: 0,
                 cached: true,
+                pin: Some(pin),
             });
         }
     }
@@ -862,15 +901,16 @@ pub fn compile_ios_simulator_app(
             })?;
         }
         prune_cached_ios_sim_apps_locked(&cache_root, &app_bundle);
+        let pin = InUseBundleGuard::pin(app_bundle.clone());
+        Ok(CompiledIosSimulatorApp {
+            app_bundle,
+            bundle_id,
+            dotwork_player_linked,
+            compile_ms: t0.elapsed().as_millis() as u64,
+            cached: false,
+            pin: Some(pin),
+        })
     }
-
-    Ok(CompiledIosSimulatorApp {
-        app_bundle,
-        bundle_id,
-        dotwork_player_linked,
-        compile_ms: t0.elapsed().as_millis() as u64,
-        cached: false,
-    })
 }
 
 #[cfg(target_os = "macos")]
@@ -942,9 +982,9 @@ pub fn render_ios_simulator_preview_on_device(
         }
     }
 
-    // Hold cache_mutation_lock across `simctl install` so pruning can never remove `app_bundle`.
+    // `compiled.pin` protects `compiled.app_bundle` from cache pruning for the lifetime of this
+    // render without stalling unrelated compiles behind global `cache_mutation_lock()`.
     let install_out = {
-        let _cache_guard = cache_mutation_lock().lock();
         let mut cmd = xcode_command("xcrun");
         cmd.args([
             "simctl",
@@ -979,6 +1019,7 @@ pub fn render_ios_simulator_preview_on_device(
 
     if let Some(docs_dir) = sim_app_documents_dir(&device.udid, &compiled.bundle_id) {
         let _ = std::fs::remove_file(docs_dir.join("dw-rects.json"));
+        let _ = std::fs::remove_file(docs_dir.join("dw-screen.json"));
     }
 
     let mut launch_cmd = xcode_command("xcrun");
@@ -1108,14 +1149,27 @@ pub fn render_ios_simulator_preview_on_device(
             (req.width as f64 * req.scale).round() as u32,
             (req.height as f64 * req.scale).round() as u32,
         ));
+    // Match reported logical dimensions and scale to the real Simulator screen captured by `simctl`
+    // so `width`/`height`/`scale`, `pixel_width`/`pixel_height`, and `rects` stay 1:1 aligned.
+    let (screen_w, screen_h, screen_scale) = docs_dir
+        .as_ref()
+        .and_then(|dir| std::fs::read_to_string(dir.join("dw-screen.json")).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| {
+            let w = v.get("width").and_then(Value::as_f64)?;
+            let h = v.get("height").and_then(Value::as_f64)?;
+            let s = v.get("scale").and_then(Value::as_f64)?;
+            (w > 0.0 && h > 0.0 && s > 0.0).then_some((w.round() as u32, h.round() as u32, s))
+        })
+        .unwrap_or((req.width, req.height, req.scale));
 
     Ok(NativePreviewResult {
         png_base64: B64.encode(&png_bytes),
-        width: req.width,
-        height: req.height,
+        width: screen_w,
+        height: screen_h,
         pixel_width,
         pixel_height,
-        scale: req.scale,
+        scale: screen_scale,
         color_scheme: req.color_scheme.clone(),
         component: req.component.clone(),
         rects,
@@ -1163,11 +1217,16 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
+        let path = entry.path();
         let target = dst.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            let link_target = std::fs::read_link(&path)?;
+            std::os::unix::fs::symlink(link_target, target)?;
+        } else if ft.is_dir() {
+            copy_dir_recursive(&path, &target)?;
         } else {
-            std::fs::copy(entry.path(), target)?;
+            std::fs::copy(&path, target)?;
         }
     }
     Ok(())
@@ -1178,7 +1237,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_ios_only_swiftui6_modifiers_and_dotwork_view() {
+    fn detects_ios_only_swiftui6_modifiers_without_hijacking_cross_platform_dotwork_view() {
         assert!(requires_ios_simulator(
             "NavigationStack { List { Text(\"Hi\") }.listStyle(.insetGrouped) }",
             &[]
@@ -1195,7 +1254,8 @@ mod tests {
             "ScrollView { Text(\"Hi\") }.scrollDismissesKeyboard(.interactively)",
             &[]
         ));
-        assert!(requires_ios_simulator(
+        // Cross-platform `DotworkView` renders natively on macOS AppKit too; do not hijack to iPhone Simulator.
+        assert!(!requires_ios_simulator(
             "DotworkView(\"agent-thinking\").role(\"accent\", \"#6366f1\")",
             &[]
         ));

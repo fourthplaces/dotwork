@@ -83,10 +83,24 @@ export const PRISM_A2UI_HIDDEN_PROPS: Record<string, string[]> = {
   DotworkSurface: ['accentHex', 'groundHex'],
 };
 
+function safeText(raw: unknown, fallback = ''): string {
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
+  return fallback;
+}
+
 function clampFiniteInt(raw: unknown, fallback: number, min: number, max: number): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(n)));
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(raw)));
+  }
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    const n = Number(raw);
+    if (Number.isFinite(n)) {
+      return Math.max(min, Math.min(max, Math.round(n)));
+    }
+  }
+  return fallback;
 }
 
 export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchTheme> {
@@ -124,12 +138,13 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
     },
     components: {
       // ── Tier 1: High-level semantic blocks ────────────────────────────
-      FeedStoryCard: ({ id, props, hostContext, emitAction }) =>
+      FeedStoryCard: ({ id, instanceKey, props, hostContext, emitAction }) =>
         h(
           'article',
           {
             'data-prism-component': 'FeedStoryCard',
             'data-node-id': id,
+            'data-instance-key': instanceKey,
             'data-saved': String(Boolean(props.saved)),
             style: {
               background: hostContext.blockBg,
@@ -142,32 +157,37 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
           h(
             'div',
             { style: { color: hostContext.accentHex, fontSize: '12px', fontWeight: 600 } },
-            `${String(props.source ?? '')} · ${String(props.timestamp ?? '')}`,
+            `${safeText(props.source)} · ${safeText(props.timestamp)}`,
           ),
-          h('h3', { style: { margin: '6px 0' } }, String(props.title ?? '')),
+          h('h3', { style: { margin: '6px 0' } }, safeText(props.title)),
           h(
             'p',
             { style: { color: hostContext.textSecondary, margin: '0 0 8px' } },
-            String(props.summary ?? ''),
+            safeText(props.summary),
           ),
           h(
             'button',
             {
               type: 'button',
-              onClick: () => emitAction('bookmarkStory', { storyId: id, saved: !props.saved }),
+              onClick: () =>
+                emitAction('bookmarkStory', {
+                  storyId: safeText(props.storyId, instanceKey),
+                  instanceKey,
+                  saved: !props.saved,
+                }),
             },
-            `${String(props.claimCount ?? 0)} claims · ${props.saved ? 'Saved' : 'Save'}`,
+            `${safeText(props.claimCount, '0')} claims · ${props.saved ? 'Saved' : 'Save'}`,
           ),
         ),
 
-      FilterChip: ({ id, props, hostContext, emitAction }) =>
+      FilterChip: ({ id, instanceKey, props, hostContext, emitAction }) =>
         h(
           'button',
           {
             type: 'button',
             'data-prism-component': 'FilterChip',
             'data-selected': String(Boolean(props.selected)),
-            'data-size': String(props.size ?? 'md'),
+            'data-size': safeText(props.size, 'md'),
             style: {
               borderRadius: '999px',
               border: `1px solid ${props.selected ? hostContext.accentHex : hostContext.borderSubtle}`,
@@ -175,14 +195,18 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
               background: hostContext.blockBg,
               padding: props.size === 'sm' ? '4px 10px' : '6px 14px',
             },
-            onClick: () => emitAction('selectFilter', { chipId: id, label: props.label }),
+            onClick: () =>
+              emitAction('selectFilter', {
+                chipId: id,
+                instanceKey,
+                label: safeText(props.label),
+              }),
           },
-          `${String(props.label ?? '')} (${String(props.count ?? 0)})`,
+          `${safeText(props.label)} (${safeText(props.count, '0')})`,
         ),
 
       StoryCallout: ({ id, props, hostContext, emitAction }) => {
-        const noteVal =
-          typeof props.noteText === 'string' && props.noteText.length > 0 ? props.noteText : '';
+        const noteVal = safeText(props.noteText);
         return h(
           'aside',
           {
@@ -194,12 +218,12 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
               borderRadius: '10px',
             },
           },
-          h('div', { style: { fontSize: '11px' } }, String(props.eyebrow ?? '')),
-          h('strong', null, String(props.heading ?? '')),
+          h('div', { style: { fontSize: '11px' } }, safeText(props.eyebrow)),
+          h('strong', null, safeText(props.heading)),
           h('input', {
             type: 'text',
             value: noteVal,
-            placeholder: String(props.notePlaceholder ?? 'Add note…'),
+            placeholder: safeText(props.notePlaceholder, 'Add note…'),
             onChange: (e: { target: { value: string } }) =>
               emitAction('submitNote', { calloutId: id, note: e.target.value, draft: true }),
           }),
@@ -209,7 +233,7 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
               type: 'button',
               onClick: () => emitAction('submitNote', { calloutId: id, note: noteVal }),
             },
-            String(props.actionLabel ?? 'Save Note'),
+            safeText(props.actionLabel, 'Save Note'),
           ),
         );
       },
@@ -230,13 +254,13 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
             },
             onSubmit: (e: { preventDefault: () => void }) => {
               e.preventDefault();
-              emitAction('submitPrompt', { composerId: id, prompt: props.prompt });
+              emitAction('submitPrompt', { composerId: id, prompt: safeText(props.prompt) });
             },
           },
           h('input', {
             type: 'text',
-            value: String(props.prompt ?? ''),
-            placeholder: String(props.placeholder ?? 'Ask Prism...'),
+            value: safeText(props.prompt),
+            placeholder: safeText(props.placeholder, 'Ask Prism...'),
             onChange: (e: { target: { value: string } }) =>
               emitAction('submitPrompt', { composerId: id, prompt: e.target.value, draft: true }),
           }),
@@ -249,18 +273,18 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
           {
             'data-prism-component': 'AgentThinkingBanner',
             'data-active': String(Boolean(props.active)),
-            'data-accent-hex': String(props.accentHex),
-            'data-ground-hex': String(props.groundHex),
+            'data-accent-hex': safeText(props.accentHex),
+            'data-ground-hex': safeText(props.groundHex),
             'data-oklch-theme': hostContext.id,
             style: {
-              background: String(props.groundHex),
+              background: safeText(props.groundHex),
               color: hostContext.text,
-              border: `1px solid ${String(props.accentHex)}`,
+              border: `1px solid ${safeText(props.accentHex)}`,
               borderRadius: '12px',
               padding: '10px 14px',
             },
           },
-          String(props.statusText ?? ''),
+          safeText(props.statusText),
         ),
 
       ConfirmGate: ({ id, props, hostContext, emitAction }) =>
@@ -275,8 +299,8 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
               padding: '14px',
             },
           },
-          h('strong', null, String(props.title ?? 'Confirm action')),
-          h('p', null, String(props.summary ?? '')),
+          h('strong', null, safeText(props.title, 'Confirm action')),
+          h('p', null, safeText(props.summary)),
           h(
             'div',
             { style: { display: 'flex', gap: '8px' } },
@@ -291,7 +315,7 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
                     approved: true,
                   }),
               },
-              String(props.confirmLabel ?? 'Approve'),
+              safeText(props.confirmLabel, 'Approve'),
             ),
             h(
               'button',
@@ -304,7 +328,7 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
                     approved: false,
                   }),
               },
-              String(props.cancelLabel ?? 'Cancel'),
+              safeText(props.cancelLabel, 'Cancel'),
             ),
           ),
         ),
@@ -338,17 +362,19 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
           children,
         ),
 
-      Section: ({ props, children }) =>
-        h(
+      Section: ({ props, children }) => {
+        const title = safeText(props.title);
+        return h(
           'section',
           { 'data-prism-layout': 'Section' },
-          props.title ? h('h2', null, String(props.title)) : null,
+          title ? h('h2', null, title) : null,
           children,
-        ),
+        );
+      },
 
       Tabs: ({ id, props, children, emitAction }) => {
-        const tabs = Array.isArray(props.tabs) ? props.tabs.map(String) : [];
-        const activeTab = String(props.activeTab ?? tabs[0] ?? '');
+        const tabs = Array.isArray(props.tabs) ? props.tabs.map((t) => safeText(t)) : [];
+        const activeTab = safeText(props.activeTab, tabs[0] ?? '');
         return h(
           'div',
           { 'data-prism-layout': 'Tabs', 'data-active-tab': activeTab },
@@ -356,11 +382,11 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
             ? h(
                 'div',
                 { role: 'tablist', style: { display: 'flex', gap: '8px' } },
-                tabs.map((tab) =>
+                tabs.map((tab, idx) =>
                   h(
                     'button',
                     {
-                      key: tab,
+                      key: `${tab}#${idx}`,
                       type: 'button',
                       role: 'tab',
                       'aria-selected': String(tab === activeTab),
@@ -378,9 +404,9 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
       DotworkSurface: ({ props, hostContext }) =>
         h('div', {
           'data-prism-escape-hatch': 'DotworkSurface',
-          'data-bundle': String(props.bundle ?? ''),
-          'data-accent-hex': String(props.accentHex),
-          'data-ground-hex': String(props.groundHex),
+          'data-bundle': safeText(props.bundle),
+          'data-accent-hex': safeText(props.accentHex),
+          'data-ground-hex': safeText(props.groundHex),
           'data-fallback': 'metal,webgpu,webgl2,static-svg,calm',
           'data-theme': hostContext.id,
         }),

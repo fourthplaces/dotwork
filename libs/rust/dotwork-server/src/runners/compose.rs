@@ -397,19 +397,29 @@ fn extract_first_quoted(s: &str) -> Option<String> {
 }
 
 fn extract_kotlin_color_hex(s: &str) -> Option<String> {
-    let idx = s.find("Color(0x")?;
-    let rest = &s[idx + 8..];
-    let hex: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_hexdigit())
-        .collect();
-    if hex.len() == 8 {
-        Some(format!("#{}", &hex[2..8]))
-    } else if hex.len() == 6 {
-        Some(format!("#{hex}"))
-    } else {
-        None
+    if let Some(idx) = s.find("Color(0x") {
+        let rest = &s[idx + 8..];
+        let hex: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
+        if hex.len() == 8 {
+            return Some(format!("#{}", &hex[2..8]));
+        } else if hex.len() == 6 {
+            return Some(format!("#{hex}"));
+        }
     }
+    // Also match quoted hex literals like `"#6366f1"` emitted for `DotworkView` roles.
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'#' && i + 7 <= bytes.len() {
+            let candidate = &s[i + 1..i + 7];
+            if candidate.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(format!("#{candidate}"));
+            }
+        }
+    }
+    None
 }
 
 fn escape_html(s: &str) -> String {

@@ -492,6 +492,26 @@ fn build_swiftui_stream_harness(
     components: &[String],
     default_component: &str,
 ) -> String {
+    let mut import_sources: Vec<&str> = vec![instrumented_swift];
+    for (_, src) in companion_sources {
+        import_sources.push(src.as_str());
+    }
+    let extra_imports = crate::native_preview::extract_extra_swift_imports(
+        &import_sources,
+        &[
+            "AppKit",
+            "CoreMedia",
+            "CoreVideo",
+            "Darwin",
+            "Foundation",
+            "Network",
+            "SwiftUI",
+            "VideoToolbox",
+            "UIKit",
+            "DotworkPlayer",
+        ],
+    );
+
     let body_swift = strip_swift_imports(instrumented_swift);
 
     let mut companion_joined = String::new();
@@ -514,6 +534,7 @@ fn build_swiftui_stream_harness(
         .join(", ");
 
     SWIFTUI_HARNESS_TEMPLATE
+        .replace("/*__DW_EXTRA_IMPORTS__*/", &extra_imports)
         .replace("/*__DW_GENERATED_SWIFT__*/", &body_swift)
         .replace(
             "/*__DW_VIEWPORT_MOD__*/",

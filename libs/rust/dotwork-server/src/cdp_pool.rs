@@ -267,7 +267,7 @@ impl CdpBrowserHandle {
             .ok_or_else(|| "Chrome CDP stderr pipe missing".to_string())?;
         let mut lines = BufReader::new(stderr).lines();
 
-        let ws_url = tokio::time::timeout(Duration::from_secs(6), async {
+        let ws_url = match tokio::time::timeout(Duration::from_secs(6), async {
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(url) = extract_devtools_ws_url(&line) {
                     return Ok(url);
@@ -276,7 +276,19 @@ impl CdpBrowserHandle {
             Err("Chrome exited before publishing DevTools WebSocket URL".to_string())
         })
         .await
-        .map_err(|_| "Timed out waiting for Chrome DevTools WebSocket URL".to_string())??;
+        {
+            Ok(Ok(url)) => url,
+            Ok(Err(e)) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                return Err(e);
+            }
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                return Err("Timed out waiting for Chrome DevTools WebSocket URL".to_string());
+            }
+        };
 
         // Drain stderr continuously so the pipe buffer never blocks Chrome; abort on connect error.
         let stderr_task = tokio::spawn(async move {
@@ -428,21 +440,19 @@ impl Drop for CdpBrowserHandle {
 }
 
 /// Cancel-safe RAII guard ensuring every isolated `Target` and `BrowserContext` is disposed
-/// even if the outer future is dropped/cancelled mid-render.
+/// even if the outer future is dropped/cancelled mid-render OR mid-cleanup.
 struct CdpContextGuard {
     browser: Arc<CdpBrowserHandle>,
-    ctx_id: String,
+    ctx_id: Option<String>,
     target_id: Option<String>,
-    disposed: bool,
 }
 
 impl CdpContextGuard {
     fn new(browser: Arc<CdpBrowserHandle>, ctx_id: String) -> Self {
         Self {
             browser,
-            ctx_id,
+            ctx_id: Some(ctx_id),
             target_id: None,
-            disposed: false,
         }
     }
 
@@ -451,9 +461,8 @@ impl CdpContextGuard {
     }
 
     async fn dispose_async(mut self) {
-        self.disposed = true;
         let cleanup_deadline = Instant::now() + Duration::from_secs(2);
-        if let Some(ref tid) = self.target_id {
+        if let Some(tid) = self.target_id.clone() {
             let _ = self
                 .browser
                 .send_cmd(
@@ -463,33 +472,36 @@ impl CdpContextGuard {
                     cleanup_deadline,
                 )
                 .await;
+            self.target_id = None;
         }
-        let _ = self
-            .browser
-            .send_cmd(
-                "Target.disposeBrowserContext",
-                json!({ "browserContextId": self.ctx_id }),
-                None,
-                cleanup_deadline,
-            )
-            .await;
+        if let Some(cid) = self.ctx_id.clone() {
+            let _ = self
+                .browser
+                .send_cmd(
+                    "Target.disposeBrowserContext",
+                    json!({ "browserContextId": cid }),
+                    None,
+                    cleanup_deadline,
+                )
+                .await;
+            self.ctx_id = None;
+        }
     }
 }
 
 impl Drop for CdpContextGuard {
     fn drop(&mut self) {
-        if self.disposed {
-            return;
-        }
-        if let Some(ref tid) = self.target_id {
+        if let Some(tid) = self.target_id.take() {
             self.browser
                 .send_fire_and_forget("Target.closeTarget", json!({ "targetId": tid }), None);
         }
-        self.browser.send_fire_and_forget(
-            "Target.disposeBrowserContext",
-            json!({ "browserContextId": self.ctx_id }),
-            None,
-        );
+        if let Some(cid) = self.ctx_id.take() {
+            self.browser.send_fire_and_forget(
+                "Target.disposeBrowserContext",
+                json!({ "browserContextId": cid }),
+                None,
+            );
+        }
     }
 }
 
@@ -506,6 +518,7 @@ pub struct ChromeCdpPool {
     concurrency: Arc<Semaphore>,
     handle: AsyncMutex<Option<Arc<CdpBrowserHandle>>>,
     stats: SyncMutex<CdpPoolStats>,
+    shutting_down: AtomicBool,
 }
 
 impl ChromeCdpPool {
@@ -521,6 +534,7 @@ impl ChromeCdpPool {
             concurrency: Arc::new(Semaphore::new(max_concurrent.max(1))),
             handle: AsyncMutex::new(None),
             stats: SyncMutex::new(CdpPoolStats::default()),
+            shutting_down: AtomicBool::new(false),
         })
     }
 
@@ -538,6 +552,7 @@ impl ChromeCdpPool {
 
     /// Gracefully kills and reaps the warm browser process before cleaning its temp profile.
     pub async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         let mut guard = self.handle.lock().await;
         if let Some(h) = guard.take() {
             h.shutdown_and_reap().await;
@@ -567,7 +582,13 @@ impl ChromeCdpPool {
         chrome_bin: &Path,
         is_respawn_retry: bool,
     ) -> Result<(Arc<CdpBrowserHandle>, bool), String> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err("CDP pool is shutting down".to_string());
+        }
         let mut guard = self.handle.lock().await;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err("CDP pool is shutting down".to_string());
+        }
         let had_previous = guard.is_some() || is_respawn_retry;
         if let Some(ref existing) = *guard {
             if existing.is_alive() {
@@ -577,6 +598,10 @@ impl ChromeCdpPool {
             *guard = None;
         }
         let fresh = CdpBrowserHandle::spawn(chrome_bin).await?;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            fresh.shutdown_and_reap().await;
+            return Err("CDP pool is shutting down".to_string());
+        }
         *guard = Some(Arc::clone(&fresh));
         {
             let mut st = self.stats.lock();
@@ -622,8 +647,9 @@ impl ChromeCdpPool {
         let outcome = match self.render_in_context(&browser, req, deadline).await {
             Ok(res) => Ok((res, warm_hit)),
             Err(first_err) => {
-                // If the browser process died mid-flight, self-heal with one clean respawn.
-                if !browser.is_alive() {
+                // If the browser process died mid-flight (and pool isn't shutting down),
+                // self-heal with one clean respawn.
+                if !browser.is_alive() && !self.shutting_down.load(Ordering::SeqCst) {
                     self.invalidate_browser(&browser).await;
                     let (respawned, _) = self.ensure_browser(&chrome_bin, true).await?;
                     let retry_deadline = Instant::now() + req.timeout;
@@ -745,9 +771,19 @@ impl ChromeCdpPool {
         browser
             .send_cmd("Page.enable", json!({}), Some(&session_id), deadline)
             .await?;
+        browser
+            .send_cmd(
+                "Page.setLifecycleEventsEnabled",
+                json!({ "enabled": true }),
+                Some(&session_id),
+                deadline,
+            )
+            .await?;
 
-        // Subscribe to `Page.frameStoppedLoading` BEFORE `Page.navigate`, then match the exact
-        // `frameId` returned by `Page.navigate` to eliminate any `about:blank` load race.
+        // Subscribe to `Page.lifecycleEvent` BEFORE `Page.navigate`, then match the exact
+        // `(frameId, loaderId)` returned by `Page.navigate` so a delayed initial empty-document
+        // `frameStoppedLoading` on the same `frameId` can never fire prematurely.
+        let mut lifecycle_rx = browser.subscribe_events(&session_id, "Page.lifecycleEvent")?;
         let mut frame_rx = browser.subscribe_events(&session_id, "Page.frameStoppedLoading")?;
 
         let nav = browser
@@ -762,18 +798,41 @@ impl ChromeCdpPool {
             return Err(format!("Page.navigate failed: {err_text}"));
         }
         let expected_frame_id = nav.get("frameId").and_then(Value::as_str).map(str::to_string);
+        let expected_loader_id = nav.get("loaderId").and_then(Value::as_str).map(str::to_string);
 
-        loop {
-            let rem = remaining_budget(deadline, "Page.frameStoppedLoading")?;
-            let ev = tokio::time::timeout(rem, frame_rx.recv())
-                .await
-                .map_err(|_| "Timed out waiting for Page.frameStoppedLoading".to_string())?
-                .ok_or_else(|| "CDP frameStoppedLoading channel closed".to_string())?;
-            let got_id = ev.get("frameId").and_then(Value::as_str);
-            if expected_frame_id.as_deref().is_none() || got_id == expected_frame_id.as_deref() {
-                break;
+        if expected_loader_id.is_some() {
+            loop {
+                let rem = remaining_budget(deadline, "Page.lifecycleEvent(load)")?;
+                let ev = tokio::time::timeout(rem, lifecycle_rx.recv())
+                    .await
+                    .map_err(|_| "Timed out waiting for Page.lifecycleEvent(load)".to_string())?
+                    .ok_or_else(|| "CDP lifecycleEvent channel closed".to_string())?;
+                let got_frame = ev.get("frameId").and_then(Value::as_str);
+                let got_loader = ev.get("loaderId").and_then(Value::as_str);
+                let got_name = ev.get("name").and_then(Value::as_str);
+                if (expected_frame_id.as_deref().is_none()
+                    || got_frame == expected_frame_id.as_deref())
+                    && got_loader == expected_loader_id.as_deref()
+                    && got_name == Some("load")
+                {
+                    break;
+                }
+            }
+        } else {
+            loop {
+                let rem = remaining_budget(deadline, "Page.frameStoppedLoading")?;
+                let ev = tokio::time::timeout(rem, frame_rx.recv())
+                    .await
+                    .map_err(|_| "Timed out waiting for Page.frameStoppedLoading".to_string())?
+                    .ok_or_else(|| "CDP frameStoppedLoading channel closed".to_string())?;
+                let got_id = ev.get("frameId").and_then(Value::as_str);
+                if expected_frame_id.as_deref().is_none() || got_id == expected_frame_id.as_deref()
+                {
+                    break;
+                }
             }
         }
+        drop(lifecycle_rx);
         drop(frame_rx);
 
         // Await `#dw-matrix-report` (and `#dw-engine-report` when custom WebGL2 engines exist)

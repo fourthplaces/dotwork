@@ -4506,21 +4506,41 @@ export default plugin;
                         existing_token_file,
                     })?;
                     if !dry_run {
-                        for f in &plan.files {
-                            let rel = f.path.trim_start_matches("pc/");
+                        if let Some(ref token_content) = plan.token_file_content {
+                            let tok_rel = plan
+                                .token_file_path
+                                .trim_start_matches('/')
+                                .trim_start_matches("pc/");
                             let _ = store.write_pc_file_reconciled(
                                 &sid,
-                                rel,
-                                &f.content,
+                                tok_rel,
+                                token_content,
                                 ctx.actor.clone(),
                                 None,
                                 crate::reconciler::ConflictPolicy::LastWriteWins,
                             )?;
                         }
+                        for f in &plan.files {
+                            let rel = f.path.trim_start_matches('/').trim_start_matches("pc/");
+                            if f.path.ends_with(".pc") {
+                                let _ = store.write_pc_file_reconciled(
+                                    &sid,
+                                    rel,
+                                    &f.content,
+                                    ctx.actor.clone(),
+                                    None,
+                                    crate::reconciler::ConflictPolicy::LastWriteWins,
+                                )?;
+                            } else {
+                                let _ = store.write_code_file(&sid, rel, &f.content)?;
+                            }
+                        }
                     }
                     Ok(ToolReply::json(&json!({
                         "ok": true,
                         "dryRun": dry_run,
+                        "tokenFile": plan.token_file_path,
+                        "updatedTokenFile": plan.token_file_content.is_some(),
                         "plannedFiles": plan.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
                     })))
                 }
@@ -4824,14 +4844,28 @@ async fn handle_paperclip_verify(
                     root
                 };
                 lint_cfg = paperclip::DotworkProjectConfig::load(anchor).paperclip.lint;
-                let engines_dir = anchor.join("engines");
-                if let Ok(read_dir) = std::fs::read_dir(&engines_dir) {
-                    for entry in read_dir.flatten() {
-                        let schema_path = entry.path().join("schema.json");
-                        if let Ok(raw) = std::fs::read_to_string(&schema_path) {
-                            if let Ok(rel) = schema_path.strip_prefix(anchor) {
-                                extra_schema_jsons
-                                    .insert(rel.to_string_lossy().replace('\\', "/"), raw);
+                let allowed_roots: Vec<std::path::PathBuf> = store
+                    .allowed_roots()
+                    .into_iter()
+                    .map(|r| std::fs::canonicalize(&r).unwrap_or(r))
+                    .collect();
+                for dir in anchor.ancestors().take(4) {
+                    if !allowed_roots.is_empty() {
+                        let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+                        if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
+                            break;
+                        }
+                    }
+                    let engines_dir = dir.join("engines");
+                    if let Ok(read_dir) = std::fs::read_dir(&engines_dir) {
+                        for entry in read_dir.flatten() {
+                            let schema_path = entry.path().join("schema.json");
+                            if let Ok(raw) = std::fs::read_to_string(&schema_path) {
+                                if let Ok(rel) = schema_path.strip_prefix(dir) {
+                                    extra_schema_jsons
+                                        .entry(rel.to_string_lossy().replace('\\', "/"))
+                                        .or_insert(raw);
+                                }
                             }
                         }
                     }

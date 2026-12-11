@@ -217,3 +217,15 @@ test('hardened walls resist string-URL comment blinding, workspace dep bypass, a
   assert.match(run.output, /wall 24 .*libs\/code-runtime\/src\/bad_nested\.ts/, run.output);
   assert.match(run.output, /wall 24 .*designers\/dotwork-desktop\/src\/bad_post\.ts/, run.output);
 });
+
+test('wall 5b keeps libs/a2ui host-agnostic, React-free in protocol/store, and SSR-isolated in server.ts', () => {
+  const run = check({
+    'libs/a2ui/src/protocol.ts': "import React from 'react';\nexport const x = React;\n",
+    'libs/a2ui/src/store.ts': "import { x } from '@dotwork/studio';\nexport const y = x;\n",
+    'libs/a2ui/src/react.tsx': "import { renderToStaticMarkup } from 'react-dom/server';\nexport const z = renderToStaticMarkup;\n",
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 5 .*libs\/a2ui\/src\/protocol\.ts:.*React-free/, run.output);
+  assert.match(run.output, /wall 5 .*libs\/a2ui\/src\/store\.ts:.*host-agnostic/, run.output);
+  assert.match(run.output, /wall 5 .*libs\/a2ui\/src\/react\.tsx:.*react-dom\/server/, run.output);
+});
