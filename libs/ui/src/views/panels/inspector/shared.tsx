@@ -12,9 +12,16 @@ import {
   filterTokenSuggestions,
 } from '../../../primitives/TokenAutocompleteMenu.tsx';
 import {
+  InspectorLabel,
   InspectorLockBtn,
   InspectorNumberBox,
+  type BaseInspectorLabelProps,
 } from '../../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
+import {
+  ProvenanceIndicators,
+  hasInspectableProvenance,
+  useProvenanceInspect,
+} from './ProvenancePopover.tsx';
 
 export type InspectorViewProps = {
   sections: InspectorSectionSpec[];
@@ -34,6 +41,10 @@ export type InspectorViewProps = {
   ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
   /** Display name of the canonical token file (e.g. `tokens.pc`, `groove-theme.pc`). */
   colorTokenTargetLabel?: string | null;
+  /** Preview/toggle a dormant variant combo from a Provenance Popover inactive chip. */
+  onActivateVariant?: (variantNames: string[]) => void;
+  /** Jump directly to a `.pc` source file / component from a Provenance stack layer. */
+  onJumpToSource?: (file: string, component?: string | null) => void;
 };
 
 export function slugifyTestId(label: string): string {
@@ -74,13 +85,16 @@ export function buildLabelProvenanceAttrs(
 ) {
   const origin = mapLabelOrigin(provenance);
   const resettable = Boolean(provenance?.resettable && onReset);
+  const inspectable = hasInspectableProvenance(provenance);
   const parts: string[] = [];
   if (provenance?.label && origin !== 'none') parts.push(provenance.label);
   if (baseTitle) parts.push(baseTitle);
+  if (inspectable) parts.push('Click for provenance');
   if (resettable) parts.push('Alt-click to reset');
   return {
     origin,
     resettable,
+    inspectable,
     title: parts.length > 0 ? parts.join(' · ') : undefined,
     onClick: resettable
       ? (e: React.MouseEvent) => {
@@ -92,6 +106,92 @@ export function buildLabelProvenanceAttrs(
         }
       : undefined,
   };
+}
+
+/**
+ * Shared inspector property label that preserves `Alt`-click 1-gesture Reset while
+ * opening the anchored `ProvenancePopover` on plain click and showing whisper-quiet
+ * `+N` dormant-state / clamped / ineffective micro-cues.
+ */
+export function ProvenanceLabel(props: {
+  provenance?: InspectorControlProvenance;
+  targetId: string | null;
+  controlId: string;
+  label: string;
+  onReset?: InspectorViewProps['onReset'];
+  baseTitle?: string;
+  scrub?: boolean;
+  locked?: boolean;
+  root?: BaseInspectorLabelProps['root'];
+  suppressClick?: () => boolean;
+}) {
+  const {
+    provenance,
+    targetId,
+    controlId,
+    label,
+    onReset,
+    baseTitle,
+    scrub,
+    locked,
+    root,
+    suppressClick,
+  } = props;
+  const inspectCtx = useProvenanceInspect();
+  const lp = buildLabelProvenanceAttrs(provenance, targetId, controlId, onReset, baseTitle);
+  const rowKey = `${targetId ?? 'scene'}:${controlId}`;
+  const isOpen = inspectCtx?.activeKey === rowKey;
+  const canOpen = Boolean(inspectCtx && provenance && lp.inspectable);
+
+  const handleClick = (e: React.MouseEvent<HTMLLabelElement>) => {
+    root?.onClick?.(e);
+    if (suppressClick?.()) return;
+    if (e.altKey && lp.resettable) {
+      e.preventDefault();
+      e.stopPropagation();
+      onReset?.(targetId, controlId);
+      return;
+    }
+    if (canOpen && provenance) {
+      e.preventDefault();
+      e.stopPropagation();
+      inspectCtx?.openProvenance({
+        anchorEl: e.currentTarget as HTMLElement,
+        targetId,
+        controlId,
+        label,
+        provenance,
+      });
+    }
+  };
+
+  return (
+    <InspectorLabel
+      scrub={scrub}
+      locked={locked}
+      origin={lp.origin}
+      resettable={lp.resettable}
+      root={{
+        ...root,
+        title: lp.title,
+        'data-provenance-inspectable': canOpen ? 'true' : undefined,
+        style: {
+          ...root?.style,
+          ...(canOpen ? { cursor: scrub ? 'ew-resize' : 'pointer' } : null),
+          ...(isOpen
+            ? {
+                textDecoration: 'underline',
+                textUnderlineOffset: '2px',
+              }
+            : null),
+        },
+        onClick: lp.resettable || canOpen || root?.onClick ? handleClick : undefined,
+      }}
+    >
+      {label}
+      <ProvenanceIndicators provenance={provenance} />
+    </InspectorLabel>
+  );
 }
 
 export function formatSliderValue(value: number, step: number, unit?: string): string {
@@ -202,6 +302,11 @@ export type ScrubNumberInputProps = {
   coalesceKey?: string;
   /** Type-compatible project design tokens offered via inline autocomplete dropdown on focus/typing. */
   tokens?: InspectorTokenSwatch[];
+  /** Optional provenance metadata for compact paired controls (`W` / `H` / `X` / `Y`). */
+  provenance?: InspectorControlProvenance;
+  targetId?: string | null;
+  label?: string;
+  onReset?: InspectorViewProps['onReset'];
   onCommit: (next: number | string, coalesceKey?: string) => void;
   onDragStateChange?: (dragging: boolean) => void;
 };
@@ -220,9 +325,14 @@ export function ScrubNumberInput(props: ScrubNumberInputProps) {
     numericOnly = false,
     coalesceKey,
     tokens,
+    provenance,
+    targetId = null,
+    label,
+    onReset,
     onCommit,
     onDragStateChange,
   } = props;
+  const inspectCtx = useProvenanceInspect();
   const parsed = parseNumericWithUnit(value, unit);
   const [draft, setDraft] = useReducer(
     (_prev: string | null, next: string | null) => next,
@@ -232,7 +342,13 @@ export function ScrubNumberInput(props: ScrubNumberInputProps) {
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const [activeIndex, setActiveIndex] = useState(-1);
   const boxRef = useRef<HTMLElement | null>(null);
-  const dragRef = useRef<{ startX: number; startNum: number; activeUnit: string } | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startNum: number;
+    activeUnit: string;
+    moved: boolean;
+  } | null>(null);
+  const lastDragMovedRef = useRef(false);
 
   const availableTokens = !numericOnly && tokens && tokens.length > 0 ? tokens : [];
   // When just focused without editing, show all compatible tokens; as user types, filter live!
@@ -301,6 +417,29 @@ export function ScrubNumberInput(props: ScrubNumberInputProps) {
   };
 
   const activeUnitLabel = parsed.num === null ? '' : parsed.unit || (unit ?? '');
+  const prefixOrigin = mapLabelOrigin(provenance);
+  const prefixInspectable = Boolean(inspectCtx && provenance && hasInspectableProvenance(provenance));
+  const prefixResettable = Boolean(provenance?.resettable && onReset);
+  const prefixHasWarning = Boolean(provenance?.clamped || provenance?.ineffective);
+  const prefixInactiveCount = provenance?.inactive?.length ?? 0;
+  const prefixColor =
+    prefixOrigin === 'override'
+      ? 'var(--dw-accent, #60a5fa)'
+      : prefixOrigin === 'token'
+        ? '#c084fc'
+        : prefixOrigin === 'inherited'
+          ? '#2dd4bf'
+          : undefined;
+  const prefixTitleParts: string[] = [];
+  if (provenance?.label && prefixOrigin !== 'none') prefixTitleParts.push(provenance.label);
+  if (provenance?.clamped) {
+    prefixTitleParts.push(
+      `Clamped to ${provenance.clamped.rendered} by ${provenance.clamped.byProp}`,
+    );
+  }
+  prefixTitleParts.push('Drag to scrub (Shift 10×, Alt 0.1×)');
+  if (prefixInspectable) prefixTitleParts.push('Click for provenance');
+  if (prefixResettable) prefixTitleParts.push('Alt-click to reset');
 
   return (
     <>
@@ -311,9 +450,40 @@ export function ScrubNumberInput(props: ScrubNumberInputProps) {
         prefix={
           prefix ? (
             <span
-              title="Drag horizontally to scrub (Shift 10×, Alt 0.1×)"
+              title={prefixTitleParts.join(' · ')}
               data-testid={`inspector-scrub-${id}`}
+              data-provenance-inspectable={prefixInspectable ? 'true' : undefined}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                color: prefixColor,
+              }}
+              onClick={(e) => {
+                if (lastDragMovedRef.current) {
+                  lastDragMovedRef.current = false;
+                  return;
+                }
+                if (e.altKey && prefixResettable) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onReset?.(targetId, id);
+                  return;
+                }
+                if (prefixInspectable && provenance) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  inspectCtx?.openProvenance({
+                    anchorEl: e.currentTarget as HTMLElement,
+                    targetId,
+                    controlId: id,
+                    label: label ?? prefix,
+                    provenance,
+                  });
+                }
+              }}
               onPointerDown={(e) => {
+                if (e.altKey && prefixResettable) return;
                 e.preventDefault();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 setMenuOpen(false);
@@ -321,19 +491,24 @@ export function ScrubNumberInput(props: ScrubNumberInputProps) {
                   startX: e.clientX,
                   startNum: parsed.num ?? 0,
                   activeUnit: parsed.unit || unit || '',
+                  moved: false,
                 };
                 onDragStateChange?.(true);
               }}
               onPointerMove={(e) => {
                 const d = dragRef.current;
                 if (!d) return;
-                const mult = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
                 const dx = e.clientX - d.startX;
+                if (Math.abs(dx) > 2) d.moved = true;
+                if (!d.moved) return;
+                const mult = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
                 const nextNum = d.startNum + Math.round(dx / 2) * step * mult;
                 emitNumeric(nextNum, d.activeUnit, coalesceKey ?? `scrub:${id}`);
               }}
               onPointerUp={(e) => {
-                if (!dragRef.current) return;
+                const d = dragRef.current;
+                if (!d) return;
+                lastDragMovedRef.current = d.moved;
                 dragRef.current = null;
                 try {
                   e.currentTarget.releasePointerCapture(e.pointerId);
@@ -349,6 +524,29 @@ export function ScrubNumberInput(props: ScrubNumberInputProps) {
               }}
             >
               {prefix}
+              {prefixHasWarning ? (
+                <span
+                  data-testid={`inspector-scrub-warn-${id}`}
+                  style={{
+                    width: 4.5,
+                    height: 4.5,
+                    borderRadius: '50%',
+                    background: '#f59e0b',
+                    flexShrink: 0,
+                  }}
+                />
+              ) : null}
+              {!prefixHasWarning && prefixInactiveCount > 0 ? (
+                <span
+                  style={{
+                    fontSize: 8,
+                    opacity: 0.72,
+                    fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+                  }}
+                >
+                  +{prefixInactiveCount}
+                </span>
+              ) : null}
             </span>
           ) : null
         }

@@ -18,6 +18,7 @@ import {
   type CanvasToolCommitPlan,
   type CanvasToolGesture,
   type CanvasToolSpec,
+  type ComputedNodeState,
   type EngineCapabilities,
   type EngineFrameHeader,
   type EnginePcStyleSchema,
@@ -430,10 +431,51 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let latestNativeRects: Record<string, Box> = {};
   let latestRectSourceIds: Record<string, string> = {};
   let latestNativePreview: NativePreviewPayload | null = null;
+  let inspectedNodeIds: string[] = [];
+  let inspectedSelectionRev: number | undefined = undefined;
   let geomRevision = 0;
 
   const emit = (fact: RendererFact) => {
     for (const fn of listeners) fn(fact);
+  };
+
+  const emitNativeComputed = () => {
+    if (disposed || inspectedNodeIds.length === 0) return;
+    const byNodeId: Record<string, ComputedNodeState> = {};
+    for (const id of inspectedNodeIds) {
+      if (!id) continue;
+      let matchedKey: string | null = latestNativeRects[id] ? id : null;
+      if (!matchedKey) {
+        for (const [runtimeKey, srcId] of Object.entries(latestRectSourceIds)) {
+          if (srcId === id && latestNativeRects[runtimeKey]) {
+            matchedKey = runtimeKey;
+            break;
+          }
+        }
+      }
+      if (!matchedKey) continue;
+      const rect = latestNativeRects[matchedKey]!;
+      const sourceId = latestRectSourceIds[matchedKey] ?? id;
+      byNodeId[id] = {
+        nodeId: id,
+        sourceId,
+        kind: 'element',
+        properties: {
+          width: `${Math.round(rect.width)}px`,
+          height: `${Math.round(rect.height)}px`,
+          'color-scheme': colorScheme,
+        },
+        fidelity: 'live-simulator',
+        ...(inspectedSelectionRev !== undefined ? { selectionRev: inspectedSelectionRev } : {}),
+      };
+    }
+    if (Object.keys(byNodeId).length > 0) {
+      emit({
+        kind: 'computedBatchUpdated',
+        byNodeId,
+        ...(inspectedSelectionRev !== undefined ? { selectionRev: inspectedSelectionRev } : {}),
+      });
+    }
   };
 
   const geometry = createStageGeometryChannel({
@@ -1197,6 +1239,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         latestNativeRects = nextRects;
         latestRectSourceIds = nextSources;
         syncProjectedRects();
+        emitNativeComputed();
       }
     } else if (type === 'clientState') {
       if (msg.state && typeof msg.state === 'object') {
@@ -1395,6 +1438,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       }
       latestNativeRects = nextRects;
       latestRectSourceIds = nextSources;
+      emitNativeComputed();
     }
     if (Array.isArray(components) && components.length > 0) {
       availableComponents = components;
@@ -2718,6 +2762,18 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           } else {
             void requestNativeRender();
           }
+          break;
+        }
+        case 'inspectNode':
+        case 'inspectNodes': {
+          inspectedNodeIds =
+            command.kind === 'inspectNodes'
+              ? [...command.nodeIds].filter(Boolean)
+              : command.nodeId
+                ? [command.nodeId]
+                : [];
+          inspectedSelectionRev = command.selectionRev;
+          emitNativeComputed();
           break;
         }
         case 'dispose': {

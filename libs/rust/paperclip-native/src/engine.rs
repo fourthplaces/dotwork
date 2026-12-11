@@ -5,13 +5,14 @@
 //! matching the `.dwTrackRect("<source_id>")` handles used by `Surface::Native`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use paperclip::ast::{ChildNode, DocComment, ElementNode, Expr};
 use paperclip::engine::{
     ClockModel, EngineCapabilities, EngineCompileOutput, EngineInteractionCapabilities,
     EngineModeSpec, EngineSurfaceKind, PaperclipTargetEngine, RenderedNode,
 };
-use paperclip::{PcGraph, TargetSchema};
+use paperclip::{PcGraph, TargetSchema, TargetStyleModel};
 use serde_json::{json, Value};
 
 fn collect_literal_text_node_ids(graph: &PcGraph) -> Vec<String> {
@@ -212,6 +213,10 @@ impl PaperclipTargetEngine for SwiftUiTargetEngine {
         swiftui_capabilities()
     }
 
+    fn style_model(&self) -> Option<Arc<dyn TargetStyleModel>> {
+        Some(Arc::new(crate::style_model::SwiftUiStyleModel))
+    }
+
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
         let compiled = compile_swiftui(graph)?;
         let instrumented = compile_swiftui_with_options(
@@ -318,6 +323,10 @@ impl PaperclipTargetEngine for ComposeTargetEngine {
 
     fn capabilities(&self) -> EngineCapabilities {
         compose_capabilities()
+    }
+
+    fn style_model(&self) -> Option<Arc<dyn TargetStyleModel>> {
+        Some(Arc::new(crate::style_model::ComposeStyleModel))
     }
 
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {

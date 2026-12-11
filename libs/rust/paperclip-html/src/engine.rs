@@ -1,6 +1,8 @@
 //! [`PaperclipTargetEngine`] implementation for `target html`.
 
-use paperclip::{NoopAssetResolver, PcGraph, TargetSchema};
+use std::sync::Arc;
+
+use paperclip::{NoopAssetResolver, PcGraph, TargetSchema, TargetStyleModel};
 use paperclip::engine::{
     ClockModel, ComponentPreviewPolicy, EngineCapabilities, EngineCompileContext,
     EngineCompileOutput, EngineCompositionCapabilities, EngineInteractionCapabilities,
@@ -90,6 +92,10 @@ impl PaperclipTargetEngine for HtmlTargetEngine {
 
     fn capabilities(&self) -> EngineCapabilities {
         html_capabilities()
+    }
+
+    fn style_model(&self) -> Option<Arc<dyn TargetStyleModel>> {
+        Some(Arc::new(crate::style_model::HtmlStyleModel))
     }
 
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {

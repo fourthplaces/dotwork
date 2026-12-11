@@ -7,6 +7,7 @@
 //! slot state, read-only boundary, and node-scoped warnings.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,15 +15,23 @@ use serde_json::Value;
 use crate::ast::*;
 use crate::eval::{
     apply_derived_variants_from_bindings, apply_style_block_with_provenance, best_matching_combo,
-    build_prop_bindings, eval_expr_with_meta, substitute_expr, EvaluatedValue, PropBinding,
-    PropertyOrigin,
+    build_prop_bindings, eval_expr_with_meta, eval_expr_with_meta_in_variants, substitute_expr,
+    EvaluatedValue, PropBinding, PropertyOrigin,
 };
 use crate::expand::{
     collect_declared_slots, make_virt_id, partition_instance_slots, resolve_instance_component,
     CycleStack, SlotFillWarning, SlotState,
 };
+use crate::overrides::{forward_scoped_overrides, ScopedOverride};
+use crate::provenance::{
+    normalize_prop_key, push_property_with_shorthands, split_important_value, Appearance,
+    EnvironmentContext, InactiveAssignment, InactiveReason, LayerMode, LayerOrigin, LayerStatus,
+    OriginCause, PropHop, PropertyLayer, PropertyStack, StyleModelRegistry, TargetStyleModel,
+    ValueFidelity,
+};
 use crate::schema::{validate_graph, Diagnostic, TargetSchema, TargetSchemaRegistry};
 use crate::semantic::PcGraph;
+use crate::serialize::format_expr;
 use crate::tree::PcLayerKind;
 
 /// Slot context metadata attached when inspecting an `InstanceSlot` or a fallback preview child.
@@ -120,22 +129,113 @@ pub struct InspectedNode {
     /// Graph/validator diagnostics scoped strictly to this node's own source lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<Diagnostic>,
+    /// Effective target ID for this node's defining file (`"html"`, `"swiftui"`, `"compose"`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Resolved preview environment context used to compute platform baselines & viewport triggers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<EnvironmentContext>,
+    /// Complete ordered assignment stacks (platform baseline → ancestor inherited → mixins →
+    /// component → base/variant → multi-hop override path) + dormant/inactive assignments per property.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub property_stacks: BTreeMap<String, PropertyStack>,
+    /// Isolated per-pseudo-element property stacks (`"::before"`, `"::after"`, `"::placeholder"`, `":hover"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pseudo_property_stacks: BTreeMap<String, BTreeMap<String, PropertyStack>>,
+}
+
+/// Optional configuration for [`inspect_node_with_options`].
+#[derive(Clone, Default)]
+pub struct InspectOptions<'a> {
+    pub registry: Option<&'a TargetSchemaRegistry>,
+    pub style_models: Option<&'a StyleModelRegistry>,
+    pub environment: EnvironmentContext,
 }
 
 #[derive(Clone)]
 struct ScopeCtx<'a> {
     file: &'a str,
     registry: Option<&'a TargetSchemaRegistry>,
+    style_models: Option<&'a StyleModelRegistry>,
+    environment: EnvironmentContext,
+    enclosing_component: Option<String>,
     instance_stack: Vec<String>,
     active_variants: BTreeSet<String>,
     bindings: BTreeMap<String, PropBinding>,
-    overrides: Vec<OverrideNode>,
+    overrides: Vec<ScopedOverride>,
+    caller_depth: usize,
+    variant_causes: BTreeMap<String, OriginCause>,
+    prop_hops: BTreeMap<String, Vec<PropHop>>,
+    inherited_env: BTreeMap<String, Vec<PropertyLayer>>,
+    ancestor_all_styles: BTreeMap<String, PropertyLayer>,
+    inherited_vars: BTreeMap<String, Value>,
+    parent_resolved_props: BTreeMap<String, Value>,
+    enclosing_modes: Vec<(String, String)>,
     name_path: Vec<String>,
     is_read_only: bool,
     is_fallback_preview: bool,
     owner_instance_virt_id: Option<String>,
     owner_instance_source_id: Option<String>,
     enclosing_slot_info: Option<InspectedSlotInfo>,
+}
+
+impl<'a> ScopeCtx<'a> {
+    fn resolve_style_model(&self, graph: &PcGraph, file: &str) -> Option<Arc<dyn TargetStyleModel>> {
+        let target = graph
+            .documents
+            .get(file)
+            .map(|d| d.effective_target())
+            .unwrap_or("any");
+        if let Some(sm) = self.style_models {
+            return sm.resolve(target, self.registry);
+        }
+        self.registry
+            .and_then(|reg| reg.get(target))
+            .map(|schema| {
+                Arc::new(crate::provenance::SchemaStyleModel::new(schema.clone()))
+                    as Arc<dyn TargetStyleModel>
+            })
+    }
+
+    fn effective_environment(&self) -> EnvironmentContext {
+        let mut env = self.environment.clone();
+        if self.active_variants.iter().any(|v| {
+            let last = v.rsplit(['.', ':']).next().unwrap_or(v);
+            last.eq_ignore_ascii_case("dark")
+        }) {
+            env.appearance = Appearance::Dark;
+        } else if self.active_variants.iter().any(|v| {
+            let last = v.rsplit(['.', ':']).next().unwrap_or(v);
+            last.eq_ignore_ascii_case("light")
+        }) {
+            env.appearance = Appearance::Light;
+        }
+        if self.active_variants.iter().any(|v| {
+            let last = v.rsplit(['.', ':']).next().unwrap_or(v);
+            last.eq_ignore_ascii_case("highContrast")
+        }) {
+            env.contrast = crate::provenance::ContrastLevel::Increased;
+        }
+        if self.active_variants.iter().any(|v| {
+            let last = v.rsplit(['.', ':']).next().unwrap_or(v);
+            last.eq_ignore_ascii_case("reducedMotion")
+        }) {
+            env.reduced_motion = true;
+        }
+        if self.active_variants.iter().any(|v| {
+            let last = v.rsplit(['.', ':']).next().unwrap_or(v);
+            last.eq_ignore_ascii_case("reducedTransparency")
+        }) {
+            env.reduced_transparency = true;
+        }
+        if self.active_variants.iter().any(|v| {
+            let last = v.rsplit(['.', ':']).next().unwrap_or(v);
+            last.eq_ignore_ascii_case("rtl")
+        }) {
+            env.layout_direction = crate::provenance::LayoutDir::Rtl;
+        }
+        env
+    }
 }
 
 /// Inspect a single node by canonical `virt_id` (or `frame:N` top-level alias, or component
@@ -145,7 +245,7 @@ pub fn inspect_node(
     virt_id: &str,
     global_active_variants: &BTreeSet<String>,
 ) -> Result<InspectedNode, String> {
-    inspect_node_with_registry(graph, virt_id, global_active_variants, None)
+    inspect_node_with_options(graph, virt_id, global_active_variants, &InspectOptions::default())
 }
 
 /// Inspect a single node with an optional [`TargetSchemaRegistry`] for full target-specific
@@ -158,7 +258,28 @@ pub fn inspect_node_with_registry(
     global_active_variants: &BTreeSet<String>,
     registry: Option<&TargetSchemaRegistry>,
 ) -> Result<InspectedNode, String> {
+    inspect_node_with_options(
+        graph,
+        virt_id,
+        global_active_variants,
+        &InspectOptions {
+            registry,
+            ..InspectOptions::default()
+        },
+    )
+}
+
+/// Inspect a single node with full [`InspectOptions`] (target schemas, target-owned
+/// [`StyleModelRegistry`], and [`EnvironmentContext`]).
+pub fn inspect_node_with_options(
+    graph: &PcGraph,
+    virt_id: &str,
+    global_active_variants: &BTreeSet<String>,
+    opts: &InspectOptions<'_>,
+) -> Result<InspectedNode, String> {
     let doc = graph.entry_doc()?;
+    let registry = opts.registry;
+    let style_models = opts.style_models;
 
     // Support top-level `frame:N` shorthand matching `tree.rs` & `paperclip-html` ordering
     let target_virt_id: String = if let Some(idx_str) = virt_id.strip_prefix("frame:") {
@@ -197,7 +318,13 @@ pub fn inspect_node_with_registry(
             .unwrap_or_else(|| comp.id.clone());
         let bindings = build_prop_bindings(comp, &BTreeMap::new());
         let mut comp_variants = global_active_variants.clone();
-        if let Some((_, _, fw, fh)) = comp.doc.as_ref().and_then(|d| d.frame_bounds()) {
+        let mut comp_env = opts.environment.clone();
+        if comp_env.viewport_size.is_none() {
+            if let Some((_, _, fw, fh)) = comp.doc.as_ref().and_then(|d| d.frame_bounds()) {
+                comp_env.viewport_size = Some((fw, fh));
+            }
+        }
+        if let Some((fw, fh)) = comp_env.viewport_size {
             apply_viewport_variants(graph, Some(comp), fw, fh, &mut comp_variants);
         }
         apply_derived_variants_from_bindings(
@@ -210,10 +337,21 @@ pub fn inspect_node_with_registry(
         let ctx = ScopeCtx {
             file: &graph.entry,
             registry,
+            style_models,
+            environment: comp_env.clone(),
+            enclosing_component: Some(comp.name.clone()),
             instance_stack: Vec::new(),
             active_variants: comp_variants,
             bindings,
             overrides: Vec::new(),
+            caller_depth: 0,
+            variant_causes: BTreeMap::new(),
+            prop_hops: BTreeMap::new(),
+            inherited_env: BTreeMap::new(),
+            ancestor_all_styles: BTreeMap::new(),
+            inherited_vars: BTreeMap::new(),
+            parent_resolved_props: BTreeMap::new(),
+            enclosing_modes: Vec::new(),
             name_path: Vec::new(),
             is_read_only: false,
             is_fallback_preview: false,
@@ -228,6 +366,10 @@ pub fn inspect_node_with_registry(
             if let Some(ref root) = comp.render {
                 let mut root_ctx = ctx.clone();
                 apply_element_mode_variants(graph, &graph.entry, root, &mut root_ctx.active_variants);
+                let modes = extract_element_modes(root);
+                for m in modes {
+                    root_ctx.enclosing_modes.push((m, comp_virt.clone()));
+                }
                 let mut node = eval_single_element(graph, root, &root_ctx, PcLayerKind::Component);
                 node.virt_id = comp_virt;
                 node.name = Some(comp.name.clone());
@@ -262,6 +404,10 @@ pub fn inspect_node_with_registry(
                 resolved_tokens: BTreeMap::new(),
                 warnings: Vec::new(),
                 diagnostics: Vec::new(),
+                target: Some(doc.effective_target().to_string()),
+                environment: Some(ctx.effective_environment()),
+                property_stacks: BTreeMap::new(),
+                pseudo_property_stacks: BTreeMap::new(),
             });
         }
 
@@ -278,13 +424,34 @@ pub fn inspect_node_with_registry(
     }
 
     for frame in &doc.frames {
+        let mut frame_variants = global_active_variants.clone();
+        let mut frame_env = opts.environment.clone();
+        if frame_env.viewport_size.is_none() {
+            if let Some((_, _, fw, fh)) = frame.doc.as_ref().and_then(|d| d.frame_bounds()) {
+                frame_env.viewport_size = Some((fw, fh));
+            }
+        }
+        if let Some((fw, fh)) = frame_env.viewport_size {
+            apply_viewport_variants(graph, None, fw, fh, &mut frame_variants);
+        }
         let ctx = ScopeCtx {
             file: &graph.entry,
             registry,
+            style_models,
+            environment: frame_env,
+            enclosing_component: None,
             instance_stack: Vec::new(),
-            active_variants: global_active_variants.clone(),
+            active_variants: frame_variants,
             bindings: BTreeMap::new(),
             overrides: Vec::new(),
+            caller_depth: 0,
+            variant_causes: BTreeMap::new(),
+            prop_hops: BTreeMap::new(),
+            inherited_env: BTreeMap::new(),
+            ancestor_all_styles: BTreeMap::new(),
+            inherited_vars: BTreeMap::new(),
+            parent_resolved_props: BTreeMap::new(),
+            enclosing_modes: Vec::new(),
             name_path: Vec::new(),
             is_read_only: false,
             is_fallback_preview: false,
@@ -466,17 +633,21 @@ fn search_element(
     target_virt_id: &str,
     cycles: &mut CycleStack,
 ) -> Option<InspectedNode> {
+    let el_virt = make_virt_id(&el.id, &ctx.instance_stack);
+
     // Propagate typed `mode: t.block` / `mode: [t.dark, t.block]` into active variants for this
     // element and its entire subtree so Studio Inspector displays live remapped token values!
     let mut mode_ctx_owned: Option<ScopeCtx<'_>> = None;
     if el.args.iter().any(|(k, _)| k == "mode") {
         let mut next = ctx.clone();
         apply_element_mode_variants(graph, ctx.file, el, &mut next.active_variants);
+        for m in extract_element_modes(el) {
+            next.enclosing_modes.push((m, el_virt.clone()));
+        }
         mode_ctx_owned = Some(next);
     }
     let ctx = mode_ctx_owned.as_ref().unwrap_or(ctx);
 
-    let el_virt = make_virt_id(&el.id, &ctx.instance_stack);
     let resolved_comp = resolve_instance_component(graph, ctx.file, el);
     let kind = if resolved_comp.is_some() {
         PcLayerKind::Instance
@@ -505,16 +676,67 @@ fn search_element(
     //    fallback previews, AND shadow descendants using canonical `paperclip::expand` rules!
     if let Some((target_file, target_comp)) = resolved_comp {
         let partition = partition_instance_slots(el, target_comp, &ctx.instance_stack);
-        let (inst_bindings, inst_variants) =
-            build_instance_scope(graph, ctx, el, &target_file, target_comp);
+        let mut inst_cur_path = ctx.name_path.clone();
+        if let Some(ref n) = el.name {
+            inst_cur_path.push(n.clone());
+        }
+        let (direct_overrides, inner_overrides) = forward_scoped_overrides(
+            &ctx.overrides,
+            &inst_cur_path,
+            &el.overrides,
+            ctx.file,
+            ctx.enclosing_component.as_deref(),
+            &el_virt,
+            &el.id,
+            ctx.caller_depth,
+            &ctx.active_variants,
+        );
+        let def_root_path: Vec<String> = target_comp
+            .render
+            .as_ref()
+            .and_then(|r| r.name.clone())
+            .into_iter()
+            .collect();
+        let mut all_root_direct_overrides = direct_overrides.clone();
+        if !def_root_path.is_empty() {
+            for ov in &inner_overrides {
+                if crate::eval::override_path_matches(&ov.remaining_path, &def_root_path) {
+                    all_root_direct_overrides.push(ov.clone());
+                }
+            }
+        }
+        let (inst_bindings, inst_variants, inst_variant_causes, inst_prop_hops) =
+            build_instance_scope(
+                graph,
+                ctx,
+                el,
+                &el_virt,
+                &target_file,
+                target_comp,
+                &all_root_direct_overrides,
+            );
 
-        let inner_ctx = ScopeCtx {
+        // Build ancestor inheritance state passing THROUGH this component instance's root
+        // (combining defining component root styles + instance styles + direct overrides,
+        // without running expensive diagnostics/mode collection on intermediate ancestors!).
+        let mut inner_ctx = ScopeCtx {
             file: &target_file,
             registry: ctx.registry,
+            style_models: ctx.style_models,
+            environment: ctx.environment.clone(),
+            enclosing_component: Some(target_comp.name.clone()),
             instance_stack: partition.inner_instance_stack.clone(),
             active_variants: inst_variants.clone(),
-            bindings: inst_bindings,
-            overrides: el.overrides.clone(),
+            bindings: inst_bindings.clone(),
+            overrides: inner_overrides.clone(),
+            caller_depth: ctx.caller_depth + 1,
+            variant_causes: inst_variant_causes.clone(),
+            prop_hops: inst_prop_hops.clone(),
+            inherited_env: ctx.inherited_env.clone(),
+            ancestor_all_styles: ctx.ancestor_all_styles.clone(),
+            inherited_vars: ctx.inherited_vars.clone(),
+            parent_resolved_props: ctx.parent_resolved_props.clone(),
+            enclosing_modes: ctx.enclosing_modes.clone(),
             name_path: Vec::new(),
             is_read_only: true,
             is_fallback_preview: false,
@@ -522,6 +744,39 @@ fn search_element(
             owner_instance_source_id: Some(el.id.clone()),
             enclosing_slot_info: None,
         };
+        // Propagate defining component root + instance root styles into `inner_ctx` inheritance!
+        if let Some(ref def_root) = target_comp.render {
+            let has_any_styles = !def_root.styles.is_empty()
+                || !el.styles.is_empty()
+                || !all_root_direct_overrides.is_empty();
+            if has_any_styles {
+                let root_stacks = eval_ancestor_instance_stacks(
+                    graph,
+                    el,
+                    ctx,
+                    &target_file,
+                    target_comp,
+                    def_root,
+                    &inst_bindings,
+                    &inst_variants,
+                    &inst_variant_causes,
+                    &inst_prop_hops,
+                    &inst_cur_path,
+                    &def_root_path,
+                    &inner_overrides,
+                );
+                propagate_node_inheritance(
+                    graph,
+                    &target_file,
+                    &el_virt,
+                    Some(&def_root.id),
+                    &def_root.tag,
+                    def_root.name.as_deref(),
+                    &root_stacks,
+                    &mut inner_ctx,
+                );
+            }
+        }
 
         // 2a. Check exposed InstanceSlots (`{inst_virt}.{slot_def_id}`), their caller fills, and fallback previews
         for slot in &partition.slots {
@@ -555,6 +810,10 @@ fn search_element(
                     })
                     .cloned()
                     .collect();
+                let target_id = graph
+                    .documents
+                    .get(&target_file)
+                    .map(|d| d.effective_target().to_string());
 
                 return Some(InspectedNode {
                     virt_id: slot.virt_id.clone(),
@@ -588,13 +847,35 @@ fn search_element(
                     resolved_tokens: BTreeMap::new(),
                     warnings: slot_warnings,
                     diagnostics: Vec::new(),
+                    target: target_id,
+                    environment: Some(inner_ctx.effective_environment()),
+                    property_stacks: BTreeMap::new(),
+                    pseudo_property_stacks: BTreeMap::new(),
                 });
             }
 
-            // Search caller-inserted children in CALLER scope (not inner component scope!)
+            // Collect ambient slot styles (if the slot declaration inside `target_comp` carries `style {}`)
+            let slot_ambient_styles = find_slot_ambient_styles(target_comp, slot.slot_def_id);
+
+            // Search caller-inserted children in CALLER scope (inheriting both caller ancestors
+            // AND any ambient styles declared on the target `slot`!)
             if slot.state == SlotState::Filled {
+                let mut caller_slot_ctx = ctx.clone();
+                if let Some(amb) = slot_ambient_styles {
+                    propagate_slot_ambient_inheritance(
+                        graph,
+                        &target_file,
+                        slot.slot_name,
+                        &slot.virt_id,
+                        amb,
+                        &inner_ctx,
+                        &mut caller_slot_ctx,
+                    );
+                }
                 for ch in &slot.inserted_children {
-                    if let Some(hit) = search_child(graph, ch, ctx, target_virt_id, cycles) {
+                    if let Some(hit) =
+                        search_child(graph, ch, &caller_slot_ctx, target_virt_id, cycles)
+                    {
                         return Some(hit);
                     }
                 }
@@ -602,12 +883,23 @@ fn search_element(
 
             // Search rendered fallback preview children in DEFINING COMPONENT scope (`is_fallback_preview = true`)
             if slot.state == SlotState::Fallback && cycles.enter(&target_file, &target_comp.name) {
-                let fb_ctx = ScopeCtx {
+                let mut fb_ctx = ScopeCtx {
                     is_read_only: true,
                     is_fallback_preview: true,
                     enclosing_slot_info: Some(slot_info),
                     ..inner_ctx.clone()
                 };
+                if let Some(amb) = slot_ambient_styles {
+                    propagate_slot_ambient_inheritance(
+                        graph,
+                        &target_file,
+                        slot.slot_name,
+                        &slot.virt_id,
+                        amb,
+                        &inner_ctx,
+                        &mut fb_ctx,
+                    );
+                }
                 for ch in slot.fallback_children {
                     if let Some(hit) = search_child(graph, ch, &fb_ctx, target_virt_id, cycles) {
                         cycles.exit();
@@ -624,6 +916,10 @@ fn search_element(
                 crate::expand::UnmatchedInstanceChild::UnknownInsert { id, name, children } => {
                     let um_virt = make_virt_id(id, &ctx.instance_stack);
                     if um_virt == target_virt_id {
+                        let target_id = graph
+                            .documents
+                            .get(ctx.file)
+                            .map(|d| d.effective_target().to_string());
                         return Some(InspectedNode {
                             virt_id: um_virt,
                             source_id: Some((*id).to_string()),
@@ -657,6 +953,10 @@ fn search_element(
                                 .cloned()
                                 .collect(),
                             diagnostics: Vec::new(),
+                            target: target_id,
+                            environment: Some(ctx.effective_environment()),
+                            property_stacks: BTreeMap::new(),
+                            pseudo_property_stacks: BTreeMap::new(),
                         });
                     }
                     for ch in *children {
@@ -694,10 +994,25 @@ fn search_element(
         return None;
     }
 
-    // 3. Regular element (div, span, Scene, Book, etc.): search its children with updated `name_path`
+    // 3. Regular element (div, span, Scene, Book, etc.): evaluate ONLY its styles (zero diagnostics
+    //    or mode scanning!) for ancestor inheritance propagation and search its children.
     let mut child_ctx = ctx.clone();
     if let Some(ref n) = el.name {
         child_ctx.name_path.push(n.clone());
+    }
+    if !el.children.is_empty() && (!el.styles.is_empty() || !ctx.overrides.is_empty()) {
+        let cur_path = child_ctx.name_path.clone();
+        let self_stacks = eval_ancestor_element_stacks(graph, el, ctx, &cur_path);
+        propagate_node_inheritance(
+            graph,
+            ctx.file,
+            &el_virt,
+            Some(&el.id),
+            &el.tag,
+            el.name.as_deref(),
+            &self_stacks,
+            &mut child_ctx,
+        );
     }
     for ch in &el.children {
         if let Some(hit) = search_child(graph, ch, &child_ctx, target_virt_id, cycles) {
@@ -752,6 +1067,13 @@ fn search_child(
                 let mut styles = BTreeMap::new();
                 let mut pseudo_styles = BTreeMap::new();
                 let mut global_styles = BTreeMap::new();
+                let mut property_stacks = BTreeMap::new();
+                let mut pseudo_property_stacks = BTreeMap::new();
+                let style_model = ctx.resolve_style_model(graph, ctx.file);
+                let shorthand_map = style_model
+                    .as_deref()
+                    .map(|m| m.shorthand_map())
+                    .unwrap_or(&[]);
                 eval_element_styles(
                     graph,
                     ctx.file,
@@ -759,6 +1081,24 @@ fn search_child(
                     &ctx.active_variants,
                     &ctx.bindings,
                     &mut styles,
+                    &mut resolved_tokens,
+                );
+                eval_style_blocks_into_stacks(
+                    graph,
+                    ctx.file,
+                    slot_styles,
+                    &ctx.active_variants,
+                    &ctx.bindings,
+                    &ctx.variant_causes,
+                    &ctx.prop_hops,
+                    &ctx.inherited_vars,
+                    &ctx.enclosing_modes,
+                    &ctx.ancestor_all_styles,
+                    shorthand_map,
+                    None,
+                    false,
+                    &mut property_stacks,
+                    &mut pseudo_property_stacks,
                     &mut resolved_tokens,
                 );
                 eval_pseudo_styles(
@@ -782,6 +1122,10 @@ fn search_child(
                 let style_extends =
                     collect_active_style_extends(slot_styles, &ctx.active_variants);
                 let lines = collect_element_lines(span, slot_styles);
+                let target_id = graph
+                    .documents
+                    .get(ctx.file)
+                    .map(|d| d.effective_target().to_string());
                 return Some(InspectedNode {
                     virt_id: slot_virt,
                     source_id: Some(id.clone()),
@@ -810,10 +1154,27 @@ fn search_child(
                     resolved_tokens,
                     warnings: Vec::new(),
                     diagnostics: collect_node_diagnostics(graph, ctx.file, &lines, ctx.registry),
+                    target: target_id,
+                    environment: Some(ctx.effective_environment()),
+                    property_stacks,
+                    pseudo_property_stacks,
                 });
             }
+            let mut slot_child_ctx = ctx.clone();
+            if !slot_styles.is_empty() {
+                propagate_slot_ambient_inheritance(
+                    graph,
+                    ctx.file,
+                    name,
+                    &slot_virt,
+                    slot_styles,
+                    ctx,
+                    &mut slot_child_ctx,
+                );
+            }
             for sub in children {
-                if let Some(hit) = search_child(graph, sub, ctx, target_virt_id, cycles) {
+                if let Some(hit) = search_child(graph, sub, &slot_child_ctx, target_virt_id, cycles)
+                {
                     return Some(hit);
                 }
             }
@@ -832,6 +1193,10 @@ fn search_child(
                 if span.line > 0 {
                     lines.insert(span.line);
                 }
+                let target_id = graph
+                    .documents
+                    .get(ctx.file)
+                    .map(|d| d.effective_target().to_string());
                 return Some(InspectedNode {
                     virt_id: ins_virt,
                     source_id: Some(id.clone()),
@@ -860,6 +1225,10 @@ fn search_child(
                     resolved_tokens: BTreeMap::new(),
                     warnings: Vec::new(),
                     diagnostics: collect_node_diagnostics(graph, ctx.file, &lines, ctx.registry),
+                    target: target_id,
+                    environment: Some(ctx.effective_environment()),
+                    property_stacks: BTreeMap::new(),
+                    pseudo_property_stacks: BTreeMap::new(),
                 });
             }
             for sub in children {
@@ -872,24 +1241,73 @@ fn search_child(
     }
 }
 
-/// Build the inner `(PropBindings, ActiveVariants)` for a component instance, matching
-/// `paperclip-html/src/css.rs` per-instance boolean & exclusive variant rules!
+/// Build the inner `(PropBindings, ActiveVariants, VariantCauses, PropHops)` for a component
+/// instance, matching `paperclip-html/src/css.rs` per-instance boolean & exclusive variant rules
+/// while preserving upstream override & prop-forwarding causality!
+#[allow(clippy::type_complexity)]
 fn build_instance_scope(
     graph: &PcGraph,
     caller_ctx: &ScopeCtx<'_>,
     instance: &ElementNode,
+    instance_virt_id: &str,
     target_file: &str,
     target_comp: &ComponentDecl,
-) -> (BTreeMap<String, PropBinding>, BTreeSet<String>) {
+    direct_overrides: &[ScopedOverride],
+) -> (
+    BTreeMap<String, PropBinding>,
+    BTreeSet<String>,
+    BTreeMap<String, OriginCause>,
+    BTreeMap<String, Vec<PropHop>>,
+) {
     let mut inst_args = BTreeMap::new();
+    let mut inst_prop_hops: BTreeMap<String, Vec<PropHop>> = BTreeMap::new();
     for (k, v) in &instance.args {
+        // Track forwarded prop chains (`HomePage -> Toolbar -> Button`)
+        let mut hops = match v {
+            Expr::Reference(path) | Expr::Var(path) => caller_ctx
+                .prop_hops
+                .get(&path.display())
+                .cloned()
+                .unwrap_or_default(),
+            Expr::Keyword(word) => caller_ctx
+                .prop_hops
+                .get(word.strip_prefix('$').unwrap_or(word))
+                .cloned()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        hops.push(PropHop {
+            file: caller_ctx.file.to_string(),
+            component: caller_ctx.enclosing_component.clone(),
+            instance_virt_id: instance_virt_id.to_string(),
+            arg_name: k.clone(),
+        });
+        inst_prop_hops.insert(k.clone(), hops);
+
         let subst = substitute_expr(graph, caller_ctx.file, v, &caller_ctx.bindings, 0);
         inst_args.insert(k.clone(), subst);
+    }
+    // Also apply any outer `override <inst> { attr: val }` direct attribute overrides!
+    for ov in direct_overrides {
+        for (k, v) in &ov.node.attrs {
+            let subst = substitute_expr(graph, &ov.author_file, v, &caller_ctx.bindings, 0);
+            inst_args.insert(k.clone(), subst);
+            inst_prop_hops.insert(
+                k.clone(),
+                vec![PropHop {
+                    file: ov.author_file.clone(),
+                    component: ov.author_component.clone(),
+                    instance_virt_id: ov.author_instance_virt_id.clone(),
+                    arg_name: k.clone(),
+                }],
+            );
+        }
     }
     let inst_bindings = build_prop_bindings(target_comp, &inst_args);
 
     // Start from global/caller document variants, then layer per-instance component variants
     let mut inst_variants = caller_ctx.active_variants.clone();
+    let mut variant_causes: BTreeMap<String, OriginCause> = BTreeMap::new();
     for v in &target_comp.variants {
         match &v.kind {
             VariantKind::Boolean { name, .. } => {
@@ -900,6 +1318,15 @@ fn build_instance_scope(
                     let resolved = graph.resolve_expr(caller_ctx.file, val);
                     if matches!(resolved, Expr::Bool(true)) {
                         inst_variants.insert(name.clone());
+                        if let Some(hops) = inst_prop_hops.get(name) {
+                            variant_causes.insert(
+                                name.clone(),
+                                OriginCause::PropChain {
+                                    prop_name: name.clone(),
+                                    hops: hops.clone(),
+                                },
+                            );
+                        }
                     } else if matches!(resolved, Expr::Bool(false)) {
                         inst_variants.remove(name);
                     }
@@ -914,7 +1341,16 @@ fn build_instance_scope(
                             for st in states {
                                 inst_variants.remove(st);
                             }
-                            inst_variants.insert(ch);
+                            inst_variants.insert(ch.clone());
+                            if let Some(hops) = inst_prop_hops.get(group) {
+                                variant_causes.insert(
+                                    ch,
+                                    OriginCause::PropChain {
+                                        prop_name: group.clone(),
+                                        hops: hops.clone(),
+                                    },
+                                );
+                            }
                         }
                     }
                 }
@@ -925,6 +1361,15 @@ fn build_instance_scope(
                                 inst_variants.remove(other);
                             }
                             inst_variants.insert(st.clone());
+                            if let Some(hops) = inst_prop_hops.get(st) {
+                                variant_causes.insert(
+                                    st.clone(),
+                                    OriginCause::PropChain {
+                                        prop_name: st.clone(),
+                                        hops: hops.clone(),
+                                    },
+                                );
+                            }
                         }
                     }
                 }
@@ -933,28 +1378,33 @@ fn build_instance_scope(
     }
 
     // Apply any caller `override <instanceName> { variant foo }` variant overrides targeting this instance
-    let mut inst_cur_path = caller_ctx.name_path.clone();
-    if let Some(ref n) = instance.name {
-        inst_cur_path.push(n.clone());
-    }
-    for ov in &caller_ctx.overrides {
-        if crate::eval::override_path_matches(&ov.path, &inst_cur_path) {
-            for vname in &ov.variants {
-                // If `vname` belongs to an exclusive variant group on `target_comp`, clear sibling states first
-                for v in &target_comp.variants {
-                    if let VariantKind::Exclusive { states, .. } = &v.kind {
-                        if states.iter().any(|s| s == vname) {
-                            for other in states {
-                                inst_variants.remove(other);
-                            }
+    for ov in direct_overrides {
+        for vname in &ov.node.variants {
+            for v in &target_comp.variants {
+                if let VariantKind::Exclusive { states, .. } = &v.kind {
+                    if states.iter().any(|s| s == vname) {
+                        for other in states {
+                            inst_variants.remove(other);
                         }
                     }
                 }
-                inst_variants.insert(vname.clone());
             }
+            inst_variants.insert(vname.clone());
+            variant_causes.insert(
+                vname.clone(),
+                OriginCause::OverrideVariant {
+                    variant: vname.clone(),
+                    author_file: ov.author_file.clone(),
+                    author_component: ov.author_component.clone(),
+                    author_instance_virt_id: ov.author_instance_virt_id.clone(),
+                    original_path: ov.original_path.clone(),
+                    override_id: ov.node.id.clone(),
+                },
+            );
         }
     }
 
+    let before_derived = inst_variants.clone();
     apply_derived_variants_from_bindings(
         graph,
         target_file,
@@ -962,8 +1412,19 @@ fn build_instance_scope(
         &inst_bindings,
         &mut inst_variants,
     );
+    // Attach prop-chain causality to newly activated derived variants!
+    for added in inst_variants.difference(&before_derived) {
+        if let Some((prop_name, hops)) = inst_prop_hops.iter().next() {
+            variant_causes
+                .entry(added.clone())
+                .or_insert_with(|| OriginCause::PropChain {
+                    prop_name: prop_name.clone(),
+                    hops: hops.clone(),
+                });
+        }
+    }
 
-    (inst_bindings, inst_variants)
+    (inst_bindings, inst_variants, variant_causes, inst_prop_hops)
 }
 
 fn expr_to_variant_name(expr: &Expr) -> Option<String> {
@@ -987,12 +1448,95 @@ fn eval_instance_node(
     virt_id: String,
 ) -> InspectedNode {
     let partition = partition_instance_slots(instance, target_comp, &caller_ctx.instance_stack);
-    let (inst_bindings, inst_variants) =
-        build_instance_scope(graph, caller_ctx, instance, target_file, target_comp);
+    let mut cur_path = caller_ctx.name_path.clone();
+    if let Some(ref n) = instance.name {
+        cur_path.push(n.clone());
+    }
+    let (direct_overrides, inner_overrides) = forward_scoped_overrides(
+        &caller_ctx.overrides,
+        &cur_path,
+        &instance.overrides,
+        caller_ctx.file,
+        caller_ctx.enclosing_component.as_deref(),
+        &virt_id,
+        &instance.id,
+        caller_ctx.caller_depth,
+        &caller_ctx.active_variants,
+    );
+    // Also collect any inner overrides targeting `target_comp`'s own render root (e.g.
+    // `Badge status { override pill { ... } }` or forwarded `override status.pill { ... }` where
+    // `def_root.name == Some("pill")`), since an instance's rendered element IS its render root!
+    let def_root_path: Vec<String> = target_comp
+        .render
+        .as_ref()
+        .and_then(|r| r.name.clone())
+        .into_iter()
+        .collect();
+    let mut all_root_direct_overrides = direct_overrides.clone();
+    if !def_root_path.is_empty() {
+        for ov in &inner_overrides {
+            if crate::eval::override_path_matches(&ov.remaining_path, &def_root_path) {
+                all_root_direct_overrides.push(ov.clone());
+            }
+        }
+    }
+    let (inst_bindings, inst_variants, inst_variant_causes, inst_prop_hops) = build_instance_scope(
+        graph,
+        caller_ctx,
+        instance,
+        &virt_id,
+        target_file,
+        target_comp,
+        &all_root_direct_overrides,
+    );
     let mut resolved_tokens = BTreeMap::new();
     let mut styles = BTreeMap::new();
     let mut pseudo_styles = BTreeMap::new();
     let mut global_styles = BTreeMap::new();
+    let mut property_stacks = BTreeMap::new();
+    let mut pseudo_property_stacks = BTreeMap::new();
+
+    let style_model = caller_ctx.resolve_style_model(graph, target_file);
+    let shorthand_map = style_model
+        .as_deref()
+        .map(|m| m.shorthand_map())
+        .unwrap_or(&[]);
+    let env = caller_ctx.effective_environment();
+
+    // 0. Seed platform baselines (for the defining component's render root tag) + ancestor inheritance
+    let mut args = eval_element_args(
+        graph,
+        caller_ctx.file,
+        &instance.args,
+        &caller_ctx.bindings,
+        &mut resolved_tokens,
+    );
+    if let Some(ref def_root) = target_comp.render {
+        let def_args: BTreeMap<String, Value> = def_root
+            .args
+            .iter()
+            .map(|(k, v)| {
+                let (val, _, _, _) = eval_expr_with_meta_in_variants(
+                    graph,
+                    target_file,
+                    v,
+                    &inst_variants,
+                    &inst_bindings,
+                    &mut resolved_tokens,
+                );
+                (k.clone(), val)
+            })
+            .collect();
+        seed_baselines_and_inheritance(
+            style_model.as_deref(),
+            &def_root.tag,
+            &def_args,
+            &env,
+            &caller_ctx.inherited_env,
+            shorthand_map,
+            &mut property_stacks,
+        );
+    }
 
     // 1. Defining component's root styles under per-instance variants + prop bindings,
     //    explicitly tagged as `InheritedComponentStyle` so Studio never treats them as removable local decls!
@@ -1009,6 +1553,25 @@ fn eval_instance_node(
         );
         tag_inherited_component_styles(&mut comp_root_styles, &target_comp.name);
         styles.extend(comp_root_styles);
+
+        eval_style_blocks_into_stacks(
+            graph,
+            target_file,
+            &def_root.styles,
+            &inst_variants,
+            &inst_bindings,
+            &inst_variant_causes,
+            &inst_prop_hops,
+            &caller_ctx.inherited_vars,
+            &caller_ctx.enclosing_modes,
+            &caller_ctx.ancestor_all_styles,
+            shorthand_map,
+            Some(&target_comp.name),
+            false,
+            &mut property_stacks,
+            &mut pseudo_property_stacks,
+            &mut resolved_tokens,
+        );
 
         let mut comp_root_pseudo = BTreeMap::new();
         eval_pseudo_styles(
@@ -1051,6 +1614,28 @@ fn eval_instance_node(
         &mut styles,
         &mut resolved_tokens,
     );
+    eval_style_blocks_into_stacks(
+        graph,
+        caller_ctx.file,
+        &instance.styles,
+        &caller_ctx.active_variants,
+        &caller_ctx.bindings,
+        &caller_ctx.variant_causes,
+        &caller_ctx.prop_hops,
+        &caller_ctx.inherited_vars,
+        &caller_ctx.enclosing_modes,
+        &caller_ctx.ancestor_all_styles,
+        shorthand_map,
+        None,
+        true,
+        &mut property_stacks,
+        &mut pseudo_property_stacks,
+        &mut resolved_tokens,
+    );
+    // Mark stacked wrapper modifiers on targets like SwiftUI/Compose when an instance wraps a component root
+    if let Some(ref model) = style_model {
+        mark_stacked_wrapper_layers(model.as_ref(), &mut property_stacks);
+    }
     eval_pseudo_styles(
         graph,
         caller_ctx.file,
@@ -1070,32 +1655,61 @@ fn eval_instance_node(
         &mut resolved_tokens,
     );
 
-    // 3. Instance's own args (caller scope) + external overrides targeting this instance
-    let mut args = eval_element_args(
-        graph,
-        caller_ctx.file,
-        &instance.args,
-        &caller_ctx.bindings,
-        &mut resolved_tokens,
-    );
-    let mut cur_path = caller_ctx.name_path.clone();
-    if let Some(ref n) = instance.name {
-        cur_path.push(n.clone());
-    }
-    let text_override = apply_external_overrides(
+    // 3. Apply external overrides targeting this instance (both caller-scoped direct overrides
+    //    matching `cur_path` AND inner/forwarded overrides targeting `def_root`'s own name, e.g.
+    //    `MetricCard` `override pill` -> `DashboardHero` `override status.pill` -> `OverviewPage` `override primary.status.pill`!)
+    let mut text_override = apply_external_overrides(
         graph,
         caller_ctx.file,
         &caller_ctx.overrides,
         &cur_path,
         &caller_ctx.active_variants,
         &caller_ctx.bindings,
+        &caller_ctx.inherited_vars,
+        &caller_ctx.ancestor_all_styles,
+        shorthand_map,
         &mut args,
         &mut styles,
+        &mut property_stacks,
+        &mut pseudo_property_stacks,
         &mut resolved_tokens,
     );
+    if !def_root_path.is_empty() {
+        let root_text_ov = apply_external_overrides(
+            graph,
+            target_file,
+            &inner_overrides,
+            &def_root_path,
+            &inst_variants,
+            &inst_bindings,
+            &caller_ctx.inherited_vars,
+            &caller_ctx.ancestor_all_styles,
+            shorthand_map,
+            &mut args,
+            &mut styles,
+            &mut property_stacks,
+            &mut pseudo_property_stacks,
+            &mut resolved_tokens,
+        );
+        if root_text_ov.is_some() {
+            text_override = root_text_ov;
+        }
+    }
+
+    attach_ineffective_hints(
+        style_model.as_deref(),
+        &caller_ctx.parent_resolved_props,
+        &mut property_stacks,
+    );
+
     let style_extends = collect_active_style_extends(&instance.styles, &caller_ctx.active_variants);
     let node_lines = collect_element_lines(&instance.span, &instance.styles);
-    let diagnostics = collect_node_diagnostics(graph, caller_ctx.file, &node_lines, caller_ctx.registry);
+    let diagnostics =
+        collect_node_diagnostics(graph, caller_ctx.file, &node_lines, caller_ctx.registry);
+    let target_id = graph
+        .documents
+        .get(target_file)
+        .map(|d| d.effective_target().to_string());
 
     InspectedNode {
         virt_id,
@@ -1125,6 +1739,10 @@ fn eval_instance_node(
         resolved_tokens,
         warnings: partition.warnings,
         diagnostics,
+        target: target_id,
+        environment: Some(env),
+        property_stacks,
+        pseudo_property_stacks,
     }
 }
 
@@ -1146,6 +1764,30 @@ fn eval_single_element(
     let mut styles = BTreeMap::new();
     let mut pseudo_styles = BTreeMap::new();
     let mut global_styles = BTreeMap::new();
+    let mut property_stacks = BTreeMap::new();
+    let mut pseudo_property_stacks = BTreeMap::new();
+
+    let style_model = ctx.resolve_style_model(graph, ctx.file);
+    let shorthand_map = style_model
+        .as_deref()
+        .map(|m| m.shorthand_map())
+        .unwrap_or(&[]);
+    let env = ctx.effective_environment();
+    let arg_values: BTreeMap<String, Value> = args
+        .iter()
+        .map(|(k, v)| (k.clone(), v.value.clone()))
+        .collect();
+
+    seed_baselines_and_inheritance(
+        style_model.as_deref(),
+        &el.tag,
+        &arg_values,
+        &env,
+        &ctx.inherited_env,
+        shorthand_map,
+        &mut property_stacks,
+    );
+
     eval_element_styles(
         graph,
         ctx.file,
@@ -1153,6 +1795,24 @@ fn eval_single_element(
         &ctx.active_variants,
         &ctx.bindings,
         &mut styles,
+        &mut resolved_tokens,
+    );
+    eval_style_blocks_into_stacks(
+        graph,
+        ctx.file,
+        &el.styles,
+        &ctx.active_variants,
+        &ctx.bindings,
+        &ctx.variant_causes,
+        &ctx.prop_hops,
+        &ctx.inherited_vars,
+        &ctx.enclosing_modes,
+        &ctx.ancestor_all_styles,
+        shorthand_map,
+        None,
+        false,
+        &mut property_stacks,
+        &mut pseudo_property_stacks,
         &mut resolved_tokens,
     );
     eval_pseudo_styles(
@@ -1185,13 +1845,28 @@ fn eval_single_element(
         &cur_path,
         &ctx.active_variants,
         &ctx.bindings,
+        &ctx.inherited_vars,
+        &ctx.ancestor_all_styles,
+        shorthand_map,
         &mut args,
         &mut styles,
+        &mut property_stacks,
+        &mut pseudo_property_stacks,
         &mut resolved_tokens,
     );
+    attach_ineffective_hints(
+        style_model.as_deref(),
+        &ctx.parent_resolved_props,
+        &mut property_stacks,
+    );
+
     let style_extends = collect_active_style_extends(&el.styles, &ctx.active_variants);
     let node_lines = collect_element_lines(&el.span, &el.styles);
     let diagnostics = collect_node_diagnostics(graph, ctx.file, &node_lines, ctx.registry);
+    let target_id = graph
+        .documents
+        .get(ctx.file)
+        .map(|d| d.effective_target().to_string());
 
     InspectedNode {
         virt_id,
@@ -1221,6 +1896,10 @@ fn eval_single_element(
         resolved_tokens,
         warnings: Vec::new(),
         diagnostics,
+        target: target_id,
+        environment: Some(env),
+        property_stacks,
+        pseudo_property_stacks,
     }
 }
 
@@ -1254,6 +1933,25 @@ fn eval_text_node(
     let mut styles = BTreeMap::new();
     let mut pseudo_styles = BTreeMap::new();
     let mut global_styles = BTreeMap::new();
+    let mut property_stacks = BTreeMap::new();
+    let mut pseudo_property_stacks = BTreeMap::new();
+    let style_model = ctx.resolve_style_model(graph, ctx.file);
+    let shorthand_map = style_model
+        .as_deref()
+        .map(|m| m.shorthand_map())
+        .unwrap_or(&[]);
+    let env = ctx.effective_environment();
+
+    seed_baselines_and_inheritance(
+        style_model.as_deref(),
+        "text",
+        &BTreeMap::new(),
+        &env,
+        &ctx.inherited_env,
+        shorthand_map,
+        &mut property_stacks,
+    );
+
     eval_element_styles(
         graph,
         ctx.file,
@@ -1261,6 +1959,24 @@ fn eval_text_node(
         &ctx.active_variants,
         &ctx.bindings,
         &mut styles,
+        &mut resolved_tokens,
+    );
+    eval_style_blocks_into_stacks(
+        graph,
+        ctx.file,
+        tstyles,
+        &ctx.active_variants,
+        &ctx.bindings,
+        &ctx.variant_causes,
+        &ctx.prop_hops,
+        &ctx.inherited_vars,
+        &ctx.enclosing_modes,
+        &ctx.ancestor_all_styles,
+        shorthand_map,
+        None,
+        false,
+        &mut property_stacks,
+        &mut pseudo_property_stacks,
         &mut resolved_tokens,
     );
     eval_pseudo_styles(
@@ -1294,13 +2010,28 @@ fn eval_text_node(
         &cur_path,
         &ctx.active_variants,
         &ctx.bindings,
+        &ctx.inherited_vars,
+        &ctx.ancestor_all_styles,
+        shorthand_map,
         &mut args,
         &mut styles,
+        &mut property_stacks,
+        &mut pseudo_property_stacks,
         &mut resolved_tokens,
     );
+    attach_ineffective_hints(
+        style_model.as_deref(),
+        &ctx.parent_resolved_props,
+        &mut property_stacks,
+    );
+
     let style_extends = collect_active_style_extends(tstyles, &ctx.active_variants);
     let node_lines = collect_element_lines(span, tstyles);
     let diagnostics = collect_node_diagnostics(graph, ctx.file, &node_lines, ctx.registry);
+    let target_id = graph
+        .documents
+        .get(ctx.file)
+        .map(|d| d.effective_target().to_string());
 
     InspectedNode {
         virt_id,
@@ -1335,6 +2066,10 @@ fn eval_text_node(
         resolved_tokens,
         warnings: Vec::new(),
         diagnostics,
+        target: target_id,
+        environment: Some(env),
+        property_stacks,
+        pseudo_property_stacks,
     }
 }
 
@@ -1443,31 +2178,50 @@ fn eval_element_styles(
 fn apply_external_overrides(
     graph: &PcGraph,
     file: &str,
-    overrides: &[OverrideNode],
+    overrides: &[ScopedOverride],
     cur_path: &[String],
     active_variants: &BTreeSet<String>,
     bindings: &BTreeMap<String, PropBinding>,
+    inherited_vars: &BTreeMap<String, Value>,
+    ancestor_all_styles: &BTreeMap<String, PropertyLayer>,
+    shorthand_map: &[(&str, &[&str])],
     args: &mut BTreeMap<String, EvaluatedValue>,
     styles: &mut BTreeMap<String, EvaluatedValue>,
+    property_stacks: &mut BTreeMap<String, PropertyStack>,
+    pseudo_property_stacks: &mut BTreeMap<String, BTreeMap<String, PropertyStack>>,
     resolved_tokens: &mut BTreeMap<String, Value>,
 ) -> Option<EvaluatedValue> {
     if cur_path.is_empty() {
         return None;
     }
     let mut text_override: Option<EvaluatedValue> = None;
-    for ov in overrides {
-        if !crate::eval::override_path_matches(&ov.path, cur_path) {
+    let active_target = graph
+        .documents
+        .get(file)
+        .map(|d| d.effective_target())
+        .unwrap_or("any");
+
+    for scoped in overrides {
+        if !crate::eval::override_path_matches(&scoped.remaining_path, cur_path) {
             continue;
         }
+        let ov = &scoped.node;
+        let eval_file = scoped.author_file.as_str();
         for (k, raw) in &ov.attrs {
-            let (val, tok_ref, prop_ref, _) =
-                eval_expr_with_meta(graph, file, raw, bindings, resolved_tokens);
+            let (val, tok_ref, prop_ref, _) = eval_expr_with_meta_in_variants(
+                graph,
+                eval_file,
+                raw,
+                active_variants,
+                bindings,
+                resolved_tokens,
+            );
             args.insert(
                 k.clone(),
                 EvaluatedValue {
                     value: val,
                     origin: PropertyOrigin::Override {
-                        path: ov.path.clone(),
+                        path: scoped.original_path.clone(),
                         override_id: ov.id.clone(),
                     },
                     token_ref: tok_ref,
@@ -1475,35 +2229,193 @@ fn apply_external_overrides(
                 },
             );
         }
+
+        // Evaluate override style blocks in deterministic specificity order (base -> single -> combo)
+        let mut active_blocks: Vec<(usize, Vec<String>, &StyleBlock)> = Vec::new();
         for st in &ov.styles {
-            if st.variant_combos.is_empty()
-                || best_matching_combo(&st.variant_combos, active_variants).is_some()
-            {
-                for decl in &st.declarations {
-                    let (val, tok_ref, prop_ref, _) =
-                        eval_expr_with_meta(graph, file, &decl.value, bindings, resolved_tokens);
-                    styles.insert(
-                        decl.name.clone(),
-                        EvaluatedValue {
-                            value: val,
-                            origin: PropertyOrigin::Override {
-                                path: ov.path.clone(),
+            if st.global_target.is_some() {
+                continue;
+            }
+            if let Some(ref pseudo) = st.pseudo {
+                let matched_combo = if st.variant_combos.is_empty() {
+                    Some(Vec::new())
+                } else {
+                    best_matching_combo(&st.variant_combos, active_variants)
+                };
+                if let Some(combo) = matched_combo {
+                    let pseudo_map = pseudo_property_stacks.entry(pseudo.clone()).or_default();
+                    for decl in &st.declarations {
+                        let layer = build_evaluated_layer(
+                            graph,
+                            eval_file,
+                            &decl.name,
+                            &decl.value,
+                            active_variants,
+                            bindings,
+                            inherited_vars,
+                            &[],
+                            LayerOrigin::Override {
+                                author_file: scoped.author_file.clone(),
+                                author_component: scoped.author_component.clone(),
+                                author_instance_virt_id: scoped.author_instance_virt_id.clone(),
+                                author_instance_source_id: scoped.author_instance_source_id.clone(),
+                                original_path: scoped.original_path.clone(),
                                 override_id: ov.id.clone(),
+                                variant_combo: combo.clone(),
+                                caller_depth: scoped.caller_depth,
                             },
-                            token_ref: tok_ref,
-                            prop_ref,
-                        },
+                            None,
+                            resolved_tokens,
+                        );
+                        push_property_with_shorthands(pseudo_map, &decl.name, layer, shorthand_map);
+                    }
+                }
+                continue;
+            }
+            if st.variant_combos.is_empty() {
+                active_blocks.push((0, Vec::new(), st));
+            } else if let Some(best_combo) = best_matching_combo(&st.variant_combos, active_variants)
+            {
+                active_blocks.push((best_combo.len(), best_combo, st));
+            } else {
+                // Dormant override variant block -> record in `inactive[]`!
+                for decl in &st.declarations {
+                    let norm = normalize_prop_key(&decl.name);
+                    let (val, tok_ref, _, _) = eval_expr_with_meta_in_variants(
+                        graph,
+                        eval_file,
+                        &decl.value,
+                        active_variants,
+                        bindings,
+                        resolved_tokens,
                     );
+                    property_stacks
+                        .entry(norm)
+                        .or_default()
+                        .push_inactive(InactiveAssignment {
+                            reason: InactiveReason::VariantOff {
+                                combos: st.variant_combos.clone(),
+                            },
+                            value: val,
+                            raw_expr: Some(format_expr(&decl.value)),
+                            token_ref: tok_ref,
+                            origin: LayerOrigin::Override {
+                                author_file: scoped.author_file.clone(),
+                                author_component: scoped.author_component.clone(),
+                                author_instance_virt_id: scoped.author_instance_virt_id.clone(),
+                                author_instance_source_id: scoped.author_instance_source_id.clone(),
+                                original_path: scoped.original_path.clone(),
+                                override_id: ov.id.clone(),
+                                variant_combo: st
+                                    .variant_combos
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                caller_depth: scoped.caller_depth,
+                            },
+                        });
                 }
             }
         }
+        active_blocks.sort_by_key(|(spec, _, _)| *spec);
+        for (_spec, combo, st) in active_blocks {
+            // Apply any mixins extended by an override block too!
+            for ext in &st.extends {
+                if let Some((mixin_file, mixin)) = graph.resolve_style_mixin(eval_file, ext) {
+                    apply_mixin_into_stacks(
+                        graph,
+                        &mixin_file,
+                        &ext.display(),
+                        mixin,
+                        active_variants,
+                        bindings,
+                        inherited_vars,
+                        &[],
+                        ancestor_all_styles,
+                        shorthand_map,
+                        None,
+                        &mut BTreeSet::new(),
+                        property_stacks,
+                        pseudo_property_stacks,
+                        resolved_tokens,
+                    );
+                }
+            }
+            for decl in &st.declarations {
+                let norm = normalize_prop_key(&decl.name);
+                let origin = LayerOrigin::Override {
+                    author_file: scoped.author_file.clone(),
+                    author_component: scoped.author_component.clone(),
+                    author_instance_virt_id: scoped.author_instance_virt_id.clone(),
+                    author_instance_source_id: scoped.author_instance_source_id.clone(),
+                    original_path: scoped.original_path.clone(),
+                    override_id: ov.id.clone(),
+                    variant_combo: combo.clone(),
+                    caller_depth: scoped.caller_depth,
+                };
+                let layer = build_evaluated_layer(
+                    graph,
+                    eval_file,
+                    &decl.name,
+                    &decl.value,
+                    active_variants,
+                    bindings,
+                    inherited_vars,
+                    &[],
+                    origin.clone(),
+                    None,
+                    resolved_tokens,
+                );
+                // Seed explicit `inherit` ancestor value if non-inheritable
+                maybe_seed_explicit_inherit(
+                    &norm,
+                    &layer,
+                    ancestor_all_styles,
+                    property_stacks,
+                );
+                let winning_val = layer.value.clone();
+                let tok_ref = layer.token_ref.clone();
+                let prop_ref = layer.prop_ref.clone();
+                push_property_with_shorthands(property_stacks, &decl.name, layer, shorthand_map);
+                record_select_inactive_branches(
+                    graph,
+                    eval_file,
+                    &norm,
+                    &decl.value,
+                    active_target,
+                    active_variants,
+                    bindings,
+                    &origin,
+                    property_stacks,
+                    resolved_tokens,
+                );
+                styles.insert(
+                    decl.name.clone(),
+                    EvaluatedValue {
+                        value: winning_val,
+                        origin: PropertyOrigin::Override {
+                            path: scoped.original_path.clone(),
+                            override_id: ov.id.clone(),
+                        },
+                        token_ref: tok_ref,
+                        prop_ref,
+                    },
+                );
+            }
+        }
         if let Some(ref txt) = ov.text {
-            let (val, tok_ref, prop_ref, _) =
-                eval_expr_with_meta(graph, file, txt, bindings, resolved_tokens);
+            let (val, tok_ref, prop_ref, _) = eval_expr_with_meta_in_variants(
+                graph,
+                eval_file,
+                txt,
+                active_variants,
+                bindings,
+                resolved_tokens,
+            );
             text_override = Some(EvaluatedValue {
                 value: val,
                 origin: PropertyOrigin::Override {
-                    path: ov.path.clone(),
+                    path: scoped.original_path.clone(),
                     override_id: ov.id.clone(),
                 },
                 token_ref: tok_ref,
@@ -1512,6 +2424,1127 @@ fn apply_external_overrides(
         }
     }
     text_override
+}
+
+fn seed_baselines_and_inheritance(
+    style_model: Option<&dyn TargetStyleModel>,
+    tag: &str,
+    args: &BTreeMap<String, Value>,
+    env: &EnvironmentContext,
+    inherited_env: &BTreeMap<String, Vec<PropertyLayer>>,
+    shorthand_map: &[(&str, &[&str])],
+    property_stacks: &mut BTreeMap<String, PropertyStack>,
+) {
+    if let Some(model) = style_model {
+        for base in model.resolve_baseline_defaults(tag, args, env) {
+            let layer = PropertyLayer {
+                value: base.value,
+                raw_expr: base.raw_expr,
+                token_ref: None,
+                token_mode: None,
+                prop_ref: None,
+                origin: LayerOrigin::PlatformDefault {
+                    platform: base.platform,
+                    label: base.label,
+                    tag: Some(tag.to_string()),
+                },
+                status: LayerStatus::Active,
+                channel: None,
+                layer_mode: LayerMode::Replace,
+                important: false,
+                caused_by: None,
+                fidelity: ValueFidelity::Baseline,
+            };
+            push_property_with_shorthands(property_stacks, &base.name, layer, shorthand_map);
+        }
+    }
+    for (prop, layers) in inherited_env {
+        for layer in layers {
+            push_property_with_shorthands(property_stacks, prop, layer.clone(), shorthand_map);
+        }
+    }
+}
+
+fn maybe_seed_explicit_inherit(
+    norm_prop: &str,
+    layer: &PropertyLayer,
+    ancestor_all_styles: &BTreeMap<String, PropertyLayer>,
+    property_stacks: &mut BTreeMap<String, PropertyStack>,
+) {
+    let is_explicit_inherit = layer
+        .raw_expr
+        .as_deref()
+        .or_else(|| layer.value.as_str())
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("inherit"));
+    if !is_explicit_inherit {
+        return;
+    }
+    let stack = property_stacks.entry(norm_prop.to_string()).or_default();
+    let has_ancestor = stack.layers.iter().any(|l| {
+        matches!(
+            l.origin,
+            LayerOrigin::AncestorInherited { .. } | LayerOrigin::SlotAmbient { .. }
+        )
+    });
+    if !has_ancestor {
+        if let Some(anc) = ancestor_all_styles.get(norm_prop) {
+            stack.push_layer(anc.clone());
+        }
+    }
+}
+
+fn resolve_css_custom_var_in_value(val: &Value, inherited_vars: &BTreeMap<String, Value>) -> Value {
+    let Some(s) = val.as_str() else {
+        return val.clone();
+    };
+    let trimmed = s.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("var(")
+        .and_then(|r| r.strip_suffix(')'))
+    {
+        let mut parts = inner.splitn(2, ',');
+        let var_name = parts.next().unwrap_or("").trim();
+        let fallback = parts.next().map(str::trim);
+        if var_name.starts_with("--") {
+            if let Some(found) = inherited_vars.get(var_name) {
+                return found.clone();
+            }
+            if let Some(fb) = fallback {
+                return Value::String(fb.to_string());
+            }
+        }
+    }
+    val.clone()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_evaluated_layer(
+    graph: &PcGraph,
+    file: &str,
+    _prop_name: &str,
+    expr: &Expr,
+    active_variants: &BTreeSet<String>,
+    bindings: &BTreeMap<String, PropBinding>,
+    inherited_vars: &BTreeMap<String, Value>,
+    enclosing_modes: &[(String, String)],
+    origin: LayerOrigin,
+    caused_by: Option<OriginCause>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+) -> PropertyLayer {
+    let raw_formatted = format_expr(expr);
+    let (_, important) = split_important_value(&raw_formatted);
+    let (mut val, tok_ref, prop_ref, _) = eval_expr_with_meta_in_variants(
+        graph,
+        file,
+        expr,
+        active_variants,
+        bindings,
+        resolved_tokens,
+    );
+    // Strip trailing `!important` from string value so value comparisons & display stay clean
+    if important {
+        if let Some(s) = val.as_str() {
+            let (clean, _) = split_important_value(s);
+            val = Value::String(clean.to_string());
+        }
+    }
+    // Resolve cascading CSS custom properties (`var(--color)`) against enclosing ancestors!
+    // Paperclip parses `var(--foo)` as `Expr::Var(RefPath { segments: ["--foo"] })` OR
+    // `Expr::FunctionCall { name: "var", ... }` OR raw `"var(--foo)"` strings.
+    val = resolve_css_custom_var_in_value(&val, inherited_vars);
+    match expr {
+        Expr::Var(path) => {
+            let key = path.display();
+            if key.starts_with("--") {
+                if let Some(found) = inherited_vars.get(&key) {
+                    val = found.clone();
+                }
+            }
+        }
+        Expr::FunctionCall { name, args } if name == "var" => {
+            if let Some(first) = args.first() {
+                let key = format_expr(&first.value);
+                if key.starts_with("--") {
+                    if let Some(found) = inherited_vars.get(&key) {
+                        val = found.clone();
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // Record enclosing `mode:` when a token was remapped under an active mode scope
+    let token_mode = if tok_ref.is_some() {
+        enclosing_modes.last().map(|(m, _)| m.clone())
+    } else {
+        None
+    };
+
+    PropertyLayer {
+        value: val,
+        raw_expr: Some(raw_formatted),
+        token_ref: tok_ref,
+        token_mode,
+        prop_ref,
+        origin,
+        status: LayerStatus::Active,
+        channel: None,
+        layer_mode: LayerMode::Replace,
+        important,
+        caused_by,
+        fidelity: ValueFidelity::Authored,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_select_inactive_branches(
+    graph: &PcGraph,
+    file: &str,
+    norm_prop: &str,
+    expr: &Expr,
+    active_target: &str,
+    active_variants: &BTreeSet<String>,
+    bindings: &BTreeMap<String, PropBinding>,
+    origin: &LayerOrigin,
+    property_stacks: &mut BTreeMap<String, PropertyStack>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+) {
+    if let Expr::FunctionCall { name, args } = expr {
+        if name.eq_ignore_ascii_case("select") {
+            for arg in args {
+                let Some(ref platform) = arg.name else {
+                    continue;
+                };
+                if platform.eq_ignore_ascii_case(active_target)
+                    || platform.eq_ignore_ascii_case("fallback")
+                    || platform.eq_ignore_ascii_case("default")
+                {
+                    continue;
+                }
+                let (val, tok_ref, _, _) = eval_expr_with_meta_in_variants(
+                    graph,
+                    file,
+                    &arg.value,
+                    active_variants,
+                    bindings,
+                    resolved_tokens,
+                );
+                property_stacks
+                    .entry(norm_prop.to_string())
+                    .or_default()
+                    .push_inactive(InactiveAssignment {
+                        reason: InactiveReason::PlatformBranch {
+                            platform: platform.clone(),
+                        },
+                        value: val,
+                        raw_expr: Some(format_expr(&arg.value)),
+                        token_ref: tok_ref,
+                        origin: origin.clone(),
+                    });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_mixin_into_stacks(
+    graph: &PcGraph,
+    file: &str,
+    mixin_path: &str,
+    mixin: &StyleBlock,
+    active_variants: &BTreeSet<String>,
+    bindings: &BTreeMap<String, PropBinding>,
+    inherited_vars: &BTreeMap<String, Value>,
+    enclosing_modes: &[(String, String)],
+    ancestor_all_styles: &BTreeMap<String, PropertyLayer>,
+    shorthand_map: &[(&str, &[&str])],
+    inherited_component: Option<&str>,
+    visited_mixins: &mut BTreeSet<String>,
+    property_stacks: &mut BTreeMap<String, PropertyStack>,
+    pseudo_property_stacks: &mut BTreeMap<String, BTreeMap<String, PropertyStack>>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+) {
+    let active_target = graph
+        .documents
+        .get(file)
+        .map(|d| d.effective_target())
+        .unwrap_or("any");
+    for ext in &mixin.extends {
+        let key = format!("{file}::{}", ext.display());
+        if !visited_mixins.insert(key) {
+            continue;
+        }
+        if let Some((target_file, parent)) = graph.resolve_style_mixin(file, ext) {
+            apply_mixin_into_stacks(
+                graph,
+                &target_file,
+                &ext.display(),
+                parent,
+                active_variants,
+                bindings,
+                inherited_vars,
+                enclosing_modes,
+                ancestor_all_styles,
+                shorthand_map,
+                inherited_component,
+                visited_mixins,
+                property_stacks,
+                pseudo_property_stacks,
+                resolved_tokens,
+            );
+        }
+    }
+
+    for decl in &mixin.declarations {
+        let norm = normalize_prop_key(&decl.name);
+        let origin = match inherited_component {
+            Some(comp) => LayerOrigin::InheritedComponentStyle {
+                component: comp.to_string(),
+                file: file.to_string(),
+                style_id: format!("mixin:{mixin_path}"),
+                variant_combo: Vec::new(),
+            },
+            None => LayerOrigin::Mixin {
+                mixin_path: mixin_path.to_string(),
+                file: file.to_string(),
+                style_id: mixin.id.clone(),
+                variant_combo: Vec::new(),
+            },
+        };
+        let layer = build_evaluated_layer(
+            graph,
+            file,
+            &decl.name,
+            &decl.value,
+            active_variants,
+            bindings,
+            inherited_vars,
+            enclosing_modes,
+            origin.clone(),
+            None,
+            resolved_tokens,
+        );
+        maybe_seed_explicit_inherit(&norm, &layer, ancestor_all_styles, property_stacks);
+        push_property_with_shorthands(property_stacks, &decl.name, layer, shorthand_map);
+        record_select_inactive_branches(
+            graph,
+            file,
+            &norm,
+            &decl.value,
+            active_target,
+            active_variants,
+            bindings,
+            &origin,
+            property_stacks,
+            resolved_tokens,
+        );
+    }
+
+    // Also inspect nested variant / pseudo blocks inside `public style` mixins!
+    for nested in &mixin.nested_styles {
+        if let Some(ref pseudo) = nested.pseudo {
+            let pseudo_map = pseudo_property_stacks.entry(pseudo.clone()).or_default();
+            for decl in &nested.declarations {
+                let norm = normalize_prop_key(&decl.name);
+                let origin = LayerOrigin::Mixin {
+                    mixin_path: mixin_path.to_string(),
+                    file: file.to_string(),
+                    style_id: nested.id.clone(),
+                    variant_combo: Vec::new(),
+                };
+                let layer = build_evaluated_layer(
+                    graph,
+                    file,
+                    &decl.name,
+                    &decl.value,
+                    active_variants,
+                    bindings,
+                    inherited_vars,
+                    enclosing_modes,
+                    origin.clone(),
+                    None,
+                    resolved_tokens,
+                );
+                let val_clone = layer.value.clone();
+                let raw_clone = layer.raw_expr.clone();
+                let tok_clone = layer.token_ref.clone();
+                push_property_with_shorthands(pseudo_map, &decl.name, layer, shorthand_map);
+                property_stacks
+                    .entry(norm)
+                    .or_default()
+                    .push_inactive(InactiveAssignment {
+                        reason: InactiveReason::Pseudo {
+                            pseudo: pseudo.clone(),
+                        },
+                        value: val_clone,
+                        raw_expr: raw_clone,
+                        token_ref: tok_clone,
+                        origin,
+                    });
+            }
+            continue;
+        }
+        if let Some(combo) = best_matching_combo(&nested.variant_combos, active_variants) {
+            for decl in &nested.declarations {
+                let norm = normalize_prop_key(&decl.name);
+                let origin = LayerOrigin::Mixin {
+                    mixin_path: mixin_path.to_string(),
+                    file: file.to_string(),
+                    style_id: nested.id.clone(),
+                    variant_combo: combo.clone(),
+                };
+                let layer = build_evaluated_layer(
+                    graph,
+                    file,
+                    &decl.name,
+                    &decl.value,
+                    active_variants,
+                    bindings,
+                    inherited_vars,
+                    enclosing_modes,
+                    origin,
+                    None,
+                    resolved_tokens,
+                );
+                maybe_seed_explicit_inherit(&norm, &layer, ancestor_all_styles, property_stacks);
+                push_property_with_shorthands(property_stacks, &decl.name, layer, shorthand_map);
+            }
+        } else if !nested.variant_combos.is_empty() {
+            for decl in &nested.declarations {
+                let norm = normalize_prop_key(&decl.name);
+                let (val, tok_ref, _, _) = eval_expr_with_meta_in_variants(
+                    graph,
+                    file,
+                    &decl.value,
+                    active_variants,
+                    bindings,
+                    resolved_tokens,
+                );
+                property_stacks
+                    .entry(norm)
+                    .or_default()
+                    .push_inactive(InactiveAssignment {
+                        reason: InactiveReason::VariantOff {
+                            combos: nested.variant_combos.clone(),
+                        },
+                        value: val,
+                        raw_expr: Some(format_expr(&decl.value)),
+                        token_ref: tok_ref,
+                        origin: LayerOrigin::Mixin {
+                            mixin_path: mixin_path.to_string(),
+                            file: file.to_string(),
+                            style_id: nested.id.clone(),
+                            variant_combo: nested
+                                .variant_combos
+                                .first()
+                                .cloned()
+                                .unwrap_or_default(),
+                        },
+                    });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_style_blocks_into_stacks(
+    graph: &PcGraph,
+    file: &str,
+    raw_styles: &[StyleBlock],
+    active_variants: &BTreeSet<String>,
+    bindings: &BTreeMap<String, PropBinding>,
+    variant_causes: &BTreeMap<String, OriginCause>,
+    prop_hops: &BTreeMap<String, Vec<PropHop>>,
+    inherited_vars: &BTreeMap<String, Value>,
+    enclosing_modes: &[(String, String)],
+    ancestor_all_styles: &BTreeMap<String, PropertyLayer>,
+    shorthand_map: &[(&str, &[&str])],
+    inherited_component: Option<&str>,
+    _is_instance_local: bool,
+    property_stacks: &mut BTreeMap<String, PropertyStack>,
+    pseudo_property_stacks: &mut BTreeMap<String, BTreeMap<String, PropertyStack>>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+) {
+    let active_target = graph
+        .documents
+        .get(file)
+        .map(|d| d.effective_target())
+        .unwrap_or("any");
+
+    let mut matched: Vec<(usize, Option<Vec<String>>, &StyleBlock)> = Vec::new();
+    let mut local_vars = inherited_vars.clone();
+
+    for st in raw_styles {
+        if st.global_target.is_some() {
+            continue;
+        }
+        // Strictly isolate pseudo-element / pseudo-class blocks into `pseudo_property_stacks`
+        // (and record a compact dormant cue on the main property stack!).
+        if let Some(ref pseudo) = st.pseudo {
+            let matched_combo = if st.variant_combos.is_empty() {
+                Some(Vec::new())
+            } else {
+                best_matching_combo(&st.variant_combos, active_variants)
+            };
+            if let Some(combo) = matched_combo {
+                let pseudo_map = pseudo_property_stacks.entry(pseudo.clone()).or_default();
+                for decl in &st.declarations {
+                    let norm = normalize_prop_key(&decl.name);
+                    let origin = match inherited_component {
+                        Some(comp) => LayerOrigin::InheritedComponentStyle {
+                            component: comp.to_string(),
+                            file: file.to_string(),
+                            style_id: st.id.clone(),
+                            variant_combo: combo.clone(),
+                        },
+                        None if combo.is_empty() => LayerOrigin::BaseStyle {
+                            file: file.to_string(),
+                            style_id: st.id.clone(),
+                        },
+                        None => LayerOrigin::VariantStyle {
+                            file: file.to_string(),
+                            combo: combo.clone(),
+                            style_id: st.id.clone(),
+                        },
+                    };
+                    let layer = build_evaluated_layer(
+                        graph,
+                        file,
+                        &decl.name,
+                        &decl.value,
+                        active_variants,
+                        bindings,
+                        &local_vars,
+                        enclosing_modes,
+                        origin.clone(),
+                        None,
+                        resolved_tokens,
+                    );
+                    let val_clone = layer.value.clone();
+                    let raw_clone = layer.raw_expr.clone();
+                    let tok_clone = layer.token_ref.clone();
+                    push_property_with_shorthands(pseudo_map, &decl.name, layer, shorthand_map);
+                    property_stacks
+                        .entry(norm)
+                        .or_default()
+                        .push_inactive(InactiveAssignment {
+                            reason: InactiveReason::Pseudo {
+                                pseudo: pseudo.clone(),
+                            },
+                            value: val_clone,
+                            raw_expr: raw_clone,
+                            token_ref: tok_clone,
+                            origin,
+                        });
+                }
+            }
+            continue;
+        }
+
+        if st.variant_combos.is_empty() {
+            matched.push((0, None, st));
+        } else if let Some(best_combo) = best_matching_combo(&st.variant_combos, active_variants) {
+            matched.push((best_combo.len(), Some(best_combo), st));
+        } else {
+            // Dormant variant block -> record in `inactive[]` without shadowing active layers!
+            for decl in &st.declarations {
+                let norm = normalize_prop_key(&decl.name);
+                let (val, tok_ref, _, _) = eval_expr_with_meta_in_variants(
+                    graph,
+                    file,
+                    &decl.value,
+                    active_variants,
+                    bindings,
+                    resolved_tokens,
+                );
+                let origin = match inherited_component {
+                    Some(comp) => LayerOrigin::InheritedComponentStyle {
+                        component: comp.to_string(),
+                        file: file.to_string(),
+                        style_id: st.id.clone(),
+                        variant_combo: st.variant_combos.first().cloned().unwrap_or_default(),
+                    },
+                    None => LayerOrigin::VariantStyle {
+                        file: file.to_string(),
+                        combo: st.variant_combos.first().cloned().unwrap_or_default(),
+                        style_id: st.id.clone(),
+                    },
+                };
+                property_stacks
+                    .entry(norm)
+                    .or_default()
+                    .push_inactive(InactiveAssignment {
+                        reason: InactiveReason::VariantOff {
+                            combos: st.variant_combos.clone(),
+                        },
+                        value: val,
+                        raw_expr: Some(format_expr(&decl.value)),
+                        token_ref: tok_ref,
+                        origin,
+                    });
+            }
+        }
+    }
+
+    matched.sort_by_key(|(spec, _, _)| *spec);
+    for (_spec, combo, st) in matched {
+        // 1. Mixin extends first (lower specificity than declarations inside `st`)
+        let mut visited = BTreeSet::new();
+        for ext in &st.extends {
+            let key = format!("{file}::{}", ext.display());
+            if !visited.insert(key) {
+                continue;
+            }
+            if let Some((mixin_file, mixin)) = graph.resolve_style_mixin(file, ext) {
+                apply_mixin_into_stacks(
+                    graph,
+                    &mixin_file,
+                    &ext.display(),
+                    mixin,
+                    active_variants,
+                    bindings,
+                    &local_vars,
+                    enclosing_modes,
+                    ancestor_all_styles,
+                    shorthand_map,
+                    inherited_component,
+                    &mut visited,
+                    property_stacks,
+                    pseudo_property_stacks,
+                    resolved_tokens,
+                );
+            }
+        }
+
+        // Determine if any variant in this combo has an upstream cause (e.g. outer override flipped it!)
+        let combo_cause = combo.as_ref().and_then(|c| {
+            c.iter()
+                .find_map(|v| variant_causes.get(v).cloned())
+        });
+
+        // 2. Local declarations in `st`
+        for decl in &st.declarations {
+            let norm = normalize_prop_key(&decl.name);
+            let origin = match (inherited_component, &combo) {
+                (Some(comp), Some(c)) => LayerOrigin::InheritedComponentStyle {
+                    component: comp.to_string(),
+                    file: file.to_string(),
+                    style_id: st.id.clone(),
+                    variant_combo: c.clone(),
+                },
+                (Some(comp), None) => LayerOrigin::InheritedComponentStyle {
+                    component: comp.to_string(),
+                    file: file.to_string(),
+                    style_id: st.id.clone(),
+                    variant_combo: Vec::new(),
+                },
+                (None, Some(c)) => LayerOrigin::VariantStyle {
+                    file: file.to_string(),
+                    combo: c.clone(),
+                    style_id: st.id.clone(),
+                },
+                (None, None) => LayerOrigin::BaseStyle {
+                    file: file.to_string(),
+                    style_id: st.id.clone(),
+                },
+            };
+
+            let mut layer = build_evaluated_layer(
+                graph,
+                file,
+                &decl.name,
+                &decl.value,
+                active_variants,
+                bindings,
+                &local_vars,
+                enclosing_modes,
+                origin.clone(),
+                combo_cause.clone(),
+                resolved_tokens,
+            );
+            // Attach prop-forwarding chain if this declaration bound a forwarded component prop
+            if layer.caused_by.is_none() {
+                if let Some(ref pref) = layer.prop_ref {
+                    if let Some(hops) = prop_hops.get(pref) {
+                        layer.caused_by = Some(OriginCause::PropChain {
+                            prop_name: pref.clone(),
+                            hops: hops.clone(),
+                        });
+                    }
+                }
+            }
+            if norm.starts_with("--") {
+                local_vars.insert(norm.clone(), layer.value.clone());
+            }
+            maybe_seed_explicit_inherit(&norm, &layer, ancestor_all_styles, property_stacks);
+            push_property_with_shorthands(property_stacks, &decl.name, layer, shorthand_map);
+            record_select_inactive_branches(
+                graph,
+                file,
+                &norm,
+                &decl.value,
+                active_target,
+                active_variants,
+                bindings,
+                &origin,
+                property_stacks,
+                resolved_tokens,
+            );
+        }
+    }
+}
+
+fn mark_stacked_wrapper_layers(
+    model: &dyn TargetStyleModel,
+    property_stacks: &mut BTreeMap<String, PropertyStack>,
+) {
+    for (prop, stack) in property_stacks.iter_mut() {
+        if !model.is_stacked_wrapper_prop(prop) {
+            continue;
+        }
+        let has_comp_root = stack
+            .layers
+            .iter()
+            .any(|l| matches!(l.origin, LayerOrigin::InheritedComponentStyle { .. }));
+        if !has_comp_root {
+            continue;
+        }
+        // If an instance's own local style wrapped a component root's same visual modifier
+        // (e.g. SwiftUI `.background(...)`), mark the instance layer as `Wrap` and keep the
+        // inner component root layer `Active` too!
+        let mut wrapped_any = false;
+        for layer in &mut stack.layers {
+            if matches!(
+                layer.origin,
+                LayerOrigin::BaseStyle { .. } | LayerOrigin::VariantStyle { .. }
+            ) {
+                layer.layer_mode = LayerMode::Wrap;
+                layer.status = LayerStatus::Active;
+                wrapped_any = true;
+            }
+        }
+        if wrapped_any {
+            if let Some(comp_layer) = stack
+                .layers
+                .iter_mut()
+                .rev()
+                .find(|l| matches!(l.origin, LayerOrigin::InheritedComponentStyle { .. }))
+            {
+                comp_layer.status = LayerStatus::Active;
+            }
+        }
+    }
+}
+
+fn attach_ineffective_hints(
+    style_model: Option<&dyn TargetStyleModel>,
+    parent_props: &BTreeMap<String, Value>,
+    property_stacks: &mut BTreeMap<String, PropertyStack>,
+) {
+    let Some(model) = style_model else {
+        return;
+    };
+    let node_props: BTreeMap<String, Value> = property_stacks
+        .iter()
+        .filter_map(|(k, st)| st.effective_layer().map(|l| (k.clone(), l.value.clone())))
+        .collect();
+    for (prop, stack) in property_stacks.iter_mut() {
+        let has_authored = stack
+            .layers
+            .iter()
+            .any(|l| l.fidelity == ValueFidelity::Authored);
+        if has_authored {
+            stack.ineffective = model.check_ineffective(prop, &node_props, parent_props);
+        }
+    }
+}
+
+/// Fast, zero-diagnostic style-stack evaluation used strictly for propagating ancestor
+/// inheritance (`inherited_env`, `ancestor_all_styles`, `inherited_vars`, `parent_resolved_props`)
+/// down to descendants without running `validate_graph` on intermediate ancestors.
+fn eval_ancestor_element_stacks(
+    graph: &PcGraph,
+    el: &ElementNode,
+    ctx: &ScopeCtx<'_>,
+    cur_path: &[String],
+) -> BTreeMap<String, PropertyStack> {
+    let mut property_stacks = BTreeMap::new();
+    let mut pseudo_stacks = BTreeMap::new();
+    let mut resolved_tokens = BTreeMap::new();
+    let style_model = ctx.resolve_style_model(graph, ctx.file);
+    let shorthand_map = style_model
+        .as_deref()
+        .map(|m| m.shorthand_map())
+        .unwrap_or(&[]);
+
+    if !el.styles.is_empty() {
+        eval_style_blocks_into_stacks(
+            graph,
+            ctx.file,
+            &el.styles,
+            &ctx.active_variants,
+            &ctx.bindings,
+            &ctx.variant_causes,
+            &ctx.prop_hops,
+            &ctx.inherited_vars,
+            &ctx.enclosing_modes,
+            &ctx.ancestor_all_styles,
+            shorthand_map,
+            None,
+            false,
+            &mut property_stacks,
+            &mut pseudo_stacks,
+            &mut resolved_tokens,
+        );
+    }
+    if !ctx.overrides.is_empty() && !cur_path.is_empty() {
+        let mut dummy_args = BTreeMap::new();
+        let mut dummy_styles = BTreeMap::new();
+        let _ = apply_external_overrides(
+            graph,
+            ctx.file,
+            &ctx.overrides,
+            cur_path,
+            &ctx.active_variants,
+            &ctx.bindings,
+            &ctx.inherited_vars,
+            &ctx.ancestor_all_styles,
+            shorthand_map,
+            &mut dummy_args,
+            &mut dummy_styles,
+            &mut property_stacks,
+            &mut pseudo_stacks,
+            &mut resolved_tokens,
+        );
+    }
+    property_stacks
+}
+
+/// Fast, zero-diagnostic style-stack evaluation for an intermediate component instance root
+/// during shadow descent (skipping `validate_graph`, mode listing, and pseudo/global passes).
+#[allow(clippy::too_many_arguments)]
+fn eval_ancestor_instance_stacks(
+    graph: &PcGraph,
+    instance: &ElementNode,
+    caller_ctx: &ScopeCtx<'_>,
+    target_file: &str,
+    target_comp: &ComponentDecl,
+    def_root: &ElementNode,
+    inst_bindings: &BTreeMap<String, PropBinding>,
+    inst_variants: &BTreeSet<String>,
+    inst_variant_causes: &BTreeMap<String, OriginCause>,
+    inst_prop_hops: &BTreeMap<String, Vec<PropHop>>,
+    cur_path: &[String],
+    def_root_path: &[String],
+    inner_overrides: &[ScopedOverride],
+) -> BTreeMap<String, PropertyStack> {
+    let mut property_stacks = BTreeMap::new();
+    let mut pseudo_stacks = BTreeMap::new();
+    let mut resolved_tokens = BTreeMap::new();
+    let style_model = caller_ctx.resolve_style_model(graph, target_file);
+    let shorthand_map = style_model
+        .as_deref()
+        .map(|m| m.shorthand_map())
+        .unwrap_or(&[]);
+
+    if !def_root.styles.is_empty() {
+        eval_style_blocks_into_stacks(
+            graph,
+            target_file,
+            &def_root.styles,
+            inst_variants,
+            inst_bindings,
+            inst_variant_causes,
+            inst_prop_hops,
+            &caller_ctx.inherited_vars,
+            &caller_ctx.enclosing_modes,
+            &caller_ctx.ancestor_all_styles,
+            shorthand_map,
+            Some(&target_comp.name),
+            false,
+            &mut property_stacks,
+            &mut pseudo_stacks,
+            &mut resolved_tokens,
+        );
+    }
+    if !instance.styles.is_empty() {
+        eval_style_blocks_into_stacks(
+            graph,
+            caller_ctx.file,
+            &instance.styles,
+            &caller_ctx.active_variants,
+            &caller_ctx.bindings,
+            &caller_ctx.variant_causes,
+            &caller_ctx.prop_hops,
+            &caller_ctx.inherited_vars,
+            &caller_ctx.enclosing_modes,
+            &caller_ctx.ancestor_all_styles,
+            shorthand_map,
+            None,
+            true,
+            &mut property_stacks,
+            &mut pseudo_stacks,
+            &mut resolved_tokens,
+        );
+    }
+    let mut dummy_args = BTreeMap::new();
+    let mut dummy_styles = BTreeMap::new();
+    if !caller_ctx.overrides.is_empty() && !cur_path.is_empty() {
+        let _ = apply_external_overrides(
+            graph,
+            caller_ctx.file,
+            &caller_ctx.overrides,
+            cur_path,
+            &caller_ctx.active_variants,
+            &caller_ctx.bindings,
+            &caller_ctx.inherited_vars,
+            &caller_ctx.ancestor_all_styles,
+            shorthand_map,
+            &mut dummy_args,
+            &mut dummy_styles,
+            &mut property_stacks,
+            &mut pseudo_stacks,
+            &mut resolved_tokens,
+        );
+    }
+    if !inner_overrides.is_empty() && !def_root_path.is_empty() {
+        let _ = apply_external_overrides(
+            graph,
+            target_file,
+            inner_overrides,
+            def_root_path,
+            inst_variants,
+            inst_bindings,
+            &caller_ctx.inherited_vars,
+            &caller_ctx.ancestor_all_styles,
+            shorthand_map,
+            &mut dummy_args,
+            &mut dummy_styles,
+            &mut property_stacks,
+            &mut pseudo_stacks,
+            &mut resolved_tokens,
+        );
+    }
+    property_stacks
+}
+
+#[allow(clippy::too_many_arguments)]
+fn propagate_node_inheritance(
+    graph: &PcGraph,
+    file: &str,
+    ancestor_virt_id: &str,
+    ancestor_source_id: Option<&str>,
+    ancestor_tag: &str,
+    ancestor_name: Option<&str>,
+    stacks: &BTreeMap<String, PropertyStack>,
+    child_ctx: &mut ScopeCtx<'_>,
+) {
+    let style_model = child_ctx.resolve_style_model(graph, file);
+    let (channel, inheritable) = style_model
+        .as_deref()
+        .map(|m| m.inheritable_properties())
+        .unwrap_or(("Inherited", &[]));
+    let cascades_custom_vars = style_model
+        .as_deref()
+        .is_some_and(|m| m.cascades_custom_vars());
+
+    let mut parent_resolved = BTreeMap::new();
+    for (prop, stack) in stacks {
+        let Some(winner) = stack.effective_layer() else {
+            continue;
+        };
+        parent_resolved.insert(prop.clone(), winner.value.clone());
+
+        // Only propagate authored layers (not pure platform defaults of the parent) as inherited layers!
+        if winner.fidelity != ValueFidelity::Authored {
+            continue;
+        }
+        let style_id = match &winner.origin {
+            LayerOrigin::BaseStyle { style_id, .. }
+            | LayerOrigin::VariantStyle { style_id, .. }
+            | LayerOrigin::Mixin { style_id, .. }
+            | LayerOrigin::InheritedComponentStyle { style_id, .. } => Some(style_id.clone()),
+            LayerOrigin::Override { override_id, .. } => Some(override_id.clone()),
+            LayerOrigin::AncestorInherited { style_id, .. } => style_id.clone(),
+            LayerOrigin::SlotAmbient { style_id, .. } => style_id.clone(),
+            _ => None,
+        };
+        let inherited_layer = PropertyLayer {
+            value: winner.value.clone(),
+            raw_expr: winner.raw_expr.clone(),
+            token_ref: winner.token_ref.clone(),
+            token_mode: winner.token_mode.clone(),
+            prop_ref: winner.prop_ref.clone(),
+            origin: LayerOrigin::AncestorInherited {
+                channel: channel.to_string(),
+                ancestor_virt_id: ancestor_virt_id.to_string(),
+                ancestor_source_id: ancestor_source_id.map(str::to_string),
+                ancestor_file: file.to_string(),
+                ancestor_tag: ancestor_tag.to_string(),
+                ancestor_name: ancestor_name.map(str::to_string),
+                style_id,
+            },
+            status: LayerStatus::Active,
+            channel: None,
+            layer_mode: LayerMode::Replace,
+            important: false,
+            caused_by: winner.caused_by.clone(),
+            fidelity: ValueFidelity::Authored,
+        };
+
+        // Keep nearest ancestor winning value for ANY property (supports explicit `prop: inherit`)!
+        child_ctx
+            .ancestor_all_styles
+            .insert(prop.clone(), inherited_layer.clone());
+
+        if prop.starts_with("--") && cascades_custom_vars {
+            child_ctx
+                .inherited_vars
+                .insert(prop.clone(), winner.value.clone());
+            child_ctx
+                .inherited_env
+                .entry(prop.clone())
+                .or_default()
+                .push(inherited_layer);
+        } else if inheritable.contains(&prop.as_str()) {
+            child_ctx
+                .inherited_env
+                .entry(prop.clone())
+                .or_default()
+                .push(inherited_layer);
+        }
+    }
+    child_ctx.parent_resolved_props = parent_resolved;
+}
+
+fn find_slot_ambient_styles<'a>(
+    comp: &'a ComponentDecl,
+    slot_def_id: &str,
+) -> Option<&'a [StyleBlock]> {
+    fn walk<'a>(children: &'a [ChildNode], id: &str) -> Option<&'a [StyleBlock]> {
+        for ch in children {
+            match ch {
+                ChildNode::Slot {
+                    id: sid,
+                    styles,
+                    children: sub,
+                    ..
+                } => {
+                    if sid == id {
+                        return if styles.is_empty() {
+                            None
+                        } else {
+                            Some(styles.as_slice())
+                        };
+                    }
+                    if let Some(found) = walk(sub, id) {
+                        return Some(found);
+                    }
+                }
+                ChildNode::Element(el) => {
+                    if let Some(found) = walk(&el.children, id) {
+                        return Some(found);
+                    }
+                }
+                ChildNode::Insert { children: sub, .. } => {
+                    if let Some(found) = walk(sub, id) {
+                        return Some(found);
+                    }
+                }
+                ChildNode::Text { .. } => {}
+            }
+        }
+        None
+    }
+    comp.render
+        .as_ref()
+        .and_then(|r| walk(&r.children, slot_def_id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn propagate_slot_ambient_inheritance(
+    graph: &PcGraph,
+    slot_file: &str,
+    slot_name: &str,
+    slot_virt_id: &str,
+    slot_styles: &[StyleBlock],
+    slot_scope_ctx: &ScopeCtx<'_>,
+    child_ctx: &mut ScopeCtx<'_>,
+) {
+    let mut tmp_stacks = BTreeMap::new();
+    let mut tmp_pseudo = BTreeMap::new();
+    let mut tmp_tokens = BTreeMap::new();
+    let style_model = slot_scope_ctx.resolve_style_model(graph, slot_file);
+    let shorthand_map = style_model
+        .as_deref()
+        .map(|m| m.shorthand_map())
+        .unwrap_or(&[]);
+    let inheritable = style_model
+        .as_deref()
+        .map(|m| m.inheritable_properties().1)
+        .unwrap_or(&[]);
+
+    eval_style_blocks_into_stacks(
+        graph,
+        slot_file,
+        slot_styles,
+        &slot_scope_ctx.active_variants,
+        &slot_scope_ctx.bindings,
+        &slot_scope_ctx.variant_causes,
+        &slot_scope_ctx.prop_hops,
+        &slot_scope_ctx.inherited_vars,
+        &slot_scope_ctx.enclosing_modes,
+        &slot_scope_ctx.ancestor_all_styles,
+        shorthand_map,
+        None,
+        false,
+        &mut tmp_stacks,
+        &mut tmp_pseudo,
+        &mut tmp_tokens,
+    );
+
+    for (prop, stack) in &tmp_stacks {
+        let Some(winner) = stack.effective_layer() else {
+            continue;
+        };
+        let style_id = match &winner.origin {
+            LayerOrigin::BaseStyle { style_id, .. }
+            | LayerOrigin::VariantStyle { style_id, .. }
+            | LayerOrigin::Mixin { style_id, .. } => Some(style_id.clone()),
+            _ => None,
+        };
+        let amb_layer = PropertyLayer {
+            value: winner.value.clone(),
+            raw_expr: winner.raw_expr.clone(),
+            token_ref: winner.token_ref.clone(),
+            token_mode: winner.token_mode.clone(),
+            prop_ref: winner.prop_ref.clone(),
+            origin: LayerOrigin::SlotAmbient {
+                slot_name: slot_name.to_string(),
+                slot_virt_id: slot_virt_id.to_string(),
+                slot_file: slot_file.to_string(),
+                style_id,
+            },
+            status: LayerStatus::Active,
+            channel: None,
+            layer_mode: LayerMode::Replace,
+            important: false,
+            caused_by: winner.caused_by.clone(),
+            fidelity: ValueFidelity::Authored,
+        };
+        child_ctx
+            .ancestor_all_styles
+            .insert(prop.clone(), amb_layer.clone());
+        if prop.starts_with("--") || inheritable.is_empty() || inheritable.contains(&prop.as_str())
+        {
+            child_ctx
+                .inherited_env
+                .entry(prop.clone())
+                .or_default()
+                .push(amb_layer);
+        }
+    }
 }
 
 /// Tag styles originating from the defining component's `render` root as

@@ -298,6 +298,158 @@ export interface PcAvailableModeOption {
   file: string;
 }
 
+export type PcAppearance = 'light' | 'dark';
+export type PcTextScale =
+  | 'xSmall'
+  | 'small'
+  | 'medium'
+  | 'default'
+  | 'large'
+  | 'xLarge'
+  | 'xxLarge'
+  | 'xxxLarge'
+  | 'ax1'
+  | 'ax2'
+  | 'ax3'
+  | 'ax4'
+  | 'ax5';
+export type PcContrastLevel = 'standard' | 'increased';
+export type PcLayoutDir = 'ltr' | 'rtl';
+
+export interface PcEnvironmentContext {
+  appearance?: PcAppearance;
+  textScale?: PcTextScale;
+  contrast?: PcContrastLevel;
+  reducedMotion?: boolean;
+  reducedTransparency?: boolean;
+  layoutDirection?: PcLayoutDir;
+  deviceClass?: string | null;
+  viewportSize?: [number, number] | null;
+  themeSeed?: string | null;
+}
+
+export type PcValueFidelity = 'authored' | 'baseline';
+export type PcLayerMode = 'replace' | 'wrap';
+
+export type PcLayerOrigin =
+  | { kind: 'platformDefault'; platform: string; label: string; tag?: string | null }
+  | {
+      kind: 'ancestorInherited';
+      channel: string;
+      ancestorVirtId: string;
+      ancestorSourceId?: string | null;
+      ancestorFile: string;
+      ancestorTag: string;
+      ancestorName?: string | null;
+      styleId?: string | null;
+    }
+  | {
+      kind: 'slotAmbient';
+      slotName: string;
+      slotVirtId: string;
+      slotFile: string;
+      styleId?: string | null;
+    }
+  | {
+      kind: 'mixin';
+      mixinPath: string;
+      file: string;
+      styleId: string;
+      variantCombo?: string[];
+    }
+  | {
+      kind: 'inheritedComponentStyle';
+      component: string;
+      file: string;
+      styleId: string;
+      variantCombo?: string[];
+    }
+  | { kind: 'baseStyle'; file: string; styleId: string }
+  | { kind: 'variantStyle'; file: string; combo: string[]; styleId: string }
+  | {
+      kind: 'override';
+      authorFile: string;
+      authorComponent?: string | null;
+      authorInstanceVirtId: string;
+      authorInstanceSourceId: string;
+      originalPath: string[];
+      overrideId: string;
+      variantCombo?: string[];
+      callerDepth: number;
+    }
+  | { kind: 'elementArg'; file: string; argName: string }
+  | { kind: 'instanceArg'; file: string; argName: string }
+  | { kind: 'propDefault'; file: string; propName: string };
+
+export interface PcPropHop {
+  file: string;
+  component?: string | null;
+  instanceVirtId: string;
+  argName: string;
+}
+
+export type PcOriginCause =
+  | {
+      kind: 'overrideVariant';
+      variant: string;
+      authorFile: string;
+      authorComponent?: string | null;
+      authorInstanceVirtId: string;
+      originalPath: string[];
+      overrideId: string;
+    }
+  | { kind: 'propChain'; propName: string; hops: PcPropHop[] }
+  | { kind: 'explicitInherit'; fromLayerIndex: number }
+  | { kind: 'modeScope'; mode: string; ownerVirtId: string };
+
+export type PcLayerStatus =
+  | { kind: 'active' }
+  | { kind: 'shadowed'; by: number }
+  | { kind: 'partiallyShadowed'; byChannels: string[] }
+  | { kind: 'bridgedInherit'; sourceLayer: number };
+
+export interface PcPropertyLayer {
+  value: unknown;
+  rawExpr?: string | null;
+  tokenRef?: string | null;
+  tokenMode?: string | null;
+  propRef?: string | null;
+  origin: PcLayerOrigin;
+  status: PcLayerStatus;
+  channel?: string | null;
+  layerMode?: PcLayerMode;
+  important?: boolean;
+  causedBy?: PcOriginCause | null;
+  fidelity?: PcValueFidelity;
+}
+
+export type PcInactiveReason =
+  | { kind: 'variantOff'; combos: string[][] }
+  | { kind: 'platformBranch'; platform: string }
+  | { kind: 'pseudo'; pseudo: string }
+  | { kind: 'modeOff'; mode: string };
+
+export interface PcInactiveAssignment {
+  reason: PcInactiveReason;
+  value: unknown;
+  rawExpr?: string | null;
+  tokenRef?: string | null;
+  origin: PcLayerOrigin;
+}
+
+export interface PcIneffectiveHint {
+  code: string;
+  message: string;
+  suggestedFix?: string | null;
+}
+
+export interface PcPropertyStack {
+  layers?: PcPropertyLayer[];
+  inactive?: PcInactiveAssignment[];
+  partialChannels?: Record<string, number>;
+  ineffective?: PcIneffectiveHint | null;
+}
+
 export interface PcInspectedNode {
   virtId: string;
   sourceId?: string | null;
@@ -329,6 +481,14 @@ export interface PcInspectedNode {
   resolvedTokens?: Record<string, unknown>;
   warnings?: PcSlotFillWarning[];
   diagnostics?: PcDiagnosticItem[];
+  /** Effective target ID (`"html"`, `"swiftui"`, `"compose"`, etc.). */
+  target?: string | null;
+  /** Resolved preview environment context used for platform baselines & viewport triggers. */
+  environment?: PcEnvironmentContext | null;
+  /** Complete ordered assignment stacks + dormant assignments per property. */
+  propertyStacks?: Record<string, PcPropertyStack>;
+  /** Isolated per-pseudo-element property stacks (`"::before"`, `"::placeholder"`, etc.). */
+  pseudoPropertyStacks?: Record<string, Record<string, PcPropertyStack>>;
 }
 
 export interface PcInspectedStyleMixin {

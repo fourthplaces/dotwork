@@ -426,6 +426,87 @@ fn resolve_instance_overrides_inner(
     resolved
 }
 
+/// One `override` block carrying its full lexical call-site provenance across N-hop nested
+/// component forwarding (`Page › Hero › Card › Badge`).
+#[derive(Debug, Clone)]
+pub struct ScopedOverride {
+    pub node: OverrideNode,
+    /// File where this `override` was authored.
+    pub author_file: String,
+    /// Enclosing component name at the call site (or `None` for top-level frames).
+    pub author_component: Option<String>,
+    /// Canonical `virt_id` of the calling component instance that owns this `override`.
+    pub author_instance_virt_id: String,
+    /// AST `source_id` of the calling component instance.
+    pub author_instance_source_id: String,
+    /// Full override path originally written by the author (e.g. `["hero", "card", "badge", "pill"]`).
+    pub original_path: Vec<String>,
+    /// Remaining unconsumed path tail at the current component nesting depth.
+    pub remaining_path: Vec<String>,
+    /// Nesting depth of the caller (`0` = outermost page/frame; outer callers sort after inner
+    /// callers so outer overrides always win in precedence order).
+    pub caller_depth: usize,
+    /// Active variants at the lexical call site where this override was authored.
+    pub caller_variants: BTreeSet<String>,
+}
+
+/// Forward outer [`ScopedOverride`]s and local `el.overrides` across a component instance boundary.
+///
+/// Returns `(direct_on_instance, inner_for_shadow_tree)` where:
+/// - `direct_on_instance` contains outer overrides targeting this component instance directly
+///   (`strip_prefix_for_part == Some([])`, e.g. `override hero.btn { variant danger; style { ... } }`).
+/// - `inner_for_shadow_tree` places this instance's own `local_overrides` first, followed by
+///   forwarded outer override tails (preserving their original author metadata & path!) so outer
+///   call sites always win over inner call sites — matching `eval.rs` and every target compiler.
+#[allow(clippy::too_many_arguments)]
+pub fn forward_scoped_overrides(
+    outer_overrides: &[ScopedOverride],
+    instance_cur_path: &[String],
+    local_overrides: &[OverrideNode],
+    author_file: &str,
+    author_component: Option<&str>,
+    author_instance_virt_id: &str,
+    author_instance_source_id: &str,
+    caller_depth: usize,
+    caller_variants: &BTreeSet<String>,
+) -> (Vec<ScopedOverride>, Vec<ScopedOverride>) {
+    let mut direct = Vec::new();
+    let mut inner = Vec::with_capacity(local_overrides.len() + outer_overrides.len());
+
+    // 1. Local overrides authored directly on this component instantiation (innermost precedence).
+    for ov in local_overrides {
+        inner.push(ScopedOverride {
+            node: ov.clone(),
+            author_file: author_file.to_string(),
+            author_component: author_component.map(str::to_string),
+            author_instance_virt_id: author_instance_virt_id.to_string(),
+            author_instance_source_id: author_instance_source_id.to_string(),
+            original_path: ov.path.clone(),
+            remaining_path: ov.path.clone(),
+            caller_depth,
+            caller_variants: caller_variants.clone(),
+        });
+    }
+
+    // 2. Outer caller overrides targeting either this instance directly or forwarding inside it
+    //    (appended AFTER local overrides so outer call sites deterministically outrank inner ones!).
+    if !instance_cur_path.is_empty() {
+        for ov in outer_overrides {
+            if let Some(tail) = strip_prefix_for_part(&ov.remaining_path, instance_cur_path) {
+                if tail.is_empty() {
+                    direct.push(ov.clone());
+                } else {
+                    let mut forwarded = ov.clone();
+                    forwarded.remaining_path = tail;
+                    inner.push(forwarded);
+                }
+            }
+        }
+    }
+
+    (direct, inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -128,9 +128,39 @@ export const stageSessionSyncEngine: EngineCreator<
       return;
     }
     const activeVariants = selectActiveVariantCombo(state);
+    const activeTarget = state.stage.pcInterface?.target ?? 'html';
+    const hasVariant = (needle: string) =>
+      activeVariants.some((v) => v.split(/[.:]/).pop()?.toLowerCase() === needle);
+    const viewportWidth =
+      typeof state.stage.previewViewportWidth === 'number' && state.stage.previewViewportWidth > 0
+        ? state.stage.previewViewportWidth
+        : undefined;
+    const environment: import('@dotwork/stage-protocol').PcEnvironmentContext = {
+      appearance: hasVariant('dark') ? 'dark' : 'light',
+      contrast: hasVariant('highcontrast') ? 'increased' : 'standard',
+      reducedMotion: hasVariant('reducedmotion'),
+      reducedTransparency: hasVariant('reducedtransparency'),
+      layoutDirection: hasVariant('rtl') ? 'rtl' : 'ltr',
+      deviceClass:
+        activeTarget === 'swiftui'
+          ? 'iphone'
+          : activeTarget === 'compose'
+            ? 'android-phone'
+            : 'web',
+      ...(viewportWidth !== undefined ? { viewportSize: [viewportWidth, 900] as [number, number] } : {}),
+    };
     const treeRev = state.session.pcTree?.revision ?? 0;
     const histKey = `${state.stage.sessionHistoryCursor}/${state.stage.sessionHistory.length}`;
-    const evalKey = `${entry}::${canonicalVirtId}::${activeVariants.join(',')}::rev=${treeRev}::hist=${histKey}`;
+    const envKey = [
+      environment.appearance,
+      environment.contrast,
+      environment.reducedMotion ? 'rm' : '',
+      environment.reducedTransparency ? 'rt' : '',
+      environment.layoutDirection,
+      environment.deviceClass,
+      viewportWidth ?? '',
+    ].join(':');
+    const evalKey = `${entry}::${canonicalVirtId}::${activeVariants.join(',')}::env=${envKey}::rev=${treeRev}::hist=${histKey}`;
     if (evalKey === lastEvalKey) return;
     lastEvalKey = evalKey;
 
@@ -139,6 +169,7 @@ export const stageSessionSyncEngine: EngineCreator<
         entry,
         virtId: canonicalVirtId,
         activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
+        environment,
       })
       .then((inspected) => {
         if (disposed || lastEvalKey !== evalKey) return;

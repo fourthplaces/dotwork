@@ -8,7 +8,6 @@ import type {
 import {
   InspectorAngleField,
   InspectorInlineDiagnostic,
-  InspectorLabel,
   InspectorLinkToggle,
   InspectorMicroBtn,
   InspectorPairedGrid,
@@ -21,8 +20,8 @@ import {
 } from '../../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 import {
   LockButton,
+  ProvenanceLabel,
   ScrubNumberInput,
-  buildLabelProvenanceAttrs,
   clampOptional,
   mapLabelOrigin,
   parseNumericWithUnit,
@@ -62,18 +61,13 @@ export function NumberControlRow(props: {
                   onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
                 />
               )}
-              {(() => {
-                const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
-                return (
-                  <InspectorLabel
-                    origin={lp.origin}
-                    resettable={lp.resettable}
-                    root={{ title: lp.title, onClick: lp.onClick }}
-                  >
-                    {control.label}
-                  </InspectorLabel>
-                );
-              })()}
+              <ProvenanceLabel
+                provenance={prov}
+                targetId={targetId}
+                controlId={control.id}
+                label={control.label}
+                onReset={onReset}
+              />
             </>
           }
           right={null}
@@ -90,6 +84,10 @@ export function NumberControlRow(props: {
         units={control.units}
         placeholder={control.placeholder}
         tokens={control.tokenChips}
+        provenance={compact ? prov : undefined}
+        targetId={targetId}
+        label={control.label}
+        onReset={onReset}
         coalesceKey={`num:${control.id}`}
         onCommit={(next, ck) => onChange(targetId, control.id, next, ck)}
         onDragStateChange={(dragging) => onControlDragStateChange?.(control.id, dragging)}
@@ -127,18 +125,13 @@ export function SegmentedControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             )}
-            {(() => {
-              const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
-              return (
-                <InspectorLabel
-                  origin={lp.origin}
-                  resettable={lp.resettable}
-                  root={{ title: lp.title, onClick: lp.onClick }}
-                >
-                  {control.label}
-                </InspectorLabel>
-              );
-            })()}
+            <ProvenanceLabel
+              provenance={prov}
+              targetId={targetId}
+              controlId={control.id}
+              label={control.label}
+              onReset={onReset}
+            />
           </>
         }
         right={null}
@@ -218,18 +211,13 @@ export function Vec2ControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             )}
-            {(() => {
-              const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
-              return (
-                <InspectorLabel
-                  origin={lp.origin}
-                  resettable={lp.resettable}
-                  root={{ title: lp.title, onClick: lp.onClick }}
-                >
-                  {control.label}
-                </InspectorLabel>
-              );
-            })()}
+            <ProvenanceLabel
+              provenance={prov}
+              targetId={targetId}
+              controlId={control.id}
+              label={control.label}
+              onReset={onReset}
+            />
           </>
         }
         right={
@@ -329,18 +317,13 @@ export function QuadControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             )}
-            {(() => {
-              const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
-              return (
-                <InspectorLabel
-                  origin={lp.origin}
-                  resettable={lp.resettable}
-                  root={{ title: lp.title, onClick: lp.onClick }}
-                >
-                  {control.label}
-                </InspectorLabel>
-              );
-            })()}
+            <ProvenanceLabel
+              provenance={prov}
+              targetId={targetId}
+              controlId={control.id}
+              label={control.label}
+              onReset={onReset}
+            />
           </>
         }
         right={
@@ -495,18 +478,13 @@ export function AngleControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             )}
-            {(() => {
-              const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
-              return (
-                <InspectorLabel
-                  origin={lp.origin}
-                  resettable={lp.resettable}
-                  root={{ title: lp.title, onClick: lp.onClick }}
-                >
-                  {control.label}
-                </InspectorLabel>
-              );
-            })()}
+            <ProvenanceLabel
+              provenance={prov}
+              targetId={targetId}
+              controlId={control.id}
+              label={control.label}
+              onReset={onReset}
+            />
           </>
         }
         right={null}
@@ -614,17 +592,14 @@ export function StylePresetControlRow(props: {
   return (
     <InspectorRow>
       <InspectorRowHeader>
-        <InspectorLabel
-          {...buildLabelProvenanceAttrs(
-            control.provenance,
-            targetId,
-            control.id,
-            onReset,
-            control.label,
-          )}
-        >
-          {control.label}
-        </InspectorLabel>
+        <ProvenanceLabel
+          provenance={control.provenance}
+          targetId={targetId}
+          controlId={control.id}
+          label={control.label}
+          onReset={onReset}
+          baseTitle={control.label}
+        />
       </InspectorRowHeader>
       {open ? (
         <div
