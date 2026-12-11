@@ -438,7 +438,27 @@ pub(crate) fn execute_kit_add_local(
     dry_run: bool,
     overwrite: bool,
 ) -> Result<Value, String> {
-    let root = resolve_project_root(cwd);
+    let (root, resolved_rel_dir) = if let Some(d) = dir_arg {
+        let p = Path::new(d);
+        if p.is_absolute() {
+            if p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(format!("Refusing path traversal in --dir `{d}`."));
+            }
+            let r = resolve_project_root(p);
+            let rel = p
+                .strip_prefix(&r)
+                .ok()
+                .map(|sub| sub.to_string_lossy().replace('\\', "/"))
+                .filter(|s| !s.is_empty());
+            (r, rel)
+        } else {
+            (resolve_project_root(cwd), Some(sanitize_rel_pc_path(d)?))
+        }
+    } else {
+        (resolve_project_root(cwd), None)
+    };
     let (pc_files, _) = collect_workspace_pc_and_schemas(&root);
     let existing_token_file = detect_workspace_token_file(&pc_files);
 
@@ -466,8 +486,8 @@ pub(crate) fn execute_kit_add_local(
         }
     };
 
-    let out_dir = if let Some(d) = dir_arg {
-        sanitize_rel_pc_path(d)?
+    let out_dir = if let Some(d) = resolved_rel_dir {
+        sanitize_rel_pc_path(&d)?
     } else if root.join("pc").is_dir() || existing_token_file.as_ref().is_some_and(|(p, _)| p.starts_with("pc/")) {
         "pc/primitives".to_string()
     } else {
@@ -960,5 +980,46 @@ mod tests {
         .unwrap();
         let spec_text = spec_reply["result"]["contents"][0]["text"].as_str().unwrap();
         assert!(spec_text.contains("Paperclip v2"));
+    }
+
+    #[test]
+    fn kit_add_with_absolute_dir_targets_that_project_root_not_cwd() {
+        let caller_cwd = tempfile::tempdir().expect("caller cwd");
+        let target_proj = tempfile::tempdir().expect("target project");
+        fs::write(
+            target_proj.path().join("dotwork.toml"),
+            "[paperclip]\ndirs = [\"pc\"]\ntokens_entry = \"pc/tokens.pc\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(target_proj.path().join("pc")).unwrap();
+        fs::write(
+            target_proj.path().join("pc/tokens.pc"),
+            "target any\npublic token accent = #818cf8\n",
+        )
+        .unwrap();
+
+        let abs_dir = target_proj
+            .path()
+            .join("pc/primitives")
+            .to_string_lossy()
+            .into_owned();
+        let added = execute_kit_add_local(
+            caller_cwd.path(),
+            vec!["button".to_string()],
+            Some("html"),
+            Some(&abs_dir),
+            false,
+            false,
+        )
+        .expect("kit add with abs --dir");
+        assert_eq!(added["ok"], json!(true));
+        assert!(
+            target_proj.path().join("pc/primitives/button.pc").is_file(),
+            "must write inside target project root"
+        );
+        assert!(
+            fs::read_dir(caller_cwd.path()).unwrap().next().is_none(),
+            "must never pollute caller cwd when --dir is absolute"
+        );
     }
 }

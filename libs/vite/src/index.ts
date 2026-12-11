@@ -277,9 +277,25 @@ export function dotworkBuild(options: DotworkViteOptions = {}): DotworkVitePlugi
       if (source.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
         return source;
       }
-      if (source.endsWith('.pc') && importer) {
+      if (importer) {
         const importerDir = path.dirname(importer.split('?')[0]!);
-        return path.resolve(importerDir, source);
+        if (source.endsWith('.pc')) {
+          return path.resolve(importerDir, source);
+        }
+        if (source.endsWith('.pc.css')) {
+          const absCss = path.resolve(importerDir, source);
+          const absPc = absCss.slice(0, -'.css'.length);
+          if (!fs.existsSync(absCss) && fs.existsSync(absPc)) {
+            return `${absPc}${VIRTUAL_PC_CSS_SUFFIX}`;
+          }
+        }
+        if (source.endsWith('.pc.tsx')) {
+          const absTsx = path.resolve(importerDir, source);
+          const absPc = absTsx.slice(0, -'.tsx'.length);
+          if (!fs.existsSync(absTsx) && fs.existsSync(absPc)) {
+            return absPc;
+          }
+        }
       }
       return null;
     },
@@ -660,9 +676,25 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       if (source.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
         return source;
       }
-      if (source.endsWith('.pc') && importer) {
+      if (importer) {
         const importerDir = path.dirname(importer.split('?')[0]!);
-        return path.resolve(importerDir, source);
+        if (source.endsWith('.pc')) {
+          return path.resolve(importerDir, source);
+        }
+        if (source.endsWith('.pc.css')) {
+          const absCss = path.resolve(importerDir, source);
+          const absPc = absCss.slice(0, -'.css'.length);
+          if (!fs.existsSync(absCss) && fs.existsSync(absPc)) {
+            return `${absPc}${VIRTUAL_PC_CSS_SUFFIX}`;
+          }
+        }
+        if (source.endsWith('.pc.tsx')) {
+          const absTsx = path.resolve(importerDir, source);
+          const absPc = absTsx.slice(0, -'.tsx'.length);
+          if (!fs.existsSync(absTsx) && fs.existsSync(absPc)) {
+            return absPc;
+          }
+        }
       }
       return null;
     },

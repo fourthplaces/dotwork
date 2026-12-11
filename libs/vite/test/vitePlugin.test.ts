@@ -269,6 +269,12 @@ public component ActionButton {
 
     const resolvedPc = buildPlugin.resolveId?.('./pc/button.pc', path.join(dir, 'App.tsx'));
     assert.equal(resolvedPc, buttonPath);
+    const resolvedTransitiveCss = buildPlugin.resolveId?.('./tokens.pc.css', buttonPath);
+    assert.equal(
+      resolvedTransitiveCss,
+      `${tokensPath}?dotwork-pc.css`,
+      'transitive .pc.css import resolves virtually when no .pc.css exists on disk',
+    );
 
     const js = await buildPlugin.load?.(buttonPath);
     assert.ok(typeof js === 'string' && js.includes('export const ActionButton'), `emits pure ESM JS: ${js?.slice(0, 200)}`);

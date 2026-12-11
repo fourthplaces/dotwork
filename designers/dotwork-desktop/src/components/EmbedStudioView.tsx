@@ -43,6 +43,7 @@ interface ResolvedSession {
 
 interface SessionListItem {
   id: string;
+  sessionId?: string;
   title?: string;
   engine?: string | null;
   sourcePath?: string | null;
@@ -187,8 +188,15 @@ export function EmbedStudioView(): React.ReactElement {
         try {
           const res = await fetch(`${params.server}/api/dotwork/sessions`, { signal });
           if (res.ok) {
-            const data = (await res.json()) as { sessions?: SessionListItem[] };
-            setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+            const data = (await res.json()) as { sessions?: Array<Partial<SessionListItem>> };
+            const normalized: SessionListItem[] = [];
+            for (const s of Array.isArray(data.sessions) ? data.sessions : []) {
+              const sid = (s.sessionId || s.id || '').trim();
+              if (sid) {
+                normalized.push({ ...s, id: sid, sessionId: sid });
+              }
+            }
+            setSessions(normalized);
           }
         } catch {
           // Server not reachable yet; launcher still lets the user retry.
