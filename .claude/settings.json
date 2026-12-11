@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "node -e 'try{const i=JSON.parse(process.env.CLAUDE_TOOL_INPUT||\"{}\");const f=i.file_path||i.path||\"\";if(typeof f===\"string\"&&f.endsWith(\".pc\")){require(\"node:child_process\").execFileSync(\"dotwork\",[\"verify\",\"--fix\",\"--json\",f],{stdio:\"inherit\"});}}catch(e){process.exitCode=e&&typeof e.status===\"number\"?e.status:0;}' # dotwork verify --fix --json",
+            "type": "command"
+          }
+        ],
+        "matcher": "Edit|Write"
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "node -e 'const fs=require(\"node:fs\"),os=require(\"node:os\"),path=require(\"node:path\");const dir=path.join(os.homedir(),\".dotwork\",\"daemons\");if(!fs.existsSync(dir))process.exit(0);const cwd=fs.realpathSync(process.cwd());for(const f of fs.readdirSync(dir)){if(!f.endsWith(\".json\"))continue;try{const d=JSON.parse(fs.readFileSync(path.join(dir,f),\"utf8\"));if(!d.endpoint||!d.root||!cwd.startsWith(d.root))continue;const hdrs=d.token?{Authorization:\"Bearer \"+d.token}:{};fetch(d.endpoint+\"/api/dotwork/sessions\",{headers:hdrs,signal:AbortSignal.timeout(350)}).then(r=>r.ok?r.json():null).then(s=>{const list=(s&&s.sessions)||[];for(const x of list){if((x.unreadHumanThreads||0)>0||(x.runtimeErrorCount||0)>0){console.log(\"[Dotwork Live] session=\"+(x.sessionId||x.id)+\" unreadPins=\"+(x.unreadHumanThreads||0)+\" runtimeErrors=\"+(x.runtimeErrorCount||0)+\" — call dotwork_context / dotwork_reply\");}}}).catch(()=>{});break;}catch{}}' # dotwork-inbox-hook",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

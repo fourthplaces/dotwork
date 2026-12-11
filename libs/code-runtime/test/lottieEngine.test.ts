@@ -15,7 +15,6 @@ import {
   compileSchemaToControls,
   createSchemaPcStyleSchema,
   defineWebEngine,
-  synthesizeAiManifest,
   type EngineTargetSchema,
 } from '../src/index.ts';
 import { lottieController } from '../../../examples/paperclip/engines/lottie/controller.ts';
@@ -187,10 +186,6 @@ test('Lottie schema.json synthesizes grouped Lego Inspector controls, tokenRef s
   assert.equal(starControls.find((c) => c.id === 'schemaArg.rotation')?.kind, 'angle');
   assert.equal(starControls.find((c) => c.id === 'schemaArg.cornerRadius'), undefined);
   assert.equal(starControls.find((c) => c.id === 'schemaArg.pathData'), undefined);
-
-  const manifest = synthesizeAiManifest(raw);
-  assert.equal(manifest.targetId, 'custom/lottie');
-  assert.ok(manifest.examplePc?.includes('target custom/lottie'));
 });
 
 test('Bundled Lottie JSON animations parse cleanly and render frames without errors', () => {

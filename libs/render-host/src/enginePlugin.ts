@@ -12,7 +12,6 @@ import {
   type DropSourceKind,
   type DropTarget,
   type DropZoneSpec,
-  type EngineAiManifest,
   type EngineCapabilities,
   type HitCandidate,
   type NodeRef,
@@ -107,14 +106,6 @@ export function skinDropActions(kind: DropSourceKind): DropActionSpec[] {
   return [];
 }
 
-export const SKIN_AI_MANIFEST: EngineAiManifest = {
-  targetId: 'dotwork/skin',
-  label: 'Dotwork GPU Skin',
-  summary:
-    'Scrubbable WGSL/Metal/GLSL multi-pass GPU shader surface with typed parameters, color roles, cues, and generative roll exploration.',
-  exportFormats: ['dotwork', 'portable-html', 'mp4', 'mov', 'gif', 'png', 'pc'],
-};
-
 const COMPONENT_MODULE_ALIASES: Record<string, string> = {
   currents: 'currents-wgsl',
   tide: 'tide-wgsl',
@@ -207,7 +198,6 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
     capabilities: SKIN_ENGINE_CAPABILITIES,
     canvasTools: SKIN_CANVAS_TOOLS,
     dropActions: skinDropActions,
-    aiManifest: SKIN_AI_MANIFEST,
     createPreviewProvider() {
       const activeHosts = new Set<StageHost>();
       return {

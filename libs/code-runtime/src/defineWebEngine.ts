@@ -3,7 +3,7 @@
 // - Automatic `.pc` scene node extraction (`scene.nodes`, `scene.byTag(...)`, `scene.tokens`)
 // - DPR-aware `<canvas>` lifecycle + guarded `requestAnimationFrame` loop
 // - Single write-back channel (`ctx.mutate(ops: PcMutationOp[])`)
-// - Inferred `EngineCapabilities` + auto-synthesized `aiManifest` + schema-driven Inspector
+// - Inferred `EngineCapabilities` + schema-driven Inspector
 // - Hot-reload state preservation via `snapshot()` / `restore(state)`!
 
 import {
@@ -17,7 +17,6 @@ import {
   type ComputedNodeState,
   type DropActionSpec,
   type DropSourceKind,
-  type EngineAiManifest,
   type EngineCapabilities,
   type EngineExportFormat,
   type EngineExportResult,
@@ -49,7 +48,6 @@ import {
   compileSchemaToControls,
   createSchemaPcStyleSchema,
   getSchemaTargetId,
-  synthesizeAiManifest,
   type EngineTargetSchema,
 } from './schemaKit.ts';
 import {
@@ -230,7 +228,7 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   targetId?: string;
   /** Human-readable label shown in Studio. Optional if `schema.label` is provided. */
   label?: string;
-  /** Optional `schema.json` object — auto-wires Inspector controls and `aiManifest`! */
+  /** Optional `schema.json` object — auto-wires Inspector controls & MCP schema discovery! */
   schema?: EngineTargetSchema;
   /**
    * Rendering medium for this web engine (default `'2d'`, or inherited from `schema.surface`).
@@ -258,8 +256,6 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
   /** Optional production export & code preview formats surfaced in Studio's Code/Export drawer. */
   exportFormats?: readonly EngineExportFormat[];
-  /** Optional explicit AI manifest (auto-synthesized from `schema` if omitted). */
-  aiManifest?: EngineAiManifest;
   /** Initialize mutable visual state (called once per host instance, or hydrated via `restore`). */
   init?: (scene: WebEngineScene) => TState;
   /**
@@ -664,9 +660,6 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
     supportsFrameCapture: true,
   };
 
-  const aiManifest: EngineAiManifest | undefined =
-    spec.aiManifest ?? (spec.schema ? synthesizeAiManifest(spec.schema) : undefined);
-
   const pcStyleSchema = spec.schema ? createSchemaPcStyleSchema(spec.schema) : undefined;
 
   type HostAccessor = {
@@ -759,7 +752,6 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
     canvasTools: spec.tools,
     dropActions: spec.dropActions,
     exportFormats: spec.exportFormats,
-    aiManifest,
     pcStyleSchema,
     selectionManipulator,
     createHost(ctx: RenderEngineHostContext): SnapshotCapableHost {

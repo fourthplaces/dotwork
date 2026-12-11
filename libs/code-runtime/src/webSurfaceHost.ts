@@ -28,7 +28,6 @@ import {
 import {
   createSchemaPcStyleSchema,
   getSchemaTargetId,
-  synthesizeAiManifest,
   type EngineTargetSchema,
 } from './schemaKit.ts';
 
@@ -477,7 +476,7 @@ export interface WebSurfacePluginSpec {
   targetId?: string;
   /** Human-readable label shown in Studio (optional if `schema.label` is provided). */
   label?: string;
-  /** Optional Paperclip `schema.json` — auto-wires Inspector controls & `aiManifest`. */
+  /** Optional Paperclip `schema.json` — auto-wires Inspector controls & MCP schema discovery. */
   schema?: EngineTargetSchema;
   /** Resolve the distinct-origin surface URL & bridge token for each mounted host instance. */
   resolveSurface: (ctx: RenderEngineHostContext) => {
@@ -539,7 +538,6 @@ export function defineWebSurfacePlugin(spec: WebSurfacePluginSpec): RenderEngine
   return {
     targetId,
     capabilities,
-    aiManifest: spec.schema ? synthesizeAiManifest(spec.schema) : undefined,
     pcStyleSchema: spec.schema ? createSchemaPcStyleSchema(spec.schema) : undefined,
     createHost(ctx: RenderEngineHostContext): StageHost {
       const resolved = spec.resolveSurface(ctx);

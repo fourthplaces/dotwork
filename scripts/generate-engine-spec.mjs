@@ -41,12 +41,15 @@ function extractInterfaceBlock(source, keywordAndName) {
 
 export function buildEngineSpecMarkdown() {
   const defineWebSrc = readText('libs/code-runtime/src/defineWebEngine.ts');
+  const defineShaderSrc = readText('libs/code-runtime/src/defineShaderEngine.ts');
   const defineGpuSrc = readText('libs/code-runtime/src/defineGpuEngine.ts');
   const schemaKitSrc = readText('libs/code-runtime/src/schemaKit.ts');
 
   const webEngineSpecBlock = extractInterfaceBlock(defineWebSrc, 'export interface WebEngineSpec');
   const webEngineFrameBlock = extractInterfaceBlock(defineWebSrc, 'export interface WebEngineFrameContext');
   const webEngineSceneBlock = extractInterfaceBlock(defineWebSrc, 'export interface WebEngineScene');
+  const shaderEngineSpecBlock = extractInterfaceBlock(defineShaderSrc, 'export interface ShaderEngineSpec');
+  const shaderInteractionBlock = extractInterfaceBlock(defineShaderSrc, 'export interface ShaderEngineInteractionState');
   const gpuEngineSpecBlock = extractInterfaceBlock(defineGpuSrc, 'export interface GpuEngineSpec');
   const gpuFrameBlock = extractInterfaceBlock(defineGpuSrc, 'export interface GpuFrameContext');
   const gpuPassBlock = extractInterfaceBlock(defineGpuSrc, 'export interface GpuPassManifest');
@@ -65,8 +68,8 @@ Build any custom visual engine (simulations, shaders, data art, generative typog
 
 \`\`\`text
 engines/<name>/
-├── schema.json   # Declarative target schema -> LSP validation, Inspector controls, engine.d.ts, AI manifest
-├── engine.ts     # Runtime plugin via \`defineWebEngine()\` from \`@dotwork/engine-kit\`
+├── schema.json   # Declarative target schema -> LSP validation, Inspector controls, engine.d.ts, MCP schemas
+├── engine.ts     # Runtime plugin via \`defineShaderEngine()\`, \`defineWebEngine()\`, or \`defineGpuEngine()\` from \`@dotwork/engine-kit\`
 └── scene.pc      # Optional starter scene (\`target custom/<name>\`)
 \`\`\`
 
@@ -160,6 +163,23 @@ export const plugin = defineWebEngine({
 
 export default plugin;
 \`\`\`
+
+---
+
+## 3.5. Mixed-Media Shader Wrappers (\`defineShaderEngine\`), \`frame.ui\` & \`<DotworkSurface />\`
+
+For rich mixed-media WebGL2 wrappers (paper, marker, glass, aura, ink overlays around real HTML/React UI), prefer \`defineShaderEngine()\` from \`@dotwork/engine-kit\` — it shares the page-global 1-context WebGL2 pool, compiles a fullscreen triangle vertex shader, smooths hover/press/focus/ripple interaction uniforms automatically, and supports optional foreground \`overlayFragment\` passes over real DOM children:
+
+\`\`\`ts
+${shaderEngineSpecBlock}
+
+${shaderInteractionBlock}
+\`\`\`
+
+### Scoped Host UI Bridge (\`frame.ui\`) & React Mounting (\`<DotworkSurface />\`)
+
+- Inside \`render(frame)\` / \`onFrame(frame)\`, call \`frame.ui.emit(eventName, detail)\` to send scoped interaction events to the enclosing host UI without touching global \`window\` state.
+- Mount any compiled custom engine directly inside a Paperclip component (\`import "./engines/<name>/scene.pc" as fx\` → \`fx.Scene { ... }\`) or via \`<DotworkSurface />\` from \`@dotwork/player\` with automatic ResizeObserver sizing, live token sync, and bleed padding.
 
 ---
 

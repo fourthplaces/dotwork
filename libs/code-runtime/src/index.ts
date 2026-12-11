@@ -153,7 +153,6 @@ export {
   generateEngineDts,
   getElementTag,
   getSchemaTargetId,
-  synthesizeAiManifest,
   type EngineArgSpec,
   type EngineElementSchema,
   type EngineTargetSchema,

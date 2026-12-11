@@ -10,7 +10,7 @@ Multi-target visual design & GPU engine platform: pure target-agnostic Paperclip
 | `libs/swift/` | Swift 6 Package with pure-Metal + JSC `DotworkPlayer` (zero `WebKit`), optional `DotworkBrushworkWeb`, macOS `DotworkCompiler`, lightweight `dotwork-metal-preview` CLI helper, and `Examples/DotworkIOSDemo/`. |
 | `libs/player/` | Standalone consumer Web Player (`@dotwork/player`): `<dotwork-canvas>` Web Component, React `<DotworkCanvas />`, shared `@dotwork/render-host/gpu`, and `< 1 MB` `pkg-player` WASM. |
 | `libs/render-host/` | Shared WebGPU/WebGL2 + `portable-gpu` runtime (`@dotwork/render-host/gpu`), lean `pkg-player` WASM (`< 1 MB` raw / `< 400 KB` gzip), and `dotwork/skin` Studio host. |
-| `libs/code-runtime/` | Custom engine authoring kit: `defineWebEngine()`, `defineGpuEngine()`, Proxy fault-isolation (`guardEnginePlugin()`), `schemaKit` (`compileSchemaToControls`, `generateEngineDts`, `synthesizeAiManifest`), and zero-DOM `behavior.js` runner. |
+| `libs/code-runtime/` | Custom engine authoring kit: `defineWebEngine()`, `defineShaderEngine()`, `defineGpuEngine()`, Proxy fault-isolation (`guardEnginePlugin()`), `schemaKit` (`compileSchemaToControls`, `generateEngineDts`), and zero-DOM `behavior.js` runner. |
 | `libs/html-host/` | Zero-React Shadow DOM HTML/CSS live renderer (`@dotwork/html-host`). |
 | `libs/particle-shapes/` & `libs/particle-host/` | Standalone painterly Brushwork engine and stage host adapter. |
 | `libs/stage-protocol/` | Zero-dependency engine/stage/inspector wire contract (`@dotwork/stage-protocol`). |

@@ -1179,15 +1179,15 @@ Let an autonomous coding agent or engineer drop Paperclip into *any* existing We
 
 ### Requirements
 - [ ] **Production + Dev Web Bundler Plugins (`libs/vite`, `libs/bundler-core`, `libs/next`):**
-  - Graduate `@dotwork/vite` from dev-only to full production builds (emitting deduplicated atomic CSS + typed `.tsx`/`.d.ts` transparently without requiring committed generated files or manual `pc:build` scripts).
-  - Ship `@dotwork/next` (Next.js App Router / Turbopack / Webpack) on top of `@dotwork/bundler-core` with sub-50ms HMR and `.pc` source maps pointing browser DevTools straight back to `.pc` lines.
+  - [x] Graduate `@dotwork/vite` from dev-only to full production builds (`dotworkBuild` + `dotwork pc-compile` emitting `oxc`-transpiled ESM JS + extracted `?dotwork-pc.css` cleanly in `vite build`, proven with real Vite 7).
+  - [ ] Ship `@dotwork/next` (Next.js App Router / Turbopack / Webpack) on top of `@dotwork/bundler-core` with sub-50ms HMR and `.pc` source maps pointing browser DevTools straight back to `.pc` lines.
 - [ ] **Native Build-Tool Plugins (`libs/swift`, `libs/android`):**
   - Ship a SwiftPM build-tool plugin (`PaperclipBuildPlugin`) so Xcode compiles `.pc` → SwiftUI 6 automatically during build with inline diagnostics mapped to `.pc` lines.
   - Ship a Gradle plugin so Android Studio compiles `.pc` → Jetpack Compose automatically during build with incremental caching.
 - [ ] **Zero-Lock-In Ejectable Output (`dotwork eject` / `paperclip-html` / `paperclip-native`):**
   - Ensure generated `.tsx`/`.css`/`.swift`/`.kt` code is cleanly formatted, readable, and idiomatic enough for teams (and agents) to eject or inspect without opaque runtime magic.
-- [ ] **Automated Legacy-to-`.pc` Importers (`dotwork import`):**
-  - Add deterministic CLI/MCP importers converting existing **Tailwind/React components**, **raw HTML/CSS**, and **Figma frames** into clean, tokenized `.pc` + `tokens.pc` files with lint verification so agents can migrate existing apps incrementally instead of rewriting from scratch.
+- [x] **Automated Legacy-to-`.pc` Importers (`dotwork import`):**
+  - Landed deterministic CLI/MCP importers (`dotwork import`, `dotwork project`, `dotwork apply`, and MCP `dotwork_html_lens`) converting constrained HTML/JSX + Tailwind + CSS into tokenized `.pc` + `tokens.pc` with lossless `data-pc-id` round-tripping and strict lint verification. *(Figma importer remains a future follow-up.)*
 
 ### Done when
 A coding agent can run a single install/init flow in an existing Vite, Next.js, Xcode SwiftUI, or Android Compose repo, import an existing Tailwind/React component into `.pc`, get live sub-50ms HMR + production builds with zero manual codegen steps, and pass full CI cleanly.
@@ -1346,8 +1346,8 @@ Define crisp, Occam's-razor boundaries between **Paperclip (`.pc` visual templat
   - Lower existing `ChildNode::Insert` (`insert <name> { ... }`) natively instead of ignoring it on SwiftUI/Compose:
     - **SwiftUI:** `insert toolbar`, `insert sheet`, `insert popover`, `insert contextMenu`, `insert overlay`, `insert background`, `insert swipeActions` → native `@ViewBuilder` view modifiers.
     - **Compose:** `insert topBar`, `insert bottomBar`, `insert fab`, `insert actions`, `insert leadingIcon`, `insert trailingIcon`, `insert supportingText` → native Material 3 named composable lambda parameters (`Scaffold`, `TopAppBar`, `OutlinedTextField`, etc.).
-- [ ] **Track 3 — Multi-Named Component `slot`s & Virtualized `LazyListScope` Slots (Zero DSL Change):**
-  - Upgrade `swift.rs` and `compose.rs` from a single unnamed `content` closure to full multi-named slots (`slot header`, `slot items`, `slot footer`) matching React's already-working named slot props, including native `LazyListScope.() -> Unit` when a `slot` sits directly inside `LazyColumn`/`LazyRow`/`LazyVerticalGrid`.
+- [x] **Track 3 — Multi-Named Component `slot`s (SwiftUI & Compose) *(Core Landed; `LazyListScope` Follow-Up)*:**
+  - Upgraded `swift.rs` and `compose.rs` to full multi-named component `slot`s (`slot header`, `slot body`, `slot footer`, preserving single-slot `Content: View` / `content` ergonomics and guarding Swift `View.body` shadowing -> `bodyContent`), proven with real Apple `xcrun swiftc -typecheck -swift-version 6`. *(Remaining follow-up: native `LazyListScope.() -> Unit` when a `slot` sits directly inside `LazyColumn`/`LazyRow`/`LazyVerticalGrid`.)*
 - [ ] **Track 4 — Interactive `#Preview` / `@Preview` State Harnesses (Zero DSL Change):**
   - Emit lightweight `@Previewable @State` (SwiftUI 6) and `remember { mutableStateOf(...) }` (Compose) preview wrappers so `TextField`, `Toggle`/`Switch`, `Slider`, and `Picker` controls are immediately interactive in Xcode and Android Studio previews without hand-written glue.
 - [ ] **Track 5 — Real Kotlin / Jetpack Compose Compiler Verification in Local & CI Tests:**

@@ -364,26 +364,8 @@ pub fn validate_type_expr(
                 });
                 return;
             }
-            if path.segments.len() == 1
-                && matches!(
-                    path.segments[0].as_str(),
-                    "choice"
-                        | "enum"
-                        | "list"
-                        | "array"
-                        | "object"
-                        | "map"
-                        | "size"
-                        | "f32"
-                        | "f64"
-                        | "str"
-                        | "text"
-                        | "colour"
-                        | "hex"
-                        | "deg"
-                        | "rad"
-                )
-            {
+            if path.segments.len() == 1 && path.segments[0] == "choice" {
+                // Legitimate legacy `dotwork/skin` choice param syntax (`prop x: choice = "a" where { options: [...] }`).
                 return;
             }
             if path.segments.len() >= 2
@@ -392,6 +374,40 @@ pub fn validate_type_expr(
                 used_imports.insert(path.segments[0].clone());
             }
             if graph.resolve_type(file, path).is_none() {
+                if path.segments.len() == 1 {
+                    let pseudo_hint = match path.segments[0].as_str() {
+                        "str" | "text" => Some("Use canonical primitive `string` instead."),
+                        "f32" | "f64" => Some("Use canonical primitive `number` instead."),
+                        "colour" | "hex" => Some("Use canonical primitive `color` instead."),
+                        "deg" | "rad" => Some("Use canonical primitive `angle` instead."),
+                        "size" => Some("Use canonical primitive `length` (or `vec2` for width/height) instead."),
+                        "list" | "array" => Some("Use typed array syntax `T[]` (e.g. `string[]`) instead."),
+                        "enum" => Some(
+                            "Use a string-literal union (e.g. `\"sm\" | \"md\" | \"lg\"`) or a component `variant group = a | b` instead.",
+                        ),
+                        "object" | "map" => Some(
+                            "Declare a named record `public type MyRecord = { ... }` instead.",
+                        ),
+                        _ => None,
+                    };
+                    if let Some(hint) = pseudo_hint {
+                        diags.push(Diagnostic {
+                            severity: DiagnosticSeverity::Error,
+                            altitude: DiagnosticAltitude::Graph,
+                            file: file.to_string(),
+                            line: span.line,
+                            col: span.col,
+                            code: "pc.unknown_type".to_string(),
+                            message: format!(
+                                "Unknown type `{}` (not a canonical Paperclip primitive).",
+                                path.segments[0]
+                            ),
+                            hint: Some(hint.to_string()),
+                            fix: None,
+                        });
+                        return;
+                    }
+                }
                 let candidates = graph.list_visible_types(file);
                 let dym = did_you_mean_suffix(&path.display(), &candidates);
                 let hint = if candidates.is_empty() {
@@ -1762,5 +1778,80 @@ fn capitalize_first(s: &str) -> String {
     match chars.next() {
         None => String::new(),
         Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+    }
+}
+
+#[cfg(test)]
+mod pseudo_type_tests {
+    use crate::schema::{
+        validate_graph, DiagnosticSeverity, ElementSchema, TargetSchema, TargetSchemaRegistry,
+    };
+    use crate::semantic::{MemoryFileLoader, PcGraph};
+
+    fn test_html_registry() -> TargetSchemaRegistry {
+        let mut reg = TargetSchemaRegistry::new();
+        reg.register(TargetSchema {
+            id: "html".to_string(),
+            label: "HTML".to_string(),
+            description: "HTML test target".to_string(),
+            allow_unknown_elements: true,
+            supports_child_mounts: true,
+            elements: vec![ElementSchema::new("div", "Container", &[], false)],
+            triggers: vec![],
+            reserved_props: vec![],
+            ..Default::default()
+        });
+        reg
+    }
+
+    #[test]
+    fn rejects_14_unvalidated_pseudo_types_with_canonical_hints() {
+        let reg = test_html_registry();
+        let cases = [
+            ("str", "string"),
+            ("text", "string"),
+            ("f32", "number"),
+            ("f64", "number"),
+            ("colour", "color"),
+            ("hex", "color"),
+            ("deg", "angle"),
+            ("rad", "angle"),
+            ("size", "length"),
+            ("list", "T[]"),
+            ("array", "T[]"),
+            ("enum", "union"),
+            ("object", "record"),
+            ("map", "record"),
+        ];
+        for (pseudo, expected_hint_substr) in cases {
+            let src = format!(
+                "target html\npublic component Box {{\n  prop v: {pseudo}\n  render div root {{}}\n}}\n"
+            );
+            let mem = MemoryFileLoader::default().with_file("box.pc", &src);
+            let graph = PcGraph::load("box.pc", &mem).expect("load");
+            let diags = validate_graph(&graph, &reg);
+            let err = diags
+                .iter()
+                .find(|d| d.severity == DiagnosticSeverity::Error && d.code == "pc.unknown_type")
+                .unwrap_or_else(|| {
+                    panic!("expected pc.unknown_type error for pseudo-type `{pseudo}`, got: {diags:?}")
+                });
+            let hint = err.hint.as_deref().unwrap_or("");
+            assert!(
+                hint.contains(expected_hint_substr),
+                "pseudo-type `{pseudo}` hint `{hint}` did not mention `{expected_hint_substr}`"
+            );
+        }
+
+        // User-declared types with those names still resolve cleanly.
+        let custom = "target html\npublic type size = { w: length, h: length }\npublic component Box {\n  prop dims?: size\n  render div root {}\n}\n";
+        let mem = MemoryFileLoader::default().with_file("custom.pc", custom);
+        let graph = PcGraph::load("custom.pc", &mem).expect("load custom");
+        let diags = validate_graph(&graph, &reg);
+        let unknown_errors: Vec<_> = diags
+            .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Error && d.code == "pc.unknown_type")
+            .collect();
+        assert!(unknown_errors.is_empty(), "user-declared `type size` should be accepted: {unknown_errors:?}");
     }
 }

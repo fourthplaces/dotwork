@@ -742,10 +742,14 @@ pub(crate) fn sync_agent_files(root: &Path, include_hook: bool) -> Result<Value,
     let merged_agents = merge_agents_md(existing_agents.as_deref());
     write_if_changed("AGENTS.md", &merged_agents, &mut updated)?;
 
-    // 4. Non-destructive `.mcp.json` server merge.
+    // 4. Non-destructive `.mcp.json` & `.cursor/mcp.json` server merge.
     let existing_mcp = fs::read_to_string(root.join(".mcp.json")).ok();
     let merged_mcp = merge_mcp_json(existing_mcp.as_deref())?;
     write_if_changed(".mcp.json", &merged_mcp, &mut updated)?;
+
+    let existing_cursor_mcp = fs::read_to_string(root.join(".cursor/mcp.json")).ok();
+    let merged_cursor_mcp = merge_mcp_json(existing_cursor_mcp.as_deref())?;
+    write_if_changed(".cursor/mcp.json", &merged_cursor_mcp, &mut updated)?;
 
     // 5. Optional non-destructive 15ms PostToolUse `.pc` verify hook in `.claude/settings.json`.
     if include_hook {
@@ -884,6 +888,7 @@ mod tests {
         assert!(root.join(".claude/skills/paperclip/SKILL.md").is_file());
         assert!(root.join(".claude/settings.json").is_file());
         assert!(root.join(".cursor/rules/paperclip.mdc").is_file());
+        assert!(root.join(".cursor/mcp.json").is_file());
         assert!(root.join("AGENTS.md").is_file());
         assert!(root.join(".mcp.json").is_file());
 

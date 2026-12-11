@@ -456,14 +456,6 @@ export function createSignalBus(initial?: Record<string, SignalValue>): SignalBu
   };
 }
 
-export type EngineAiManifest = {
-  targetId: string;
-  label: string;
-  summary: string;
-  examplePc?: string;
-  exportFormats?: string[];
-};
-
 export type EngineSurfaceKind = 'canvas' | 'dom' | 'remote';
 
 export type EngineModeSpec = {
@@ -899,8 +891,6 @@ export interface RenderEnginePlugin {
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
   /** Declarative production export / code preview formats surfaced in Studio's Code/Export drawer. */
   readonly exportFormats?: readonly EngineExportFormat[];
-  /** Self-describing AI/MCP manifest so agents immediately know how to author for this engine. */
-  readonly aiManifest?: EngineAiManifest;
   /** Optional engine-owned media synthesis flywheel (for vibe-coded custom JS/TS engines). */
   readonly synthesis?: {
     suggestStyles?: (sources: Array<{ filename: string; mediaType: string }>) => EngineSynthesisStyle[];

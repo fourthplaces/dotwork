@@ -48,7 +48,7 @@
         },
         "paperclip.studioUrl": {
           "type": "string",
-          "default": "http://localhost:5173",
+          "default": "http://127.0.0.1:8651/studio/",
           "description": "Base URL of the local Dotwork Studio web designer used by CodeLens actions."
         },
         "paperclip.grpcEndpoint": {

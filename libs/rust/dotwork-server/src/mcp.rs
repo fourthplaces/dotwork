@@ -2800,7 +2800,37 @@ pub async fn dispatch_session_tool(
             Ok(reply)
         }
         "dotwork_target_schemas" => {
-            let reg = dotwork_paperclip::dotwork_schema_registry();
+            let sid_opt = args
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut reg = if let Some(sid) = sid_opt {
+                if let Some(root) = store.session_workspace_root(sid) {
+                    dotwork_paperclip::dotwork_schema_registry_for_dir(&root)
+                } else {
+                    dotwork_paperclip::dotwork_schema_registry()
+                }
+            } else {
+                let mut r = dotwork_paperclip::dotwork_schema_registry();
+                for root in store.allowed_roots() {
+                    let engines_dir = root.join("engines");
+                    if let Ok(entries) = std::fs::read_dir(&engines_dir) {
+                        for entry in entries.flatten() {
+                            let sp = entry.path().join("schema.json");
+                            if let Ok(raw) = std::fs::read_to_string(&sp) {
+                                let _ = r.register_json(&raw);
+                            }
+                        }
+                    }
+                }
+                r
+            };
+            if let Some(sid) = sid_opt {
+                for raw in store.session_engine_schema_jsons(sid) {
+                    let _ = reg.register_json(&raw);
+                }
+            }
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "schemas": reg.list(),
@@ -3738,7 +3768,14 @@ export default plugin;
                         );
                     }
                 }
-                let reg = dotwork_paperclip::dotwork_schema_registry();
+                let mut reg = if let Some(root) = store.session_workspace_root(&sid) {
+                    dotwork_paperclip::dotwork_schema_registry_for_dir(&root)
+                } else {
+                    dotwork_paperclip::dotwork_schema_registry()
+                };
+                for raw in store.session_engine_schema_jsons(&sid) {
+                    let _ = reg.register_json(&raw);
+                }
                 let mut schemas = reg.list();
                 if let Some(tf) = target_filter.filter(|s| !s.trim().is_empty()) {
                     schemas.retain(|s| s.id == tf || s.id.starts_with("custom/"));

@@ -19,18 +19,20 @@ const ENGINE_SPEC_MD: &str = include_str!("../../../../docs/ENGINE_SPEC.md");
 
 const NEW_USAGE: &str = "\
 Usage:
-  dotwork new app <name> [--target swiftui|compose|html] [--dir <root>] [--json]
-  dotwork new ios|android|web <name> [--dir <root>] [--json]
+  dotwork new app <name> [--target swiftui|compose|html] [--dir <root>] [--no-agent] [--no-hook] [--json]
+  dotwork new ios|android|web <name> [--dir <root>] [--no-agent] [--no-hook] [--json]
   dotwork new engine <name> [--dir <project-root>] [--label <Label>] [--json]";
 
 const INIT_USAGE: &str = "\
-Usage: dotwork init [<dir>] [--agent] [--no-hook] [--json]";
+Usage: dotwork init [<dir>] [--no-agent] [--no-hook] [--json]";
 
 fn run_new_app_cli(default_target: Option<&str>, arguments: &[String]) -> u8 {
     let mut name: Option<String> = None;
     let mut target: Option<String> = default_target.map(str::to_string);
     let mut dir: Option<PathBuf> = None;
     let mut json_output = false;
+    let mut setup_agent = true;
+    let mut include_hook = true;
 
     let mut i = 0;
     while i < arguments.len() {
@@ -51,6 +53,9 @@ fn run_new_app_cli(default_target: Option<&str>, arguments: &[String]) -> u8 {
                 };
                 dir = Some(PathBuf::from(val));
             }
+            "--agent" => setup_agent = true,
+            "--no-agent" => setup_agent = false,
+            "--no-hook" => include_hook = false,
             "--json" => json_output = true,
             "-h" | "--help" => {
                 println!("{NEW_USAGE}");
@@ -119,6 +124,18 @@ fn run_new_app_cli(default_target: Option<&str>, arguments: &[String]) -> u8 {
         written_paths.push(dest.display().to_string());
     }
 
+    let agent_sync = if setup_agent {
+        match crate::agent_cmd::sync_agent_files(&app_dir, include_hook) {
+            Ok(val) => Some(val),
+            Err(msg) => {
+                eprintln!("dotwork new app: failed to sync agent files: {msg}");
+                return exit::COMMAND_ERROR;
+            }
+        }
+    } else {
+        None
+    };
+
     let entry_abs = app_dir.join(&scaffold.entry_file);
     if json_output {
         println!(
@@ -133,16 +150,22 @@ fn run_new_app_cli(default_target: Option<&str>, arguments: &[String]) -> u8 {
                 "dir": app_dir.display().to_string(),
                 "entryFile": entry_abs.display().to_string(),
                 "files": written_paths,
+                "agent": agent_sync,
             }))
             .unwrap()
         );
     } else {
         println!(
-            "Created `{}` ({}) app in {} (entry: {}).",
+            "Created `{}` ({}) app in {} (entry: {}).{}",
             scaffold.title,
             scaffold.target_id,
             app_dir.display(),
-            entry_abs.display()
+            entry_abs.display(),
+            if setup_agent {
+                " Agent context synced to `.dotwork/AGENT.md`."
+            } else {
+                ""
+            }
         );
     }
     exit::DONE
@@ -560,13 +583,14 @@ pub(crate) fn run_new_engine_cli(arguments: &[String]) -> u8 {
 pub(crate) fn run_init_cli(arguments: &[String]) -> u8 {
     let mut dir: Option<PathBuf> = None;
     let mut json_output = false;
-    let mut setup_agent = false;
+    let mut setup_agent = true;
     let mut include_hook = true;
 
     for arg in arguments {
         match arg.as_str() {
             "--json" => json_output = true,
             "--agent" => setup_agent = true,
+            "--no-agent" => setup_agent = false,
             "--no-hook" => include_hook = false,
             "-h" | "--help" => {
                 println!("{INIT_USAGE}");
@@ -754,5 +778,46 @@ mod tests {
         let web_pc =
             fs::read_to_string(tmp.path().join("launch-hub/app.pc")).expect("read web app.pc");
         assert!(web_pc.starts_with("target html"));
+        assert!(
+            tmp.path().join("launch-hub/.dotwork/AGENT.md").is_file(),
+            "`dotwork new app` should wire agent context by default"
+        );
+        assert!(tmp.path().join("launch-hub/.mcp.json").is_file());
+        assert!(tmp.path().join("launch-hub/.cursor/mcp.json").is_file());
+        assert!(tmp.path().join("launch-hub/.cursor/rules/paperclip.mdc").is_file());
+    }
+
+    #[test]
+    fn init_wires_agent_context_by_default_and_respects_no_agent() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let default_dir = tmp.path().join("default-proj");
+        let opt_out_dir = tmp.path().join("opt-out-proj");
+
+        let code_default = run_init_cli(&[default_dir.to_string_lossy().into_owned(), "--json".into()]);
+        assert_eq!(code_default, exit::DONE);
+        assert!(default_dir.join("dotwork.toml").is_file());
+        assert!(default_dir.join(".dotwork/AGENT.md").is_file());
+        assert!(default_dir.join(".mcp.json").is_file());
+        assert!(default_dir.join(".cursor/mcp.json").is_file());
+        let cursor_rule =
+            fs::read_to_string(default_dir.join(".cursor/rules/paperclip.mdc")).expect("cursor rule");
+        assert!(cursor_rule.contains("**/*.tsx"));
+        assert!(cursor_rule.contains("**/*.swift"));
+        assert!(cursor_rule.contains("**/*.kt"));
+        let claude_settings =
+            fs::read_to_string(default_dir.join(".claude/settings.json")).expect("claude settings");
+        assert!(claude_settings.contains("PostToolUse"));
+        assert!(claude_settings.contains("UserPromptSubmit"));
+
+        let code_opt_out = run_init_cli(&[
+            opt_out_dir.to_string_lossy().into_owned(),
+            "--no-agent".into(),
+            "--json".into(),
+        ]);
+        assert_eq!(code_opt_out, exit::DONE);
+        assert!(opt_out_dir.join("dotwork.toml").is_file());
+        assert!(!opt_out_dir.join(".dotwork/AGENT.md").exists());
+        assert!(!opt_out_dir.join(".mcp.json").exists());
+        assert!(!opt_out_dir.join(".cursor/mcp.json").exists());
     }
 }

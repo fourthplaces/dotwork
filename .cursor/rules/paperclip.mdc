@@ -1,0 +1,11 @@
+---
+description: Paperclip (.pc) UI authoring rules, live workspace tokens, host integration, and instant verification loop
+globs: ["**/*.pc", "**/*.tsx", "**/*.jsx", "**/*.swift", "**/*.kt"]
+alwaysApply: false
+---
+
+Read `.dotwork/AGENT.md` before creating or editing `.pc` files or host UI components.
+- Reuse workspace tokens and components listed in `.dotwork/AGENT.md` (or scaffold primitives via `dotwork add <primitive>` / MCP `dotwork_kit`).
+- Import Paperclip components directly in React/Vite (`import { Name } from './file.pc'`) rather than hand-coding duplicate UI markup.
+- Use bare portable states (`style variant hover|focus|press|disabled|open|dark|highContrast|reducedMotion`) and camelCase style keys inside `style { ... }`.
+- Run `dotwork verify --fix --json <file.pc>` (or MCP `dotwork_verify` with `autoFix: true`) after every `.pc` edit until `valid: true`.

@@ -32,7 +32,6 @@ import {
   compileSchemaToControls,
   createSchemaPcStyleSchema,
   generateEngineDts,
-  synthesizeAiManifest,
 } from './schemaKit.ts';
 import {
   createSurfaceUiBridge,
@@ -68,7 +67,6 @@ export function installGlobalEngineKit(): void {
     compileSchemaToControls,
     createSchemaPcStyleSchema,
     generateEngineDts,
-    synthesizeAiManifest,
     guardEnginePlugin,
     captureEngineSnapshot,
     restoreEngineSnapshot,

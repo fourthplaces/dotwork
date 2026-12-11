@@ -26,7 +26,7 @@ Or symlink `editors/vscode-paperclip` into `~/.vscode/extensions/dotwork.papercl
 
 Settings:
 - `paperclip.lspPath` — optional explicit path to `pc-lsp` (auto-discovers `libs/rust/target/{release,debug}/pc-lsp` and `PATH` by default).
-- `paperclip.studioUrl` — base URL for `"Open in Dotwork Studio"` and `"Preview Variants"` CodeLenses (default: `http://localhost:5173`).
+- `paperclip.studioUrl` — base URL for `"Open in Dotwork Studio"` and `"Preview Variants"` CodeLenses (default: `http://127.0.0.1:8651/studio/`).
 
 ## 3. Zed
 

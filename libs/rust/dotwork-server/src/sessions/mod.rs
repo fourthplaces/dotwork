@@ -1893,6 +1893,36 @@ impl SessionStore {
         s.runtime_errors.iter().skip(skip).cloned().collect()
     }
 
+    /// Return the session's workspace root directory (for dynamic `engines/*/schema.json` discovery).
+    pub fn session_workspace_root(&self, session_id: &str) -> Option<PathBuf> {
+        let guard = self.sessions.read();
+        let s = guard.get(session_id)?;
+        s.project_root.clone().or_else(|| {
+            s.source_path.as_ref().map(|p| {
+                if p.is_dir() {
+                    p.clone()
+                } else {
+                    p.parent().map(Path::to_path_buf).unwrap_or_else(|| p.clone())
+                }
+            })
+        })
+    }
+
+    /// Return all in-memory `engines/*/schema.json` contents stored inside the session's workspace
+    /// (works even on filesystem-less `.dotproj` / remote sessions).
+    pub fn session_engine_schema_jsons(&self, session_id: &str) -> Vec<String> {
+        let guard = self.sessions.read();
+        let Some(s) = guard.get(session_id) else {
+            return Vec::new();
+        };
+        s.workspace
+            .text_map_under("engines/")
+            .into_iter()
+            .filter(|(rel, _)| rel.ends_with("/schema.json") || rel == "schema.json")
+            .map(|(_, content)| content)
+            .collect()
+    }
+
     /// Clear recorded dev runtime errors (e.g. after a clean HMR reload).
     pub fn clear_runtime_errors(&self, session_id: &str) -> Result<usize, String> {
         let mut guard = self.sessions.write();

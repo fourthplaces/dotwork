@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "dotwork": {
+      "args": [
+        "mcp",
+        "--profile",
+        "coding"
+      ],
+      "command": "dotwork"
+    }
+  }
+}

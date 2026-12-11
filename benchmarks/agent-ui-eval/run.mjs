@@ -255,11 +255,22 @@ function invokeLiveAgent({ agent, mode, prompt, cwd }) {
   let toolCalls = 0;
 
   if (agent === 'claude') {
+    const baseIsolation = ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'];
     const args =
       mode === 'single-shot'
-        ? ['-p', prompt, '--tools', '', '--output-format', 'json']
-        : ['-p', prompt, '--output-format', 'json', '--permission-mode', 'bypassPermissions'];
-    raw = execFileSync('claude', args, execOpts);
+        ? ['-p', prompt, ...baseIsolation, '--tools', '', '--output-format', 'json']
+        : [
+            '-p',
+            prompt,
+            ...baseIsolation,
+            '--output-format',
+            'json',
+            '--permission-mode',
+            'bypassPermissions',
+            '--max-turns',
+            '20',
+          ];
+    raw = execFileSync('claude', args, { ...execOpts, timeout: 180_000 });
     try {
       const parsed = JSON.parse(raw);
       raw = parsed.result || raw;
@@ -276,7 +287,41 @@ function invokeLiveAgent({ agent, mode, prompt, cwd }) {
   } else if (agent === 'gemini') {
     raw = execFileSync('gemini', ['-p', prompt], execOpts);
   } else if (agent === 'codex') {
-    raw = execFileSync('codex', ['exec', prompt], execOpts);
+    const args = ['exec', '--skip-git-repo-check', '--json', prompt];
+    const jsonl = execFileSync('codex', args, { ...execOpts, timeout: 180_000 });
+    let lastText = '';
+    let inTok = 0;
+    let outTok = 0;
+    let turnCount = 0;
+    let cmdCount = 0;
+    for (const line of jsonl.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) continue;
+      try {
+        const ev = JSON.parse(trimmed);
+        if (ev.type === 'turn.completed') {
+          turnCount += 1;
+          if (ev.usage) {
+            inTok += (ev.usage.input_tokens || 0) + (ev.usage.cached_input_tokens || 0);
+            outTok += ev.usage.output_tokens || 0;
+          }
+        } else if (ev.type === 'item.completed' && ev.item) {
+          if (ev.item.type === 'agent_message' && typeof ev.item.text === 'string') {
+            lastText = ev.item.text;
+          } else if (ev.item.type === 'command_execution') {
+            cmdCount += 1;
+          }
+        }
+      } catch {
+        // ignore non-JSON line
+      }
+    }
+    raw = lastText || jsonl;
+    if (turnCount > 0) turns = turnCount;
+    toolCalls = cmdCount;
+    if (inTok > 0 || outTok > 0) {
+      usage = { promptTokens: inTok, outputTokens: outTok };
+    }
   } else {
     throw new Error(`Unsupported --agent "${agent}". Expected claude, gemini, or codex.`);
   }
@@ -380,7 +425,7 @@ function runLiveEval(opts) {
         const t2Base = TRACK2_FIXTURES['multi-target-card'].golden.files;
         fs.writeFileSync(path.join(workDir, 'tokens.pc'), t2Base['tokens.pc'], 'utf8');
         fs.writeFileSync(path.join(workDir, 'contracts.pc'), t2Base['contracts.pc'], 'utf8');
-        const prompt = `${pcSpec}\n\nWorkspace \`${workDir}\` has \`tokens.pc\` and \`contracts.pc\`. Create \`web/signal-card.pc\` (target html), \`ios/signal-card.pc\` (target swiftui), and \`android/signal-card.pc\` (target compose) implementing \`api.SignalCardProps\`, and verify all 3 with \`${dotworkBin} verify <file> --strict --fix --json\`.\n\nTask: ${task.prompt}`;
+        const prompt = `${pcSpec}\n\nWorkspace \`${workDir}\` has \`tokens.pc\` and \`contracts.pc\`. Stay strictly inside \`${workDir}\` (do not browse parent/other repos). Create \`web/signal-card.pc\` (target html), \`ios/signal-card.pc\` (target swiftui), and \`android/signal-card.pc\` (target compose) implementing \`api.SignalCardProps\`, verify all 3 with \`${dotworkBin} verify <file> --strict --fix --json\`, and finish immediately once all 3 return \`valid: true\`.\n\nTask: ${task.prompt}`;
         const run = invokeLiveAgent({ agent: opts.agent, mode: opts.mode, prompt, cwd: workDir });
         const files = {
           'tokens.pc': t2Base['tokens.pc'],
@@ -418,7 +463,7 @@ function runLiveEval(opts) {
         for (const [rel, content] of Object.entries(bf.baseFiles)) {
           fs.writeFileSync(path.join(workDir, rel), content, 'utf8');
         }
-        const prompt = `${pcSpec}\n\nWorkspace \`${workDir}\` contains existing \`tokens.pc\`, \`settings-card.pc\`, and \`page.pc\`. ${task.prompt} Verify with \`${dotworkBin} verify settings-card.pc --strict --fix --json\`.`;
+        const prompt = `${pcSpec}\n\nWorkspace \`${workDir}\` contains existing \`tokens.pc\`, \`settings-card.pc\`, and \`page.pc\`. Stay strictly inside \`${workDir}\` (do not read files outside \`${workDir}\`). ${task.prompt} Verify with \`${dotworkBin} verify settings-card.pc --strict --fix --json\` and finish immediately once \`valid: true\` with 0 errors.`;
         const run = invokeLiveAgent({ agent: opts.agent, mode: opts.mode, prompt, cwd: workDir });
         const updatedFiles = {
           'tokens.pc': fs.readFileSync(path.join(workDir, 'tokens.pc'), 'utf8'),
@@ -444,7 +489,7 @@ function runLiveEval(opts) {
         const fx = TRACK4_FIXTURES[task.id];
         if (task.kind === 'host-integration') {
           fs.writeFileSync(path.join(workDir, 'tokens.pc'), GOLDEN_TOKENS_PC, 'utf8');
-          const prompt = `${pcSpec}\n\nWorkspace \`${workDir}\` has \`tokens.pc\`. ${task.prompt} Verify with \`${dotworkBin} verify settings-card.pc --strict --fix --json\`.`;
+          const prompt = `${pcSpec}\n\nWorkspace \`${workDir}\` has \`tokens.pc\`. Stay strictly inside \`${workDir}\` (do not read files outside \`${workDir}\`). ${task.prompt} Verify with \`${dotworkBin} verify settings-card.pc --strict --fix --json\` and finish immediately once \`valid: true\`.`;
           const run = invokeLiveAgent({ agent: opts.agent, mode: opts.mode, prompt, cwd: workDir });
           const files = {
             'tokens.pc': GOLDEN_TOKENS_PC,
@@ -478,7 +523,7 @@ function runLiveEval(opts) {
             'utf8'
           );
           fs.writeFileSync(path.join(workDir, 'tokens.pc'), GOLDEN_TOKENS_PC, 'utf8');
-          const prompt = `${pcSpec}\n\nWorkspace \`${workDir}\` has \`tokens.pc\` and custom engine schema \`engines/marker/schema.json\`. ${task.prompt} Verify with \`${dotworkBin} verify hero-banner.pc --strict --fix --json\`.`;
+          const prompt = `${pcSpec}\n\nWorkspace \`${workDir}\` has \`tokens.pc\` and custom engine schema \`engines/marker/schema.json\`. Stay strictly inside \`${workDir}\` (do not read files outside \`${workDir}\`). ${task.prompt} Verify with \`${dotworkBin} verify hero-banner.pc --strict --fix --json\` and finish immediately once \`valid: true\`.`;
           const run = invokeLiveAgent({ agent: opts.agent, mode: opts.mode, prompt, cwd: workDir });
           const files = {
             'engines/marker/schema.json': fx.golden.files['engines/marker/schema.json'],

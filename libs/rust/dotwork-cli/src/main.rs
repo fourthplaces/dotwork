@@ -43,8 +43,8 @@ dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip proj
                                          Build all configured [[paperclip.targets]], consumer `--lib` (ESM+d.ts+atomic CSS + SwiftPM + A2UI), or `--a2ui` catalog.json
   dotwork dev [--target <name>] [--json] [<dir>]
                                          Incremental watch mode (`dotwork build --watch`)
-  dotwork init [<dir>] [--agent] [--no-hook] [--json]
-                                         Initialize a new Dotwork project (`--agent` also writes `.dotwork/AGENT.md`, IDE rules, `.mcp.json`, and 15ms `.pc` verify hook)
+  dotwork init [<dir>] [--no-agent] [--no-hook] [--json]
+                                         Initialize a new Dotwork project (auto-wires `.dotwork/AGENT.md`, IDE rules, `.mcp.json`, `.cursor/mcp.json`, and Claude hooks unless `--no-agent`)
   dotwork agent sync [<dir>] [--no-hook] [--json]
                                          Refresh `.dotwork/AGENT.md` and non-destructive agent pointers/hooks from live workspace tokens & components
   dotwork verify [<file.pc>] [--fix] [--visual] [--out <sheet.png>] [--strict|--relaxed] [--variants a,b] [--json]

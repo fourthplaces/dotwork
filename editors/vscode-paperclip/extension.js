@@ -49,7 +49,7 @@ function discoverLspBinary(opts = {}) {
  * @returns {string}
  */
 function buildStudioUrl(studioUrl, docUri, componentName, options = {}) {
-  const base = (studioUrl || 'http://localhost:5173').replace(/\/+$/, '');
+  const base = (studioUrl || 'http://127.0.0.1:8651/studio/').replace(/\/+$/, '');
   const params = new URLSearchParams();
   if (docUri) {
     let filePath = docUri;
@@ -740,7 +740,7 @@ function activate(context) {
     vscode.commands.registerCommand('paperclip.openInStudio', (uri, componentName) => {
       const studioUrl = vscode.workspace
         .getConfiguration('paperclip')
-        .get('studioUrl', 'http://localhost:5173');
+        .get('studioUrl', 'http://127.0.0.1:8651/studio/');
       const targetUrl = buildStudioUrl(studioUrl, uri, componentName);
       return vscode.env.openExternal(vscode.Uri.parse(targetUrl));
     }),
@@ -749,7 +749,7 @@ function activate(context) {
       (uri, componentName, variants) => {
         const studioUrl = vscode.workspace
           .getConfiguration('paperclip')
-          .get('studioUrl', 'http://localhost:5173');
+          .get('studioUrl', 'http://127.0.0.1:8651/studio/');
         const targetUrl = buildStudioUrl(studioUrl, uri, componentName, {
           view: 'variants',
           variants: Array.isArray(variants) ? variants : [],

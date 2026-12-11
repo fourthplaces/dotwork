@@ -9,8 +9,8 @@ Build any custom visual engine (simulations, shaders, data art, generative typog
 
 ```text
 engines/<name>/
-├── schema.json   # Declarative target schema -> LSP validation, Inspector controls, engine.d.ts, AI manifest
-├── engine.ts     # Runtime plugin via `defineWebEngine()` from `@dotwork/engine-kit`
+├── schema.json   # Declarative target schema -> LSP validation, Inspector controls, engine.d.ts, MCP schemas
+├── engine.ts     # Runtime plugin via `defineShaderEngine()`, `defineWebEngine()`, or `defineGpuEngine()` from `@dotwork/engine-kit`
 └── scene.pc      # Optional starter scene (`target custom/<name>`)
 ```
 
@@ -118,7 +118,7 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   targetId?: string;
   /** Human-readable label shown in Studio. Optional if `schema.label` is provided. */
   label?: string;
-  /** Optional `schema.json` object — auto-wires Inspector controls and `aiManifest`! */
+  /** Optional `schema.json` object — auto-wires Inspector controls & MCP schema discovery! */
   schema?: EngineTargetSchema;
   /**
    * Rendering medium for this web engine (default `'2d'`, or inherited from `schema.surface`).
@@ -146,8 +146,6 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
   /** Optional production export & code preview formats surfaced in Studio's Code/Export drawer. */
   exportFormats?: readonly EngineExportFormat[];
-  /** Optional explicit AI manifest (auto-synthesized from `schema` if omitted). */
-  aiManifest?: EngineAiManifest;
   /** Initialize mutable visual state (called once per host instance, or hydrated via `restore`). */
   init?: (scene: WebEngineScene) => TState;
   /**
@@ -393,6 +391,57 @@ export const plugin = defineWebEngine({
 
 export default plugin;
 ```
+
+---
+
+## 3.5. Mixed-Media Shader Wrappers (`defineShaderEngine`), `frame.ui` & `<DotworkSurface />`
+
+For rich mixed-media WebGL2 wrappers (paper, marker, glass, aura, ink overlays around real HTML/React UI), prefer `defineShaderEngine()` from `@dotwork/engine-kit` — it shares the page-global 1-context WebGL2 pool, compiles a fullscreen triangle vertex shader, smooths hover/press/focus/ripple interaction uniforms automatically, and supports optional foreground `overlayFragment` passes over real DOM children:
+
+```ts
+export interface ShaderEngineSpec {
+  targetId?: string;
+  label?: string;
+  schema: EngineTargetSchema;
+  /** GLSL ES 3.00 fragment shader for the primary surface (`underlay` or `overlay`). */
+  fragment: string;
+  /** Optional custom GLSL ES 3.00 vertex shader (defaults to fullscreen triangle emitting `vUv`). */
+  vertex?: string;
+  /** Optional second GLSL ES 3.00 fragment shader rendered on Layer 2 (`overlay`, `pointer-events: none`) over HTML children. */
+  overlayFragment?: string;
+  /** Layer placement (defaults to `'both'` when `overlayFragment` is provided, otherwise `schema.layer ?? 'underlay'`). */
+  layer?: WebEngineLayerPlacement;
+  /** Bleed padding in CSS px (defaults to `schema.bleed ?? 0`). */
+  bleed?: number;
+  /** Share the page-global 1-context WebGL2 pool (default `true`). */
+  sharedPool?: boolean;
+  /** Optional WebGL2 pool override for tests. */
+  webglPool?: SharedWebGl2Pool;
+  /** Continuous animation loop (default `true`). */
+  animate?: boolean;
+  /** Optional per-frame extra uniform map (`{ uCustom: 0.5 }` or `{ uVec: [1, 2, 3] }`). */
+  uniforms?: (
+    frame: WebEngineFrameContext<ShaderEngineInteractionState>,
+  ) => Record<string, ShaderUniformValue> | void;
+  /** Optional per-frame hook for emitting scoped `frame.ui.emit(...)` events or custom logic. */
+  onFrame?: (frame: WebEngineFrameContext<ShaderEngineInteractionState>) => void;
+}
+
+export interface ShaderEngineInteractionState {
+  hoverMix: number;
+  pressMix: number;
+  focusMix: number;
+  rippleEnergy: number;
+  pointerNx: number;
+  pointerNy: number;
+  lastPressed: boolean;
+}
+```
+
+### Scoped Host UI Bridge (`frame.ui`) & React Mounting (`<DotworkSurface />`)
+
+- Inside `render(frame)` / `onFrame(frame)`, call `frame.ui.emit(eventName, detail)` to send scoped interaction events to the enclosing host UI without touching global `window` state.
+- Mount any compiled custom engine directly inside a Paperclip component (`import "./engines/<name>/scene.pc" as fx` → `fx.Scene { ... }`) or via `<DotworkSurface />` from `@dotwork/player` with automatic ResizeObserver sizing, live token sync, and bleed padding.
 
 ---
 

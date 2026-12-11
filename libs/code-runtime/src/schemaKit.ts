@@ -1,9 +1,8 @@
-// Typed `schema.json` -> Inspector sections, `engine.d.ts`, and `aiManifest` synthesis.
+// Typed `schema.json` -> Inspector sections and `engine.d.ts` synthesis.
 // Lets any vibe-coded custom engine declare elements & typed args once in `schema.json`
-// and immediately get Inspector controls, TypeScript autocomplete, LSP validation, and AI docs.
+// and immediately get Inspector controls, TypeScript autocomplete, LSP validation, and MCP schema discovery.
 
 import type {
-  EngineAiManifest,
   InspectorControlSpec,
   InspectorControlValue,
   InspectorSection,
@@ -536,67 +535,4 @@ function argToTsType(arg: EngineArgSpec): string {
     default:
       return 'unknown';
   }
-}
-
-/**
- * Synthesize a self-describing `EngineAiManifest` directly from `schema.json` so AI agents
- * immediately know every valid tag, arg, and starter `.pc` snippet for this custom engine.
- */
-export function synthesizeAiManifest(schema: EngineTargetSchema): EngineAiManifest {
-  const targetId = getSchemaTargetId(schema) || 'custom/engine';
-  const label = schema.label?.trim() || titleCase(targetId.split('/').pop() ?? 'Custom Engine');
-  const elements = schema.elements ?? [];
-  const tags = elements.map(getElementTag).filter(Boolean);
-  const summary =
-    schema.description?.trim() ||
-    `Custom Dotwork engine (${targetId}) supporting ${tags.join(', ') || 'declarative scene'} nodes.`;
-
-  const root = elements[0];
-  const children = elements.slice(1, 3);
-  const formatSampleArgs = (el: EngineElementSchema): string => {
-    const args = normalizeElementArgs(el).slice(0, 4);
-    if (args.length === 0) return '';
-    const parts = args.map((a) => {
-      if (a.default !== undefined) return `${a.name}: ${JSON.stringify(a.default)}`;
-      switch (a.type ?? inferArgTypeFromName(a.name)) {
-        case 'color':
-          return `${a.name}: "#38a3a5"`;
-        case 'number':
-          return `${a.name}: 0.5`;
-        case 'boolean':
-          return `${a.name}: true`;
-        default:
-          return `${a.name}: "${a.name}"`;
-      }
-    });
-    return `(${parts.join(', ')})`;
-  };
-
-  const exampleLines: string[] = [
-    `target ${targetId}`,
-    '',
-    'public component Scene {',
-  ];
-  if (root) {
-    const rootTag = getElementTag(root);
-    if (children.length > 0) {
-      exampleLines.push(`  render ${rootTag} root${formatSampleArgs(root)} {`);
-      for (const ch of children) {
-        const chTag = getElementTag(ch);
-        exampleLines.push(`    ${chTag} ${chTag.toLowerCase()}${formatSampleArgs(ch)}`);
-      }
-      exampleLines.push('  }');
-    } else {
-      exampleLines.push(`  render ${rootTag} root${formatSampleArgs(root)}`);
-    }
-  }
-  exampleLines.push('}');
-
-  return {
-    targetId,
-    label,
-    summary,
-    examplePc: `${exampleLines.join('\n')}\n`,
-    exportFormats: ['png', 'pc'],
-  };
 }

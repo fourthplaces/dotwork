@@ -13,7 +13,6 @@ import {
   guardEnginePlugin,
   installGlobalEngineKit,
   restoreEngineSnapshot,
-  synthesizeAiManifest,
   type CodeRuntimeError,
   type EngineTargetSchema,
 } from '../src/index.ts';
@@ -151,7 +150,7 @@ function createMockCanvasEnv() {
   return { doc, container, calls };
 }
 
-test('schemaKit compiles watercolor-sim schema.json into Inspector sections, engine.d.ts, and aiManifest', () => {
+test('schemaKit compiles watercolor-sim schema.json into Inspector sections and engine.d.ts', () => {
   const schemaPath = path.join(ROOT, 'examples/paperclip/engines/watercolor-sim/schema.json');
   const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8')) as EngineTargetSchema;
 
@@ -179,11 +178,6 @@ test('schemaKit compiles watercolor-sim schema.json into Inspector sections, eng
   assert.match(dts, /export interface PaperNodeArgs/);
   assert.match(dts, /export interface WashNode/);
   assert.match(dts, /export type EngineSceneNode = PaperNode \| WashNode \| WindNode;/);
-
-  const manifest = synthesizeAiManifest(schema);
-  assert.equal(manifest.targetId, 'custom/watercolor');
-  assert.match(manifest.examplePc ?? '', /target custom\/watercolor/);
-  assert.match(manifest.examplePc ?? '', /render Paper root/);
 });
 
 test('golden path: defineWebEngine renders real .pc scene, preserves state across HMR snapshot/restore, isolates rAF faults, and recovers', async () => {

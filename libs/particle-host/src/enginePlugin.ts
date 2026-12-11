@@ -16,7 +16,6 @@ import {
   type DropSourceKind,
   type DropTarget,
   type DropZoneSpec,
-  type EngineAiManifest,
   type EngineCapabilities,
   type EngineSelectionManipulator,
   type HitCandidate,
@@ -122,14 +121,6 @@ export function brushworkDropActions(kind: DropSourceKind): DropActionSpec[] {
   }
   return [];
 }
-
-export const BRUSHWORK_AI_MANIFEST: EngineAiManifest = {
-  targetId: 'dotwork/brushwork',
-  label: 'Dotwork Brushwork',
-  summary:
-    'Stateful painterly particle simulation with multi-layer depth decomposition, scenes, holds, spring transitions, and portable behavior.js scripting.',
-  exportFormats: ['dotwork', 'portable-html', 'mp4', 'mov', 'gif', 'sprite-sheet', 'png', 'svg-glyph', 'pc'],
-};
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -455,7 +446,6 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
     canvasTools: BRUSHWORK_CANVAS_TOOLS,
     buildToolGestureOps: buildBrushworkToolGestureOps,
     dropActions: brushworkDropActions,
-    aiManifest: BRUSHWORK_AI_MANIFEST,
     createPreviewProvider() {
       return {
         acquire(req, onFrame) {

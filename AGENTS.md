@@ -39,7 +39,7 @@ Concise orientation for AI coding agents and human contributors working in this 
 
 ### TypeScript Workspace (`libs/` & `designers/`)
 - **`@dotwork/stage-protocol`** — Target-agnostic engine/stage/inspector contracts (`StageHost`, `PointerSample`, `rectSpace`).
-- **`@dotwork/code-runtime`** — `defineWebEngine()`, `defineGpuEngine()`, Proxy `guardEnginePlugin()`, `schemaKit` (`compileSchemaToControls`, `generateEngineDts`, `synthesizeAiManifest`), and zero-DOM `behavior.js` runner.
+- **`@dotwork/code-runtime`** — `defineWebEngine()`, `defineShaderEngine()`, `defineGpuEngine()`, Proxy `guardEnginePlugin()`, `schemaKit` (`compileSchemaToControls`, `generateEngineDts`), and zero-DOM `behavior.js` runner.
 - **`@dotwork/html-host`** — Zero-React Shadow DOM HTML/CSS live renderer.
 - **`@dotwork/render-host`** — Shared WebGPU/WebGL2 + `portable-gpu` host (`@dotwork/render-host/gpu`) + `< 1 MB` `pkg-player` WASM.
 - **`@dotwork/player`** — Standalone web `<dotwork-canvas>` player.
@@ -63,3 +63,11 @@ Read [`docs/ENGINE_SPEC.md`](docs/ENGINE_SPEC.md) (or invoke MCP tool `dotwork_e
 4. Never import across designers (`designers/*`) or import a designer from `libs/*`.
 5. Never deep-import into another workspace package's `src/` or `wasm/` internals.
 6. Every PR/wave must exit 0 on `pnpm check:all`.
+
+<!-- dotwork:agent:start -->
+## Paperclip (`.pc`) UI Authoring
+- Read [`.dotwork/AGENT.md`](./.dotwork/AGENT.md) for the compiler-synced Paperclip v2 syntax card and this repo's live tokens, styles, components, and targets.
+- Scaffold strict-lint multi-target UI primitives with `dotwork add <primitive>` (`--list` to inspect) or MCP `dotwork_kit`.
+- Verify & auto-fix every `.pc` edit with `dotwork verify --fix --json <file.pc>` (or MCP `dotwork_verify` with `autoFix: true`).
+- Refresh `.dotwork/AGENT.md` after design-system changes with `dotwork agent sync`.
+<!-- dotwork:agent:end -->

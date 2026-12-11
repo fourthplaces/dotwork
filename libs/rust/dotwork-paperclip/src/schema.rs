@@ -21,6 +21,36 @@ pub fn dotwork_schema_registry() -> TargetSchemaRegistry {
     reg
 }
 
+/// Build a [`TargetSchemaRegistry`] preloaded with first-party targets PLUS any custom engine
+/// `engines/*/schema.json` discovered at or above `root` (up to 4 ancestors).
+pub fn dotwork_schema_registry_for_dir(root: &std::path::Path) -> TargetSchemaRegistry {
+    let mut reg = dotwork_schema_registry();
+    let start = if root.is_dir() {
+        root.to_path_buf()
+    } else {
+        root.parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| root.to_path_buf())
+    };
+    let mut seen_dirs = std::collections::BTreeSet::new();
+    for anc in start.ancestors().take(4) {
+        let eng_dir = anc.join("engines");
+        if eng_dir.is_dir() && seen_dirs.insert(eng_dir.clone()) {
+            if let Ok(entries) = std::fs::read_dir(&eng_dir) {
+                for ent in entries.flatten() {
+                    let schema_path = ent.path().join("schema.json");
+                    if schema_path.is_file() {
+                        if let Ok(raw) = std::fs::read_to_string(&schema_path) {
+                            let _ = reg.register_json(&raw);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    reg
+}
+
 /// Build a [`LinterRegistry`] preloaded with first-party target linters
 /// (`HtmlLinter`, `SwiftUiLinter`, and `ComposeLinter`).
 pub fn dotwork_linter_registry() -> LinterRegistry {

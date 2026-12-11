@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use dotwork_paperclip::{dotwork_linter_registry, dotwork_schema_registry};
+use dotwork_paperclip::{dotwork_linter_registry, dotwork_schema_registry_for_dir};
 use paperclip::{
     apply_safe_fixes, validate_graph_with_lint, DiagnosticSeverity, DotworkProjectConfig,
     LintPreset, PackageFileLoader, PcGraph, ALL_RULES,
@@ -156,7 +156,7 @@ pub fn run_lint_cli(args: &[String]) -> u8 {
         return exit::COMMAND_ERROR;
     };
 
-    let schemas = dotwork_schema_registry();
+    let schemas = dotwork_schema_registry_for_dir(&anchor);
     let linters = dotwork_linter_registry();
     let report = validate_graph_with_lint(&graph, &schemas, &linters, &cfg.paperclip.lint);
 

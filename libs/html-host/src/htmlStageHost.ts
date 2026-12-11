@@ -16,7 +16,6 @@ import type {
   ComputedNodeState,
   DropActionSpec,
   DropSourceKind,
-  EngineAiManifest,
   EngineCapabilities,
   InspectorControlValue,
   NodeBarCapabilities,
@@ -121,16 +120,6 @@ export function htmlDropActions(kind: DropSourceKind): DropActionSpec[] {
   }
   return [];
 }
-
-export const HTML_AI_MANIFEST: EngineAiManifest = {
-  targetId: 'html',
-  label: 'HTML / CSS / React',
-  summary:
-    'Zero-cascade scoped HTML/CSS/React layout engine with live Shadow DOM patching, named slots, dynamic CSS vars, and live mounted child canvases.',
-  examplePc:
-    'target html\npublic component Card {\n  prop title = "Hello"\n  render article root {\n    style { padding: 16px; border-radius: 12px }\n    h2 heading { text title }\n  }\n}\n',
-  exportFormats: ['react', 'html', 'css', 'pc'],
-};
 
 export interface HtmlStageHostOptions {
   useShadowDom?: boolean;
@@ -1030,7 +1019,6 @@ export const htmlEnginePlugin: RenderEnginePlugin = {
   canvasTools: HTML_CANVAS_TOOLS,
   buildToolGestureOps: buildHtmlToolGestureOps,
   dropActions: htmlDropActions,
-  aiManifest: HTML_AI_MANIFEST,
   createHost: (ctx) => createHtmlStageHost(ctx),
   createPreviewProvider: () => createHtmlPreviewProvider(),
 };
