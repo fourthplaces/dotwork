@@ -1495,6 +1495,40 @@ public component {comp_name} {{\n\
         Ok(s.workspace.read_text(&format!("pc/{clean}")))
     }
 
+    /// Look up the exact historical `.pc` source matching a `data-pc-lens-base` / `base-hash`
+    /// fingerprint in `pc_rev_history` or `last_flushed_disk_pc`, enabling true 3-way HTML-lens
+    /// merges when a human edits Studio concurrently with an agent's lens round-trip.
+    pub fn find_pc_snapshot_by_lens_hash(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        lens_base_hash: &str,
+    ) -> Result<Option<String>, String> {
+        let guard = self.sessions.read();
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if let Some(hist) = s.pc_rev_history.get(clean) {
+            for (_, src) in hist.iter().rev() {
+                if paperclip_html::lens::compute_lens_base_hash(src) == lens_base_hash {
+                    return Ok(Some(src.clone()));
+                }
+            }
+        }
+        if let Some(pinned) = s.last_flushed_disk_pc.get(clean) {
+            if paperclip_html::lens::compute_lens_base_hash(&pinned.source) == lens_base_hash {
+                return Ok(Some(pinned.source.clone()));
+            }
+        }
+        if let Some(cur) = s.workspace.read_text(&format!("pc/{clean}")) {
+            if paperclip_html::lens::compute_lens_base_hash(&cur) == lens_base_hash {
+                return Ok(Some(cur));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn list_pc_files(
         &self,
         session_id: &str,

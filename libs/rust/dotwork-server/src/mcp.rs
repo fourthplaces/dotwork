@@ -3747,6 +3747,8 @@ export default plugin;
                 if let Some(inbox) = store.unread_room_inbox_summary(&sid) {
                     obj.insert("inbox".to_string(), inbox);
                 }
+                let runtime_errors = store.recent_runtime_errors(&sid, 20);
+                obj.insert("runtimeErrors".to_string(), json!(runtime_errors));
             }
             Ok(ToolReply::json(&brief))
         }
@@ -3794,6 +3796,10 @@ export default plugin;
                     out["lineRange"] = json!([start + 1, end]);
                     out["totalLines"] = json!(lines.len());
                 }
+            }
+            let runtime_errors = store.recent_runtime_errors(&sid, 20);
+            if !runtime_errors.is_empty() {
+                out["runtimeErrors"] = json!(runtime_errors);
             }
             Ok(ToolReply::json(&out))
         }
@@ -3980,6 +3986,14 @@ export default plugin;
                 let current_pc = store
                     .read_pc_file(&sid, &rel_clean)?
                     .ok_or_else(|| format!("pc/{rel_clean} not found for HTML lens slice \"{comp_name}\"."))?;
+                let base_pc = paperclip_html::lens::extract_lens_base_hash(&edited_html)
+                    .and_then(|h| {
+                        store
+                            .find_pc_snapshot_by_lens_hash(&sid, &rel_clean, &h)
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| current_pc.clone());
                 let mut opts = paperclip_html::import::ImportOptions::default();
                 if let Some(tf) = tokens_file.or(Some("tokens.pc")) {
                     let tf_clean = tf.trim_start_matches('/').trim_start_matches("pc/");
@@ -3988,7 +4002,7 @@ export default plugin;
                     }
                 }
                 let lens_res = paperclip_html::lens::apply_html_lens_three_way_for_path(
-                    &current_pc,
+                    &base_pc,
                     &current_pc,
                     &rel_clean,
                     &edited_html,
@@ -4029,6 +4043,7 @@ export default plugin;
                     "file": rel_clean,
                     "componentName": lens_res.component_name,
                     "losslessLens": true,
+                    "mergedThreeWay": lens_res.merged_three_way,
                     "mutationOpCount": lens_res.mutation_ops.len(),
                     "rev": rec.rev,
                     "status": rec.status,

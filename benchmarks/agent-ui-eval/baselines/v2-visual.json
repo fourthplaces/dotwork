@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 2,
+  "mode": "self-test",
+  "visual": true,
+  "ok": true,
+  "elapsedMs": 6442,
+  "mcpStandaloneSurface": {
+    "toolCount": 13,
+    "schemaBytes": 8504,
+    "estimatedTokens": 2126,
+    "toolNames": [
+      "dotwork_context",
+      "dotwork_inspect",
+      "dotwork_verify",
+      "dotwork_apply_slices",
+      "dotwork_project_html",
+      "dotwork_shotgun",
+      "dotwork_refactor",
+      "dotwork_take",
+      "dotwork_kit",
+      "dotwork_scaffold_engine",
+      "dotwork_import_html",
+      "dotwork_point",
+      "dotwork_reply"
+    ]
+  },
+  "track1WebParity": {
+    "settings-card": {
+      "paperclip": {
+        "golden": 100,
+        "flawed": 32,
+        "verifyMs": 1159,
+        "visual": {
+          "available": true,
+          "backend": "chrome-headless",
+          "tileCount": 3,
+          "passedCount": 3,
+          "failedCount": 0,
+          "layoutPassed": true,
+          "overflowCount": 0,
+          "clippedCount": 0,
+          "smallTargets": 0,
+          "zeroSize": 0
+        },
+        "axes": {
+          "validity": 25,
+          "tokens": 20,
+          "a11y": 25,
+          "responsiveDarkMotion": 15,
+          "cascade": 15
+        }
+      },
+      "tailwind": {
+        "golden": 100,
+        "flawed": 29,
+        "axes": {
+          "validity": 25,
+          "tokens": 20,
+          "a11y": 25,
+          "responsiveDarkMotion": 15,
+          "cascade": 15
+        },
+        "brokenSyntaxCaught": true
+      },
+      "stylex": {
+        "golden": 100,
+        "flawed": 37,
+        "axes": {
+          "validity": 25,
+          "tokens": 20,
+          "a11y": 25,
+          "responsiveDarkMotion": 15,
+          "cascade": 15
+        }
+      }
+    },
+    "command-dialog": {
+      "paperclip": {
+        "golden": 100,
+        "flawed": 32,
+        "verifyMs": 1008,
+        "visual": {
+          "available": true,
+          "backend": "chrome-headless",
+          "tileCount": 3,
+          "passedCount": 3,
+          "failedCount": 0,
+          "layoutPassed": true,
+          "overflowCount": 0,
+          "clippedCount": 0,
+          "smallTargets": 0,
+          "zeroSize": 0
+        },
+        "axes": {
+          "validity": 25,
+          "tokens": 20,
+          "a11y": 25,
+          "responsiveDarkMotion": 15,
+          "cascade": 15
+        }
+      },
+      "tailwind": {
+        "golden": 100,
+        "flawed": 36,
+        "axes": {
+          "validity": 25,
+          "tokens": 20,
+          "a11y": 25,
+          "responsiveDarkMotion": 15,
+          "cascade": 15
+        }
+      },
+      "stylex": {
+        "golden": 100,
+        "flawed": 45,
+        "axes": {
+          "validity": 25,
+          "tokens": 20,
+          "a11y": 25,
+          "responsiveDarkMotion": 15,
+          "cascade": 15
+        }
+      }
+    },
+    "pricing-filter-bar": {
+      "paperclip": {
+        "golden": 100,
+        "flawed": 32,
+        "verifyMs": 1017,
+        "visual": {
+          "available": true,
+          "backend": "chrome-headless",
+          "tileCount": 4,
+          "passedCount": 4,
+          "failedCount": 0,
+          "layoutPassed": true,
+          "overflowCount": 0,
+          "clippedCount": 0,
+          "smallTargets": 0,
+          "zeroSize": 0
+        },
+        "axes": {
+          "validity": 25,
+          "tokens": 20,
+          "a11y": 25,
+          "responsiveDarkMotion": 15,
+          "cascade": 15
+        }
+      },
+      "tailwind": {
+        "golden": 100,
+        "flawed": 50,
+        "axes": {
+          "validity": 25,
+          "tokens": 20,
+          "a11y": 25,
+          "responsiveDarkMotion": 15,
+          "cascade": 15
+        }
+      },
+      "stylex": {
+        "golden": 100,
+        "flawed": 51,
+        "axes": {
+          "validity": 25,
+          "tokens": 20,
+          "a11y": 25,
+          "responsiveDarkMotion": 15,
+          "cascade": 15
+        }
+      }
+    }
+  },
+  "track2UniversalMultiTarget": {
+    "task": "multi-target-card",
+    "golden": {
+      "total": 100,
+      "valid": true,
+      "targets": {
+        "html": {
+          "valid": true,
+          "total": 100
+        },
+        "swiftui": {
+          "valid": true,
+          "total": 100
+        },
+        "compose": {
+          "valid": true,
+          "total": 100
+        }
+      }
+    },
+    "flawed": {
+      "total": 50,
+      "valid": false
+    }
+  },
+  "track3BrownfieldEdit": {
+    "task": "day2-settings-upgrade",
+    "golden": {
+      "total": 100,
+      "valid": true
+    },
+    "flawed": {
+      "total": 84,
+      "valid": false
+    }
+  },
+  "track4InteractiveAndMixedMedia": {
+    "hostIntegration": {
+      "task": "interactive-host-card",
+      "golden": {
+        "total": 100,
+        "valid": true,
+        "hostCompiled": true
+      },
+      "flawed": {
+        "total": 70,
+        "valid": false,
+        "hostCompiled": false
+      }
+    },
+    "mixedMedia": {
+      "task": "mixed-media-marker-banner",
+      "golden": {
+        "total": 100,
+        "valid": true
+      },
+      "flawed": {
+        "total": 45,
+        "valid": false
+      }
+    }
+  }
+}

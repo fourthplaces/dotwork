@@ -552,3 +552,488 @@ async fn terrain_e_and_f_inbox_pin_non_autoresolve_and_all_remaining_coding_tool
     .await;
     assert_eq!(pt["result"]["isError"], false, "{pt}");
 }
+
+// ===========================================================================
+// Terrain B2 — Concurrent human Studio edit during HTML lens round-trip
+// proves `find_pc_snapshot_by_lens_hash` recovers the true projection ancestor
+// so both the human's Studio edit AND the agent's HTML lens edit survive.
+// ===========================================================================
+
+#[tokio::test]
+async fn terrain_b2_concurrent_studio_edit_and_html_lens_three_way_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_pc = r#"target html
+
+/**
+ * @frame(x: 100, y: 80, width: 420, height: 220)
+ */
+public component PricingCard {
+  render div(className: "card") {
+    style {
+      display: flex
+      flex-direction: column
+      gap: 12px
+      padding: 20px
+      background: #141824
+      color: #f4f6fb
+      border-radius: 12px
+    }
+    h2 heading {
+      text "Starter"
+    }
+    p subtitle {
+      text "Free forever"
+    }
+  }
+}
+"#;
+    let pc_dir = dir.path().join("pc");
+    std::fs::create_dir_all(&pc_dir).unwrap();
+    std::fs::write(pc_dir.join("app.pc"), app_pc).unwrap();
+
+    let store = make_store();
+    store.set_allowed_roots(vec![dir.path().to_path_buf()]);
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(pc_dir.join("app.pc")),
+            ..Default::default()
+        })
+        .unwrap();
+    let ctx = CallContext::mcp_agent("claude", "Claude", "conn-b2", ToolPolicy::Owner);
+
+    // 1. Agent projects HTML lens at V0 (captures `base-hash` of V0).
+    let proj_rpc = call_tool(
+        &store,
+        ctx.clone(),
+        1,
+        "dotwork_project_html",
+        json!({ "sessionId": sid, "path": "app.pc", "component": "PricingCard" }),
+    )
+    .await;
+    assert_eq!(proj_rpc["result"]["isError"], false, "{proj_rpc}");
+    let proj = parse_reply_json(&proj_rpc);
+    let html_v0 = proj["html"].as_str().expect("projected html");
+    assert!(
+        paperclip_html::lens::extract_lens_base_hash(html_v0).is_some(),
+        "projected html must stamp base-hash: {html_v0}"
+    );
+
+    // 2. While the agent is thinking, a human edits `subtitle` in Studio (V0 -> V1).
+    let human_pc = app_pc.replace("Free forever", "Team plan $19/mo");
+    store
+        .reconcile_batch(
+            &sid,
+            Actor::new("human:craig", ParticipantKind::Human, "Craig"),
+            "Human subtitle edit",
+            None,
+            vec![dotwork_server::StateOp::PcReplace {
+                path: "app.pc".to_string(),
+                content: human_pc,
+            }],
+            dotwork_server::ConflictPolicy::LastWriteWins,
+        )
+        .unwrap();
+
+    // 3. Agent edits `heading` in the stale V0 HTML lens and commits WITHOUT `baseRev`.
+    let edited_html = html_v0.replace("Starter", "Pro Tier");
+    let apply_rpc = call_tool(
+        &store,
+        ctx,
+        2,
+        "dotwork_apply_slices",
+        json!({
+            "sessionId": sid,
+            "file": "app.pc",
+            "slices": [{
+                "name": "PricingCard",
+                "format": "html",
+                "source": edited_html
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(apply_rpc["result"]["isError"], false, "{apply_rpc}");
+    let apply_json = parse_reply_json(&apply_rpc);
+    assert_eq!(
+        apply_json["outcomes"][0]["mergedThreeWay"], true,
+        "expected true 3-way merge using pc_rev_history ancestor: {apply_json}"
+    );
+
+    // 4. Assert BOTH the human's Studio edit AND the agent's HTML lens edit AND `@frame` survived!
+    let final_pc = store.read_pc_file(&sid, "app.pc").unwrap().unwrap();
+    assert!(
+        final_pc.contains("Pro Tier"),
+        "agent HTML lens edit must be applied:\n{final_pc}"
+    );
+    assert!(
+        final_pc.contains("Team plan $19/mo"),
+        "concurrent human Studio edit must NOT be overwritten:\n{final_pc}"
+    );
+    assert!(
+        final_pc.contains("@frame("),
+        "@frame metadata must survive 3-way lens merge:\n{final_pc}"
+    );
+}
+
+// ===========================================================================
+// Terrain H — Real multi-process `Server::start()` HTTP + OS `watch.rs` +
+// real TCP `/mcp` bridge (`X-Dotwork-Profile`, `Mcp-Session-Id`, `_meta.inbox`)
+// and real watcher S1 write-back echo suppression (zero infinite loop).
+// ===========================================================================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terrain_h_real_http_server_and_os_watcher_e2e() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+
+    let dir = tempfile::tempdir().unwrap();
+    let pc_dir = dir.path().join("pc");
+    std::fs::create_dir_all(&pc_dir).unwrap();
+    let app_path = pc_dir.join("app.pc");
+    let initial_pc = r#"target html
+
+public component StatusBar {
+  render div(className: "bar") {
+    style {
+      display: flex
+      gap: 12px
+      padding: 16px
+      background: #10141f
+      color: #f8fafc
+    }
+    span label {
+      text "Online"
+    }
+    span meta {
+      text "v1"
+    }
+  }
+}
+"#;
+    std::fs::write(&app_path, initial_pc).unwrap();
+
+    let mut cfg = dotwork_server::ServerConfig::default();
+    cfg.bind = "127.0.0.1:0".parse().unwrap();
+    cfg.roots = vec![dir.path().to_path_buf()];
+    cfg.poll_interval = Some(std::time::Duration::from_millis(40));
+    let server = dotwork_server::Server::bind(cfg).expect("bind real Server");
+    let addr = server.local_addr();
+    let store = server.sessions().clone();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let srv_task = tokio::spawn(async move {
+        server
+            .serve(async move {
+                let _ = stop_rx.await;
+            })
+            .await;
+    });
+
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(app_path.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Wait briefly for the spawned HTTP server + initial watcher seed tick (40ms) to complete.
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+    // Helper: send a real HTTP POST /mcp with X-Dotwork-Profile: coding
+    let post_mcp = |body: &Value| -> Value {
+        let payload = serde_json::to_string(body).unwrap();
+        let mut stream = TcpStream::connect(addr).expect("connect real axum server");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nX-Dotwork-Profile: coding\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            payload.len(),
+            payload
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut resp = String::new();
+        std::io::Read::read_to_string(&mut stream, &mut resp).unwrap();
+        let (_, json_body) = resp.split_once("\r\n\r\n").expect("http response body");
+        serde_json::from_str(json_body.trim()).unwrap_or_else(|e| panic!("bad json ({e}): {json_body}"))
+    };
+
+    // 1. Real HTTP `tools/list` returns exact 13 coding tools over wire.
+    let list_rpc = post_mcp(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {}
+    }));
+    let tools = list_rpc["result"]["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 13, "HTTP coding profile must expose exact 13 tools");
+
+    // 2. Post an unread human Room message; verify real HTTP tool call piggybacks `_meta.inbox`.
+    let human = Actor::new("human:craig", ParticipantKind::Human, "Craig");
+    store
+        .create_room_thread(
+            &sid,
+            None,
+            None,
+            human.clone(),
+            Some("Please check the status bar contrast".to_string()),
+            None,
+        )
+        .unwrap();
+    let ctx_rpc = post_mcp(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "dotwork_context",
+            "arguments": { "sessionId": sid, "target": "html" }
+        }
+    }));
+    assert_eq!(ctx_rpc["result"]["isError"], false, "{ctx_rpc}");
+    assert_eq!(
+        ctx_rpc["result"]["_meta"]["inbox"]["unreadThreads"], 1,
+        "real HTTP /mcp response must piggyback _meta.inbox: {ctx_rpc}"
+    );
+
+    // 3. If compiled `dotwork` CLI binary is present in target/debug, ALSO drive a real
+    //    spawned `dotwork mcp --url http://127.0.0.1:<port>/mcp` stdio↔HTTP bridge process!
+    let cli_bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/dotwork");
+    if cli_bin.is_file() {
+        let mut child = std::process::Command::new(&cli_bin)
+            .args(["mcp", "--url", &format!("http://{addr}/mcp")])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn dotwork mcp --url");
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+        let mut rpc_call = |req: Value| -> Value {
+            let line = serde_json::to_string(&req).unwrap();
+            writeln!(stdin, "{line}").unwrap();
+            stdin.flush().unwrap();
+            let mut out = String::new();
+            stdout.read_line(&mut out).unwrap();
+            serde_json::from_str(out.trim()).expect("valid bridged json-rpc")
+        };
+
+        let init = rpc_call(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "torture-h", "version": "1.0" }
+            }
+        }));
+        assert!(init["result"]["serverInfo"].is_object(), "{init}");
+
+        let bridged_list = rpc_call(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/list",
+            "params": {}
+        }));
+        assert_eq!(
+            bridged_list["result"]["tools"].as_array().unwrap().len(),
+            13,
+            "bridged stdio->HTTP coding profile must expose exact 13 tools: {bridged_list}"
+        );
+
+        let bridged_ctx = rpc_call(json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "dotwork_context",
+                "arguments": { "sessionId": sid, "target": "html" }
+            }
+        }));
+        assert_eq!(bridged_ctx["result"]["isError"], false, "{bridged_ctx}");
+        assert_eq!(
+            bridged_ctx["result"]["_meta"]["inbox"]["unreadThreads"], 1,
+            "bridged stdio->HTTP must preserve _meta.inbox: {bridged_ctx}"
+        );
+
+        drop(stdin);
+        let _ = child.wait();
+    }
+
+    // 4. Real OS `watch.rs` watcher S1 concurrent Studio flush + stale external disk write
+    //    -> 3-way merge + write-back + echo suppression (rev stabilizes, zero infinite loop!).
+    let studio_pc = initial_pc.replace("\"Online\"", "\"Connected\"");
+    let studio_rec = store
+        .reconcile_batch(
+            &sid,
+            human,
+            "Studio status label update",
+            None,
+            vec![dotwork_server::StateOp::PcReplace {
+                path: "app.pc".to_string(),
+                content: studio_pc,
+            }],
+            dotwork_server::ConflictPolicy::LastWriteWins,
+        )
+        .unwrap();
+    let rev_after_studio = studio_rec.rev;
+
+    // Wait briefly so mtime advances cleanly on macOS HFS+/APFS, then write stale external agent edit.
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    let stale_agent_pc = initial_pc.replace("\"v1\"", "\"v2\"");
+    std::fs::write(&app_path, &stale_agent_pc).unwrap();
+
+    // Poll until real `watch.rs` ingests the external disk edit and merges it (max 2.5s).
+    let mut converged = false;
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if let Ok(Some(mem)) = store.read_pc_file(&sid, "app.pc") {
+            if mem.contains("\"Connected\"") && mem.contains("\"v2\"") {
+                converged = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        converged,
+        "real OS watch.rs must 3-way merge Studio edit + stale external disk write:\n{:?}",
+        store.read_pc_file(&sid, "app.pc")
+    );
+    let disk_after = std::fs::read_to_string(&app_path).unwrap();
+    assert!(
+        disk_after.contains("\"Connected\"") && disk_after.contains("\"v2\""),
+        "merged result must be written back to disk:\n{disk_after}"
+    );
+    let rev_converged = store.snapshot(&sid).unwrap().0;
+    assert!(rev_converged > rev_after_studio);
+
+    // Wait another 400ms and prove echo suppression holds (rev does NOT bounce/loop).
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let rev_stable = store.snapshot(&sid).unwrap().0;
+    assert_eq!(
+        rev_stable, rev_converged,
+        "watch.rs self-echo suppression must keep rev stable after S1 write-back"
+    );
+
+    let _ = stop_tx.send(());
+    let _ = srv_task.await;
+}
+
+// ===========================================================================
+// Terrain I — Phase 3: Plain React/Vite implicit workspace (zero project.json,
+// zero .pc), `oxc` TSX pre-flight validation, SHA-256 optimistic concurrency
+// on `live_draft_save`, and dev Runtime Error Collector -> `dotwork_context`.
+// ===========================================================================
+
+#[tokio::test]
+async fn terrain_i_plain_react_vite_live_bar_oxc_sha256_and_runtime_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_dir = dir.path().join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let app_tsx_path = src_dir.join("App.tsx");
+    let orig_tsx = "export function App() {\n  return <main><h1>Hello Plain Vite</h1></main>;\n}\n";
+    std::fs::write(&app_tsx_path, orig_tsx).unwrap();
+    std::fs::write(
+        dir.path().join("package.json"),
+        r#"{"name":"plain-vite-app","private":true}"#,
+    )
+    .unwrap();
+
+    let store = make_store();
+    store.set_allowed_roots(vec![dir.path().to_path_buf()]);
+
+    // 1. Open plain React/Vite folder with ZERO project.json and ZERO .pc files!
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // 2. Pre-flight `oxc` rejects broken TSX syntax BEFORE mutating draft Take!
+    let broken = store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("code/src/App.tsx".to_string(), "export function App() { return <main><h1>Broken; }\n".to_string())],
+            vec![],
+            "ai",
+            "Broken JSX",
+            None,
+        )
+        .unwrap();
+    assert_eq!(broken["ok"], false, "oxc pre-flight must reject invalid TSX: {broken}");
+    assert!(
+        broken["error"].as_str().unwrap_or("").contains("Pre-flight TSX/JS parse failed"),
+        "expected oxc parse error: {broken}"
+    );
+
+    // 3. Valid TSX draft stages cleanly without touching disk!
+    let updated_tsx = "export function App() {\n  return <main><h1>Hello Draft Take</h1></main>;\n}\n";
+    let staged = store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("code/src/App.tsx".to_string(), updated_tsx.to_string())],
+            vec![],
+            "ai",
+            "Update heading",
+            None,
+        )
+        .unwrap();
+    assert_eq!(staged["ok"], true, "valid TSX must stage cleanly: {staged}");
+    assert_eq!(std::fs::read_to_string(&app_tsx_path).unwrap(), orig_tsx);
+
+    // 4. Simulate concurrent IDE edit to `src/App.tsx` on disk -> SHA-256 optimistic concurrency blocks save!
+    let ide_tsx = "export function App() {\n  return <main><h1>Edited in VS Code</h1></main>;\n}\n";
+    std::fs::write(&app_tsx_path, ide_tsx).unwrap();
+    let conflict_err = store
+        .live_draft_save(&sid, None, None, false, false, "human", "Save draft")
+        .expect_err("must block overwriting concurrent IDE edit without allow_warnings");
+    assert!(
+        conflict_err.contains("Optimistic concurrency conflict"),
+        "expected SHA-256 concurrency error, got: {conflict_err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&app_tsx_path).unwrap(),
+        ide_tsx,
+        "concurrent IDE edit on disk must stay untouched on conflict"
+    );
+
+    // Explicit override (`allow_warnings: true`) succeeds cleanly when user confirms overwrite.
+    let saved = store
+        .live_draft_save(&sid, None, None, true, false, "human", "Confirm save")
+        .unwrap();
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(std::fs::read_to_string(&app_tsx_path).unwrap(), updated_tsx);
+
+    // 5. Dev Runtime Error Collector feeds `dotwork_context` automatically!
+    store
+        .record_runtime_error(
+            &sid,
+            "vite:error",
+            "Failed to resolve import \"./MissingCard.pc\" from \"src/App.tsx\"",
+            Some("src/App.tsx".to_string()),
+            Some(2),
+            Some(1),
+            None,
+        )
+        .unwrap();
+    let ctx = CallContext::mcp_agent("claude", "Claude", "conn-i", ToolPolicy::Owner);
+    let ctx_rpc = call_tool(
+        &store,
+        ctx,
+        1,
+        "dotwork_context",
+        json!({ "sessionId": sid, "target": "html" }),
+    )
+    .await;
+    assert_eq!(ctx_rpc["result"]["isError"], false, "{ctx_rpc}");
+    let ctx_json = parse_reply_json(&ctx_rpc);
+    let errs = ctx_json["runtimeErrors"].as_array().expect("runtimeErrors array");
+    assert_eq!(errs.len(), 1);
+    assert_eq!(errs[0]["kind"], "vite:error");
+    assert!(errs[0]["message"].as_str().unwrap().contains("MissingCard.pc"));
+}

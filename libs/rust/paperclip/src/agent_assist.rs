@@ -691,8 +691,8 @@ fn format_host_call_site(target: &str, comp: &ComponentDecl, file_path: &str) ->
             }
         }
         _ => {
-            let import_path = if file_path.ends_with(".pc") {
-                format!("./{file_path}.tsx")
+            let import_path = if file_path.starts_with("./") || file_path.starts_with("../") {
+                file_path.to_string()
             } else {
                 format!("./{file_path}")
             };
@@ -821,7 +821,7 @@ public component Pill {
         let doc = parse_document(pc, "pill.pc").unwrap();
         let sites = host_call_sites_for_document(&doc, "pill.pc");
         assert_eq!(sites.len(), 1);
-        assert!(sites[0].import_hint.contains("pill.pc.tsx"));
+        assert!(sites[0].import_hint.contains("./pill.pc\""));
         assert!(sites[0].usage.contains("<Pill label=\"New\" tone=\"neutral\" />"));
     }
 

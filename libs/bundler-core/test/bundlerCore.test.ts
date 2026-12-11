@@ -30,6 +30,31 @@ test('stampJsxSourceAttributes stamps hand-written JSX tags and preserves existi
   );
 });
 
+test('stampJsxSourceAttributes AST mode ignores TS generics, comments, template strings, and PascalCase components', () => {
+  const input = [
+    'import { useState } from "react";',
+    '/* <div>comment tag</div> */',
+    'const tpl = `<span>template literal</span>`;',
+    'export function Form() {',
+    '  const [val, setVal] = useState<string>("");',
+    '  const map = new Map<string, number>();',
+    '  return (',
+    '    <CustomCard>',
+    '      <input value={val} />',
+    '    </CustomCard>',
+    '  );',
+    '}',
+  ].join('\n');
+
+  const out = stampJsxSourceAttributes(input, 'src/Form.tsx');
+  assert.ok(out.includes('/* <div>comment tag</div> */'), 'must not corrupt block comments');
+  assert.ok(out.includes('const tpl = `<span>template literal</span>`;'), 'must not corrupt template strings');
+  assert.ok(out.includes('useState<string>("")'), 'must not corrupt TS generics');
+  assert.ok(out.includes('Map<string, number>()'), 'must not corrupt multi-arg TS generics');
+  assert.ok(out.includes('<CustomCard>'), 'must not stamp PascalCase components');
+  assert.ok(out.includes('<input value={val}  data-dw-src="src/Form.tsx:9"/>') || out.includes('<input value={val} data-dw-src="src/Form.tsx:9"/>') || out.includes('data-dw-src="src/Form.tsx:9"'), `must stamp self-closing <input />:\n${out}`);
+});
+
 test('resolveProjectRoot auto-detects nested design/*.dotproj like Mothership', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dw_bundler_root_'));
   try {

@@ -218,6 +218,12 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
           payload?: {
             treeSha256?: string;
             liveCssPatch?: Record<string, string>;
+            message?: {
+              author?: { kind?: string; name?: string };
+              blocks?: Array<{ kind?: string; text?: string }>;
+            };
+            kind?: string;
+            text?: string;
           };
         };
         if (parsed.eventType === 'live_draft_updated') {
@@ -231,6 +237,25 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         ) {
           clearFlightCssPatch();
           void refreshConfig();
+        } else if (parsed.eventType === 'room_message') {
+          const msg = parsed.payload?.message;
+          if (msg?.author?.kind === 'agent') {
+            const replyText = (msg.blocks ?? [])
+              .map((b) => b.text ?? '')
+              .filter(Boolean)
+              .join(' ')
+              .trim();
+            if (replyText) {
+              setPins((prev) => {
+                const idx = prev.findIndex((p) => p.status === 'mcp_queued' || p.status === 'working');
+                if (idx === -1) return prev;
+                return prev.map((p, i) =>
+                  i === idx ? { ...p, status: 'applied', reply: replyText } : p,
+                );
+              });
+              showToast(`${msg.author.name ?? 'Agent'}: ${replyText.slice(0, 96)}`, 'ok');
+            }
+          }
         }
       } catch {
         // ignore non-JSON keepalive
@@ -240,8 +265,9 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
     es.addEventListener('live_draft_updated', onMsg as EventListener);
     es.addEventListener('live_draft_saved', onMsg as EventListener);
     es.addEventListener('live_draft_discarded', onMsg as EventListener);
+    es.addEventListener('room_message', onMsg as EventListener);
     return () => es.close();
-  }, [config?.sessionId, refreshConfig]);
+  }, [config?.sessionId, refreshConfig, showToast]);
 
   // Keyboard shortcuts: Cmd+. / Alt+. arms the bar; Esc disarms cleanly without trapping inputs.
   useEffect(() => {

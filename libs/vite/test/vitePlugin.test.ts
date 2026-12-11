@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { dotwork, validateLocalProxyRequest } from '../src/index.ts';
+import { dotwork, dotworkBuild, dotworkServe, validateLocalProxyRequest } from '../src/index.ts';
 
 function makeFixtureProject(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw_vite_e2e_'));
@@ -49,13 +49,20 @@ test('@dotwork/vite is strictly apply: serve, injects bar, serves virtual Draft 
   const prevHistDir = process.env.DOTWORK_HISTORY_DIR;
   process.env.DOTWORK_HISTORY_DIR = path.join(projectDir, '_history');
 
-  const plugin = dotwork({ project: projectDir, importGitHistory: false });
-  assert.equal(plugin.apply, 'serve', 'plugin MUST be dev-only (0 bytes in vite build)');
+  const plugins = dotwork({ project: projectDir, importGitHistory: false });
+  assert.equal(plugins.length, 2, 'dotwork() returns [servePlugin, buildPlugin]');
+  const [plugin, buildPlugin] = plugins;
+  assert.ok(plugin && buildPlugin);
+  assert.equal(plugin.apply, 'serve', 'serve plugin MUST be dev-only (0 bytes in vite build)');
+  assert.equal(buildPlugin.apply, 'build', 'build plugin MUST be build-only (zero daemon)');
   plugin.configResolved?.({ root: projectDir });
 
   const htmlTags = plugin.transformIndexHtml?.() ?? [];
-  assert.equal(htmlTags.length, 1);
-  assert.equal(htmlTags[0]?.attrs?.src, '/__dotwork/bar.js');
+  assert.equal(htmlTags.length, 2, 'injects dev bridge + Live Design Bar');
+  assert.equal(htmlTags[0]?.attrs?.['data-dotwork-dev-bridge'], '1');
+  assert.ok(htmlTags[0]?.children?.includes("import.meta.hot.on('dotwork:hmr-settled'"));
+  assert.ok(htmlTags[0]?.children?.includes("import.meta.hot.on('vite:error'"));
+  assert.equal(htmlTags[1]?.attrs?.src, '/__dotwork/bar.js');
 
   const stamped = plugin.transform?.(
     'export function Page() { return <div className="x"><button>Go</button></div>; }',
@@ -225,4 +232,57 @@ test('validateLocalProxyRequest blocks cross-origin, cross-port loopback, DNS re
   // Simple CORS text/plain POST rejected
   const textPost = validateLocalProxyRequest(req('POST', { host: '127.0.0.1:5173', 'content-type': 'text/plain', 'content-length': '10' }));
   assert.equal(textPost.ok, false);
+});
+
+test('dotworkBuild compiles direct .pc imports statelessly (zero daemon, zero data-pc-id, content-hash cache invalidates on token edit)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw_vite_build_'));
+  try {
+    const pcDir = path.join(dir, 'pc');
+    fs.mkdirSync(pcDir, { recursive: true });
+    const tokensPath = path.join(pcDir, 'tokens.pc');
+    const buttonPath = path.join(pcDir, 'button.pc');
+    fs.writeFileSync(tokensPath, 'target any\npublic token accent = #2563eb\n');
+    fs.writeFileSync(
+      buttonPath,
+      `target html
+import "./tokens.pc" as t
+
+public component ActionButton {
+  render button root {
+    style {
+      background: t.accent
+      color: #ffffff
+    }
+    span label {
+      text "Launch"
+    }
+  }
+}
+`,
+    );
+
+    const buildPlugin = dotworkBuild({});
+    assert.equal(buildPlugin.apply, 'build');
+    assert.equal(buildPlugin.configureServer, undefined, 'build plugin must NEVER spawn dotwork-serve');
+    assert.equal(buildPlugin.transformIndexHtml, undefined, 'build plugin must NEVER inject Live Design Bar');
+    buildPlugin.configResolved?.({ root: dir });
+
+    const resolvedPc = buildPlugin.resolveId?.('./pc/button.pc', path.join(dir, 'App.tsx'));
+    assert.equal(resolvedPc, buttonPath);
+
+    const tsx = await buildPlugin.load?.(buttonPath);
+    assert.ok(typeof tsx === 'string' && tsx.includes('export const ActionButton'), `emits React TSX: ${tsx?.slice(0, 200)}`);
+    assert.ok(tsx.includes(`${buttonPath}?dotwork-pc-css`), 'imports virtual CSS module');
+    assert.ok(!tsx.includes('data-pc-id'), 'production build TSX must have ZERO data-pc-id dev tags');
+
+    const css = await buildPlugin.load?.(`${buttonPath}?dotwork-pc-css`);
+    assert.ok(typeof css === 'string' && css.includes('#2563eb'), `emits production CSS: ${css}`);
+
+    // Mutate imported `tokens.pc` and verify content-hash closure invalidates cache cleanly!
+    fs.writeFileSync(tokensPath, 'target any\npublic token accent = #10b981\n');
+    const cssUpdated = await buildPlugin.load?.(`${buttonPath}?dotwork-pc-css`);
+    assert.ok(typeof cssUpdated === 'string' && cssUpdated.includes('#10b981'), 'cache invalidates on imported tokens.pc change');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

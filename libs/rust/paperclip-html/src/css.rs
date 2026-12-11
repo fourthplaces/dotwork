@@ -6582,6 +6582,24 @@ fn html_attr_type_for_tag(tag: &str) -> &'static str {
     }
 }
 
+fn html_ref_type_for_tag(tag: &str) -> &'static str {
+    match tag {
+        "a" => "React.RefAttributes<HTMLAnchorElement>",
+        "button" => "React.RefAttributes<HTMLButtonElement>",
+        "dialog" => "React.RefAttributes<HTMLDialogElement>",
+        "form" => "React.RefAttributes<HTMLFormElement>",
+        "img" => "React.RefAttributes<HTMLImageElement>",
+        "input" => "React.RefAttributes<HTMLInputElement>",
+        "label" => "React.RefAttributes<HTMLLabelElement>",
+        "select" => "React.RefAttributes<HTMLSelectElement>",
+        "textarea" => "React.RefAttributes<HTMLTextAreaElement>",
+        "video" => "React.RefAttributes<HTMLVideoElement>",
+        "canvas" => "React.RefAttributes<HTMLCanvasElement>",
+        "svg" => "React.RefAttributes<SVGSVGElement>",
+        _ => "React.RefAttributes<HTMLElement>",
+    }
+}
+
 fn html_element_type_for_tag(tag: &str) -> &'static str {
     match tag {
         "a" => "HTMLAnchorElement",
@@ -7044,8 +7062,9 @@ fn write_base_props_type(
             match kind {
                 NamedTargetKind::HtmlTag(tag) => {
                     let attr_ty = html_attr_type_for_tag(tag);
+                    let ref_ty = html_ref_type_for_tag(tag);
                     out.push_str(&format!(
-                        "  {node_name}?: {{ as?: React.ElementType; className?: string; [dataAttr: `data-${{string}}`]: string | number | boolean | undefined }} & {attr_ty};\n"
+                        "  {node_name}?: {{ as?: React.ElementType; className?: string; [dataAttr: `data-${{string}}`]: string | number | boolean | undefined }} & {attr_ty} & {ref_ty};\n"
                     ));
                 }
                 NamedTargetKind::ComponentRef(comp_name) => {

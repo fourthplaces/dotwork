@@ -860,8 +860,8 @@ impl SessionStore {
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             self.hydrate_persisted_live_draft_if_present(s, &ref_key);
 
-            // 1. Pre-flight validate every touched `.pc` file on a tentative zero-copy TreeView
-            //    BEFORE mutating the draft Take (100% red-screen immunity!).
+            // 1. Pre-flight validate every touched `.pc` AND host `.tsx`/`.jsx`/`.ts`/`.js` file
+            //    BEFORE mutating the draft Take (100% red-screen immunity on both Paperclip and plain React/Vite!).
             {
                 let h = s.workspace.history();
                 let mut tentative = h
@@ -880,6 +880,38 @@ impl SessionStore {
                             "refName": ref_key,
                             "error": format!("Pre-flight validation failed for `{rel}`: {err}"),
                         }));
+                    }
+                }
+                for (ws_path, content) in &normalized_writes {
+                    if !ws_path.starts_with("pc/")
+                        && (ws_path.ends_with(".tsx")
+                            || ws_path.ends_with(".jsx")
+                            || ws_path.ends_with(".ts")
+                            || ws_path.ends_with(".js")
+                            || ws_path.ends_with(".mjs"))
+                    {
+                        if let Err(err) = dotwork_compiler::code_bundler::transpile_tsx_to_esm(ws_path, content) {
+                            return Ok(json!({
+                                "ok": false,
+                                "refName": ref_key,
+                                "error": format!("Pre-flight TSX/JS parse failed for `{ws_path}`: {err}"),
+                            }));
+                        }
+                    }
+                }
+            }
+
+            // Record baseline disk SHA-256 for non-`.pc` host files on first touch in this draft so
+            // `live_draft_save` enforces optimistic concurrency and never clobbers concurrent IDE edits.
+            if let Some(ref root) = s.project_root {
+                for (ws_path, _) in &normalized_writes {
+                    if !ws_path.starts_with("pc/") && !s.draft_disk_baselines.contains_key(ws_path) {
+                        let rel_on_disk = ws_path.strip_prefix("code/").unwrap_or(ws_path.as_str());
+                        let dst = root.join(rel_on_disk);
+                        if let Ok(disk_bytes) = std::fs::read(&dst) {
+                            s.draft_disk_baselines
+                                .insert(ws_path.clone(), super::sha256_hex(&disk_bytes));
+                        }
                     }
                 }
             }
@@ -1110,7 +1142,34 @@ impl SessionStore {
                 _ => {}
             }
 
+            // Optimistic concurrency guard: verify no staged non-`.pc` host file was concurrently
+            // modified on disk since this draft forked (unless `allow_warnings` explicitly overrides).
+            if !allow_warnings {
+                if let Some(ref root) = s.project_root {
+                    for ws_path in &prepared.changed_paths {
+                        if ws_path.starts_with("pc/") {
+                            continue;
+                        }
+                        if let Some(expected_sha) = s.draft_disk_baselines.get(ws_path) {
+                            let rel_on_disk = ws_path.strip_prefix("code/").unwrap_or(ws_path.as_str());
+                            let dst = root.join(rel_on_disk);
+                            if let Ok(cur_bytes) = std::fs::read(&dst) {
+                                let actual_sha = super::sha256_hex(&cur_bytes);
+                                if actual_sha != *expected_sha {
+                                    return Err(format!(
+                                        "Optimistic concurrency conflict: `{rel_on_disk}` changed on disk since draft started (expected sha256 {}, found {}). Re-stage or pass allowWarnings: true to overwrite.",
+                                        &expected_sha[..12.min(expected_sha.len())],
+                                        &actual_sha[..12.min(actual_sha.len())]
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
+            s.draft_disk_baselines.clear();
             let mut written_pc: Vec<(String, String)> = Vec::new();
             let mut removed_pc: Vec<String> = Vec::new();
             let mut disk_written_paths: Vec<String> = Vec::new();
@@ -1286,6 +1345,7 @@ impl SessionStore {
                 }
             };
             let deleted = s.workspace.history_mut().delete_take(&ref_key)?;
+            s.draft_disk_baselines.clear();
             self.persist_live_draft_store_full(s);
             let out = json!({
                 "ok": true,

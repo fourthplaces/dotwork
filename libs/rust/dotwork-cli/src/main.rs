@@ -122,6 +122,7 @@ fn main() -> ExitCode {
         Some("shotgun") => shotgun_cmd::run_shotgun_cli(rest),
         Some("add") => agent_cmd::run_add_cli(rest),
         Some("new") => scaffold_cmd::run_new_cli(rest),
+        Some("pc-compile") => run_pc_compile_cli(rest),
         Some("compile") => run_compile(rest),
         Some("commands") => list_commands(rest),
         Some("check") => check(rest),
@@ -1436,4 +1437,159 @@ fn skin_check(file: &Path) -> Value {
         }
     }
     finish(fields, problems, warnings)
+}
+
+/// Pure, stateless, zero-daemon Paperclip `.pc` -> React TSX + CSS + `.d.ts` compiler
+/// designed for production `vite build` / CI bundlers (zero `data-pc-id` dev tags).
+fn run_pc_compile_cli(args: &[String]) -> u8 {
+    let mut batch_json = false;
+    let mut file_path: Option<PathBuf> = None;
+    let mut css_import: Option<String> = None;
+    let mut token_prefix: Option<String> = None;
+    let mut emit_dts = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--batch-json" => batch_json = true,
+            "--json" => {}
+            "--dts" => emit_dts = true,
+            "--css-import" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    css_import = Some(v.clone());
+                } else {
+                    eprintln!("pc-compile: --css-import requires a value");
+                    return exit::USAGE;
+                }
+            }
+            "--token-prefix" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    token_prefix = Some(v.clone());
+                } else {
+                    eprintln!("pc-compile: --token-prefix requires a value");
+                    return exit::USAGE;
+                }
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("pc-compile: unknown flag `{flag}`");
+                return exit::USAGE;
+            }
+            pos => {
+                file_path = Some(PathBuf::from(pos));
+            }
+        }
+        i += 1;
+    }
+
+    let compile_one = |pc_path: &Path, css_imp: Option<&str>, tok_pfx: Option<&str>, want_dts: bool| -> Value {
+        let graph = match paperclip::PcGraph::load_fs(pc_path) {
+            Ok(g) => g,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "path": pc_path.display().to_string(),
+                    "error": format!("Failed to load `.pc` graph: {e}"),
+                });
+            }
+        };
+        let opts = paperclip_html::HtmlLowerOptions {
+            token_prefix: tok_pfx,
+            ..Default::default()
+        };
+        let lowered = match paperclip_html::lower_html_css_with_options(&graph, &opts) {
+            Ok(l) => l,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "path": pc_path.display().to_string(),
+                    "error": format!("Failed to lower `.pc` to HTML/CSS: {e}"),
+                });
+            }
+        };
+        let resolved_css_import = css_imp
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let stem = pc_path
+                    .file_name()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or("component.pc");
+                format!("./{stem}.css")
+            });
+        let tsx = paperclip_html::emit_react_tsx(&lowered, &resolved_css_import);
+        let mut out = json!({
+            "ok": true,
+            "path": pc_path.display().to_string(),
+            "tsx": tsx,
+            "css": lowered.css,
+            "imports": graph.documents.keys().cloned().collect::<Vec<_>>(),
+        });
+        if want_dts {
+            out["dts"] = Value::String(paperclip_html::emit_react_dts(&lowered));
+        }
+        out
+    };
+
+    if batch_json {
+        let mut raw = String::new();
+        if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw) {
+            eprintln!("pc-compile --batch-json: failed to read stdin: {e}");
+            return exit::COMMAND_ERROR;
+        }
+        let req: Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("pc-compile --batch-json: invalid JSON input: {e}");
+                return exit::USAGE;
+            }
+        };
+        let files = req
+            .get("files")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let req_tok = req
+            .get("tokenPrefix")
+            .and_then(Value::as_str)
+            .or(token_prefix.as_deref());
+        let virtual_css = req
+            .get("cssImportMode")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m == "virtual");
+        let want_dts = req.get("dts").and_then(Value::as_bool).unwrap_or(emit_dts);
+
+        let mut results = Map::new();
+        let mut all_ok = true;
+        for entry in files {
+            let Some(p_str) = entry.as_str() else { continue };
+            let p = PathBuf::from(p_str);
+            let css_imp_owned = if virtual_css {
+                Some(format!("{p_str}?dotwork-pc-css"))
+            } else {
+                None
+            };
+            let res = compile_one(&p, css_imp_owned.as_deref(), req_tok, want_dts);
+            if res.get("ok").and_then(Value::as_bool) != Some(true) {
+                all_ok = false;
+            }
+            results.insert(p_str.to_string(), res);
+        }
+        println!(
+            "{}",
+            json!({
+                "ok": all_ok,
+                "results": results,
+            })
+        );
+        return if all_ok { exit::DONE } else { exit::COMMAND_ERROR };
+    }
+
+    let Some(pc_path) = file_path else {
+        eprintln!("Usage: dotwork pc-compile <file.pc> [--css-import <path>] [--token-prefix <prefix>] [--dts] [--json] | dotwork pc-compile --batch-json");
+        return exit::USAGE;
+    };
+    let out = compile_one(&pc_path, css_import.as_deref(), token_prefix.as_deref(), emit_dts);
+    let ok = out.get("ok").and_then(Value::as_bool) == Some(true);
+    println!("{out}");
+    if ok { exit::DONE } else { exit::COMMAND_ERROR }
 }

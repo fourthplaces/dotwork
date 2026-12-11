@@ -1326,8 +1326,8 @@ impl<'a> SwiftCtx<'a> {
         };
         let vis = if comp.is_public { "public " } else { "" };
         let name = sanitize_swift_type_name(&comp.name);
-        let slots = collect_element_slots(render);
-        let has_slot = !slots.is_empty();
+        let slot_specs = collect_swift_slot_specs(render);
+        let has_slot = !slot_specs.is_empty();
         let override_surface = self.build_override_surface(file, comp);
         let has_overrides = !override_surface.is_empty();
         if has_overrides {
@@ -1376,7 +1376,12 @@ impl<'a> SwiftCtx<'a> {
         }
 
         if has_slot {
-            out.push_str(&format!("{vis}struct {struct_name}<Content: View>: View {{\n"));
+            let generics = slot_specs
+                .iter()
+                .map(|s| format!("{}: View", s.generic_name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("{vis}struct {struct_name}<{generics}>: View {{\n"));
         } else {
             out.push_str(&format!("{vis}struct {struct_name}: View {{\n"));
         }
@@ -1566,10 +1571,16 @@ impl<'a> SwiftCtx<'a> {
             ));
         }
 
-        if has_slot {
-            out.push_str("    private let content: () -> Content\n");
-            init_params.push("@ViewBuilder content: @escaping () -> Content".to_string());
-            init_assigns.push("        self.content = content".to_string());
+        for slot in &slot_specs {
+            out.push_str(&format!(
+                "    private let {}: () -> {}\n",
+                slot.param_name, slot.generic_name
+            ));
+            init_params.push(format!(
+                "@ViewBuilder {}: @escaping () -> {}",
+                slot.param_name, slot.generic_name
+            ));
+            init_assigns.push(format!("        self.{} = {}", slot.param_name, slot.param_name));
         }
 
         // Initializer
@@ -1747,16 +1758,21 @@ impl<'a> SwiftCtx<'a> {
         let no_slot_params: Vec<String> = if has_slot {
             init_params
                 .iter()
-                .take(init_params.len().saturating_sub(1))
+                .take(init_params.len().saturating_sub(slot_specs.len()))
                 .cloned()
                 .collect()
         } else {
             Vec::new()
         };
 
-        // Convenience default-slot extension so `SmartCard(title: "...")` compiles cleanly without a trailing closure!
+        // Convenience default-slot extension so `SmartCard(title: "...")` compiles cleanly without closures!
         if has_slot {
-            out.push_str(&format!("{vis}extension {struct_name} where Content == AnyView {{\n"));
+            let where_clause = slot_specs
+                .iter()
+                .map(|s| format!("{} == AnyView", s.generic_name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("{vis}extension {struct_name} where {where_clause} {{\n"));
             out.push_str(&format!(
                 "    init(\n        {}\n    ) {{\n",
                 no_slot_params.join(",\n        ")
@@ -1764,16 +1780,14 @@ impl<'a> SwiftCtx<'a> {
             if has_overrides {
                 out.push_str("        let _pcActiveVariants: Set<String> = []\n");
             }
-            out.push_str(&format!(
-                "        self.init({}) {{\n            AnyView(\n",
-                forward_args.join(", ")
-            ));
-            if let Some(first_slot) = slots.first() {
-                if first_slot.fallback.is_empty() {
-                    out.push_str("                EmptyView()\n");
+            let mut init_call_parts = forward_args.clone();
+            for slot in &slot_specs {
+                let mut fb_body = String::new();
+                if slot.fallback.is_empty() {
+                    fb_body.push_str("                EmptyView()\n");
                 } else {
-                    out.push_str("                Group {\n");
-                    for child in first_slot.fallback {
+                    fb_body.push_str("                Group {\n");
+                    for child in slot.fallback {
                         self.emit_child_view(
                             file,
                             comp,
@@ -1782,27 +1796,48 @@ impl<'a> SwiftCtx<'a> {
                             &prop_types,
                             &override_surface,
                             None,
-                            out,
+                            &mut fb_body,
                         );
                     }
-                    out.push_str("                }\n");
+                    fb_body.push_str("                }\n");
                 }
-            } else {
-                out.push_str("                EmptyView()\n");
+                init_call_parts.push(format!(
+                    "{}: {{\n            AnyView(\n{}            )\n        }}",
+                    slot.param_name, fb_body
+                ));
             }
-            out.push_str("            )\n        }\n    }\n}\n\n");
+            out.push_str(&format!(
+                "        self.init(\n            {}\n        )\n    }}\n}}\n\n",
+                init_call_parts.join(",\n            ")
+            ));
         }
 
         if let Some(ctrl_name) = controller_name {
             let (generic_decl, base_type, base_call) = if has_slot {
-                let call = if forward_args.is_empty() {
-                    "content: content".to_string()
-                } else {
-                    format!("{}, content: content", forward_args.join(", "))
-                };
-                ("<Content: View>", format!("{struct_name}<Content>"), call)
+                let generics_decl = format!(
+                    "<{}>",
+                    slot_specs
+                        .iter()
+                        .map(|s| format!("{}: View", s.generic_name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                let generics_args = slot_specs
+                    .iter()
+                    .map(|s| s.generic_name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut call_parts = forward_args.clone();
+                for slot in &slot_specs {
+                    call_parts.push(format!("{0}: {0}", slot.param_name));
+                }
+                (
+                    generics_decl,
+                    format!("{struct_name}<{generics_args}>"),
+                    call_parts.join(", "),
+                )
             } else {
-                ("", struct_name.clone(), forward_args.join(", "))
+                (String::new(), struct_name.clone(), forward_args.join(", "))
             };
             out.push_str(&format!("{vis}struct {name}{generic_decl}: View {{\n"));
             for v in &comp.variants {
@@ -1822,7 +1857,12 @@ impl<'a> SwiftCtx<'a> {
                 "    {vis}var body: some View {{\n        {ctrl_name}(base: base)\n    }}\n}}\n\n"
             ));
             if has_slot {
-                out.push_str(&format!("{vis}extension {name} where Content == AnyView {{\n"));
+                let where_clause = slot_specs
+                    .iter()
+                    .map(|s| format!("{} == AnyView", s.generic_name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                out.push_str(&format!("{vis}extension {name} where {where_clause} {{\n"));
                 out.push_str(&format!(
                     "    init(\n        {}\n    ) {{\n        self.base = {struct_name}({})\n    }}\n}}\n\n",
                     no_slot_params.join(",\n        "),
@@ -1892,8 +1932,14 @@ impl<'a> SwiftCtx<'a> {
                 self.emit_node_tracking(file, id, false, indent, out);
                 out.push('\n');
             }
-            ChildNode::Slot { styles, .. } => {
-                out.push_str(&format!("{pad}content()"));
+            ChildNode::Slot { name, styles, .. } => {
+                let is_multi = comp
+                    .render
+                    .as_ref()
+                    .map(|r| collect_swift_slot_specs(r).len() > 1)
+                    .unwrap_or(false);
+                let (slot_param, _) = swift_slot_param_and_generic(name, is_multi);
+                out.push_str(&format!("{pad}{slot_param}()"));
                 for sb in styles {
                     if !sb.variant_combos.is_empty() {
                         continue;
@@ -7381,10 +7427,97 @@ fn swift_keyframe_call(target_val: f64, seg_duration: f64, curve: Option<&Expr>)
     format!("CubicKeyframe({val_s}, duration: {dur_s})")
 }
 
+struct SwiftSlotSpec<'a> {
+    param_name: String,
+    generic_name: String,
+    fallback: &'a [ChildNode],
+}
+
+fn swift_slot_param_and_generic(slot_name: &str, multi_slot: bool) -> (String, String) {
+    if !multi_slot || slot_name.is_empty() || slot_name == "children" {
+        ("content".to_string(), "Content".to_string())
+    } else if slot_name == "body" {
+        // Avoid shadowing SwiftUI `View.body`!
+        ("bodyContent".to_string(), "BodyContent".to_string())
+    } else {
+        (
+            escape_swift_ident(slot_name),
+            format!("{}Content", sanitize_swift_type_name(slot_name)),
+        )
+    }
+}
+
+fn collect_swift_slot_specs(render: &ElementNode) -> Vec<SwiftSlotSpec<'_>> {
+    let raw = collect_element_slots(render);
+    let unique_names: BTreeSet<&str> = raw.iter().map(|s| s.name).collect();
+    let multi_slot = unique_names.len() > 1;
+    let mut seen = BTreeSet::new();
+    let mut named = Vec::new();
+    let mut default_slot = None;
+    for s in raw {
+        let (param_name, generic_name) = swift_slot_param_and_generic(s.name, multi_slot);
+        if !seen.insert(param_name.clone()) {
+            continue;
+        }
+        let spec = SwiftSlotSpec {
+            param_name,
+            generic_name,
+            fallback: s.fallback,
+        };
+        if spec.param_name == "content" {
+            default_slot = Some(spec);
+        } else {
+            named.push(spec);
+        }
+    }
+    if let Some(def) = default_slot {
+        named.push(def);
+    }
+    named
+}
+
 #[cfg(test)]
 mod motion_tests {
     use super::*;
     use paperclip::MemoryFileLoader;
+
+    #[test]
+    fn swiftui_emits_distinct_viewbuilder_params_for_multi_named_slots() {
+        let src = r#"
+target swiftui
+public component ModalShell {
+  prop title: string = "Confirm"
+  render VStack root {
+    slot header {
+      Text { text title }
+    }
+    slot children {
+      Text { text "Body" }
+    }
+    slot footer {
+      Text { text "OK" }
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("modal.pc", src);
+        let graph = PcGraph::load("modal.pc", &loader).unwrap();
+        let swift = compile_swiftui(&graph).unwrap().swift;
+        assert!(
+            swift.contains("public struct ModalShell<HeaderContent: View, FooterContent: View, Content: View>: View"),
+            "missing multi-slot generics:\n{swift}"
+        );
+        assert!(swift.contains("@ViewBuilder header: @escaping () -> HeaderContent"));
+        assert!(swift.contains("@ViewBuilder footer: @escaping () -> FooterContent"));
+        assert!(swift.contains("@ViewBuilder content: @escaping () -> Content"));
+        assert!(swift.contains("header()"));
+        assert!(swift.contains("footer()"));
+        assert!(swift.contains("content()"));
+        assert!(
+            swift.contains("where HeaderContent == AnyView, FooterContent == AnyView, Content == AnyView"),
+            "missing multi-slot convenience default extension:\n{swift}"
+        );
+    }
 
     #[test]
     fn swiftui_lowers_blend_time_keyframe_animator_transition_extends_and_prop_scrub_with_zero_prop_leakage() {

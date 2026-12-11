@@ -165,6 +165,25 @@ pub struct StreamPcBuffer {
     pub updated_at_ms: u64,
 }
 
+/// Bounded dev-only browser/HMR/WebGL runtime error captured by `@dotwork/vite` + Live Design Bar
+/// and surfaced automatically in `dotwork_context` & `dotwork_inspect`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeErrorEntry {
+    pub id: u64,
+    pub kind: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub col: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+    pub at_ms: u64,
+}
+
 /// Pinned per-file Studio flush record (never evicted by the 32-rev `pc_rev_history` ring buffer)
 /// enabling safe 3-way disk merge when an external agent overwrites a file from a stale base while
 /// Studio recently committed & flushed edits.
@@ -265,6 +284,11 @@ pub struct Session {
     /// Bounded ring buffer of durable `SessionEvent`s emitted on this workspace for zero-drop
     /// `Hello` cursor replay across brief disconnects.
     pub durable_log: std::collections::VecDeque<SessionEvent>,
+    /// Bounded ring buffer (last 20) of dev-only browser/HMR/console/WebGL runtime errors.
+    pub runtime_errors: std::collections::VecDeque<RuntimeErrorEntry>,
+    /// Baseline disk SHA-256 digests for non-`.pc` host files staged into a Live Design Bar draft
+    /// (enforces optimistic concurrency on `live_draft_save` so concurrent IDE edits are never clobbered).
+    pub draft_disk_baselines: BTreeMap<String, String>,
     last_style_id: Option<String>,
 }
 
@@ -1460,6 +1484,54 @@ impl SessionStore {
                         engine = Some(target_str.clone());
                     }
                 }
+            } else if src_path.is_dir() && !src_path.join(dotwork_runtime::schema::skin::SKIN_FILE).is_file() {
+                // Implicit plain React / Vite workspace folder mode (zero `project.json` required!).
+                // Loads any `.pc` files under `pc/` if present, and still opens cleanly even with
+                // zero `.pc` files so Live Design Bar, Draft Takes, Runtime Error Collector, and
+                // MCP attach to any Vite/React repo out of the box.
+                let canon_dir = std::fs::canonicalize(src_path).unwrap_or_else(|_| src_path.to_path_buf());
+                project_root = Some(canon_dir.clone());
+                if input.title.is_none() {
+                    if let Some(stem) = canon_dir.file_name().and_then(OsStr::to_str) {
+                        title = stem.to_string();
+                    }
+                }
+                if engine.is_none() {
+                    engine = Some("html".to_string());
+                }
+                let pc_sub = canon_dir.join("pc");
+                if pc_sub.is_dir() {
+                    let mut stack = vec![pc_sub.clone()];
+                    while let Some(dir) = stack.pop() {
+                        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            if p.is_dir() {
+                                stack.push(p);
+                            } else if p.is_file() && p.extension().and_then(OsStr::to_str) == Some("pc") {
+                                if let (Ok(rel), Ok(text)) = (p.strip_prefix(&pc_sub), std::fs::read_to_string(&p)) {
+                                    let key = rel.to_string_lossy().replace('\\', "/");
+                                    let target = paperclip::parse_document(&text, &key)
+                                        .map(|d| d.effective_target().to_string())
+                                        .unwrap_or_else(|_| "html".to_string());
+                                    let stem = p
+                                        .file_stem()
+                                        .and_then(OsStr::to_str)
+                                        .unwrap_or("main")
+                                        .to_string();
+                                    pc_entries.push(PcEntrypoint {
+                                        id: stem.clone(),
+                                        label: stem,
+                                        path: key.clone(),
+                                        target,
+                                        active: pc_entries.is_empty(),
+                                    });
+                                    pc_files.insert(key, text);
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
                 let packed = load_or_compile_source(src_path)?;
                 let stem = src_path
@@ -1684,6 +1756,8 @@ impl SessionStore {
             last_flushed_disk_pc: BTreeMap::new(),
             last_git_head: None,
             durable_log: std::collections::VecDeque::new(),
+            runtime_errors: std::collections::VecDeque::new(),
+            draft_disk_baselines: BTreeMap::new(),
             last_style_id: None,
         };
         session.last_git_head = read_git_head_for_path(
@@ -1734,6 +1808,85 @@ impl SessionStore {
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         Ok((s.rev, s.snapshot_json()))
+    }
+
+    /// Record a dev-only browser/HMR/console/WebGL runtime error onto the session's bounded ring
+    /// buffer (last 20 entries) and broadcast a `runtime_error` event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_runtime_error(
+        &self,
+        session_id: &str,
+        kind: &str,
+        message: &str,
+        source: Option<String>,
+        line: Option<u32>,
+        col: Option<u32>,
+        stack: Option<String>,
+    ) -> Result<RuntimeErrorEntry, String> {
+        let clean_msg: String = message.trim().chars().take(1200).collect();
+        if clean_msg.is_empty() {
+            return Err("Runtime error message cannot be empty.".to_string());
+        }
+        let clean_kind: String = kind
+            .trim()
+            .chars()
+            .take(40)
+            .collect::<String>();
+        let clean_kind = if clean_kind.is_empty() {
+            "error".to_string()
+        } else {
+            clean_kind
+        };
+        let entry = RuntimeErrorEntry {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            kind: clean_kind,
+            message: clean_msg,
+            source: source.map(|s| s.chars().take(300).collect()),
+            line,
+            col,
+            stack: stack.map(|s| s.chars().take(2000).collect()),
+            at_ms: now_epoch_ms(),
+        };
+        let rev = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.runtime_errors.push_back(entry.clone());
+            while s.runtime_errors.len() > 20 {
+                s.runtime_errors.pop_front();
+            }
+            s.rev
+        };
+        self.emit(
+            session_id,
+            "runtime_error",
+            rev,
+            serde_json::to_value(&entry).unwrap_or(Value::Null),
+        );
+        Ok(entry)
+    }
+
+    /// Return the most recent `limit` dev runtime errors for a session (newest last).
+    pub fn recent_runtime_errors(&self, session_id: &str, limit: usize) -> Vec<RuntimeErrorEntry> {
+        let guard = self.sessions.read();
+        let Some(s) = guard.get(session_id) else {
+            return Vec::new();
+        };
+        let n = limit.min(20);
+        let skip = s.runtime_errors.len().saturating_sub(n);
+        s.runtime_errors.iter().skip(skip).cloned().collect()
+    }
+
+    /// Clear recorded dev runtime errors (e.g. after a clean HMR reload).
+    pub fn clear_runtime_errors(&self, session_id: &str) -> Result<usize, String> {
+        let mut guard = self.sessions.write();
+        let s = guard
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let cleared = s.runtime_errors.len();
+        s.runtime_errors.clear();
+        Ok(cleared)
     }
 
     pub fn get_asset(&self, session_id: &str, key: &str) -> Result<Option<Vec<u8>>, String> {

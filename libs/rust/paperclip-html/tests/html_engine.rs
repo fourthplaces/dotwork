@@ -227,8 +227,8 @@ public component StatusToast {
     assert!(tsx.contains("import * as _script_0 from \"./StatusToast.controller\";"));
     assert!(tsx.contains("export type BaseStatusToastProps = {"));
     assert!(tsx.contains("icon?: React.ReactNode;"));
-    assert!(tsx.contains("dismissBtn?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;"));
-    assert!(tsx.contains("docsLink?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.AnchorHTMLAttributes<HTMLAnchorElement>;"));
+    assert!(tsx.contains("dismissBtn?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement> & React.RefAttributes<HTMLButtonElement>;"));
+    assert!(tsx.contains("docsLink?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.AnchorHTMLAttributes<HTMLAnchorElement> & React.RefAttributes<HTMLAnchorElement>;"));
     assert!(tsx.contains("statusBadge?: { as?: React.ElementType; className?: string } & Partial<React.ComponentProps<typeof Badge>>;"));
     assert!(tsx.contains("$$scopeClassName?: string;"));
     assert!(tsx.contains("href={props.docsUrl ?? \"https://dotwork.app\"}"));

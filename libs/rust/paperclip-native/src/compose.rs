@@ -1212,7 +1212,7 @@ impl<'a> ComposeCtx<'a> {
             return;
         };
         let name = pascal_case(&comp.name);
-        let has_slot = !collect_element_slots(render).is_empty();
+        let slot_specs = collect_compose_slot_specs(render);
         let override_surface = self.build_override_surface(file, comp);
         let has_overrides = !override_surface.is_empty();
         if has_overrides {
@@ -1317,6 +1317,9 @@ impl<'a> ComposeCtx<'a> {
                 }
             }
         }
+        for slot in &slot_specs {
+            used_param_idents.insert(slot.param_name.clone());
+        }
         let interaction_surface = self.build_compose_interaction_surface(
             file,
             &comp.name,
@@ -1344,10 +1347,10 @@ impl<'a> ComposeCtx<'a> {
             "Modifier".to_string(),
             Some("Modifier".to_string()),
         ));
-        if has_slot {
-            params.push("    content: @Composable () -> Unit = {}".to_string());
+        for slot in &slot_specs {
+            params.push(format!("    {}: @Composable () -> Unit = {{}}", slot.param_name));
             param_meta.push((
-                "content".to_string(),
+                slot.param_name.clone(),
                 "@Composable () -> Unit".to_string(),
                 Some("{}".to_string()),
             ));
@@ -3167,7 +3170,13 @@ impl<'a> ComposeCtx<'a> {
                     out,
                 );
             }
-            ChildNode::Slot { styles, .. } => {
+            ChildNode::Slot { name, styles, .. } => {
+                let is_multi = comp
+                    .render
+                    .as_ref()
+                    .map(|r| collect_compose_slot_specs(r).len() > 1)
+                    .unwrap_or(false);
+                let slot_call = compose_slot_param_name(name, is_multi);
                 let mut ambient_color: Option<String> = None;
                 let mut link_color: Option<String> = None;
                 let mut text_style_args: Vec<String> = Vec::new();
@@ -3260,11 +3269,11 @@ impl<'a> ComposeCtx<'a> {
                     ));
                 }
                 let inner_body = if providers.is_empty() {
-                    "content()".to_string()
+                    format!("{slot_call}()")
                 } else {
                     self.require_import("androidx.compose.runtime.CompositionLocalProvider");
                     format!(
-                        "CompositionLocalProvider({}) {{\n{pad}    content()\n{pad}}}",
+                        "CompositionLocalProvider({}) {{\n{pad}    {slot_call}()\n{pad}}}",
                         providers.join(", ")
                     )
                 };
@@ -5084,6 +5093,42 @@ fn collect_compose_token_variants(doc: &Document) -> Vec<(Option<String>, &Token
     out
 }
 
+struct ComposeSlotSpec {
+    param_name: String,
+}
+
+fn compose_slot_param_name(slot_name: &str, multi_slot: bool) -> String {
+    if !multi_slot || slot_name.is_empty() || slot_name == "children" {
+        "content".to_string()
+    } else {
+        kt_camel_ident(slot_name)
+    }
+}
+
+fn collect_compose_slot_specs(render: &ElementNode) -> Vec<ComposeSlotSpec> {
+    let raw = collect_element_slots(render);
+    let unique_names: BTreeSet<&str> = raw.iter().map(|s| s.name).collect();
+    let multi_slot = unique_names.len() > 1;
+    let mut seen = BTreeSet::new();
+    let mut named = Vec::new();
+    let mut default_slot = None;
+    for s in raw {
+        let param = compose_slot_param_name(s.name, multi_slot);
+        if !seen.insert(param.clone()) {
+            continue;
+        }
+        if param == "content" {
+            default_slot = Some(ComposeSlotSpec { param_name: param });
+        } else {
+            named.push(ComposeSlotSpec { param_name: param });
+        }
+    }
+    if let Some(def) = default_slot {
+        named.push(def);
+    }
+    named
+}
+
 fn tree_uses_experimental_m3(el: &ElementNode) -> bool {
     if matches!(
         el.tag.as_str(),
@@ -5759,3 +5804,39 @@ fun Modifier.pcInst(id: String): Modifier = this.then(
     }
 )
 "#;
+
+#[cfg(test)]
+mod multi_slot_tests {
+    use super::*;
+    use paperclip::MemoryFileLoader;
+
+    #[test]
+    fn compose_emits_distinct_composable_params_for_multi_named_slots() {
+        let src = r#"
+target compose
+public component ModalShell {
+  prop title: string = "Confirm"
+  render Column root {
+    slot header {
+      Text { text title }
+    }
+    slot children {
+      Text { text "Body" }
+    }
+    slot footer {
+      Text { text "OK" }
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("modal.pc", src);
+        let graph = PcGraph::load("modal.pc", &loader).unwrap();
+        let kt = compile_compose(&graph).unwrap().kotlin;
+        assert!(kt.contains("header: @Composable () -> Unit = {}"), "missing header slot:\n{kt}");
+        assert!(kt.contains("footer: @Composable () -> Unit = {}"), "missing footer slot:\n{kt}");
+        assert!(kt.contains("content: @Composable () -> Unit = {}"), "missing content slot:\n{kt}");
+        assert!(kt.contains("header()"));
+        assert!(kt.contains("footer()"));
+        assert!(kt.contains("content()"));
+    }
+}

@@ -1,5 +1,9 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   connectOrSpawnDaemon,
   DraftOverlayController,
@@ -9,6 +13,8 @@ import {
   type OverlayUpdateEvent,
   type OverlayViewMode,
 } from '@dotwork/bundler-core';
+
+const execFileAsync = promisify(execFile);
 
 export interface EditorHandoffOption {
   mode: 'tab' | 'deeplink' | 'event';
@@ -22,8 +28,10 @@ export interface DotworkViteOptions {
   project?: string;
   /** Optional existing `dotwork-serve` endpoint URL (auto-spawned headlessly if omitted). */
   endpoint?: string;
-  /** Optional explicit `dotwork-serve` binary path. */
+  /** Optional explicit `dotwork-serve` binary path (dev server only). */
   binaryPath?: string;
+  /** Optional explicit stateless `dotwork` CLI binary path (used by `vite build` `.pc` compilation). */
+  cliBinaryPath?: string;
   /** Optional bearer token for authenticated local daemons. */
   token?: string;
   /** Optional CSS token prefix override (e.g. `"dw"`). */
@@ -140,7 +148,7 @@ interface ViteDevServerLike {
 
 export interface DotworkVitePlugin {
   name: string;
-  apply: 'serve';
+  apply: 'serve' | 'build';
   enforce?: 'pre' | 'post';
   configResolved?(config: { root: string }): void;
   configureServer?(server: ViteDevServerLike): Promise<void> | void;
@@ -150,11 +158,152 @@ export interface DotworkVitePlugin {
   transformIndexHtml?(): Array<{
     tag: string;
     attrs?: Record<string, string | boolean>;
+    children?: string;
     injectTo?: 'head' | 'body' | 'head-prepend' | 'body-prepend';
   }>;
 }
 
 const VIRTUAL_PC_CSS_SUFFIX = '?dotwork-pc-css';
+
+interface StatelessPcCompileResult {
+  ok: boolean;
+  tsx?: string;
+  css?: string;
+  error?: string;
+}
+
+function resolveDotworkCliBinary(rootDir: string, options: DotworkViteOptions): string {
+  const candidates: string[] = [];
+  if (options.cliBinaryPath) candidates.push(options.cliBinaryPath);
+  if (process.env.DOTWORK_CLI_BIN) candidates.push(process.env.DOTWORK_CLI_BIN);
+  if (options.binaryPath) {
+    candidates.push(path.join(path.dirname(options.binaryPath), 'dotwork'));
+  }
+  let dir = path.resolve(rootDir);
+  for (let i = 0; i < 8; i += 1) {
+    candidates.push(path.join(dir, 'libs', 'rust', 'target', 'release', 'dotwork'));
+    candidates.push(path.join(dir, 'libs', 'rust', 'target', 'debug', 'dotwork'));
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  const moduleDir = path.dirname(new URL(import.meta.url).pathname);
+  let modWalk = path.resolve(moduleDir);
+  for (let i = 0; i < 6; i += 1) {
+    candidates.push(path.join(modWalk, 'libs', 'rust', 'target', 'release', 'dotwork'));
+    candidates.push(path.join(modWalk, 'libs', 'rust', 'target', 'debug', 'dotwork'));
+    const parent = path.dirname(modWalk);
+    if (parent === modWalk) break;
+    modWalk = parent;
+  }
+  for (const cand of candidates) {
+    if (cand && fs.existsSync(cand)) return cand;
+  }
+  return 'dotwork';
+}
+
+function hashPcClosure(pcAbs: string): string {
+  const hash = crypto.createHash('sha256');
+  const visited = new Set<string>();
+  const stack = [path.resolve(pcAbs)];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    let src = '';
+    try {
+      src = fs.readFileSync(cur, 'utf8');
+    } catch {
+      continue;
+    }
+    hash.update(cur);
+    hash.update('\0');
+    hash.update(src);
+    hash.update('\0');
+    const importRe = /import\s+["']([^"']+\.pc)["']/g;
+    let m: RegExpExecArray | null;
+    while ((m = importRe.exec(src)) !== null) {
+      const target = path.resolve(path.dirname(cur), m[1]!);
+      if (!visited.has(target)) stack.push(target);
+    }
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Pure, stateless production build plugin (`apply: 'build'`).
+ * Compiles direct `*.pc` imports into production React TSX + CSS via `dotwork pc-compile`
+ * with content-hash caching — NEVER spawns `dotwork-serve`, emits zero `data-pc-id` dev tags,
+ * and injects zero Live Design Bar bytes into production bundles.
+ */
+export function dotworkBuild(options: DotworkViteOptions = {}): DotworkVitePlugin {
+  let rootDir = process.cwd();
+  const cache = new Map<string, { hash: string; result: StatelessPcCompileResult }>();
+
+  const compileStateless = async (pcAbs: string): Promise<StatelessPcCompileResult> => {
+    const normalized = path.resolve(pcAbs);
+    const hash = hashPcClosure(normalized);
+    const cached = cache.get(normalized);
+    if (cached && cached.hash === hash) {
+      return cached.result;
+    }
+    const cli = resolveDotworkCliBinary(rootDir, options);
+    const args = ['pc-compile', normalized, '--css-import', `${normalized}${VIRTUAL_PC_CSS_SUFFIX}`, '--json'];
+    if (options.tokenPrefix) {
+      args.push('--token-prefix', options.tokenPrefix);
+    }
+    try {
+      const { stdout } = await execFileAsync(cli, args, { maxBuffer: 16 * 1024 * 1024 });
+      const parsed = JSON.parse(stdout) as StatelessPcCompileResult;
+      cache.set(normalized, { hash, result: parsed });
+      return parsed;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: msg };
+    }
+  };
+
+  return {
+    name: 'dotwork-pc-build',
+    apply: 'build',
+    enforce: 'pre',
+
+    configResolved(config) {
+      rootDir = config.root;
+    },
+
+    resolveId(source, importer) {
+      if (source.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
+        return source;
+      }
+      if (source.endsWith('.pc') && importer) {
+        const importerDir = path.dirname(importer.split('?')[0]!);
+        return path.resolve(importerDir, source);
+      }
+      return null;
+    },
+
+    async load(id) {
+      if (id.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
+        const pcAbs = id.slice(0, -VIRTUAL_PC_CSS_SUFFIX.length);
+        const compiled = await compileStateless(pcAbs);
+        if (!compiled.ok) {
+          throw new Error(`Dotwork build compile failed for ${pcAbs}: ${compiled.error ?? 'unknown error'}`);
+        }
+        return compiled.css ?? '';
+      }
+      const cleanId = id.split('?')[0]!;
+      if (cleanId.endsWith('.pc')) {
+        const compiled = await compileStateless(cleanId);
+        if (!compiled.ok) {
+          throw new Error(`Dotwork build compile failed for ${cleanId}: ${compiled.error ?? 'unknown error'}`);
+        }
+        return compiled.tsx ?? '';
+      }
+      return null;
+    },
+  };
+}
 
 async function readRequestBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -173,7 +322,16 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 }
 
 /**
- * Batteries-included dev-only Vite plugin for the Embedded Dotwork Live Design Bar.
+ * Batteries-included Vite plugin pair for Dotwork:
+ * - `dotworkServe` (`apply: 'serve'`): Live Design Bar, Draft Take HMR, JSX source stamping, local proxy
+ * - `dotworkBuild` (`apply: 'build'`): Stateless zero-daemon `.pc` production compiler (0 dev bytes!)
+ */
+export function dotwork(options: DotworkViteOptions = {}): DotworkVitePlugin[] {
+  return [dotworkServe(options), dotworkBuild(options)];
+}
+
+/**
+ * Dev-only Vite plugin (`apply: 'serve'`) for the Embedded Dotwork Live Design Bar.
  *
  * Strictly `apply: 'serve'` (zero bytes in `vite build`):
  * - Auto-attaches or spawns a headless `dotwork-serve` scoped to the repo
@@ -183,7 +341,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
  * - Injects the closed Shadow-DOM `<dotwork-design-bar>` at `/__dotwork/bar.js`
  * - Proxies `/__dotwork/api/*` on the dev server's own origin (multi-project localhost isolation)
  */
-export function dotwork(options: DotworkViteOptions = {}): DotworkVitePlugin {
+export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugin {
   let rootDir = process.cwd();
   let daemon: DaemonHandle | null = null;
   let overlay: DraftOverlayController | null = null;
@@ -566,15 +724,102 @@ export function dotwork(options: DotworkViteOptions = {}): DotworkVitePlugin {
 
     transformIndexHtml() {
       if (options.injectBar === false) return [];
+      const devBridgeJs = `
+(function () {
+  if (window.__dwDevBridgeInstalled) return;
+  window.__dwDevBridgeInstalled = true;
+  let sessionIdPromise = null;
+  const getSessionId = () => {
+    if (!sessionIdPromise) {
+      sessionIdPromise = fetch('/__dotwork/config')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => (d && typeof d.sessionId === 'string' ? d.sessionId : null))
+        .catch(() => null);
+    }
+    return sessionIdPromise;
+  };
+  let sentCount = 0;
+  const reportError = (payload) => {
+    if (!payload || !payload.message || sentCount >= 40) return;
+    sentCount += 1;
+    try {
+      window.dispatchEvent(new CustomEvent('dotwork:runtime-error', { detail: payload }));
+    } catch {}
+    void getSessionId().then((sid) => {
+      if (!sid) return;
+      void fetch('/__dotwork/api/sessions/' + encodeURIComponent(sid) + '/runtime-errors', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    });
+  };
+  window.addEventListener('error', (ev) => {
+    reportError({
+      kind: 'window.onerror',
+      message: ev.message || String(ev.error || 'Uncaught error'),
+      source: ev.filename || undefined,
+      line: ev.lineno || undefined,
+      col: ev.colno || undefined,
+      stack: ev.error && ev.error.stack ? String(ev.error.stack) : undefined,
+    });
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const r = ev.reason;
+    reportError({
+      kind: 'unhandledrejection',
+      message: r && r.message ? String(r.message) : String(r || 'Unhandled promise rejection'),
+      stack: r && r.stack ? String(r.stack) : undefined,
+    });
+  });
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args) => {
+    origConsoleError(...args);
+    const msg = args.map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
+    if (msg && !msg.includes('/__dotwork/')) {
+      reportError({ kind: 'console.error', message: msg.slice(0, 1000) });
+    }
+  };
+  window.addEventListener('webglcontextcreationerror', (ev) => {
+    reportError({ kind: 'webgl', message: (ev && ev.statusMessage) || 'WebGL context creation failed' });
+  }, true);
+  if (import.meta.hot) {
+    import.meta.hot.on('dotwork:hmr-settled', (detail) => {
+      sentCount = 0;
+      window.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail }));
+    });
+    import.meta.hot.on('vite:error', (payload) => {
+      const err = payload && payload.err ? payload.err : {};
+      reportError({
+        kind: 'vite:error',
+        message: err.message || 'Vite HMR transform error',
+        source: err.id || (err.loc && err.loc.file) || undefined,
+        line: err.loc && err.loc.line ? Number(err.loc.line) : undefined,
+        col: err.loc && err.loc.column ? Number(err.loc.column) : undefined,
+        stack: err.frame || err.stack || undefined,
+      });
+    });
+  }
+})();
+`;
       return [
+        {
+          tag: 'script',
+          attrs: {
+            type: 'module',
+            'data-dotwork-dev-bridge': '1',
+          } as Record<string, string | boolean>,
+          children: devBridgeJs,
+          injectTo: 'head' as const,
+        },
         {
           tag: 'script',
           attrs: {
             type: 'module',
             src: '/__dotwork/bar.js',
             'data-dotwork-live-bar': '1',
-          },
-          injectTo: 'body',
+          } as Record<string, string | boolean>,
+          injectTo: 'body' as const,
         },
       ];
     },

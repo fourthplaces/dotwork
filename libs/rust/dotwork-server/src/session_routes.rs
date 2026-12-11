@@ -277,6 +277,12 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         )
         .route("/api/dotwork/sessions/{id}/code", get(list_code_files))
         .route(
+            "/api/dotwork/sessions/{id}/runtime-errors",
+            get(get_runtime_errors)
+                .post(post_runtime_error)
+                .delete(delete_runtime_errors),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/code/{*path}",
             get(read_code_file).put(write_code_file),
         )
@@ -4624,6 +4630,66 @@ async fn live_feedback_queue(
         &headers,
     )
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeErrorBody {
+    #[serde(default)]
+    kind: String,
+    message: String,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    line: Option<u32>,
+    #[serde(default)]
+    col: Option<u32>,
+    #[serde(default)]
+    stack: Option<String>,
+}
+
+async fn get_runtime_errors(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let errors = store.recent_runtime_errors(&id, 20);
+    (StatusCode::OK, Json(json!({ "ok": true, "runtimeErrors": errors })))
+}
+
+async fn post_runtime_error(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(body): Json<RuntimeErrorBody>,
+) -> impl IntoResponse {
+    match store.record_runtime_error(
+        &id,
+        &body.kind,
+        &body.message,
+        body.source,
+        body.line,
+        body.col,
+        body.stack,
+    ) {
+        Ok(entry) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "entry": entry,
+                "count": store.recent_runtime_errors(&id, 20).len(),
+            })),
+        ),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+    }
+}
+
+async fn delete_runtime_errors(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match store.clear_runtime_errors(&id) {
+        Ok(cleared) => (StatusCode::OK, Json(json!({ "ok": true, "cleared": cleared }))),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))),
+    }
 }
 
 #[cfg(test)]

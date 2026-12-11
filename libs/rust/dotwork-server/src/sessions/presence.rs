@@ -527,7 +527,7 @@ impl SessionStore {
         let Some(chrome) = discover_headless_chrome_bin() else {
             return Ok(None);
         };
-        let (entry_path, mut pc_files) = {
+        let (entry_path, mut pc_files, session_root_dir) = {
             let guard = self.sessions.read();
             let Some(s) = guard.get(session_id) else {
                 return Ok(None);
@@ -539,7 +539,14 @@ impl SessionStore {
                 .find(|e| e.active && e.target.eq_ignore_ascii_case("html"))
                 .or_else(|| s.pc_entries.iter().find(|e| e.target.eq_ignore_ascii_case("html")))
                 .map(|e| e.path.clone());
-            (entry, files)
+            let root_dir = s.source_path.as_ref().and_then(|p| {
+                if p.is_dir() {
+                    Some(p.clone())
+                } else {
+                    p.parent().map(|pp| pp.to_path_buf())
+                }
+            });
+            (entry, files, root_dir)
         };
         let mut target_entry = entry_path;
         if let Some(overrides) = pc_overrides {
@@ -577,13 +584,22 @@ impl SessionStore {
         if cases.is_empty() {
             return Ok(None);
         }
-        let (html_doc, sheet_w, sheet_h) =
+        let (mut html_doc, sheet_w, sheet_h) =
             paperclip_html::emit_html_matrix_sheet(&lowered, &cases, &entry);
 
         let is_candidate = pc_overrides.is_some_and(|m| !m.is_empty());
-        let html_bytes = Arc::new(html_doc.into_bytes());
+        let tmp_dir = tempfile::tempdir().map_err(|e| format!("capture tempdir: {e}"))?;
 
-        // Serve matrix HTML over an ephemeral loopback listener (zero `file://`, zero cross-file bypass).
+        // Bundle any mounted custom web engines via `oxc` + `surface-runtime.js` for parity with CLI `visual_matrix.rs`.
+        let (has_custom_engines, bundle_errors) = if let Some(ref root) = session_root_dir {
+            prepare_server_matrix_custom_engines(root, &lowered, tmp_dir.path(), &mut html_doc)
+        } else {
+            (false, Vec::new())
+        };
+        std::fs::write(tmp_dir.path().join("matrix.html"), html_doc.as_bytes())
+            .map_err(|e| format!("write matrix.html: {e}"))?;
+
+        // Serve `tmp_dir` over an ephemeral loopback listener (zero `file://`, zero cross-file bypass).
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| format!("bind loopback capture server: {e}"))?;
@@ -591,24 +607,59 @@ impl SessionStore {
             .local_addr()
             .map_err(|e| format!("loopback local_addr: {e}"))?;
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let html_for_srv = html_bytes.clone();
+        let serve_root = tmp_dir.path().to_path_buf();
         let srv_handle = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = &mut shutdown_rx => break,
                     accept_res = listener.accept() => {
                         let Ok((mut sock, _)) = accept_res else { break };
-                        let body = html_for_srv.clone();
+                        let root = serve_root.clone();
                         tokio::spawn(async move {
                             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                            let mut req_buf = [0u8; 1024];
-                            let _ = sock.read(&mut req_buf).await;
-                            let hdr = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                body.len()
-                            );
-                            let _ = sock.write_all(hdr.as_bytes()).await;
-                            let _ = sock.write_all(&body).await;
+                            let mut req_buf = [0u8; 2048];
+                            let n = sock.read(&mut req_buf).await.unwrap_or(0);
+                            let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                            let raw_path = req_str
+                                .lines()
+                                .next()
+                                .and_then(|l| l.split_whitespace().nth(1))
+                                .unwrap_or("/matrix.html");
+                            let clean = raw_path
+                                .split('?')
+                                .next()
+                                .unwrap_or("/matrix.html")
+                                .trim_start_matches('/');
+                            let clean = if clean.is_empty() { "matrix.html" } else { clean };
+                            if clean.contains("..") {
+                                let _ = sock
+                                    .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                    .await;
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+                            let file_path = root.join(clean);
+                            if let Ok(body) = std::fs::read(&file_path) {
+                                let mime = if clean.ends_with(".js") || clean.ends_with(".mjs") {
+                                    "application/javascript; charset=utf-8"
+                                } else if clean.ends_with(".json") {
+                                    "application/json; charset=utf-8"
+                                } else if clean.ends_with(".css") {
+                                    "text/css; charset=utf-8"
+                                } else {
+                                    "text/html; charset=utf-8"
+                                };
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = sock.write_all(hdr.as_bytes()).await;
+                                let _ = sock.write_all(&body).await;
+                            } else {
+                                let _ = sock
+                                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                    .await;
+                            }
                             let _ = sock.shutdown().await;
                         });
                     }
@@ -616,29 +667,38 @@ impl SessionStore {
             }
         });
 
-        let tmp_dir = tempfile::tempdir().map_err(|e| format!("capture tempdir: {e}"))?;
         let profile_dir = tmp_dir.path().join("chrome-profile");
         let out_png = tmp_dir.path().join("capture.png");
         let url = format!("http://{addr}/matrix.html");
 
-        // 1. Capture live browser DOM layout oracle (`#dw-matrix-report`) over loopback (8s timeout).
+        let mut base_chrome_args: Vec<String> = vec![
+            "--headless=new".to_string(),
+            "--no-first-run".to_string(),
+            "--no-default-browser-check".to_string(),
+            format!("--virtual-time-budget={}", if has_custom_engines { 1600 } else { 1200 }),
+            format!("--user-data-dir={}", profile_dir.display()),
+            format!("--window-size={sheet_w},{sheet_h}"),
+        ];
+        if has_custom_engines {
+            base_chrome_args.extend([
+                "--enable-webgl".to_string(),
+                "--use-gl=angle".to_string(),
+                "--use-angle=swiftshader-webgl".to_string(),
+                "--enable-unsafe-swiftshader".to_string(),
+            ]);
+        } else {
+            base_chrome_args.push("--disable-gpu".to_string());
+        }
+
+        // 1. Capture live browser DOM layout & custom-engine sentinel (`#dw-matrix-report` + `#dw-engine-report`) over loopback (8s timeout).
         let mut dump_cmd = tokio::process::Command::new(&chrome);
         dump_cmd
-            .args([
-                "--headless=new",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-gpu",
-                "--virtual-time-budget=1200",
-                &format!("--user-data-dir={}", profile_dir.display()),
-                &format!("--window-size={sheet_w},{sheet_h}"),
-                "--dump-dom",
-                &url,
-            ])
+            .args(&base_chrome_args)
+            .args(["--dump-dom", &url])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        let layout_report = match tokio::time::timeout(
+        let mut layout_report = match tokio::time::timeout(
             std::time::Duration::from_secs(8),
             dump_cmd.output(),
         )
@@ -646,27 +706,45 @@ impl SessionStore {
         {
             Ok(Ok(out)) if out.status.success() => {
                 let dom = String::from_utf8_lossy(&out.stdout);
-                extract_matrix_report_json_from_dom(&dom)
+                let mut rep = extract_matrix_report_json_from_dom(&dom);
+                let eng = extract_dom_json_script(&dom, "dw-engine-report");
+                if has_custom_engines || !bundle_errors.is_empty() || eng.is_some() {
+                    let eng_passed = eng
+                        .as_ref()
+                        .and_then(|e| e.get("passed").and_then(|v| v.as_bool()))
+                        .unwrap_or(!has_custom_engines)
+                        && bundle_errors.is_empty();
+                    if let Some(Value::Object(ref mut map)) = rep {
+                        if let Some(e) = eng {
+                            map.insert("engineReport".to_string(), e);
+                        }
+                        if !bundle_errors.is_empty() {
+                            map.insert("engineBundleErrors".to_string(), json!(bundle_errors));
+                        }
+                        if !eng_passed {
+                            let prev = map.get("failedCount").and_then(|v| v.as_u64()).unwrap_or(0);
+                            map.insert("failedCount".to_string(), json!(prev.max(1)));
+                        }
+                    }
+                }
+                rep
             }
             _ => None,
         };
+        if layout_report.is_none() && !bundle_errors.is_empty() {
+            layout_report = Some(json!({
+                "failedCount": 1,
+                "engineBundleErrors": bundle_errors,
+            }));
+        }
 
         // 2. Capture crisp real-browser PNG contact sheet over loopback (8s timeout).
         let mut cmd = tokio::process::Command::new(&chrome);
-        cmd.args([
-            "--headless=new",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-gpu",
-            "--virtual-time-budget=1200",
-            &format!("--user-data-dir={}", profile_dir.display()),
-            &format!("--window-size={sheet_w},{sheet_h}"),
-            &format!("--screenshot={}", out_png.display()),
-            &url,
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
+        cmd.args(&base_chrome_args)
+            .args([&format!("--screenshot={}", out_png.display()), &url])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
 
         let run_res = tokio::time::timeout(std::time::Duration::from_secs(8), cmd.status()).await;
         let _ = shutdown_tx.send(());
@@ -698,11 +776,150 @@ impl SessionStore {
 }
 
 fn extract_matrix_report_json_from_dom(dom: &str) -> Option<Value> {
-    let marker = "id=\"dw-matrix-report\"";
-    let idx = dom.find(marker)?;
+    extract_dom_json_script(dom, "dw-matrix-report")
+}
+
+fn extract_dom_json_script(dom: &str, script_id: &str) -> Option<Value> {
+    let marker = format!("id=\"{script_id}\"");
+    let idx = dom.find(&marker)?;
     let after_open = dom[idx..].find('>')? + idx + 1;
     let end = dom[after_open..].find("</script>")? + after_open;
     serde_json::from_str::<Value>(dom[after_open..end].trim()).ok()
+}
+
+fn collect_server_mounted_custom_engines(
+    node: &paperclip_html::HtmlNode,
+    out: &mut BTreeMap<String, String>,
+) {
+    match node {
+        paperclip_html::HtmlNode::MountedTarget {
+            target,
+            source_file,
+            children,
+            ..
+        } => {
+            if !matches!(target.as_str(), "dotwork/skin" | "dotwork/brushwork" | "html") {
+                out.entry(target.clone())
+                    .or_insert_with(|| source_file.clone());
+            }
+            for ch in children {
+                collect_server_mounted_custom_engines(ch, out);
+            }
+        }
+        paperclip_html::HtmlNode::Element { children, .. } => {
+            for ch in children {
+                collect_server_mounted_custom_engines(ch, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn prepare_server_matrix_custom_engines(
+    root: &Path,
+    lowered: &paperclip_html::HtmlCssOutput,
+    tmp_dir: &Path,
+    html_doc: &mut String,
+) -> (bool, Vec<Value>) {
+    let mut targets = BTreeMap::new();
+    for comp in &lowered.components {
+        collect_server_mounted_custom_engines(&comp.root, &mut targets);
+    }
+    if targets.is_empty() {
+        return (false, Vec::new());
+    }
+
+    let engines_out_dir = tmp_dir.join("engines");
+    let _ = std::fs::create_dir_all(&engines_out_dir);
+    let mut bundle_errors = Vec::new();
+    let mut manifest_engines = serde_json::Map::new();
+
+    for (target_id, source_file) in &targets {
+        let scene_path = root.join(source_file);
+        let Some(engine_dir) = scene_path.parent() else {
+            continue;
+        };
+        let entry_name = ["engine.ts", "engine.tsx", "engine.js", "engine.mjs"]
+            .into_iter()
+            .find(|name| engine_dir.join(name).is_file());
+        let Some(entry_name) = entry_name else {
+            continue;
+        };
+        let mut engine_files = BTreeMap::new();
+        if let Ok(entries) = std::fs::read_dir(engine_dir) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    if let (Some(fname), Ok(content)) = (
+                        p.file_name().and_then(|s| s.to_str()),
+                        std::fs::read_to_string(&p),
+                    ) {
+                        if matches!(
+                            p.extension().and_then(|e| e.to_str()),
+                            Some("ts" | "tsx" | "js" | "mjs" | "json" | "glsl" | "wgsl")
+                        ) {
+                            engine_files.insert(fname.to_string(), content);
+                        }
+                    }
+                }
+            }
+        }
+        let bundled = dotwork_compiler::code_bundler::bundle_code_entry(
+            &engine_files,
+            entry_name,
+            dotwork_compiler::code_bundler::BundleTarget::WebEsm,
+        );
+        let rel_engine = engine_dir
+            .join(entry_name)
+            .strip_prefix(root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| entry_name.to_string());
+        if !bundled.ok {
+            for d in bundled.diagnostics {
+                bundle_errors.push(json!({
+                    "target": target_id,
+                    "phase": "bundle",
+                    "file": d.file.unwrap_or_else(|| rel_engine.clone()),
+                    "line": d.line,
+                    "column": d.column,
+                    "message": d.message,
+                }));
+            }
+            continue;
+        }
+        let slug: String = target_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let out_js = engines_out_dir.join(format!("{slug}.mjs"));
+        if std::fs::write(&out_js, &bundled.js).is_ok() {
+            manifest_engines.insert(
+                target_id.clone(),
+                json!({
+                    "url": format!("./engines/{slug}.mjs"),
+                    "sourceFile": rel_engine,
+                }),
+            );
+        }
+    }
+
+    if manifest_engines.is_empty() && bundle_errors.is_empty() {
+        return (false, Vec::new());
+    }
+
+    let runtime_js = include_str!("../../assets/surface-runtime.js");
+    let _ = std::fs::write(tmp_dir.join("surface-runtime.js"), runtime_js);
+    let manifest_json = serde_json::to_string(&json!({ "engines": manifest_engines }))
+        .unwrap_or_else(|_| "{\"engines\":{}}".to_string());
+    let inject = format!(
+        "\n<script type=\"application/json\" id=\"dw-matrix-engines\">{manifest_json}</script>\n<script type=\"module\" src=\"./surface-runtime.js\"></script>\n"
+    );
+    if let Some(pos) = html_doc.rfind("</body>") {
+        html_doc.insert_str(pos, &inject);
+    } else {
+        html_doc.push_str(&inject);
+    }
+    (true, bundle_errors)
 }
 
 fn discover_headless_chrome_bin() -> Option<PathBuf> {
