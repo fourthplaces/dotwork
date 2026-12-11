@@ -430,6 +430,7 @@ async fn paperclip_verify_captures_filmstrip_png_and_supports_standalone_files()
                     contact_sheet_png: Some(sheet),
                     metrics: Some(metrics),
                     source: "headless-verify".into(),
+                    layout_report: None,
                 })
             })
         }

@@ -3837,6 +3837,7 @@ export default plugin;
                 .get("slices")
                 .and_then(Value::as_array)
                 .ok_or_else(|| "dotwork_apply_slices requires a `slices` array.".to_string())?;
+            let mut lens_slices: Vec<(Option<String>, String, String)> = Vec::new();
             let mut slices_by_file: std::collections::BTreeMap<
                 Option<String>,
                 Vec<dotwork_paperclip::slice::UiSliceSpec>,
@@ -3860,6 +3861,13 @@ export default plugin;
                     check_pc_path(f)?;
                 }
                 let fmt = item.get("format").and_then(Value::as_str);
+                if take_id.is_none()
+                    && fmt == Some("html")
+                    && source_raw.contains("data-pc-id")
+                {
+                    lens_slices.push((slice_file, name, source_raw.to_string()));
+                    continue;
+                }
                 let slice_target = item
                     .get("target")
                     .and_then(Value::as_str)
@@ -3958,6 +3966,75 @@ export default plugin;
             let mut outcomes = Vec::new();
             let mut foundation_once = foundation;
             let mut latest_rev = 0u64;
+
+            // Lossless `data-pc-id` HTML lens slices: diff into granular `MutationOp`s via
+            // `SessionReconciler` so `@frame`, `style extends`, `transition`, scripts, and mounted
+            // custom engines suffer 0% attrition!
+            for (opt_file, comp_name, edited_html) in lens_slices {
+                let rel_clean = opt_file
+                    .as_deref()
+                    .unwrap_or("app.pc")
+                    .trim_start_matches('/')
+                    .trim_start_matches("pc/")
+                    .to_string();
+                let current_pc = store
+                    .read_pc_file(&sid, &rel_clean)?
+                    .ok_or_else(|| format!("pc/{rel_clean} not found for HTML lens slice \"{comp_name}\"."))?;
+                let mut opts = paperclip_html::import::ImportOptions::default();
+                if let Some(tf) = tokens_file.or(Some("tokens.pc")) {
+                    let tf_clean = tf.trim_start_matches('/').trim_start_matches("pc/");
+                    if let Ok(Some(tok_src)) = store.read_pc_file(&sid, tf_clean) {
+                        opts.tokens = paperclip_html::import::TokenCatalog::from_tokens_pc(&tok_src);
+                    }
+                }
+                let lens_res = paperclip_html::lens::apply_html_lens_three_way_for_path(
+                    &current_pc,
+                    &current_pc,
+                    &rel_clean,
+                    &edited_html,
+                    Some(&comp_name),
+                    &opts,
+                )?;
+                let state_ops: Vec<crate::reconciler::StateOp> = if !lens_res.mutation_ops.is_empty() {
+                    lens_res
+                        .mutation_ops
+                        .iter()
+                        .cloned()
+                        .map(|op| crate::reconciler::StateOp::Pc {
+                            path: rel_clean.clone(),
+                            op,
+                        })
+                        .collect()
+                } else {
+                    vec![crate::reconciler::StateOp::PcReplace {
+                        path: rel_clean.clone(),
+                        content: lens_res.pc_source.clone(),
+                    }]
+                };
+                let policy = if base_rev.is_some() {
+                    crate::reconciler::ConflictPolicy::RejectOnConflict
+                } else {
+                    crate::reconciler::ConflictPolicy::LastWriteWins
+                };
+                let rec = store.reconcile_batch(
+                    &sid,
+                    ctx.actor.clone(),
+                    &format!("HTML lens slice ({comp_name})"),
+                    base_rev,
+                    state_ops,
+                    policy,
+                )?;
+                latest_rev = rec.rev;
+                outcomes.push(json!({
+                    "file": rel_clean,
+                    "componentName": lens_res.component_name,
+                    "losslessLens": true,
+                    "mutationOpCount": lens_res.mutation_ops.len(),
+                    "rev": rec.rev,
+                    "status": rec.status,
+                }));
+            }
+
             for (opt_file, specs) in slices_by_file {
                 let req = crate::UpsertUiSlicesRequest {
                     target: default_target.map(str::to_string),
@@ -3965,6 +4042,19 @@ export default plugin;
                     tokens_file: tokens_file.map(str::to_string),
                     foundation: foundation_once.take(),
                     slices: specs,
+                    base_rev,
+                };
+                let outcome = store.upsert_ui_slices(&sid, req, ctx.actor.clone())?;
+                latest_rev = outcome.rev;
+                outcomes.push(serde_json::to_value(outcome).unwrap_or(Value::Null));
+            }
+            if let Some(found) = foundation_once.take() {
+                let req = crate::UpsertUiSlicesRequest {
+                    target: default_target.map(str::to_string),
+                    file: default_file.map(str::to_string),
+                    tokens_file: tokens_file.map(str::to_string),
+                    foundation: Some(found),
+                    slices: Vec::new(),
                     base_rev,
                 };
                 let outcome = store.upsert_ui_slices(&sid, req, ctx.actor.clone())?;
@@ -4590,6 +4680,7 @@ async fn handle_paperclip_verify(
     let mut captured_png: Option<Vec<u8>> = None;
     let mut image_source = "none".to_string();
     let mut capture_metrics: Option<Value> = None;
+    let mut layout_report: Option<Value> = None;
     let mut visual_skipped_stale_candidate = false;
     if capture_visual {
         if let Some(ref sid) = session_id {
@@ -4647,6 +4738,7 @@ async fn handle_paperclip_verify(
                     visual_skipped_stale_candidate = true;
                 } else {
                     capture_metrics = serde_json::to_value(&cap.metrics).ok();
+                    layout_report = cap.layout_report;
                     if let Some(png) = cap.contact_sheet_png {
                         captured_png = Some(png);
                         image_source = cap.source;
@@ -4743,6 +4835,25 @@ async fn handle_paperclip_verify(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("paperclip_verify")
         .to_string();
+    let layout_passed: Option<bool> = if image_source.starts_with("headless-chrome") {
+        // Fail closed when headless Chrome ran without emitting `#dw-matrix-report`.
+        Some(
+            layout_report
+                .as_ref()
+                .and_then(|r| r.get("failedCount").and_then(Value::as_u64))
+                .is_some_and(|n| n == 0),
+        )
+    } else {
+        layout_report
+            .as_ref()
+            .and_then(|r| r.get("failedCount").and_then(Value::as_u64))
+            .map(|n| n == 0)
+    };
+    let visual_passed = if capture_visual {
+        Some(captured_png.is_some() && layout_passed.unwrap_or(true))
+    } else {
+        None
+    };
     let receipt = dotwork_mcp_schema::VerificationReceipt::for_source(
         &clean_path,
         &target,
@@ -4750,11 +4861,7 @@ async fn handle_paperclip_verify(
         true,
         0,
         warning_count,
-        if capture_visual {
-            Some(captured_png.is_some())
-        } else {
-            None
-        },
+        visual_passed,
     );
     let trajectory_logged = crate::trajectory::maybe_log_trajectory(
         explicit_traj.as_deref(),
@@ -4770,7 +4877,7 @@ async fn handle_paperclip_verify(
     .map(|p| p.to_string_lossy().to_string());
 
     let payload = json!({
-        "ok": true,
+        "ok": layout_passed.unwrap_or(true),
         "valid": true,
         "stage": "verified",
         "path": clean_path,
@@ -4791,6 +4898,8 @@ async fn handle_paperclip_verify(
         "visualAvailable": captured_png.is_some(),
         "imageSource": image_source,
         "captureMetrics": capture_metrics,
+        "layoutReport": layout_report,
+        "layoutPassed": layout_passed,
         "verificationReceipt": receipt,
         "staged": staged_variation_id.is_some(),
         "variationId": staged_variation_id,

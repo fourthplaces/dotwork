@@ -503,6 +503,9 @@ pub struct CaptureOutput {
     pub contact_sheet_png: Option<Vec<u8>>,
     pub metrics: Option<MotionMetrics>,
     pub source: String,
+    /// Optional structured browser DOM layout oracle report (`#dw-matrix-report`: overflow,
+    /// clipping, `<44px` touch targets, `failedCount`) captured by headless Chrome.
+    pub layout_report: Option<Value>,
 }
 
 pub type CaptureFuture<'a> = Pin<Box<dyn Future<Output = Result<CaptureOutput, String>> + Send + 'a>>;
@@ -730,6 +733,7 @@ impl LiveStudioBridge {
                 contact_sheet_png: Some(single),
                 metrics: None,
                 source: "live-studio".to_string(),
+                layout_report: None,
             });
         }
         let (sheet, metrics) = crate::filmstrip::stitch_contact_sheet(&frames, 420)?;
@@ -738,6 +742,7 @@ impl LiveStudioBridge {
             contact_sheet_png: Some(sheet),
             metrics: Some(metrics),
             source: "live-studio".to_string(),
+            layout_report: None,
         })
     }
 }

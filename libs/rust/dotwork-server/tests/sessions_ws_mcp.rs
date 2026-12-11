@@ -290,6 +290,7 @@ async fn mcp_live_eyes_motion_filmstrip_locks_and_staged_variations() {
                     contact_sheet_png: Some(sheet),
                     metrics: Some(metrics),
                     source: "headless-test".into(),
+                    layout_report: None,
                 })
             })
         }

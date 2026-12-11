@@ -1200,6 +1200,58 @@ fn execute_coding_tool_offline(
                 .ok_or_else(|| "dotwork_apply_slices requires `slices` array.".to_string())?;
             let mut written_files = Vec::new();
             let mut committed = Vec::new();
+            let mut foundation_updated = false;
+            let mut tokens_src_for_slices: Option<String> = None;
+
+            // Merge optional `themeTokens` into `tokensFile` (default sibling `tokens.pc`) offline.
+            let tokens_rel = args
+                .get("tokensFile")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    let parent = Path::new(default_file).parent().unwrap_or_else(|| Path::new(""));
+                    if parent.as_os_str().is_empty() {
+                        "tokens.pc".to_string()
+                    } else {
+                        parent.join("tokens.pc").to_string_lossy().replace('\\', "/")
+                    }
+                });
+            let tokens_full = resolve_cli_path(&cfg.cwd, &tokens_rel);
+            let existing_tokens = std::fs::read_to_string(&tokens_full).ok();
+            if let Some(tok_obj) = args.get("themeTokens").and_then(Value::as_object) {
+                let mut theme_tokens = std::collections::BTreeMap::new();
+                for (k, v) in tok_obj {
+                    if let Some(s) = v.as_str() {
+                        theme_tokens.insert(k.clone(), s.to_string());
+                    }
+                }
+                if !theme_tokens.is_empty() {
+                    let foundation = dotwork_paperclip::slice::UiFoundationSpec {
+                        target: Some("any".to_string()),
+                        theme_tokens,
+                        dark_overrides: std::collections::BTreeMap::new(),
+                        imports: Vec::new(),
+                    };
+                    if let Some(merged_tokens) = dotwork_paperclip::slice::merge_ui_foundation(
+                        existing_tokens.as_deref(),
+                        &tokens_rel,
+                        &foundation,
+                    )? {
+                        if let Some(parent) = tokens_full.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        std::fs::write(&tokens_full, &merged_tokens)
+                            .map_err(|e| format!("failed to write {}: {e}", tokens_full.display()))?;
+                        foundation_updated = true;
+                        written_files.push(tokens_rel.clone());
+                        tokens_src_for_slices = Some(merged_tokens);
+                    }
+                }
+            }
+            if tokens_src_for_slices.is_none() {
+                tokens_src_for_slices = existing_tokens;
+            }
+
             for item in raw_slices {
                 let slice_name = item
                     .get("name")
@@ -1254,11 +1306,15 @@ fn execute_coding_tool_offline(
                     variants: std::collections::BTreeMap::new(),
                     imports: Vec::new(),
                 };
+                let mut pc_context = std::collections::BTreeMap::new();
+                if let Some(ref ts) = tokens_src_for_slices {
+                    pc_context.insert(tokens_rel.clone(), ts.clone());
+                }
                 let compiled = dotwork_paperclip::slice::compile_ui_slice(
                     &spec,
-                    None,
+                    tokens_src_for_slices.as_deref(),
                     target,
-                    &std::collections::BTreeMap::new(),
+                    &pc_context,
                 )?;
                 let existing = std::fs::read_to_string(&full_path)
                     .unwrap_or_else(|_| format!("target {target}\n"));
@@ -1278,6 +1334,7 @@ fn execute_coding_tool_offline(
             }
             Ok(text_block(&json!({
                 "ok": true,
+                "foundationUpdated": foundation_updated,
                 "files": written_files,
                 "committedComponents": committed,
             })))

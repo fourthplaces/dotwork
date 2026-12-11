@@ -512,6 +512,7 @@ impl SessionStore {
                 contact_sheet_png: Some(png),
                 metrics: None,
                 source: "cached-preview".to_string(),
+                layout_report: None,
             })
         } else {
             Err("No live Studio canvas attached and no cached preview available yet. Open this project in Dotwork Studio first.".to_string())
@@ -620,6 +621,37 @@ impl SessionStore {
         let out_png = tmp_dir.path().join("capture.png");
         let url = format!("http://{addr}/matrix.html");
 
+        // 1. Capture live browser DOM layout oracle (`#dw-matrix-report`) over loopback (8s timeout).
+        let mut dump_cmd = tokio::process::Command::new(&chrome);
+        dump_cmd
+            .args([
+                "--headless=new",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-gpu",
+                "--virtual-time-budget=1200",
+                &format!("--user-data-dir={}", profile_dir.display()),
+                &format!("--window-size={sheet_w},{sheet_h}"),
+                "--dump-dom",
+                &url,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let layout_report = match tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            dump_cmd.output(),
+        )
+        .await
+        {
+            Ok(Ok(out)) if out.status.success() => {
+                let dom = String::from_utf8_lossy(&out.stdout);
+                extract_matrix_report_json_from_dom(&dom)
+            }
+            _ => None,
+        };
+
+        // 2. Capture crisp real-browser PNG contact sheet over loopback (8s timeout).
         let mut cmd = tokio::process::Command::new(&chrome);
         cmd.args([
             "--headless=new",
@@ -660,8 +692,17 @@ impl SessionStore {
             contact_sheet_png: Some(png),
             metrics: None,
             source: source.to_string(),
+            layout_report,
         }))
     }
+}
+
+fn extract_matrix_report_json_from_dom(dom: &str) -> Option<Value> {
+    let marker = "id=\"dw-matrix-report\"";
+    let idx = dom.find(marker)?;
+    let after_open = dom[idx..].find('>')? + idx + 1;
+    let end = dom[after_open..].find("</script>")? + after_open;
+    serde_json::from_str::<Value>(dom[after_open..end].trim()).ok()
 }
 
 fn discover_headless_chrome_bin() -> Option<PathBuf> {

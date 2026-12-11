@@ -1492,3 +1492,134 @@ emit = ["compose"]
 
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn terrain_g_offline_stdio_13_tool_torture_suite() {
+    let work = scratch("mcp-torture-offline");
+    std::fs::create_dir_all(work.join("pc")).unwrap();
+    std::fs::write(
+        work.join("dotwork.toml"),
+        "[paperclip]\ndirs = [\"pc\"]\n",
+    )
+    .unwrap();
+
+    let mut child = Command::new(bin())
+        .args(["mcp", "--standalone", "--worktree", work.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn standalone dotwork mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    let mut call = |id: u64, name: &str, arguments: Value| -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        });
+        writeln!(stdin, "{}", serde_json::to_string(&req).unwrap()).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("json-rpc response")
+    };
+
+    // 1. Offline dotwork_apply_slices merges themeTokens into tokens.pc AND writes .pc slice!
+    let slice_res = call(
+        1,
+        "dotwork_apply_slices",
+        json!({
+            "file": "pc/card.pc",
+            "target": "html",
+            "themeTokens": { "surface": "#0f172a", "ink": "#f8fafc" },
+            "slices": [{
+                "name": "HeroCard",
+                "format": "pc",
+                "frame": [40, 40, 360, 200],
+                "source": "public component HeroCard {\n  render article root {\n    style {\n      background: #0f172a\n      color: #f8fafc\n      padding: 16px\n      transition: transform 200ms ease\n    }\n    h2 title { text \"Alpha\" }\n  }\n}"
+            }]
+        }),
+    );
+    assert_eq!(slice_res["result"]["isError"], json!(false), "{slice_res}");
+    assert!(work.join("pc/tokens.pc").is_file(), "themeTokens must create pc/tokens.pc offline");
+    let tok_text = std::fs::read_to_string(work.join("pc/tokens.pc")).unwrap();
+    assert!(tok_text.contains("public token surface"));
+
+    // 2. Lossless offline HTML lens round-trip: dotwork_project_html -> edit -> dotwork_apply_slices(format: "html")
+    let proj_res = call(
+        2,
+        "dotwork_project_html",
+        json!({ "path": "pc/card.pc", "component": "HeroCard" }),
+    );
+    assert_eq!(proj_res["result"]["isError"], json!(false), "{proj_res}");
+    let proj_json: Value = serde_json::from_str(proj_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let edited_html = proj_json["html"].as_str().unwrap().replace("Alpha", "Omega");
+    let apply_html = call(
+        3,
+        "dotwork_apply_slices",
+        json!({
+            "file": "pc/card.pc",
+            "slices": [{ "name": "HeroCard", "format": "html", "source": edited_html }]
+        }),
+    );
+    assert_eq!(apply_html["result"]["isError"], json!(false), "{apply_html}");
+    let card_pc = std::fs::read_to_string(work.join("pc/card.pc")).unwrap();
+    assert!(card_pc.contains("Omega"), "HTML lens edit lost:\n{card_pc}");
+    assert!(card_pc.contains("@frame(x: 40, y: 40, width: 360, height: 200)"), "@frame lost offline:\n{card_pc}");
+    assert!(card_pc.contains("transition:"), "transition lost offline:\n{card_pc}");
+
+    // 3. Offline cross-file dotwork_refactor (renameComponent updates both pc/card.pc and pc/app.pc!)
+    std::fs::write(
+        work.join("pc/app.pc"),
+        "target html\nimport \"./card.pc\" as c\npublic component App {\n  render div page {\n    c.HeroCard {}\n  }\n}\n",
+    )
+    .unwrap();
+    let ref_res = call(
+        4,
+        "dotwork_refactor",
+        json!({
+            "op": "renameComponent",
+            "file": "pc/card.pc",
+            "oldName": "HeroCard",
+            "newName": "FeatureCard"
+        }),
+    );
+    assert_eq!(ref_res["result"]["isError"], json!(false), "{ref_res}");
+    assert!(std::fs::read_to_string(work.join("pc/card.pc")).unwrap().contains("FeatureCard"));
+    assert!(std::fs::read_to_string(work.join("pc/app.pc")).unwrap().contains("c.FeatureCard"));
+
+    // 4. Offline 2-strike StallBreaker + computeHeal via dotwork_verify
+    let broken_src = "target html\nimport \"./tokens.pc\" as t\npublic component Broken {\n  render div root {\n    style { background: t.surfce; color: t.ink }\n    text \"x\"\n  }\n}\n";
+    let v1: Value = serde_json::from_str(
+        call(5, "dotwork_verify", json!({ "path": "pc/broken.pc", "source": broken_src }))["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v1["valid"], json!(false));
+    assert!(v1.get("stallDirective").is_none());
+    let v2: Value = serde_json::from_str(
+        call(6, "dotwork_verify", json!({ "path": "pc/broken.pc", "source": broken_src }))["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert!(v2["stallDirective"].as_str().is_some_and(|s| s.contains("Stall circuit-breaker")));
+    let v3: Value = serde_json::from_str(
+        call(7, "dotwork_verify", json!({ "path": "pc/broken.pc", "source": broken_src, "computeHeal": true }))["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v3["valid"], json!(true), "{v3}");
+    assert_eq!(v3["verificationReceipt"]["valid"], json!(true));
+
+    // 5. Offline dotwork_context, dotwork_kit, dotwork_scaffold_engine, dotwork_import_html
+    assert_eq!(call(8, "dotwork_context", json!({ "target": "html" }))["result"]["isError"], json!(false));
+    assert_eq!(call(9, "dotwork_kit", json!({ "action": "list" }))["result"]["isError"], json!(false));
+    assert_eq!(call(10, "dotwork_scaffold_engine", json!({ "name": "neon-grid", "surface": "2d" }))["result"]["isError"], json!(false));
+    assert!(work.join("engines/neon-grid/schema.json").is_file());
+    assert_eq!(call(11, "dotwork_import_html", json!({ "html": "<div class=\"p-4\">Hi</div>", "component": "Mini" }))["result"]["isError"], json!(false));
+
+    drop(stdin);
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&work);
+}
