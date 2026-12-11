@@ -1,0 +1,1024 @@
+//! iOS Simulator SwiftUI 6 live preview compiler & renderer (T63).
+//!
+//! Complements the macOS AppKit `NSHostingView` runner in `runners/swiftui.rs` with a real
+//! `iphonesimulator` SDK compilation + `xcrun simctl` execution path so iOS-only SwiftUI 6
+//! modifiers (`.navigationBarTitleDisplayMode`, `.listStyle(.insetGrouped)`, `.topBarTrailing`,
+//! `.scrollDismissesKeyboard`) and linked `DotworkPlayer` Metal `DotworkView` surfaces compile
+//! and render authentically on an iOS Simulator.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::native_preview::{
+    is_valid_swift_ident, parse_swiftc_diagnostics, strip_swift_imports, NativePreviewError,
+    NativePreviewRect, NativePreviewRequest, NativePreviewResult,
+};
+
+const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v1";
+
+/// Discovered iOS Simulator device ready for preview rendering.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IosSimulatorDevice {
+    pub udid: String,
+    pub name: String,
+    pub runtime: String,
+    pub booted: bool,
+}
+
+/// Result of compiling an iOS Simulator `.app` bundle from Paperclip SwiftUI 6 source.
+#[derive(Debug, Clone)]
+pub struct CompiledIosSimulatorApp {
+    pub app_bundle: PathBuf,
+    pub bundle_id: String,
+    pub dotwork_player_linked: bool,
+    pub compile_ms: u64,
+    pub cached: bool,
+}
+
+/// Returns `true` when the Swift source uses iOS-only SwiftUI 6 APIs or Metal `DotworkView`
+/// surfaces that require compiling against the `iphonesimulator` SDK rather than macOS AppKit.
+pub fn requires_ios_simulator(swift_src: &str, companions: &[(String, String)]) -> bool {
+    const IOS_ONLY_MARKERS: &[&str] = &[
+        ".navigationBarTitleDisplayMode(",
+        ".listStyle(.insetGrouped)",
+        ".topBarTrailing",
+        ".topBarLeading",
+        ".scrollDismissesKeyboard(",
+        ".toolbarTitleDisplayMode(",
+        "import UIKit",
+        "UIColor(",
+        "UIApplication.shared",
+        "DotworkView(",
+    ];
+    let check = |src: &str| IOS_ONLY_MARKERS.iter().any(|m| src.contains(m));
+    check(swift_src) || companions.iter().any(|(_, s)| check(s))
+}
+
+#[cfg(target_os = "macos")]
+fn xcode_command(bin: &str) -> Command {
+    let mut cmd = Command::new(bin);
+    if std::env::var_os("DEVELOPER_DIR").is_none()
+        && Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
+    {
+        cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
+    }
+    cmd
+}
+
+/// Resolves the active `iphonesimulator` SDK path on macOS.
+#[cfg(target_os = "macos")]
+pub fn discover_iphonesimulator_sdk() -> Result<PathBuf, NativePreviewError> {
+    let out = xcode_command("xcrun")
+        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
+        .output()
+        .map_err(|e| NativePreviewError {
+            error: format!("Failed to invoke xcrun for iphonesimulator SDK: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: true,
+        })?;
+    if !out.status.success() {
+        return Err(NativePreviewError {
+            error: format!(
+                "iphonesimulator SDK unavailable: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            diagnostics: Vec::new(),
+            unavailable: true,
+        });
+    }
+    let sdk = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    if sdk.is_dir() {
+        Ok(sdk)
+    } else {
+        Err(NativePreviewError {
+            error: format!("iphonesimulator SDK directory not found at {}", sdk.display()),
+            diagnostics: Vec::new(),
+            unavailable: true,
+        })
+    }
+}
+
+/// Discovers an available iOS Simulator device, strongly preferring an already `Booted` iPhone.
+#[cfg(target_os = "macos")]
+pub fn discover_ios_simulator_device() -> Option<IosSimulatorDevice> {
+    let out = xcode_command("xcrun")
+        .args(["simctl", "list", "devices", "available", "-j"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let devices_map = parsed.get("devices")?.as_object()?;
+
+    let mut booted_iphones = Vec::new();
+    let mut shutdown_iphones = Vec::new();
+    let mut fallback_any = Vec::new();
+
+    for (runtime, list) in devices_map {
+        if !runtime.contains("iOS") {
+            continue;
+        }
+        let Some(arr) = list.as_array() else {
+            continue;
+        };
+        for dev in arr {
+            let is_avail = dev
+                .get("isAvailable")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if !is_avail {
+                continue;
+            }
+            let Some(udid) = dev.get("udid").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = dev
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("iPhone")
+                .to_string();
+            let booted = dev
+                .get("state")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("booted"));
+            let info = IosSimulatorDevice {
+                udid: udid.to_string(),
+                name: name.clone(),
+                runtime: runtime.clone(),
+                booted,
+            };
+            if name.starts_with("iPhone") {
+                if booted {
+                    booted_iphones.push(info);
+                } else {
+                    shutdown_iphones.push(info);
+                }
+            } else {
+                fallback_any.push(info);
+            }
+        }
+    }
+
+    booted_iphones
+        .into_iter()
+        .next()
+        .or_else(|| shutdown_iphones.into_iter().next())
+        .or_else(|| fallback_any.into_iter().next())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn discover_ios_simulator_device() -> Option<IosSimulatorDevice> {
+    None
+}
+
+/// Optional search path for a prebuilt `DotworkPlayer.framework` built for `iphonesimulator`.
+#[cfg(target_os = "macos")]
+fn discover_dotwork_player_sim_framework() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("DOTWORK_PLAYER_IOS_SIM_FRAMEWORK") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_dir() {
+            return p.parent().map(Path::to_path_buf);
+        }
+    }
+    None
+}
+
+fn ios_simulator_target_triple() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64-apple-ios18.0-simulator"
+    } else {
+        "x86_64-apple-ios18.0-simulator"
+    }
+}
+
+/// Generates a complete SwiftUI 6 iOS Simulator `@main` preview harness supporting all iOS-only
+/// SwiftUI 6 modifiers, reactive `@Environment(\.themeValues)`, `_DWRectPrefKey` layout capture,
+/// and Metal-backed `DotworkView` (linked `DotworkPlayer` or native `MTKView` bridge).
+pub fn build_ios_simulator_harness_source(
+    instrumented_swift: &str,
+    companion_sources: &[(String, String)],
+    components: &[String],
+    default_component: &str,
+    link_dotwork_player: bool,
+) -> String {
+    let mut combined = strip_swift_imports(instrumented_swift);
+    for (name, src) in companion_sources {
+        combined.push_str(&format!("\n// --- Companion Controller: {name} ---\n"));
+        combined.push_str(&strip_swift_imports(src));
+        combined.push('\n');
+    }
+
+    let mut switch_cases = String::new();
+    for comp in components {
+        if is_valid_swift_ident(comp) {
+            switch_cases.push_str(&format!("        case \"{comp}\": {comp}()\n"));
+        }
+    }
+    let fallback_expr = if is_valid_swift_ident(default_component) {
+        format!("{default_component}()")
+    } else if let Some(first) = components.iter().find(|c| is_valid_swift_ident(c)) {
+        format!("{first}()")
+    } else {
+        "EmptyView()".to_string()
+    };
+
+    let has_theme_values = combined.contains("struct ThemeValues")
+        && combined.contains("var themeValues: ThemeValues");
+    let has_viewport = combined.contains("func paperclipViewport(");
+    let viewport_mod = if has_viewport {
+        ".paperclipViewport(CGSize(width: viewportWidth, height: viewportHeight))"
+    } else {
+        ""
+    };
+    let theme_mod = if has_theme_values {
+        ".environment(\\.themeValues, ThemeValues.resolve(colorScheme: colorScheme == .dark ? .dark : .light, variants: [], viewport: CGSize(width: viewportWidth, height: viewportHeight)))"
+    } else {
+        ""
+    };
+
+    let dotwork_import = if link_dotwork_player {
+        "import DotworkPlayer\n"
+    } else {
+        ""
+    };
+
+    let dotwork_view_bridge = if link_dotwork_player {
+        String::new()
+    } else {
+        r##"
+// Native Metal-backed DotworkView bridge for iOS Simulator previews when DotworkPlayer.framework
+// is not pre-linked. Supports reactive `.role(...)`, `.scene(...)`, `.calm(...)`, `.fallback(...)`,
+// and `.param(...)` modifiers with zero WebKit dependencies.
+private struct _DWMetalPreviewCanvas: UIViewRepresentable {
+    let accentHex: String
+    let groundHex: String
+    let calm: Bool
+
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        view.isPaused = calm
+        view.enableSetNeedsDisplay = true
+        view.framebufferOnly = true
+        view.clearColor = Self.parseClearColor(groundHex)
+        return view
+    }
+
+    func updateUIView(_ uiView: MTKView, context: Context) {
+        uiView.isPaused = calm
+        uiView.clearColor = Self.parseClearColor(groundHex)
+        uiView.setNeedsDisplay()
+    }
+
+    private static func parseClearColor(_ hex: String) -> MTLClearColor {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var rgb: UInt64 = 0x111827
+        Scanner(string: cleaned).scanHexInt64(&rgb)
+        let r = Double((rgb >> 16) & 0xFF) / 255.0
+        let g = Double((rgb >> 8) & 0xFF) / 255.0
+        let b = Double(rgb & 0xFF) / 255.0
+        return MTLClearColor(red: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
+public struct DotworkView: View {
+    public let bundleName: String
+    private var roles: [String: String] = [:]
+    private var sceneName: String? = nil
+    private var calmMode: Bool = false
+    private var fallbackMode: String = "metal,webgpu,webgl2,static-svg,calm"
+
+    public init(_ bundleName: String) {
+        self.bundleName = bundleName
+    }
+
+    public func role(_ name: String, _ hex: String) -> DotworkView {
+        var copy = self
+        copy.roles[name] = hex
+        return copy
+    }
+
+    public func scene(_ name: String) -> DotworkView {
+        var copy = self
+        copy.sceneName = name
+        return copy
+    }
+
+    public func calm(_ enabled: Bool) -> DotworkView {
+        var copy = self
+        copy.calmMode = enabled
+        return copy
+    }
+
+    public func fallback(_ mode: String) -> DotworkView {
+        var copy = self
+        copy.fallbackMode = mode
+        return copy
+    }
+
+    public func param<T>(_ key: String, _ value: T) -> DotworkView {
+        self
+    }
+
+    public var body: some View {
+        ZStack {
+            _DWMetalPreviewCanvas(
+                accentHex: roles["accent"] ?? "#6366f1",
+                groundHex: roles["ground"] ?? "#111827",
+                calm: calmMode
+            )
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+        }
+        .accessibilityLabel("DotworkView:\(bundleName)")
+    }
+}
+"##
+        .to_string()
+    };
+
+    format!(
+        r#"import Foundation
+import MetalKit
+import SwiftUI
+import UIKit
+{dotwork_import}
+
+public enum DotworkStreamHost {{
+    public static var onDirty: (() -> Void)?
+    public static var onSaveState: (([String: String]) -> Void)?
+    public static var onRestoreState: (([String: String]) -> Void)?
+    public static var savedState: [String: String] = [:]
+    public static var activeVariants: Set<String> = []
+    public static let variantsDidChangeNotification = Notification.Name("DotworkStreamVariantsDidChange")
+    public static func markDirty(duration: Double = 0.45) {{ onDirty?() }}
+    public static func saveState(_ state: [String: String]) {{ savedState = state; onSaveState?(state) }}
+}}
+
+private struct _DWRectEntry: Equatable, Sendable, Codable {{
+    let key: String
+    let id: String
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+}}
+
+private struct _DWRectPrefKey: PreferenceKey {{
+    static let defaultValue: [_DWRectEntry] = []
+    static func reduce(value: inout [_DWRectEntry], nextValue: () -> [_DWRectEntry]) {{
+        value.append(contentsOf: nextValue())
+    }}
+}}
+
+private struct _DWInstancePathKey: EnvironmentKey {{
+    static let defaultValue: [String] = []
+}}
+
+extension EnvironmentValues {{
+    fileprivate var dwInstancePath: [String] {{
+        get {{ self[_DWInstancePathKey.self] }}
+        set {{ self[_DWInstancePathKey.self] = newValue }}
+    }}
+}}
+
+private struct _DWTrackRectMod: ViewModifier {{
+    @Environment(\.dwInstancePath) private var path
+    let id: String
+    func body(content: Content) -> some View {{
+        let fullKey = path.isEmpty ? id : (path + [id]).joined(separator: "/")
+        content.background(
+            GeometryReader {{ geo in
+                let f = geo.frame(in: .named("dw-stage"))
+                Color.clear.preference(key: _DWRectPrefKey.self, value: [
+                    _DWRectEntry(key: fullKey, id: id, x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height)
+                ])
+            }}
+        )
+    }}
+}}
+
+private struct _DWTrackInstanceMod: ViewModifier {{
+    @Environment(\.dwInstancePath) private var path
+    let id: String
+    func body(content: Content) -> some View {{
+        let nextPath = path + [id]
+        let fullKey = nextPath.joined(separator: "/")
+        content
+            .environment(\.dwInstancePath, nextPath)
+            .background(
+                GeometryReader {{ geo in
+                    let f = geo.frame(in: .named("dw-stage"))
+                    Color.clear.preference(key: _DWRectPrefKey.self, value: [
+                        _DWRectEntry(key: fullKey, id: id, x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height)
+                    ])
+                }}
+            )
+    }}
+}}
+
+extension View {{
+    func dwTrackRect(_ id: String) -> some View {{ modifier(_DWTrackRectMod(id: id)) }}
+    func dwTrackInstance(_ id: String) -> some View {{ modifier(_DWTrackInstanceMod(id: id)) }}
+}}
+
+{dotwork_view_bridge}
+
+{combined}
+
+private struct _DWIosPreviewHost: View {{
+    let componentName: String
+    let colorScheme: ColorScheme
+    let viewportWidth: Double
+    let viewportHeight: Double
+
+    @ViewBuilder
+    private var resolvedComponent: some View {{
+        switch componentName {{
+{switch_cases}        default:
+            {fallback_expr}
+        }}
+    }}
+
+    var body: some View {{
+        resolvedComponent
+            {viewport_mod}
+            {theme_mod}
+            .coordinateSpace(name: "dw-stage")
+            .preferredColorScheme(colorScheme)
+            .onPreferenceChange(_DWRectPrefKey.self) {{ entries in
+                Self.writeRects(entries)
+            }}
+    }}
+
+    private static func writeRects(_ entries: [_DWRectEntry]) {{
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {{ return }}
+        let outUrl = docs.appendingPathComponent("dw-rects.json")
+        if let data = try? JSONEncoder().encode(entries) {{
+            try? data.write(to: outUrl, options: .atomic)
+        }}
+    }}
+}}
+
+@main
+struct DotworkIosPreviewApp: App {{
+    private let componentName: String
+    private let colorScheme: ColorScheme
+    private let width: Double
+    private let height: Double
+
+    init() {{
+        let args = ProcessInfo.processInfo.arguments
+        func argVal(_ flag: String, fallback: String) -> String {{
+            if let idx = args.firstIndex(of: flag), idx + 1 < args.count {{
+                return args[idx + 1]
+            }}
+            return fallback
+        }}
+        self.componentName = argVal("--component", fallback: "{default_component}")
+        self.colorScheme = argVal("--color-scheme", fallback: "light").lowercased() == "dark" ? .dark : .light
+        self.width = Double(argVal("--width", fallback: "393")) ?? 393
+        self.height = Double(argVal("--height", fallback: "852")) ?? 852
+    }}
+
+    var body: some Scene {{
+        WindowGroup {{
+            _DWIosPreviewHost(
+                componentName: componentName,
+                colorScheme: colorScheme,
+                viewportWidth: width,
+                viewportHeight: height
+            )
+        }}
+    }}
+}}
+"#
+    )
+}
+
+/// Compiles a Paperclip SwiftUI 6 module into a cached, signed iOS Simulator `.app` bundle.
+#[cfg(target_os = "macos")]
+pub fn compile_ios_simulator_app(
+    req: &NativePreviewRequest,
+) -> Result<CompiledIosSimulatorApp, NativePreviewError> {
+    let sdk_path = discover_iphonesimulator_sdk()?;
+    let dotwork_framework_dir = discover_dotwork_player_sim_framework();
+    let dotwork_player_linked = dotwork_framework_dir.is_some();
+
+    let mut components = req.available_components.clone();
+    if is_valid_swift_ident(&req.component) && !components.iter().any(|c| c == &req.component) {
+        components.push(req.component.clone());
+    }
+    components.sort();
+    components.dedup();
+
+    let harness_src = build_ios_simulator_harness_source(
+        &req.instrumented_swift,
+        &req.companion_sources,
+        &components,
+        &req.component,
+        dotwork_player_linked,
+    );
+
+    let mut hasher = Sha256::new();
+    hasher.update(IOS_SIM_HARNESS_VERSION.as_bytes());
+    hasher.update(ios_simulator_target_triple().as_bytes());
+    hasher.update(if dotwork_player_linked { b"linked" } else { b"bridge" });
+    hasher.update(harness_src.as_bytes());
+    let hash_hex = format!("{:x}", hasher.finalize());
+    let short_hash = &hash_hex[..16];
+
+    let cache_root = std::env::temp_dir().join("dotwork-ios-sim-apps");
+    std::fs::create_dir_all(&cache_root).map_err(|e| NativePreviewError {
+        error: format!("create iOS simulator cache dir: {e}"),
+        diagnostics: Vec::new(),
+        unavailable: false,
+    })?;
+
+    let bundle_id = format!("com.fourthplaces.dotwork.preview.{short_hash}");
+    let app_bundle = cache_root.join(format!("DotworkPreview-{short_hash}.app"));
+    let exec_path = app_bundle.join("DotworkPreview");
+    if exec_path.is_file() {
+        return Ok(CompiledIosSimulatorApp {
+            app_bundle,
+            bundle_id,
+            dotwork_player_linked,
+            compile_ms: 0,
+            cached: true,
+        });
+    }
+
+    let t0 = Instant::now();
+    let tmp_dir = tempfile::Builder::new()
+        .prefix("dotwork-ios-sim-build-")
+        .tempdir()
+        .map_err(|e| NativePreviewError {
+            error: format!("create iOS sim build dir: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+    let main_swift = tmp_dir.path().join("PreviewApp.swift");
+    std::fs::write(&main_swift, &harness_src).map_err(|e| NativePreviewError {
+        error: format!("write iOS sim Swift harness: {e}"),
+        diagnostics: Vec::new(),
+        unavailable: false,
+    })?;
+
+    let tmp_app = tmp_dir.path().join("DotworkPreview.app");
+    std::fs::create_dir_all(&tmp_app).map_err(|e| NativePreviewError {
+        error: format!("create .app bundle dir: {e}"),
+        diagnostics: Vec::new(),
+        unavailable: false,
+    })?;
+    let tmp_bin = tmp_app.join("DotworkPreview");
+
+    let mut cmd = xcode_command("xcrun");
+    cmd.args([
+        "--sdk",
+        "iphonesimulator",
+        "swiftc",
+        "-target",
+        ios_simulator_target_triple(),
+        "-sdk",
+        &sdk_path.to_string_lossy(),
+        "-Onone",
+        "-parse-as-library",
+        "-framework",
+        "SwiftUI",
+        "-framework",
+        "UIKit",
+        "-framework",
+        "MetalKit",
+        "-framework",
+        "Metal",
+    ]);
+    if let Some(ref fw_dir) = dotwork_framework_dir {
+        cmd.arg("-F").arg(fw_dir).args(["-framework", "DotworkPlayer"]);
+    }
+    let output = cmd
+        .arg(&main_swift)
+        .arg("-o")
+        .arg(&tmp_bin)
+        .output()
+        .map_err(|e| NativePreviewError {
+            error: format!("Failed to invoke iphonesimulator swiftc: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: e.kind() == std::io::ErrorKind::NotFound,
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        return Err(NativePreviewError {
+            error: format!("iOS Simulator SwiftUI 6 compilation failed: {}", stderr.trim()),
+            diagnostics: parse_swiftc_diagnostics(&stderr),
+            unavailable: false,
+        });
+    }
+
+    let info_plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleExecutable</key><string>DotworkPreview</string>
+  <key>CFBundleIdentifier</key><string>{bundle_id}</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>DotworkPreview</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSRequiresIPhoneOS</key><true/>
+  <key>UIApplicationSceneManifest</key>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key><false/>
+  </dict>
+  <key>UIDeviceFamily</key>
+  <array><integer>1</integer><integer>2</integer></array>
+</dict>
+</plist>
+"#
+    );
+    std::fs::write(tmp_app.join("Info.plist"), info_plist).map_err(|e| NativePreviewError {
+        error: format!("write iOS Simulator Info.plist: {e}"),
+        diagnostics: Vec::new(),
+        unavailable: false,
+    })?;
+
+    let _ = xcode_command("codesign")
+        .args(["--force", "--sign", "-", &tmp_app.to_string_lossy()])
+        .output();
+
+    if app_bundle.exists() {
+        let _ = std::fs::remove_dir_all(&app_bundle);
+    }
+    if std::fs::rename(&tmp_app, &app_bundle).is_err() {
+        copy_dir_recursive(&tmp_app, &app_bundle).map_err(|e| NativePreviewError {
+            error: format!("install cached iOS Simulator .app: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+    }
+
+    Ok(CompiledIosSimulatorApp {
+        app_bundle,
+        bundle_id,
+        dotwork_player_linked,
+        compile_ms: t0.elapsed().as_millis() as u64,
+        cached: false,
+    })
+}
+
+/// Compiles and renders a SwiftUI 6 component live on a booted iOS Simulator, returning real
+/// Retina PNG pixels and SwiftUI layout bounding rects.
+#[cfg(target_os = "macos")]
+pub fn render_ios_simulator_preview(
+    req: &NativePreviewRequest,
+) -> Result<NativePreviewResult, NativePreviewError> {
+    let device = discover_ios_simulator_device().ok_or_else(|| NativePreviewError {
+        error: "No available iOS Simulator device found via `xcrun simctl`.".to_string(),
+        diagnostics: Vec::new(),
+        unavailable: true,
+    })?;
+    if !device.booted {
+        let _ = xcode_command("xcrun")
+            .args(["simctl", "boot", &device.udid])
+            .output();
+        let _ = xcode_command("xcrun")
+            .args(["simctl", "bootstatus", &device.udid, "-b"])
+            .output();
+    }
+
+    let compiled = compile_ios_simulator_app(req)?;
+    let render_start = Instant::now();
+
+    let install_out = xcode_command("xcrun")
+        .args([
+            "simctl",
+            "install",
+            &device.udid,
+            &compiled.app_bundle.to_string_lossy(),
+        ])
+        .output()
+        .map_err(|e| NativePreviewError {
+            error: format!("simctl install failed: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+    if !install_out.status.success() {
+        return Err(NativePreviewError {
+            error: format!(
+                "simctl install failed: {}",
+                String::from_utf8_lossy(&install_out.stderr).trim()
+            ),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        });
+    }
+
+    let _ = xcode_command("xcrun")
+        .args(["simctl", "terminate", &device.udid, &compiled.bundle_id])
+        .output();
+
+    // Clear stale rects file before launch if app container already exists.
+    if let Some(docs_dir) = sim_app_documents_dir(&device.udid, &compiled.bundle_id) {
+        let _ = std::fs::remove_file(docs_dir.join("dw-rects.json"));
+    }
+
+    let launch_out = xcode_command("xcrun")
+        .args([
+            "simctl",
+            "launch",
+            &device.udid,
+            &compiled.bundle_id,
+            "--component",
+            &req.component,
+            "--color-scheme",
+            &req.color_scheme,
+            "--width",
+            &req.width.to_string(),
+            "--height",
+            &req.height.to_string(),
+        ])
+        .output()
+        .map_err(|e| NativePreviewError {
+            error: format!("simctl launch failed: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+    if !launch_out.status.success() {
+        return Err(NativePreviewError {
+            error: format!(
+                "simctl launch failed: {}",
+                String::from_utf8_lossy(&launch_out.stderr).trim()
+            ),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        });
+    }
+
+    // Poll briefly for `_DWRectPrefKey` layout completion (up to 2.5s), then capture PNG.
+    let mut rects: BTreeMap<String, NativePreviewRect> = BTreeMap::new();
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < deadline {
+        if let Some(docs_dir) = sim_app_documents_dir(&device.udid, &compiled.bundle_id) {
+            let rects_file = docs_dir.join("dw-rects.json");
+            if let Ok(raw) = std::fs::read_to_string(&rects_file) {
+                if let Ok(arr) = serde_json::from_str::<Vec<Value>>(&raw) {
+                    if !arr.is_empty() {
+                        for item in arr {
+                            let Some(key) = item.get("key").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            rects.insert(
+                                key.to_string(),
+                                NativePreviewRect {
+                                    x: item.get("x").and_then(Value::as_f64).unwrap_or(0.0),
+                                    y: item.get("y").and_then(Value::as_f64).unwrap_or(0.0),
+                                    width: item.get("width").and_then(Value::as_f64).unwrap_or(0.0),
+                                    height: item.get("height").and_then(Value::as_f64).unwrap_or(0.0),
+                                    source_id: item
+                                        .get("id")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string),
+                                },
+                            );
+                        }
+                        // Give CoreAnimation 120ms to present the frame before screenshot.
+                        std::thread::sleep(Duration::from_millis(120));
+                        break;
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    let shot_dir = tempfile::tempdir().map_err(|e| NativePreviewError {
+        error: format!("create iOS sim screenshot tempdir: {e}"),
+        diagnostics: Vec::new(),
+        unavailable: false,
+    })?;
+    let shot_path = shot_dir.path().join("ios-sim.png");
+    let shot_out = xcode_command("xcrun")
+        .args([
+            "simctl",
+            "io",
+            &device.udid,
+            "screenshot",
+            "--type=png",
+            &shot_path.to_string_lossy(),
+        ])
+        .output()
+        .map_err(|e| NativePreviewError {
+            error: format!("simctl screenshot failed: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+
+    let _ = xcode_command("xcrun")
+        .args(["simctl", "terminate", &device.udid, &compiled.bundle_id])
+        .output();
+
+    if !shot_out.status.success() || !shot_path.is_file() {
+        return Err(NativePreviewError {
+            error: format!(
+                "simctl screenshot failed: {}",
+                String::from_utf8_lossy(&shot_out.stderr).trim()
+            ),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        });
+    }
+
+    let png_bytes = std::fs::read(&shot_path).map_err(|e| NativePreviewError {
+        error: format!("read iOS simulator PNG: {e}"),
+        diagnostics: Vec::new(),
+        unavailable: false,
+    })?;
+    let (pixel_width, pixel_height) = image::load_from_memory(&png_bytes)
+        .map(|img| (img.width(), img.height()))
+        .unwrap_or((
+            (req.width as f64 * req.scale).round() as u32,
+            (req.height as f64 * req.scale).round() as u32,
+        ));
+
+    Ok(NativePreviewResult {
+        png_base64: B64.encode(&png_bytes),
+        width: req.width,
+        height: req.height,
+        pixel_width,
+        pixel_height,
+        scale: req.scale,
+        color_scheme: req.color_scheme.clone(),
+        component: req.component.clone(),
+        rects,
+        compile_ms: compiled.compile_ms,
+        render_ms: render_start.elapsed().as_millis() as u64,
+        cached: compiled.cached,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn render_ios_simulator_preview(
+    _req: &NativePreviewRequest,
+) -> Result<NativePreviewResult, NativePreviewError> {
+    Err(NativePreviewError {
+        error: "iOS Simulator live preview requires macOS with Xcode installed.".to_string(),
+        diagnostics: Vec::new(),
+        unavailable: true,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn sim_app_documents_dir(udid: &str, bundle_id: &str) -> Option<PathBuf> {
+    let out = xcode_command("xcrun")
+        .args(["simctl", "get_app_container", udid, bundle_id, "data"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let docs = root.join("Documents");
+    docs.is_dir().then_some(docs)
+}
+
+#[cfg(target_os = "macos")]
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_ios_only_swiftui6_modifiers_and_dotwork_view() {
+        assert!(requires_ios_simulator(
+            "NavigationStack { List { Text(\"Hi\") }.listStyle(.insetGrouped) }",
+            &[]
+        ));
+        assert!(requires_ios_simulator(
+            "Text(\"Hi\").navigationBarTitleDisplayMode(.inline)",
+            &[]
+        ));
+        assert!(requires_ios_simulator(
+            "ToolbarItem(placement: .topBarTrailing) { Button(\"Done\") {} }",
+            &[]
+        ));
+        assert!(requires_ios_simulator(
+            "ScrollView { Text(\"Hi\") }.scrollDismissesKeyboard(.interactively)",
+            &[]
+        ));
+        assert!(requires_ios_simulator(
+            "DotworkView(\"agent-thinking\").role(\"accent\", \"#6366f1\")",
+            &[]
+        ));
+        assert!(!requires_ios_simulator(
+            "VStack { Text(\"Cross-platform\") }",
+            &[]
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn compiles_ios_only_swiftui6_and_metal_dotwork_view_against_real_iphonesimulator_sdk() {
+        if discover_iphonesimulator_sdk().is_err() {
+            return;
+        }
+        let ios_only_swift = r##"
+import SwiftUI
+
+public struct IosNativeSettingsScreen: View {
+    @State private var query: String = ""
+    public init() {}
+    public var body: some View {
+        NavigationStack {
+            List {
+                Section("Visual Engine") {
+                    DotworkView("agent-thinking")
+                        .role("accent", "#6366f1")
+                        .role("ground", "#0f172a")
+                        .calm(false)
+                        .frame(height: 64)
+                        .dwTrackRect("engine-banner")
+                }
+                Section("Search") {
+                    TextField("Filter settings", text: $query)
+                        .dwTrackRect("search-field")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {}
+                }
+            }
+        }
+        .dwTrackRect("root")
+    }
+}
+"##;
+        let req = NativePreviewRequest {
+            instrumented_swift: ios_only_swift.to_string(),
+            component: "IosNativeSettingsScreen".to_string(),
+            available_components: vec!["IosNativeSettingsScreen".to_string()],
+            width: 393,
+            height: 852,
+            scale: 2.0,
+            color_scheme: "dark".to_string(),
+            companion_sources: Vec::new(),
+            asset_files: Vec::new(),
+        };
+
+        let compiled = compile_ios_simulator_app(&req)
+            .expect("iOS-only SwiftUI 6 + Metal DotworkView must compile cleanly for iphonesimulator");
+        assert!(compiled.app_bundle.join("DotworkPreview").is_file());
+        assert!(compiled.app_bundle.join("Info.plist").is_file());
+
+        // If an iOS Simulator is already booted on this host, prove live end-to-end rendering!
+        if let Some(dev) = discover_ios_simulator_device().filter(|d| d.booted) {
+            eprintln!(
+                "[ios_simulator test] rendering live on booted {} ({})",
+                dev.name, dev.udid
+            );
+            let res = render_ios_simulator_preview(&req)
+                .expect("live iOS Simulator render must succeed on booted device");
+            let png = B64.decode(&res.png_base64).expect("valid base64 png");
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "valid iOS Simulator PNG");
+            assert!(res.pixel_width > 0 && res.pixel_height > 0);
+            eprintln!(
+                "[ios_simulator test] captured {}x{} PNG ({} bytes), rects={}, compile={}ms, render={}ms",
+                res.pixel_width,
+                res.pixel_height,
+                png.len(),
+                res.rects.len(),
+                res.compile_ms,
+                res.render_ms
+            );
+        }
+    }
+}

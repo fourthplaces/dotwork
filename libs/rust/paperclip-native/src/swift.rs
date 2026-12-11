@@ -3050,6 +3050,14 @@ impl<'a> SwiftCtx<'a> {
                     let g_s = resolve_role_hex(ground);
                     out.push_str(&format!("\n{pad}.role(\"ground\", {g_s})"));
                 }
+                if let Some((_, scene)) = el.args.iter().find(|(k, _)| k == "scene") {
+                    let sc = self.swift_prop_or_expr(file, comp, scene, None);
+                    out.push_str(&format!("\n{pad}.scene({sc})"));
+                }
+                if let Some((_, fallback)) = el.args.iter().find(|(k, _)| k == "fallback") {
+                    let fb = self.swift_prop_or_expr(file, comp, fallback, None);
+                    out.push_str(&format!("\n{pad}.fallback({fb})"));
+                }
                 out.push_str(&format!("\n{pad}.calm(_pcReduceMotion)"));
                 self.emit_style_modifiers(
                     StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },

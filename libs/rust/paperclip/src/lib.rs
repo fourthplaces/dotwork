@@ -152,7 +152,8 @@ pub use resolver::{
 pub use schema::{
     validate_graph, ArgSpec, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, ElementRole,
     ElementSchema, EmbedMode, InstanceFieldSpec, MotionSchema, PlatformAdapterBinding, PointerMode,
-    TargetRuntimeKind, TargetSchema, TargetSchemaRegistry, TextEdit, TriggerSchema,
+    ReactiveThemeBinding, RendererFallbackTier, TargetRuntimeKind, TargetSchema,
+    TargetSchemaRegistry, TextEdit, TriggerSchema,
 };
 pub use semantic::{
     is_cross_paradigm_fallback, ContractCoverageEntry, ContractTargetStatus, FileLoader,

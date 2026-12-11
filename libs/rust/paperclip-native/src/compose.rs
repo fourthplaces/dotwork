@@ -2391,9 +2391,43 @@ impl<'a> ComposeCtx<'a> {
                     .find(|(k, _)| k == "bundle" || k == "bundleName" || k == "name")
                     .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None))
                     .unwrap_or_else(|| "\"default\"".to_string());
-                out.push_str(&format!(
-                    "{pad}DotworkView(bundleName = {bundle}, modifier = {mod_chain})\n"
-                ));
+                let mut args_out = vec![format!("bundleName = {bundle}")];
+                let mut role_pairs = Vec::new();
+                if let Some((_, accent)) = el.args.iter().find(|(k, _)| k == "accentRole") {
+                    role_pairs.push(format!(
+                        "\"accent\" to {}",
+                        self.kotlin_prop_or_expr(file, comp, accent, None)
+                    ));
+                }
+                if let Some((_, ground)) = el.args.iter().find(|(k, _)| k == "groundRole") {
+                    role_pairs.push(format!(
+                        "\"ground\" to {}",
+                        self.kotlin_prop_or_expr(file, comp, ground, None)
+                    ));
+                }
+                if !role_pairs.is_empty() {
+                    args_out.push(format!("roles = mapOf({})", role_pairs.join(", ")));
+                }
+                if let Some((_, scene)) = el.args.iter().find(|(k, _)| k == "scene") {
+                    args_out.push(format!(
+                        "scene = {}",
+                        self.kotlin_prop_or_expr(file, comp, scene, None)
+                    ));
+                }
+                if let Some((_, calm)) = el.args.iter().find(|(k, _)| k == "calm") {
+                    args_out.push(format!(
+                        "calm = {}",
+                        self.kotlin_prop_or_expr(file, comp, calm, None)
+                    ));
+                }
+                if let Some((_, fallback)) = el.args.iter().find(|(k, _)| k == "fallback") {
+                    args_out.push(format!(
+                        "fallback = {}",
+                        self.kotlin_prop_or_expr(file, comp, fallback, None)
+                    ));
+                }
+                args_out.push(format!("modifier = {mod_chain}"));
+                out.push_str(&format!("{pad}DotworkView({})\n", args_out.join(", ")));
                 return;
             }
             "Box" => {

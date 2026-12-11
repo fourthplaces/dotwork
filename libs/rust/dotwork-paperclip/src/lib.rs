@@ -49,8 +49,10 @@ pub use scaffold::{
     title_from_slug, AppStarterInfo, AppStarterSpec, ScaffoldFile, ScaffoldedApp,
 };
 pub use schema::{
-    brushwork_target_schema, dotwork_linter_registry, dotwork_schema_registry,
-    dotwork_schema_registry_for_dir, dotwork_schema_registry_for_dir_bounded, skin_target_schema,
+    brushwork_target_schema, default_dotwork_theme_bindings, dotwork_linter_registry,
+    dotwork_schema_registry, dotwork_schema_registry_for_dir,
+    dotwork_schema_registry_for_dir_bounded, portable_engine_fallback_matrix,
+    portable_gpu_fallback_chain, skin_target_schema,
 };
 pub use skin::{
     lower_skin, lower_skin_with_overrides, prepare_virtual_skin_entries, skin_from_module_json,

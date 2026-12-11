@@ -3,7 +3,8 @@
 
 use paperclip::{
     ElementRole, ElementSchema, EmbedMode, LinterRegistry, MotionSchema, PointerMode,
-    TargetRuntimeKind, TargetSchema, TargetSchemaRegistry, TriggerSchema,
+    ReactiveThemeBinding, RendererFallbackTier, TargetRuntimeKind, TargetSchema,
+    TargetSchemaRegistry, TriggerSchema,
 };
 use paperclip_html::{html_target_schema, HtmlLinter};
 use paperclip_native::{compose_schema, swiftui_schema, ComposeLinter, SwiftUiLinter};
@@ -91,6 +92,8 @@ pub fn skin_target_schema() -> TargetSchema {
         mountable: true,
         embed_modes: vec![EmbedMode::Layer, EmbedMode::Texture, EmbedMode::Overlay],
         pointer_mode: PointerMode::Passthrough,
+        fallback_chain: portable_gpu_fallback_chain(),
+        theme_bindings: default_dotwork_theme_bindings(),
         allow_unknown_elements: false,
         supports_child_mounts: true,
         elements: vec![
@@ -158,6 +161,8 @@ pub fn brushwork_target_schema() -> TargetSchema {
         mountable: true,
         embed_modes: vec![EmbedMode::Layer, EmbedMode::Texture, EmbedMode::Overlay],
         pointer_mode: PointerMode::Interactive,
+        fallback_chain: portable_gpu_fallback_chain(),
+        theme_bindings: default_dotwork_theme_bindings(),
         allow_unknown_elements: false,
         supports_child_mounts: false,
         elements: vec![
@@ -269,5 +274,102 @@ pub fn brushwork_target_schema() -> TargetSchema {
             ],
         }),
         ..Default::default()
+    }
+}
+
+/// Canonical portable-GPU fallback ladder (`Metal -> WebGPU -> WebGL2 -> StaticSVG -> Calm`).
+pub fn portable_gpu_fallback_chain() -> Vec<RendererFallbackTier> {
+    vec![
+        RendererFallbackTier::Metal,
+        RendererFallbackTier::WebGpu,
+        RendererFallbackTier::WebGl2,
+        RendererFallbackTier::StaticSvg,
+        RendererFallbackTier::Calm,
+    ]
+}
+
+/// Canonical reactive theme-token bindings propagated automatically into mounted engines across
+/// Web CSS custom properties, SwiftUI `@Environment`, and Jetpack Compose `CompositionLocal`.
+pub fn default_dotwork_theme_bindings() -> Vec<ReactiveThemeBinding> {
+    vec![ReactiveThemeBinding {
+        web_css_var: Some("--dw-".to_string()),
+        swiftui_env_path: Some("\\.themeValues".to_string()),
+        compose_local_path: Some("LocalThemeValues.current".to_string()),
+        token_keys: vec![
+            "accent".to_string(),
+            "accentInk".to_string(),
+            "bg".to_string(),
+            "surface".to_string(),
+            "text".to_string(),
+            "border".to_string(),
+        ],
+    }]
+}
+
+/// Builds a structured portable-engine fallback & reactive theme binding matrix across all
+/// mountable targets registered in `registry` (first-party + workspace `engines/*/schema.json`).
+pub fn portable_engine_fallback_matrix(registry: &TargetSchemaRegistry) -> serde_json::Value {
+    let mut entries = serde_json::Map::new();
+    for schema in registry.list() {
+        if !schema.mountable {
+            continue;
+        }
+        let chain: Vec<&'static str> = schema
+            .resolved_fallback_chain()
+            .into_iter()
+            .map(|t| t.as_str())
+            .collect();
+        let bindings = schema.resolved_theme_bindings();
+        entries.insert(
+            schema.id.clone(),
+            serde_json::json!({
+                "runtime": schema.runtime,
+                "fallbackChain": chain,
+                "themeBindings": bindings,
+                "targets": {
+                    "web": {
+                        "cssVarPrefix": bindings.first().and_then(|b| b.web_css_var.clone()).unwrap_or_else(|| "--dw-".to_string()),
+                        "preferredTier": chain.iter().find(|&&t| matches!(t, "webgpu" | "webgl2" | "canvas2d" | "static-svg" | "calm")).copied().unwrap_or("calm"),
+                    },
+                    "swiftui": {
+                        "environmentPath": bindings.first().and_then(|b| b.swiftui_env_path.clone()).unwrap_or_else(|| "\\.themeValues".to_string()),
+                        "preferredTier": chain.iter().find(|&&t| matches!(t, "metal" | "static-svg" | "calm")).copied().unwrap_or("calm"),
+                    },
+                    "compose": {
+                        "compositionLocal": bindings.first().and_then(|b| b.compose_local_path.clone()).unwrap_or_else(|| "LocalThemeValues.current".to_string()),
+                        "preferredTier": chain.iter().find(|&&t| matches!(t, "static-svg" | "calm")).copied().unwrap_or("calm"),
+                    },
+                }
+            }),
+        );
+    }
+    serde_json::Value::Object(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_engine_fallback_and_theme_matrix_covers_skin_and_brushwork() {
+        let reg = dotwork_schema_registry();
+        let matrix = portable_engine_fallback_matrix(&reg);
+        let skin = &matrix["dotwork/skin"];
+        assert_eq!(
+            skin["fallbackChain"],
+            serde_json::json!(["metal", "webgpu", "webgl2", "static-svg", "calm"])
+        );
+        assert_eq!(skin["targets"]["web"]["cssVarPrefix"], "--dw-");
+        assert_eq!(skin["targets"]["web"]["preferredTier"], "webgpu");
+        assert_eq!(skin["targets"]["swiftui"]["environmentPath"], "\\.themeValues");
+        assert_eq!(skin["targets"]["swiftui"]["preferredTier"], "metal");
+        assert_eq!(
+            skin["targets"]["compose"]["compositionLocal"],
+            "LocalThemeValues.current"
+        );
+        assert_eq!(
+            matrix["dotwork/brushwork"]["fallbackChain"],
+            serde_json::json!(["metal", "webgpu", "webgl2", "static-svg", "calm"])
+        );
     }
 }

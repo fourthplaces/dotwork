@@ -180,6 +180,52 @@ pub struct PlatformAdapterBinding {
     pub engine: Option<String>,
 }
 
+/// Ordered renderer capability fallback tier for mounted visual engines
+/// (`metal -> webgpu -> webgl2 -> canvas2d -> static-svg -> calm`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RendererFallbackTier {
+    Metal,
+    WebGpu,
+    WebGl2,
+    Canvas2d,
+    StaticSvg,
+    Calm,
+}
+
+impl RendererFallbackTier {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Metal => "metal",
+            Self::WebGpu => "webgpu",
+            Self::WebGl2 => "webgl2",
+            Self::Canvas2d => "canvas2d",
+            Self::StaticSvg => "static-svg",
+            Self::Calm => "calm",
+        }
+    }
+}
+
+/// Declarative reactive theme-token binding across Web CSS custom properties,
+/// SwiftUI `@Environment`, and Jetpack Compose `CompositionLocal`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactiveThemeBinding {
+    /// CSS custom property prefix or var name read by web engines (e.g. `"--dw-"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_css_var: Option<String>,
+    /// SwiftUI `@Environment` keypath providing reactive theme values (e.g. `"\\.themeValues"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swiftui_env_path: Option<String>,
+    /// Jetpack Compose `CompositionLocal` expression providing reactive theme values
+    /// (e.g. `"LocalThemeValues.current"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_local_path: Option<String>,
+    /// Semantic token keys forwarded reactively to the mounted engine (e.g. `["accent", "bg", "text"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub token_keys: Vec<String>,
+}
+
 /// Single-source per-instance vertex attribute layout field for `portable-gpu` engines.
 /// Generates WGSL struct, zero-alloc TS `Float32Array` writer, Metal `MTLVertexDescriptor`, and WebGL2 pointers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +319,12 @@ pub struct TargetSchema {
     /// Optional native bindings per platform (`"web"`, `"swiftui"`, `"compose"`) for `platform-adapter` engines.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub platform_bindings: BTreeMap<String, PlatformAdapterBinding>,
+    /// Ordered runtime renderer fallback ladder (`metal -> webgpu -> webgl2 -> static-svg -> calm`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_chain: Vec<RendererFallbackTier>,
+    /// Reactive theme-token bindings propagated into mounted engines across Web, SwiftUI, and Compose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub theme_bindings: Vec<ReactiveThemeBinding>,
     /// Single-source per-instance vertex buffer layout for `portable-gpu` engines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instance_layout: Vec<InstanceFieldSpec>,
@@ -309,6 +361,57 @@ pub struct TargetSchema {
     /// (e.g. `["Button", "TextField", "Toggle"]` for SwiftUI, `["Text", "Link"]` for Compose).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub global_style_targets: Vec<String>,
+}
+
+impl TargetSchema {
+    /// Returns the effective ordered renderer fallback ladder for this target engine.
+    /// Explicit `fallback_chain` takes precedence; otherwise derived deterministically from `runtime`.
+    pub fn resolved_fallback_chain(&self) -> Vec<RendererFallbackTier> {
+        if !self.fallback_chain.is_empty() {
+            return self.fallback_chain.clone();
+        }
+        match self.runtime {
+            TargetRuntimeKind::PortableGpu => vec![
+                RendererFallbackTier::Metal,
+                RendererFallbackTier::WebGpu,
+                RendererFallbackTier::WebGl2,
+                RendererFallbackTier::StaticSvg,
+                RendererFallbackTier::Calm,
+            ],
+            TargetRuntimeKind::WebDom => vec![
+                RendererFallbackTier::WebGl2,
+                RendererFallbackTier::Canvas2d,
+                RendererFallbackTier::StaticSvg,
+                RendererFallbackTier::Calm,
+            ],
+            TargetRuntimeKind::PlatformAdapter => {
+                vec![RendererFallbackTier::StaticSvg, RendererFallbackTier::Calm]
+            }
+            TargetRuntimeKind::NativeUi => Vec::new(),
+        }
+    }
+
+    /// Returns the effective reactive theme-token bindings for mounted engines across
+    /// Web CSS custom properties, SwiftUI `@Environment`, and Compose `CompositionLocal`.
+    pub fn resolved_theme_bindings(&self) -> Vec<ReactiveThemeBinding> {
+        if !self.theme_bindings.is_empty() {
+            return self.theme_bindings.clone();
+        }
+        if !self.mountable {
+            return Vec::new();
+        }
+        vec![ReactiveThemeBinding {
+            web_css_var: Some("--dw-".to_string()),
+            swiftui_env_path: Some("\\.themeValues".to_string()),
+            compose_local_path: Some("LocalThemeValues.current".to_string()),
+            token_keys: vec![
+                "accent".to_string(),
+                "bg".to_string(),
+                "surface".to_string(),
+                "text".to_string(),
+            ],
+        }]
+    }
 }
 
 #[derive(Debug, Clone, Default)]
