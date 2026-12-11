@@ -7,6 +7,8 @@
  *     `AskComposerBar`, `AgentThinkingBanner`, `ConfirmGate`
  *   - Tier 2 (4 restrained layout primitives + 1 escape hatch): `Stack`, `Grid`, `Section`,
  *     `Tabs`, `DotworkSurface`
+ * - Enforces structural placement (`allowedParents`, `allowedChildren` leaf guards) and explicit
+ *   user-callable `functions`.
  * - Hides host-injected OKLCH theme props (`accentHex`, `groundHex`) from LLM payloads and
  *   injects them reactively from the host's active Prism 12x12 OKLCH theme environment.
  */
@@ -15,7 +17,7 @@ import {
   createCuratedCatalogAdapter,
   h,
   type CuratedCatalogAdapter,
-} from '../../../libs/a2ui/src/index.ts';
+} from '@fourthplaces/a2ui';
 
 export interface PrismOklchTheme {
   id: string;
@@ -78,14 +80,41 @@ export const PRISM_A2UI_ALLOWLIST = [
 
 export const PRISM_A2UI_HIDDEN_PROPS: Record<string, string[]> = {
   AgentThinkingBanner: ['accentHex', 'groundHex'],
+  DotworkSurface: ['accentHex', 'groundHex'],
 };
+
+function clampFiniteInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
 
 export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchTheme> {
   return createCuratedCatalogAdapter<PrismOklchTheme>({
     catalogId: 'prism/editorial-v1',
     hiddenPropsByComponent: PRISM_A2UI_HIDDEN_PROPS,
+    allowedParents: {
+      FilterChip: ['Stack', 'Section', 'Tabs'],
+    },
+    allowedChildren: {
+      FeedStoryCard: [],
+      FilterChip: [],
+      StoryCallout: [],
+      AskComposerBar: [],
+      AgentThinkingBanner: [],
+      ConfirmGate: [],
+      DotworkSurface: [],
+    },
+    functions: {
+      bookmarkStory: { allowedCallers: ['user'], requiresUserActivation: true },
+      selectFilter: { allowedCallers: ['user'], requiresUserActivation: true },
+      submitNote: { allowedCallers: ['user'], requiresUserActivation: true },
+      submitPrompt: { allowedCallers: ['user'], requiresUserActivation: true },
+      confirmAction: { allowedCallers: ['user'], requiresUserActivation: true },
+      selectTab: { allowedCallers: ['user'], requiresUserActivation: true },
+    },
     injectHostProps: (componentName, _props, theme) => {
-      if (componentName === 'AgentThinkingBanner') {
+      if (componentName === 'AgentThinkingBanner' || componentName === 'DotworkSurface') {
         return {
           accentHex: theme.accentHex,
           groundHex: theme.groundHex,
@@ -151,8 +180,10 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
           `${String(props.label ?? '')} (${String(props.count ?? 0)})`,
         ),
 
-      StoryCallout: ({ id, props, hostContext, emitAction }) =>
-        h(
+      StoryCallout: ({ id, props, hostContext, emitAction }) => {
+        const noteVal =
+          typeof props.noteText === 'string' && props.noteText.length > 0 ? props.noteText : '';
+        return h(
           'aside',
           {
             'data-prism-component': 'StoryCallout',
@@ -165,16 +196,23 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
           },
           h('div', { style: { fontSize: '11px' } }, String(props.eyebrow ?? '')),
           h('strong', null, String(props.heading ?? '')),
-          h('p', null, String(props.noteText ?? props.notePlaceholder ?? '')),
+          h('input', {
+            type: 'text',
+            value: noteVal,
+            placeholder: String(props.notePlaceholder ?? 'Add note…'),
+            onChange: (e: { target: { value: string } }) =>
+              emitAction('submitNote', { calloutId: id, note: e.target.value, draft: true }),
+          }),
           h(
             'button',
             {
               type: 'button',
-              onClick: () => emitAction('submitNote', { calloutId: id, note: props.noteText }),
+              onClick: () => emitAction('submitNote', { calloutId: id, note: noteVal }),
             },
             String(props.actionLabel ?? 'Save Note'),
           ),
-        ),
+        );
+      },
 
       AskComposerBar: ({ id, props, hostContext, emitAction }) =>
         h(
@@ -197,9 +235,10 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
           },
           h('input', {
             type: 'text',
-            defaultValue: String(props.prompt ?? ''),
+            value: String(props.prompt ?? ''),
             placeholder: String(props.placeholder ?? 'Ask Prism...'),
-            readOnly: true,
+            onChange: (e: { target: { value: string } }) =>
+              emitAction('submitPrompt', { composerId: id, prompt: e.target.value, draft: true }),
           }),
           h('button', { type: 'submit' }, props.thinking ? 'Thinking…' : 'Ask'),
         ),
@@ -239,17 +278,34 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
           h('strong', null, String(props.title ?? 'Confirm action')),
           h('p', null, String(props.summary ?? '')),
           h(
-            'button',
-            {
-              type: 'button',
-              onClick: () =>
-                emitAction('confirmAction', {
-                  gateId: id,
-                  actionId: props.actionId,
-                  approved: true,
-                }),
-            },
-            String(props.confirmLabel ?? 'Approve'),
+            'div',
+            { style: { display: 'flex', gap: '8px' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                onClick: () =>
+                  emitAction('confirmAction', {
+                    gateId: id,
+                    actionId: props.actionId,
+                    approved: true,
+                  }),
+              },
+              String(props.confirmLabel ?? 'Approve'),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                onClick: () =>
+                  emitAction('confirmAction', {
+                    gateId: id,
+                    actionId: props.actionId,
+                    approved: false,
+                  }),
+              },
+              String(props.cancelLabel ?? 'Cancel'),
+            ),
           ),
         ),
 
@@ -262,7 +318,7 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
             style: {
               display: 'flex',
               flexDirection: props.direction === 'row' ? 'row' : 'column',
-              gap: `${Number(props.gap ?? 12)}px`,
+              gap: `${clampFiniteInt(props.gap, 12, 0, 64)}px`,
             },
           },
           children,
@@ -275,8 +331,8 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
             'data-prism-layout': 'Grid',
             style: {
               display: 'grid',
-              gridTemplateColumns: `repeat(${Math.max(1, Number(props.columns ?? 2))}, minmax(0, 1fr))`,
-              gap: `${Number(props.gap ?? 12)}px`,
+              gridTemplateColumns: `repeat(${clampFiniteInt(props.columns, 2, 1, 6)}, minmax(0, 1fr))`,
+              gap: `${clampFiniteInt(props.gap, 12, 0, 64)}px`,
             },
           },
           children,
@@ -290,17 +346,41 @@ export function createPrismCatalogAdapter(): CuratedCatalogAdapter<PrismOklchThe
           children,
         ),
 
-      Tabs: ({ props, children }) =>
-        h(
+      Tabs: ({ id, props, children, emitAction }) => {
+        const tabs = Array.isArray(props.tabs) ? props.tabs.map(String) : [];
+        const activeTab = String(props.activeTab ?? tabs[0] ?? '');
+        return h(
           'div',
-          { 'data-prism-layout': 'Tabs', 'data-active-tab': String(props.activeTab ?? '') },
+          { 'data-prism-layout': 'Tabs', 'data-active-tab': activeTab },
+          tabs.length > 0
+            ? h(
+                'div',
+                { role: 'tablist', style: { display: 'flex', gap: '8px' } },
+                tabs.map((tab) =>
+                  h(
+                    'button',
+                    {
+                      key: tab,
+                      type: 'button',
+                      role: 'tab',
+                      'aria-selected': String(tab === activeTab),
+                      onClick: () => emitAction('selectTab', { tabsId: id, tab }),
+                    },
+                    tab,
+                  ),
+                ),
+              )
+            : null,
           children,
-        ),
+        );
+      },
 
       DotworkSurface: ({ props, hostContext }) =>
         h('div', {
           'data-prism-escape-hatch': 'DotworkSurface',
           'data-bundle': String(props.bundle ?? ''),
+          'data-accent-hex': String(props.accentHex),
+          'data-ground-hex': String(props.groundHex),
           'data-fallback': 'metal,webgpu,webgl2,static-svg,calm',
           'data-theme': hostContext.id,
         }),

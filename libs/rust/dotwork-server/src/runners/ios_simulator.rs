@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,7 +24,10 @@ use crate::native_preview::{
     NativePreviewRect, NativePreviewRequest, NativePreviewResult,
 };
 
-const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v2";
+const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v3";
+/// Fixed bundle ID serialized per UDID by `sim_device_lock` so CoreSimulator never accumulates
+/// hundreds of orphaned preview apps across iterative `.pc` edits.
+const IOS_SIM_BUNDLE_ID: &str = "com.fourthplaces.dotwork.preview";
 #[cfg(target_os = "macos")]
 const MAX_CACHED_IOS_SIM_APPS: usize = 12;
 
@@ -33,6 +36,9 @@ fn compile_lock_for_hash(short_hash: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock();
+    if guard.len() > 32 {
+        guard.retain(|_, v| Arc::strong_count(v) > 1);
+    }
     guard
         .entry(short_hash.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(())))
@@ -44,6 +50,9 @@ fn sim_device_lock(udid: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock();
+    if guard.len() > 16 {
+        guard.retain(|_, v| Arc::strong_count(v) > 1);
+    }
     guard
         .entry(udid.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(())))
@@ -51,7 +60,46 @@ fn sim_device_lock(udid: &str) -> Arc<Mutex<()>> {
 }
 
 #[cfg(target_os = "macos")]
-fn prune_cached_ios_sim_apps(cache_root: &Path, keep_app: &Path) {
+fn cache_mutation_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+#[cfg(target_os = "macos")]
+fn run_cmd_with_timeout(cmd: &mut Command, timeout: Duration, label: &str) -> Result<Output, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn {label}: {e}"))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .map_err(|e| format!("Failed to read output from {label}: {e}"));
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{label} timed out after {timeout:?}"));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed waiting for {label}: {e}"));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn prune_cached_ios_sim_apps_locked(cache_root: &Path, keep_app: &Path) {
     let Ok(entries) = std::fs::read_dir(cache_root) else {
         return;
     };
@@ -133,11 +181,11 @@ fn xcode_command(bin: &str) -> Command {
 /// Resolves the active `iphonesimulator` SDK path on macOS.
 #[cfg(target_os = "macos")]
 pub fn discover_iphonesimulator_sdk() -> Result<PathBuf, NativePreviewError> {
-    let out = xcode_command("xcrun")
-        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
-        .output()
+    let mut cmd = xcode_command("xcrun");
+    cmd.args(["--sdk", "iphonesimulator", "--show-sdk-path"]);
+    let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(5), "xcrun --show-sdk-path")
         .map_err(|e| NativePreviewError {
-            error: format!("Failed to invoke xcrun for iphonesimulator SDK: {e}"),
+            error: e,
             diagnostics: Vec::new(),
             unavailable: true,
         })?;
@@ -166,10 +214,9 @@ pub fn discover_iphonesimulator_sdk() -> Result<PathBuf, NativePreviewError> {
 /// Discovers an available iOS Simulator device, strongly preferring an already `Booted` iPhone.
 #[cfg(target_os = "macos")]
 pub fn discover_ios_simulator_device() -> Option<IosSimulatorDevice> {
-    let out = xcode_command("xcrun")
-        .args(["simctl", "list", "devices", "available", "-j"])
-        .output()
-        .ok()?;
+    let mut cmd = xcode_command("xcrun");
+    cmd.args(["simctl", "list", "devices", "available", "-j"]);
+    let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(6), "xcrun simctl list").ok()?;
     if !out.status.success() {
         return None;
     }
@@ -237,23 +284,31 @@ pub fn discover_ios_simulator_device() -> Option<IosSimulatorDevice> {
     None
 }
 
-/// Optional search path for a prebuilt `DotworkPlayer.framework` built for `iphonesimulator`.
+/// Resolves an optional prebuilt `DotworkPlayer.framework` for `iphonesimulator`, accepting either
+/// the path to `DotworkPlayer.framework` itself OR its parent frameworks search directory.
 #[cfg(target_os = "macos")]
-fn discover_dotwork_player_sim_framework() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("DOTWORK_PLAYER_IOS_SIM_FRAMEWORK") {
-        let p = PathBuf::from(explicit.trim());
-        if p.is_dir() {
-            return p.parent().map(Path::to_path_buf);
-        }
+fn discover_dotwork_player_sim_framework() -> Option<(PathBuf, PathBuf)> {
+    let explicit = std::env::var("DOTWORK_PLAYER_IOS_SIM_FRAMEWORK").ok()?;
+    let p = PathBuf::from(explicit.trim());
+    if !p.is_dir() {
+        return None;
+    }
+    if p.file_name().and_then(|n| n.to_str()) == Some("DotworkPlayer.framework") {
+        let parent = p.parent()?.to_path_buf();
+        return Some((parent, p));
+    }
+    let nested = p.join("DotworkPlayer.framework");
+    if nested.is_dir() {
+        return Some((p, nested));
     }
     None
 }
 
 fn ios_simulator_target_triple() -> &'static str {
     if cfg!(target_arch = "aarch64") {
-        "arm64-apple-ios18.0-simulator"
+        "arm64-apple-ios17.0-simulator"
     } else {
-        "x86_64-apple-ios18.0-simulator"
+        "x86_64-apple-ios17.0-simulator"
     }
 }
 
@@ -269,7 +324,8 @@ pub fn build_ios_simulator_harness_source(
 ) -> String {
     let mut combined = strip_swift_imports(instrumented_swift);
     for (name, src) in companion_sources {
-        combined.push_str(&format!("\n// --- Companion Controller: {name} ---\n"));
+        let safe_name = name.replace(['\r', '\n'], " ");
+        combined.push_str(&format!("\n// --- Companion Controller: {safe_name} ---\n"));
         combined.push_str(&strip_swift_imports(src));
         combined.push('\n');
     }
@@ -329,7 +385,7 @@ private struct _DWMetalPreviewCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
-        view.isPaused = calm
+        view.isPaused = true
         view.enableSetNeedsDisplay = true
         view.framebufferOnly = true
         view.clearColor = Self.parseClearColor(groundHex)
@@ -337,7 +393,7 @@ private struct _DWMetalPreviewCanvas: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MTKView, context: Context) {
-        uiView.isPaused = calm
+        uiView.isPaused = true
         uiView.clearColor = Self.parseClearColor(groundHex)
         uiView.setNeedsDisplay()
     }
@@ -382,9 +438,12 @@ public struct DotworkView: View {
         return copy
     }
 
-    public func fallback(_ mode: String) -> DotworkView {
+    public func fallback(_ mode: String?) -> DotworkView {
         var copy = self
-        copy.fallbackMode = mode
+        if let mode {
+            copy.fallbackMode = mode
+            if mode.lowercased() == "calm" { copy.calmMode = true }
+        }
         return copy
     }
 
@@ -393,6 +452,7 @@ public struct DotworkView: View {
     }
 
     public var body: some View {
+        let accent = Self.parseColor(roles["accent"] ?? "#6366f1")
         ZStack {
             _DWMetalPreviewCanvas(
                 accentHex: roles["accent"] ?? "#6366f1",
@@ -400,9 +460,20 @@ public struct DotworkView: View {
                 calm: calmMode
             )
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                .strokeBorder(accent.opacity(calmMode ? 0.35 : 0.75), lineWidth: 1.5)
         }
         .accessibilityLabel("DotworkView:\(bundleName)")
+    }
+
+    private static func parseColor(_ hex: String) -> Color {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var rgb: UInt64 = 0x6366F1
+        Scanner(string: cleaned).scanHexInt64(&rgb)
+        return Color(
+            red: Double((rgb >> 16) & 0xFF) / 255.0,
+            green: Double((rgb >> 8) & 0xFF) / 255.0,
+            blue: Double(rgb & 0xFF) / 255.0
+        )
     }
 }
 "##
@@ -516,6 +587,7 @@ private struct _DWIosPreviewHost: View {{
         resolvedComponent
             {viewport_mod}
             {theme_mod}
+            .environment(\.colorScheme, colorScheme)
             .coordinateSpace(name: "dw-stage")
             .preferredColorScheme(colorScheme)
             .onPreferenceChange(_DWRectPrefKey.self) {{ entries in
@@ -574,8 +646,8 @@ pub fn compile_ios_simulator_app(
     req: &NativePreviewRequest,
 ) -> Result<CompiledIosSimulatorApp, NativePreviewError> {
     let sdk_path = discover_iphonesimulator_sdk()?;
-    let dotwork_framework_dir = discover_dotwork_player_sim_framework();
-    let dotwork_player_linked = dotwork_framework_dir.is_some();
+    let dotwork_framework = discover_dotwork_player_sim_framework();
+    let dotwork_player_linked = dotwork_framework.is_some();
 
     let mut components = req.available_components.clone();
     if is_valid_swift_ident(&req.component) && !components.iter().any(|c| c == &req.component) {
@@ -597,6 +669,12 @@ pub fn compile_ios_simulator_app(
     hasher.update(ios_simulator_target_triple().as_bytes());
     hasher.update(if dotwork_player_linked { b"linked" } else { b"bridge" });
     hasher.update(harness_src.as_bytes());
+    for (rel, bytes) in &req.asset_files {
+        hasher.update(b"\n---ASSET:");
+        hasher.update(rel.as_bytes());
+        hasher.update(b"---\n");
+        hasher.update(bytes);
+    }
     let hash_hex = format!("{:x}", hasher.finalize());
     let short_hash = &hash_hex[..16];
 
@@ -607,20 +685,25 @@ pub fn compile_ios_simulator_app(
         unavailable: false,
     })?;
 
-    let bundle_id = format!("com.fourthplaces.dotwork.preview.{short_hash}");
+    let bundle_id = IOS_SIM_BUNDLE_ID.to_string();
     let app_bundle = cache_root.join(format!("DotworkPreview-{short_hash}.app"));
     let exec_path = app_bundle.join("DotworkPreview");
+    let plist_path = app_bundle.join("Info.plist");
+
     // Coalesce concurrent compiles for the same hash so parallel requests never race on `.app` install.
     let compile_lock = compile_lock_for_hash(short_hash);
     let _compile_guard = compile_lock.lock();
-    if exec_path.is_file() {
-        return Ok(CompiledIosSimulatorApp {
-            app_bundle,
-            bundle_id,
-            dotwork_player_linked,
-            compile_ms: 0,
-            cached: true,
-        });
+    {
+        let _cache_guard = cache_mutation_lock().lock();
+        if exec_path.is_file() && plist_path.is_file() {
+            return Ok(CompiledIosSimulatorApp {
+                app_bundle,
+                bundle_id,
+                dotwork_player_linked,
+                compile_ms: 0,
+                cached: true,
+            });
+        }
     }
 
     let t0 = Instant::now();
@@ -667,18 +750,24 @@ pub fn compile_ios_simulator_app(
         "-framework",
         "Metal",
     ]);
-    if let Some(ref fw_dir) = dotwork_framework_dir {
-        cmd.arg("-F").arg(fw_dir).args(["-framework", "DotworkPlayer"]);
+    if let Some((ref fw_dir, _)) = dotwork_framework {
+        cmd.arg("-F")
+            .arg(fw_dir)
+            .args([
+                "-framework",
+                "DotworkPlayer",
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                "@executable_path/Frameworks",
+            ]);
     }
-    let output = cmd
-        .arg(&main_swift)
-        .arg("-o")
-        .arg(&tmp_bin)
-        .output()
+    cmd.arg(&main_swift).arg("-o").arg(&tmp_bin);
+    let output = run_cmd_with_timeout(&mut cmd, Duration::from_secs(45), "iphonesimulator swiftc")
         .map_err(|e| NativePreviewError {
-            error: format!("Failed to invoke iphonesimulator swiftc: {e}"),
+            error: e,
             diagnostics: Vec::new(),
-            unavailable: e.kind() == std::io::ErrorKind::NotFound,
+            unavailable: false,
         })?;
 
     if !output.status.success() {
@@ -688,6 +777,32 @@ pub fn compile_ios_simulator_app(
             diagnostics: parse_swiftc_diagnostics(&stderr),
             unavailable: false,
         });
+    }
+
+    // Embed DotworkPlayer.framework inside `.app/Frameworks/` when dynamically linked.
+    if let Some((_, ref fw_bundle)) = dotwork_framework {
+        let dst_fw = tmp_app.join("Frameworks/DotworkPlayer.framework");
+        copy_dir_recursive(fw_bundle, &dst_fw).map_err(|e| NativePreviewError {
+            error: format!("embed DotworkPlayer.framework: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+    }
+
+    // Materialize referenced workspace assets safely inside `.app/DotworkAssets/`.
+    if !req.asset_files.is_empty() {
+        let assets_root = tmp_app.join("DotworkAssets");
+        for (rel, bytes) in &req.asset_files {
+            let clean = rel.trim_start_matches('/');
+            if clean.is_empty() || clean.contains("..") {
+                continue;
+            }
+            let dst = assets_root.join(clean);
+            if let Some(parent) = dst.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&dst, bytes);
+        }
     }
 
     let info_plist = format!(
@@ -720,21 +835,34 @@ pub fn compile_ios_simulator_app(
         unavailable: false,
     })?;
 
-    let _ = xcode_command("codesign")
-        .args(["--force", "--sign", "-", &tmp_app.to_string_lossy()])
-        .output();
+    let mut sign_cmd = xcode_command("codesign");
+    sign_cmd.args(["--force", "--sign", "-", &tmp_app.to_string_lossy()]);
+    let _ = run_cmd_with_timeout(&mut sign_cmd, Duration::from_secs(10), "codesign");
 
-    if app_bundle.exists() {
-        let _ = std::fs::remove_dir_all(&app_bundle);
+    {
+        let _cache_guard = cache_mutation_lock().lock();
+        if app_bundle.exists() {
+            let _ = std::fs::remove_dir_all(&app_bundle);
+        }
+        if std::fs::rename(&tmp_app, &app_bundle).is_err() {
+            let staging = cache_root.join(format!("staging-{short_hash}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&staging);
+            copy_dir_recursive(&tmp_app, &staging).map_err(|e| NativePreviewError {
+                error: format!("stage cached iOS Simulator .app: {e}"),
+                diagnostics: Vec::new(),
+                unavailable: false,
+            })?;
+            std::fs::rename(&staging, &app_bundle).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&staging);
+                NativePreviewError {
+                    error: format!("install cached iOS Simulator .app: {e}"),
+                    diagnostics: Vec::new(),
+                    unavailable: false,
+                }
+            })?;
+        }
+        prune_cached_ios_sim_apps_locked(&cache_root, &app_bundle);
     }
-    if std::fs::rename(&tmp_app, &app_bundle).is_err() {
-        copy_dir_recursive(&tmp_app, &app_bundle).map_err(|e| NativePreviewError {
-            error: format!("install cached iOS Simulator .app: {e}"),
-            diagnostics: Vec::new(),
-            unavailable: false,
-        })?;
-    }
-    prune_cached_ios_sim_apps(&cache_root, &app_bundle);
 
     Ok(CompiledIosSimulatorApp {
         app_bundle,
@@ -745,8 +873,22 @@ pub fn compile_ios_simulator_app(
     })
 }
 
-/// Compiles and renders a SwiftUI 6 component live on a booted iOS Simulator, returning real
-/// Retina PNG pixels and SwiftUI layout bounding rects.
+#[cfg(target_os = "macos")]
+struct SimTerminateGuard {
+    udid: String,
+    bundle_id: String,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for SimTerminateGuard {
+    fn drop(&mut self) {
+        let mut cmd = xcode_command("xcrun");
+        cmd.args(["simctl", "terminate", &self.udid, &self.bundle_id]);
+        let _ = run_cmd_with_timeout(&mut cmd, Duration::from_secs(5), "simctl terminate");
+    }
+}
+
+/// Compiles and renders a SwiftUI 6 component live on a discovered iOS Simulator.
 #[cfg(target_os = "macos")]
 pub fn render_ios_simulator_preview(
     req: &NativePreviewRequest,
@@ -756,35 +898,68 @@ pub fn render_ios_simulator_preview(
         diagnostics: Vec::new(),
         unavailable: true,
     })?;
-    if !device.booted {
-        let _ = xcode_command("xcrun")
-            .args(["simctl", "boot", &device.udid])
-            .output();
-        let _ = xcode_command("xcrun")
-            .args(["simctl", "bootstatus", &device.udid, "-b"])
-            .output();
-    }
+    render_ios_simulator_preview_on_device(req, &device)
+}
 
+/// Compiles and renders a SwiftUI 6 component live on an already-discovered iOS Simulator device.
+#[cfg(target_os = "macos")]
+pub fn render_ios_simulator_preview_on_device(
+    req: &NativePreviewRequest,
+    device: &IosSimulatorDevice,
+) -> Result<NativePreviewResult, NativePreviewError> {
     let compiled = compile_ios_simulator_app(req)?;
-    // Serialize foreground simulator installs/launches/screenshots per UDID so parallel
-    // requests never cross-contaminate screenshots on the same Simulator display.
+
+    // Serialize boot + install + launch + screenshot per UDID so parallel requests never fight
+    // over the single Simulator display or race `simctl boot`.
     let dev_lock = sim_device_lock(&device.udid);
     let _dev_guard = dev_lock.lock();
     let render_start = Instant::now();
 
-    let install_out = xcode_command("xcrun")
-        .args([
+    if !device.booted {
+        let mut boot_cmd = xcode_command("xcrun");
+        boot_cmd.args(["simctl", "boot", &device.udid]);
+        let _ = run_cmd_with_timeout(&mut boot_cmd, Duration::from_secs(15), "simctl boot");
+
+        let mut status_cmd = xcode_command("xcrun");
+        status_cmd.args(["simctl", "bootstatus", &device.udid, "-b"]);
+        let status_out =
+            run_cmd_with_timeout(&mut status_cmd, Duration::from_secs(30), "simctl bootstatus")
+                .map_err(|e| NativePreviewError {
+                    error: e,
+                    diagnostics: Vec::new(),
+                    unavailable: false,
+                })?;
+        if !status_out.status.success() {
+            return Err(NativePreviewError {
+                error: format!(
+                    "iOS Simulator failed to boot ({}): {}",
+                    device.name,
+                    String::from_utf8_lossy(&status_out.stderr).trim()
+                ),
+                diagnostics: Vec::new(),
+                unavailable: false,
+            });
+        }
+    }
+
+    // Hold cache_mutation_lock across `simctl install` so pruning can never remove `app_bundle`.
+    let install_out = {
+        let _cache_guard = cache_mutation_lock().lock();
+        let mut cmd = xcode_command("xcrun");
+        cmd.args([
             "simctl",
             "install",
             &device.udid,
             &compiled.app_bundle.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| NativePreviewError {
-            error: format!("simctl install failed: {e}"),
-            diagnostics: Vec::new(),
-            unavailable: false,
-        })?;
+        ]);
+        run_cmd_with_timeout(&mut cmd, Duration::from_secs(20), "simctl install").map_err(|e| {
+            NativePreviewError {
+                error: e,
+                diagnostics: Vec::new(),
+                unavailable: false,
+            }
+        })?
+    };
     if !install_out.status.success() {
         return Err(NativePreviewError {
             error: format!(
@@ -796,33 +971,34 @@ pub fn render_ios_simulator_preview(
         });
     }
 
-    let _ = xcode_command("xcrun")
-        .args(["simctl", "terminate", &device.udid, &compiled.bundle_id])
-        .output();
+    {
+        let mut term_cmd = xcode_command("xcrun");
+        term_cmd.args(["simctl", "terminate", &device.udid, &compiled.bundle_id]);
+        let _ = run_cmd_with_timeout(&mut term_cmd, Duration::from_secs(5), "simctl terminate");
+    }
 
-    // Clear stale rects file before launch if app container already exists.
     if let Some(docs_dir) = sim_app_documents_dir(&device.udid, &compiled.bundle_id) {
         let _ = std::fs::remove_file(docs_dir.join("dw-rects.json"));
     }
 
-    let launch_out = xcode_command("xcrun")
-        .args([
-            "simctl",
-            "launch",
-            &device.udid,
-            &compiled.bundle_id,
-            "--component",
-            &req.component,
-            "--color-scheme",
-            &req.color_scheme,
-            "--width",
-            &req.width.to_string(),
-            "--height",
-            &req.height.to_string(),
-        ])
-        .output()
+    let mut launch_cmd = xcode_command("xcrun");
+    launch_cmd.args([
+        "simctl",
+        "launch",
+        &device.udid,
+        &compiled.bundle_id,
+        "--component",
+        &req.component,
+        "--color-scheme",
+        &req.color_scheme,
+        "--width",
+        &req.width.to_string(),
+        "--height",
+        &req.height.to_string(),
+    ]);
+    let launch_out = run_cmd_with_timeout(&mut launch_cmd, Duration::from_secs(15), "simctl launch")
         .map_err(|e| NativePreviewError {
-            error: format!("simctl launch failed: {e}"),
+            error: e,
             diagnostics: Vec::new(),
             unavailable: false,
         })?;
@@ -836,22 +1012,35 @@ pub fn render_ios_simulator_preview(
             unavailable: false,
         });
     }
+    let _terminate_guard = SimTerminateGuard {
+        udid: device.udid.clone(),
+        bundle_id: compiled.bundle_id.clone(),
+    };
 
-    // Poll briefly for `_DWRectPrefKey` layout completion (up to 2.5s), then capture PNG.
+    // Resolve container once, then poll `dw-rects.json` in-process (zero repeated `xcrun` spawns).
+    let docs_dir = sim_app_documents_dir(&device.udid, &compiled.bundle_id);
     let mut rects: BTreeMap<String, NativePreviewRect> = BTreeMap::new();
     let deadline = Instant::now() + Duration::from_millis(2500);
     while Instant::now() < deadline {
-        if let Some(docs_dir) = sim_app_documents_dir(&device.udid, &compiled.bundle_id) {
-            let rects_file = docs_dir.join("dw-rects.json");
+        if let Some(ref dir) = docs_dir {
+            let rects_file = dir.join("dw-rects.json");
             if let Ok(raw) = std::fs::read_to_string(&rects_file) {
                 if let Ok(arr) = serde_json::from_str::<Vec<Value>>(&raw) {
                     if !arr.is_empty() {
+                        let mut counts: HashMap<String, usize> = HashMap::new();
                         for item in arr {
                             let Some(key) = item.get("key").and_then(Value::as_str) else {
                                 continue;
                             };
+                            let seq = counts.entry(key.to_string()).or_insert(0);
+                            let unique_key = if *seq == 0 {
+                                key.to_string()
+                            } else {
+                                format!("{key}@{}", *seq)
+                            };
+                            *seq += 1;
                             rects.insert(
-                                key.to_string(),
+                                unique_key,
                                 NativePreviewRect {
                                     x: item.get("x").and_then(Value::as_f64).unwrap_or(0.0),
                                     y: item.get("y").and_then(Value::as_f64).unwrap_or(0.0),
@@ -864,14 +1053,13 @@ pub fn render_ios_simulator_preview(
                                 },
                             );
                         }
-                        // Give CoreAnimation 120ms to present the frame before screenshot.
                         std::thread::sleep(Duration::from_millis(120));
                         break;
                     }
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(60));
     }
 
     let shot_dir = tempfile::tempdir().map_err(|e| NativePreviewError {
@@ -880,25 +1068,23 @@ pub fn render_ios_simulator_preview(
         unavailable: false,
     })?;
     let shot_path = shot_dir.path().join("ios-sim.png");
-    let shot_out = xcode_command("xcrun")
-        .args([
-            "simctl",
-            "io",
-            &device.udid,
-            "screenshot",
-            "--type=png",
-            &shot_path.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| NativePreviewError {
-            error: format!("simctl screenshot failed: {e}"),
-            diagnostics: Vec::new(),
-            unavailable: false,
-        })?;
-
-    let _ = xcode_command("xcrun")
-        .args(["simctl", "terminate", &device.udid, &compiled.bundle_id])
-        .output();
+    let mut shot_cmd = xcode_command("xcrun");
+    shot_cmd.args([
+        "simctl",
+        "io",
+        &device.udid,
+        "screenshot",
+        "--type=png",
+        &shot_path.to_string_lossy(),
+    ]);
+    let shot_out =
+        run_cmd_with_timeout(&mut shot_cmd, Duration::from_secs(10), "simctl screenshot").map_err(
+            |e| NativePreviewError {
+                error: e,
+                diagnostics: Vec::new(),
+                unavailable: false,
+            },
+        )?;
 
     if !shot_out.status.success() || !shot_path.is_file() {
         return Err(NativePreviewError {
@@ -950,11 +1136,19 @@ pub fn render_ios_simulator_preview(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn render_ios_simulator_preview_on_device(
+    req: &NativePreviewRequest,
+    _device: &IosSimulatorDevice,
+) -> Result<NativePreviewResult, NativePreviewError> {
+    render_ios_simulator_preview(req)
+}
+
 #[cfg(target_os = "macos")]
 fn sim_app_documents_dir(udid: &str, bundle_id: &str) -> Option<PathBuf> {
-    let out = xcode_command("xcrun")
-        .args(["simctl", "get_app_container", udid, bundle_id, "data"])
-        .output()
+    let mut cmd = xcode_command("xcrun");
+    cmd.args(["simctl", "get_app_container", udid, bundle_id, "data"]);
+    let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(5), "simctl get_app_container")
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1069,6 +1263,7 @@ public struct IosNativeSettingsScreen: View {
             .expect("iOS-only SwiftUI 6 + Metal DotworkView must compile cleanly for iphonesimulator");
         assert!(compiled.app_bundle.join("DotworkPreview").is_file());
         assert!(compiled.app_bundle.join("Info.plist").is_file());
+        assert_eq!(compiled.bundle_id, IOS_SIM_BUNDLE_ID);
 
         // If an iOS Simulator is already booted on this host, prove live end-to-end rendering!
         if let Some(dev) = discover_ios_simulator_device().filter(|d| d.booted) {
@@ -1076,7 +1271,7 @@ public struct IosNativeSettingsScreen: View {
                 "[ios_simulator test] rendering live on booted {} ({})",
                 dev.name, dev.udid
             );
-            let res = render_ios_simulator_preview(&req)
+            let res = render_ios_simulator_preview_on_device(&req, &dev)
                 .expect("live iOS Simulator render must succeed on booted device");
             let png = B64.decode(&res.png_base64).expect("valid base64 png");
             assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "valid iOS Simulator PNG");

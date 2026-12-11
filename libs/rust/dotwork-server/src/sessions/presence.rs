@@ -618,7 +618,18 @@ impl SessionStore {
                         tokio::spawn(async move {
                             use tokio::io::{AsyncReadExt, AsyncWriteExt};
                             let mut req_buf = [0u8; 2048];
-                            let n = sock.read(&mut req_buf).await.unwrap_or(0);
+                            let n = tokio::time::timeout(
+                                std::time::Duration::from_secs(3),
+                                sock.read(&mut req_buf),
+                            )
+                            .await
+                            .ok()
+                            .and_then(|r| r.ok())
+                            .unwrap_or(0);
+                            if n == 0 {
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
                             let req_str = String::from_utf8_lossy(&req_buf[..n]);
                             let raw_path = req_str
                                 .lines()
@@ -639,7 +650,7 @@ impl SessionStore {
                                 return;
                             }
                             let file_path = root.join(clean);
-                            if let Ok(body) = std::fs::read(&file_path) {
+                            if let Ok(body) = tokio::fs::read(&file_path).await {
                                 let mime = if clean.ends_with(".js") || clean.ends_with(".mjs") {
                                     "application/javascript; charset=utf-8"
                                 } else if clean.ends_with(".json") {
@@ -805,6 +816,11 @@ fn merge_engine_into_layout_report(
             .and_then(|e| e.get("passed").and_then(|v| v.as_bool()))
             .unwrap_or(!has_custom_engines)
             && bundle_errors.is_empty();
+        if rep.is_none() && (!eng_passed || !bundle_errors.is_empty() || eng.is_some()) {
+            rep = Some(json!({
+                "failedCount": if eng_passed { 0 } else { 1 },
+            }));
+        }
         if let Some(Value::Object(ref mut map)) = rep {
             if let Some(e) = eng {
                 map.insert("engineReport".to_string(), e);
@@ -817,12 +833,6 @@ fn merge_engine_into_layout_report(
                 map.insert("failedCount".to_string(), json!(prev.max(1)));
             }
         }
-    }
-    if rep.is_none() && !bundle_errors.is_empty() {
-        rep = Some(json!({
-            "failedCount": 1,
-            "engineBundleErrors": bundle_errors,
-        }));
     }
     rep
 }

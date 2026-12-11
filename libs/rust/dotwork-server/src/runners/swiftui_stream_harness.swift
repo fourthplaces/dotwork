@@ -158,6 +158,22 @@ public struct DotworkView: View {
         return copy
     }
 
+    public func param<T>(_ name: String, _ value: T) -> DotworkView {
+        self
+    }
+
+    public func scene(_ name: String) -> DotworkView {
+        self
+    }
+
+    public func fallback(_ tier: String?) -> DotworkView {
+        var copy = self
+        if tier?.lowercased() == "calm" {
+            copy.isCalm = true
+        }
+        return copy
+    }
+
     public func calm(_ enabled: Bool) -> DotworkView {
         var copy = self
         copy.isCalm = enabled

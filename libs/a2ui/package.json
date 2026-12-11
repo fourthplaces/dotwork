@@ -2,10 +2,12 @@
   "name": "@fourthplaces/a2ui",
   "private": true,
   "version": "0.1.0",
-  "description": "Shared host-agnostic A2UI v1.0 runtime shell (surface lifecycle, RFC 6901 JSON Pointer data store, adjacency-list resolver, curated catalog adapter, React renderer, and plain-text fallback).",
+  "description": "Shared host-agnostic A2UI v1.0 runtime shell (surface lifecycle, RFC 6901 JSON Pointer data store, adjacency-list & named-slot resolver, curated catalog adapter, React renderer, and plain-text fallback).",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./store": "./src/store.ts",
     "./server": "./src/server.ts"
   },
   "scripts": {
@@ -14,6 +16,14 @@
   "peerDependencies": {
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

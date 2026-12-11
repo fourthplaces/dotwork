@@ -60,6 +60,7 @@ function stripCommentsPreservingStrings(text) {
 
 const TARGET_ROOTS = [
   'libs/stage-protocol',
+  'libs/a2ui',
   'libs/particle-shapes',
   'libs/particle-host',
   'libs/render-host',

@@ -450,6 +450,57 @@ extension View {{
     }}
 }}
 
+#if !canImport(DotworkPlayer)
+public struct DotworkView: View {{
+    public let bundleName: String
+    private var roleColors: [String: Color] = [:]
+    private var isCalm: Bool = false
+
+    public init(_ name: String) {{
+        self.bundleName = name
+    }}
+
+    public func role(_ name: String, _ hex: String) -> DotworkView {{
+        var copy = self
+        copy.roleColors[name] = Self.parseHex(hex)
+        return copy
+    }}
+
+    public func param<T>(_ name: String, _ value: T) -> DotworkView {{ self }}
+    public func scene(_ name: String) -> DotworkView {{ self }}
+
+    public func fallback(_ tier: String?) -> DotworkView {{
+        var copy = self
+        if tier?.lowercased() == "calm" {{ copy.isCalm = true }}
+        return copy
+    }}
+
+    public func calm(_ enabled: Bool) -> DotworkView {{
+        var copy = self
+        copy.isCalm = enabled
+        return copy
+    }}
+
+    public var body: some View {{
+        let accent = roleColors["accent"] ?? Color.accentColor
+        let ground = roleColors["ground"] ?? Color.black.opacity(0.15)
+        ZStack {{
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(LinearGradient(colors: [ground, accent.opacity(isCalm ? 0.35 : 0.65), ground], startPoint: .topLeading, endPoint: .bottomTrailing))
+            Text("\(bundleName) · Metal")
+                .font(.caption.monospaced())
+                .foregroundStyle(.primary.opacity(0.85))
+        }}
+    }}
+
+    private static func parseHex(_ raw: String) -> Color {{
+        let s = raw.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard s.count == 6, let n = UInt64(s, radix: 16) else {{ return .accentColor }}
+        return Color(red: Double((n >> 16) & 0xFF) / 255.0, green: Double((n >> 8) & 0xFF) / 255.0, blue: Double(n & 0xFF) / 255.0)
+    }}
+}}
+#endif
+
 {swift}
 
 @ViewBuilder

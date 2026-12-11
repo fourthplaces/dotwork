@@ -3778,149 +3778,13 @@ async fn serve_native_preview(
     let target_id = compiled
         .get("targetId")
         .and_then(Value::as_str)
-        .unwrap_or("");
+        .unwrap_or("")
+        .to_string();
     let payload = compiled.get("payload").cloned().unwrap_or(Value::Null);
-    if target_id == "compose" {
-        let kotlin = match payload.get("kotlin").and_then(Value::as_str) {
-            Some(s) if !s.trim().is_empty() => s.to_string(),
-            _ => {
-                return err_json(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Compiled Compose payload missing kotlin source.",
-                );
-            }
-        };
-        let components: Vec<String> = payload
-            .get("previewableComponents")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let default_component = payload
-            .get("defaultComponent")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let chosen_component = query
-            .component
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or(default_component)
-            .or_else(|| components.last().cloned());
-        let Some(component) = chosen_component else {
-            return err_json(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "No previewable public Compose component found in this .pc file.",
-            );
-        };
-        let (width, height, scale) =
-            crate::native_preview::clamp_dimensions(query.width, query.height, query.scale);
-        let color_scheme =
-            crate::native_preview::normalize_color_scheme(query.color_scheme.as_deref());
-        let compose_req = crate::runners::compose::ComposePreviewRequest {
-            kotlin,
-            component,
-            available_components: components.clone(),
-            width,
-            height,
-            scale,
-            color_scheme,
-        };
-        let toolchain = crate::runners::compose::probe_compose_toolchain();
-        return match crate::runners::compose::render_compose_preview(&compose_req, store.cdp_pool())
-            .await
-        {
-            Ok(res) => ok_json(json!({
-                "ok": true,
-                "targetId": "compose",
-                "renderMode": "material3-preview",
-                "toolchainAvailable": toolchain.has_kotlin_compiler() || toolchain.gradle.is_some(),
-                "sessionId": id,
-                "path": path,
-                "components": components,
-                "preview": res,
-            })),
-            Err(err) => {
-                let status = if err.unavailable {
-                    StatusCode::NOT_IMPLEMENTED
-                } else {
-                    StatusCode::UNPROCESSABLE_ENTITY
-                };
-                (
-                    status,
-                    Json(json!({
-                        "ok": false,
-                        "error": err.error,
-                        "diagnostics": err.diagnostics,
-                        "unavailable": err.unavailable,
-                    })),
-                )
-                    .into_response()
-            }
-        };
-    }
-    if target_id != "swiftui" {
-        return err_json(
-            StatusCode::BAD_REQUEST,
-            format!("Native preview supports targets \"swiftui\" and \"compose\" (got \"{target_id}\")."),
-        );
-    }
-    let instrumented_swift = match payload.get("instrumentedSwift").and_then(Value::as_str) {
-        Some(s) if !s.trim().is_empty() => s.to_string(),
-        _ => {
-            return err_json(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Compiled SwiftUI payload missing instrumentedSwift source.",
-            );
-        }
-    };
-    let components: Vec<String> = payload
-        .get("previewableComponents")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let default_component = payload
-        .get("defaultComponent")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let chosen_component = query
-        .component
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or(default_component)
-        .or_else(|| components.last().cloned());
-    let Some(component) = chosen_component else {
-        return err_json(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "No previewable public SwiftUI component found in this .pc file.",
-        );
-    };
     let (width, height, scale) =
         crate::native_preview::clamp_dimensions(query.width, query.height, query.scale);
     let color_scheme =
         crate::native_preview::normalize_color_scheme(query.color_scheme.as_deref());
-    let mut companion_sources: Vec<(String, String)> = payload
-        .get("companionSources")
-        .and_then(Value::as_object)
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    companion_sources.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut asset_files: Vec<(String, Vec<u8>)> = Vec::new();
     if let Some(blobs) = payload.get("assetBlobs").and_then(Value::as_object) {
@@ -3934,57 +3798,23 @@ async fn serve_native_preview(
     }
     asset_files.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let req = crate::native_preview::NativePreviewRequest {
-        instrumented_swift,
-        component,
-        available_components: components.clone(),
+    let req = crate::runners::NativeSnapshotRequest {
+        target_id,
+        payload,
+        requested_component: query.component,
         width,
         height,
         scale,
         color_scheme,
-        companion_sources,
+        mode: query.mode,
         asset_files,
     };
-    let mode = query
-        .mode
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("auto")
-        .to_ascii_lowercase();
-    let use_ios_simulator = match mode.as_str() {
-        "ios-simulator" | "ios" | "simulator" => true,
-        "macos" | "appkit" => false,
-        _ => {
-            crate::runners::ios_simulator::requires_ios_simulator(
-                &req.instrumented_swift,
-                &req.companion_sources,
-            ) && crate::runners::ios_simulator::discover_ios_simulator_device().is_some()
+    match crate::runners::render_native_snapshot(req, store.cdp_pool().clone()).await {
+        Ok(out) => ok_json(crate::runners::native_snapshot_response_json(&id, &path, out)),
+        Err(crate::runners::NativeSnapshotError::UnsupportedTarget(msg)) => {
+            err_json(StatusCode::BAD_REQUEST, msg)
         }
-    };
-    let render_mode_label = if use_ios_simulator {
-        "ios-simulator"
-    } else {
-        "macos-appkit"
-    };
-    let rendered = tokio::task::spawn_blocking(move || {
-        if use_ios_simulator {
-            crate::runners::ios_simulator::render_ios_simulator_preview(&req)
-        } else {
-            crate::native_preview::render_swiftui_native_preview(req)
-        }
-    })
-    .await;
-    match rendered {
-        Ok(Ok(res)) => ok_json(json!({
-            "ok": true,
-            "targetId": "swiftui",
-            "renderMode": render_mode_label,
-            "sessionId": id,
-            "path": path,
-            "components": components,
-            "preview": res,
-        })),
-        Ok(Err(err)) => {
+        Err(crate::runners::NativeSnapshotError::Preview(err)) => {
             let status = if err.unavailable {
                 StatusCode::NOT_IMPLEMENTED
             } else {
@@ -4001,10 +3831,6 @@ async fn serve_native_preview(
             )
                 .into_response()
         }
-        Err(join_err) => err_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Native preview worker failed: {join_err}"),
-        ),
     }
 }
 

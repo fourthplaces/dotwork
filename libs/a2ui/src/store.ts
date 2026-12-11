@@ -1,9 +1,20 @@
 /**
- * Reactive A2UI v1.0 surface & RFC 6901 JSON Pointer data store + plain-text fallback.
+ * Reactive, React-free A2UI v1.0 surface & RFC 6901 JSON Pointer data store + plain-text fallback.
+ *
+ * Security & protocol guarantees:
+ * - Zero prototype-chain lookups or `__proto__`/`constructor`/`prototype` key injection.
+ * - Strict RFC 6901 array index grammar (`/^(0|[1-9][0-9]*)$/` + `"-"` append) with automatic
+ *   array creation when writing indexed paths (e.g. `"/items/0/title"`).
+ * - Resolves BOTH `children` (`Child` | `string[]` | `ChildList` template) AND named `Child` /
+ *   `ChildList` slot props into cycle-safe subtrees with collision-free instance keys.
+ * - Enforces `A2uiFunctionSpec` (`allowedCallers`, `requiresUserActivation`) and isolates
+ *   throwing evaluators.
+ * - Per-surface reactive subscriptions (`subscribeSurface`) prevent cross-surface re-render storms.
  */
 
 import {
   type A2uiComponentNode,
+  type A2uiFunctionSpec,
   type A2uiServerMessage,
   isCallBinding,
   isChildListTemplate,
@@ -16,6 +27,20 @@ export type A2uiFunctionEvaluator = (
   dataModel: Record<string, unknown>,
 ) => unknown;
 
+export interface A2uiRegisteredFunction {
+  evaluate: A2uiFunctionEvaluator;
+  spec?: Pick<A2uiFunctionSpec, 'allowedCallers' | 'requiresUserActivation'>;
+}
+
+export type A2uiFunctionMap = Record<string, A2uiFunctionEvaluator | A2uiRegisteredFunction>;
+
+export interface A2uiStoreOptions {
+  /** Optional catalog functions callable from `@call` dynamic bindings. */
+  functions?: A2uiFunctionMap;
+  /** Optional declared named slot props per component (e.g. `{ Card: ['header', 'footer'] }`). */
+  slotPropsByComponent?: Record<string, string[]>;
+}
+
 export interface A2uiSurfaceState {
   surfaceId: string;
   catalogId: string;
@@ -27,93 +52,138 @@ export interface A2uiSurfaceState {
 
 export interface ResolvedA2uiNode {
   id: string;
+  /** Unique deterministic React key even when an adjacency list references one ID twice. */
+  instanceKey: string;
   component: string;
   props: Record<string, unknown>;
   children: ResolvedA2uiNode[];
+  /** Named `Child` / `ChildList` slot subtrees resolved from component props. */
+  slots: Record<string, ResolvedA2uiNode[]>;
   fallbackText?: string;
+}
+
+const CANONICAL_ARRAY_INDEX_RE = /^(?:0|[1-9][0-9]*)$/;
+
+export function isForbiddenObjectKey(seg: string): boolean {
+  return seg === '__proto__' || seg === 'constructor' || seg === 'prototype';
+}
+
+function hasOwn(obj: object, key: string): boolean {
+  return !isForbiddenObjectKey(key) && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function safeCopyObject(src: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = Object.create(null);
+  for (const [k, v] of Object.entries(src)) {
+    if (isForbiddenObjectKey(k)) continue;
+    out[k] = safeDeepSanitize(v);
+  }
+  return out;
+}
+
+function safeDeepSanitize(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(safeDeepSanitize);
+  }
+  if (value !== null && typeof value === 'object') {
+    return safeCopyObject(value as Record<string, unknown>);
+  }
+  return value;
 }
 
 function decodePointerSegment(seg: string): string {
   return seg.replace(/~1/g, '/').replace(/~0/g, '~');
 }
 
+function parseArrayIndex(seg: string): number | null {
+  if (!CANONICAL_ARRAY_INDEX_RE.test(seg)) return null;
+  const n = Number(seg);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
 export function splitJsonPointer(pointer: string): string[] {
-  const trimmed = pointer.trim();
-  if (trimmed === '' || trimmed === '/') return [];
-  const normalized = trimmed.startsWith('/') ? trimmed.slice(1) : trimmed;
+  if (pointer === '' || pointer === '/') return [];
+  const normalized = pointer.startsWith('/') ? pointer.slice(1) : pointer;
   return normalized.split('/').map(decodePointerSegment);
 }
 
-function isForbiddenPointerKey(seg: string): boolean {
-  return seg === '__proto__' || seg === 'constructor' || seg === 'prototype';
-}
-
-/** Reads a value from `root` using an RFC 6901 JSON Pointer (e.g. `"/stories/0/title"`). */
+/**
+ * Reads a value from `root` using an RFC 6901 JSON Pointer (e.g. `"/stories/0/title"`).
+ * Leading `"/"` ALWAYS addresses the root `dataModel`; relative pointers (no leading `"/"`)
+ * resolve against the active `ChildList` template item `scopeData`.
+ */
 export function resolvePointer(root: unknown, pointer: string, scopeData?: unknown): unknown {
-  const trimmed = pointer.trim();
-  if (trimmed === '' || trimmed === '/') return scopeData ?? root;
-  // Relative pointers (no leading `/`) resolve against the active template item scope first.
-  const start = !trimmed.startsWith('/') && scopeData !== undefined ? scopeData : root;
-  const segments = splitJsonPointer(trimmed);
+  if (pointer === '/') return root;
+  if (pointer === '') return scopeData !== undefined ? scopeData : root;
+  const start = !pointer.startsWith('/') && scopeData !== undefined ? scopeData : root;
+  const segments = splitJsonPointer(pointer);
   let cur: unknown = start;
   for (const seg of segments) {
-    if (isForbiddenPointerKey(seg)) return undefined;
+    if (isForbiddenObjectKey(seg)) return undefined;
     if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
     if (Array.isArray(cur)) {
-      const idx = Number(seg);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
+      const idx = parseArrayIndex(seg);
+      if (idx === null || idx >= cur.length) return undefined;
       cur = cur[idx];
     } else {
-      if (!Object.prototype.hasOwnProperty.call(cur, seg)) return undefined;
+      if (!hasOwn(cur, seg)) return undefined;
       cur = (cur as Record<string, unknown>)[seg];
     }
   }
   return cur;
 }
 
-/** Immutably writes `value` at RFC 6901 `pointer` inside `root` (creating intermediate objects). */
+/**
+ * Immutably writes `value` at RFC 6901 `pointer` inside `root`.
+ * Automatically creates `[]` when the next segment is a canonical array index (`0`, `1`, ...)
+ * or `"-"` append token, and `{}` for object keys.
+ */
 export function setPointer(
   root: Record<string, unknown>,
   pointer: string,
   value: unknown,
 ): Record<string, unknown> {
+  const safeVal = safeDeepSanitize(value);
   const segments = splitJsonPointer(pointer);
   if (segments.length === 0) {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? { ...(value as Record<string, unknown>) }
-      : {};
+    return safeVal !== null && typeof safeVal === 'object' && !Array.isArray(safeVal)
+      ? (safeVal as Record<string, unknown>)
+      : Object.create(null);
   }
-  const clone: Record<string, unknown> = structuredClone(root);
+  const clone = safeCopyObject(root);
   let cur: Record<string, unknown> | unknown[] = clone;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const seg = segments[i]!;
-    if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') {
-      return clone;
-    }
+    const nextSeg = segments[i + 1]!;
+    if (isForbiddenObjectKey(seg)) return clone;
+    const nextIsArray = nextSeg === '-' || parseArrayIndex(nextSeg) !== null;
     if (Array.isArray(cur)) {
-      const idx = Number(seg);
-      const next = cur[idx];
-      if (!next || typeof next !== 'object') {
-        cur[idx] = {};
+      const idx = seg === '-' ? cur.length : parseArrayIndex(seg);
+      if (idx === null) return clone;
+      const existing = cur[idx];
+      if (existing === null || existing === undefined || typeof existing !== 'object') {
+        cur[idx] = nextIsArray ? [] : Object.create(null);
+      } else if (nextIsArray && !Array.isArray(existing)) {
+        cur[idx] = [];
       }
       cur = cur[idx] as Record<string, unknown> | unknown[];
     } else {
-      const next = cur[seg];
-      if (!next || typeof next !== 'object') {
-        cur[seg] = {};
+      const existing = hasOwn(cur, seg) ? cur[seg] : undefined;
+      if (existing === null || existing === undefined || typeof existing !== 'object') {
+        cur[seg] = nextIsArray ? [] : Object.create(null);
+      } else if (nextIsArray && !Array.isArray(existing)) {
+        cur[seg] = [];
       }
       cur = cur[seg] as Record<string, unknown> | unknown[];
     }
   }
   const leaf = segments[segments.length - 1]!;
-  if (leaf === '__proto__' || leaf === 'constructor' || leaf === 'prototype') {
-    return clone;
-  }
+  if (isForbiddenObjectKey(leaf)) return clone;
   if (Array.isArray(cur)) {
-    const idx = Number(leaf);
-    if (Number.isInteger(idx) && idx >= 0) cur[idx] = value;
+    const idx = leaf === '-' ? cur.length : parseArrayIndex(leaf);
+    if (idx !== null) cur[idx] = safeVal;
   } else {
-    cur[leaf] = value;
+    cur[leaf] = safeVal;
   }
   return clone;
 }
@@ -124,56 +194,93 @@ export function deletePointer(
   pointer: string,
 ): Record<string, unknown> {
   const segments = splitJsonPointer(pointer);
-  if (segments.length === 0) return {};
-  const clone: Record<string, unknown> = structuredClone(root);
+  if (segments.length === 0) return Object.create(null);
+  const clone = safeCopyObject(root);
   let cur: unknown = clone;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const seg = segments[i]!;
-    if (isForbiddenPointerKey(seg)) return clone;
-    if (!cur || typeof cur !== 'object') return clone;
-    cur = Array.isArray(cur)
-      ? cur[Number(seg)]
-      : Object.prototype.hasOwnProperty.call(cur, seg)
-        ? (cur as Record<string, unknown>)[seg]
-        : undefined;
+    if (isForbiddenObjectKey(seg)) return clone;
+    if (cur === null || cur === undefined || typeof cur !== 'object') return clone;
+    if (Array.isArray(cur)) {
+      const idx = parseArrayIndex(seg);
+      if (idx === null || idx >= cur.length) return clone;
+      cur = cur[idx];
+    } else {
+      if (!hasOwn(cur, seg)) return clone;
+      cur = (cur as Record<string, unknown>)[seg];
+    }
   }
-  if (!cur || typeof cur !== 'object') return clone;
+  if (cur === null || cur === undefined || typeof cur !== 'object') return clone;
   const leaf = segments[segments.length - 1]!;
-  if (isForbiddenPointerKey(leaf)) return clone;
+  if (isForbiddenObjectKey(leaf)) return clone;
   if (Array.isArray(cur)) {
-    const idx = Number(leaf);
-    if (Number.isInteger(idx) && idx >= 0 && idx < cur.length) cur.splice(idx, 1);
-  } else {
+    const idx = parseArrayIndex(leaf);
+    if (idx !== null && idx < cur.length) cur.splice(idx, 1);
+  } else if (hasOwn(cur, leaf)) {
     delete (cur as Record<string, unknown>)[leaf];
   }
   return clone;
 }
 
-/** Resolves a literal, `@path` binding, or `@call` function against `dataModel`. */
+function normalizeFunctionsMap(
+  input?: A2uiFunctionMap,
+): Map<string, A2uiRegisteredFunction> {
+  const out = new Map<string, A2uiRegisteredFunction>();
+  if (!input) return out;
+  for (const [name, entry] of Object.entries(input)) {
+    if (isForbiddenObjectKey(name)) continue;
+    if (typeof entry === 'function') {
+      out.set(name, { evaluate: entry });
+    } else if (entry && typeof entry.evaluate === 'function') {
+      out.set(name, entry);
+    }
+  }
+  return out;
+}
+
+/** Resolves a literal, `@path` binding, or model-callable `@call` function against `dataModel`. */
 export function resolveDynamicValue(
   raw: unknown,
   dataModel: Record<string, unknown>,
-  functions?: Record<string, A2uiFunctionEvaluator>,
+  functions?: Map<string, A2uiRegisteredFunction> | A2uiFunctionMap,
   scopeData?: unknown,
 ): unknown {
   if (isPathBinding(raw)) {
     return resolvePointer(dataModel, raw.path, scopeData);
   }
   if (isCallBinding(raw)) {
-    const fn = functions?.[raw.call];
-    if (!fn) return undefined;
-    const resolvedArgs: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(raw.args ?? {})) {
-      resolvedArgs[k] = resolveDynamicValue(v, dataModel, functions, scopeData);
+    const fnMap =
+      functions instanceof Map ? functions : normalizeFunctionsMap(functions);
+    const entry = fnMap.get(raw.call);
+    if (!entry) return undefined;
+    // Enforce A2UI v1.0 `allowedCallers` & `requiresUserActivation` for model-driven `@call` props.
+    if (entry.spec) {
+      if (entry.spec.requiresUserActivation) return undefined;
+      if (
+        entry.spec.allowedCallers.length > 0 &&
+        !entry.spec.allowedCallers.includes('model')
+      ) {
+        return undefined;
+      }
     }
-    return fn(resolvedArgs, dataModel);
+    const resolvedArgs: Record<string, unknown> = Object.create(null);
+    for (const [k, v] of Object.entries(raw.args ?? {})) {
+      if (isForbiddenObjectKey(k)) continue;
+      resolvedArgs[k] = resolveDynamicValue(v, dataModel, fnMap, scopeData);
+    }
+    try {
+      return entry.evaluate(resolvedArgs, dataModel);
+    } catch {
+      return undefined;
+    }
   }
   if (Array.isArray(raw)) {
     return raw.map((item) => resolveDynamicValue(item, dataModel, functions, scopeData));
   }
-  if (raw && typeof raw === 'object') {
-    const out: Record<string, unknown> = {};
+  if (raw !== null && typeof raw === 'object') {
+    const out: Record<string, unknown> = Object.create(null);
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (isForbiddenObjectKey(k)) continue;
       out[k] = resolveDynamicValue(v, dataModel, functions, scopeData);
     }
     return out;
@@ -183,16 +290,30 @@ export function resolveDynamicValue(
 
 /**
  * Reactive A2UI v1.0 store shared across host apps.
- * Compatible with React `useSyncExternalStore` via `subscribe` and `getRevision`.
+ * Compatible with React `useSyncExternalStore` via both global `subscribe` and
+ * per-surface `subscribeSurface(surfaceId, listener)`.
  */
 export class A2uiStore {
   private readonly surfaces = new Map<string, A2uiSurfaceState>();
   private readonly listeners = new Set<() => void>();
-  private readonly functions: Record<string, A2uiFunctionEvaluator>;
+  private readonly surfaceListeners = new Map<string, Set<() => void>>();
+  private readonly functions: Map<string, A2uiRegisteredFunction>;
+  private readonly slotPropsByComponent: Map<string, Set<string>>;
   private revision = 0;
 
-  constructor(functions: Record<string, A2uiFunctionEvaluator> = {}) {
-    this.functions = { ...functions };
+  constructor(optionsOrFunctions: A2uiStoreOptions | A2uiFunctionMap = {}) {
+    const isOptions =
+      'functions' in optionsOrFunctions || 'slotPropsByComponent' in optionsOrFunctions;
+    const opts: A2uiStoreOptions = isOptions
+      ? (optionsOrFunctions as A2uiStoreOptions)
+      : { functions: optionsOrFunctions as A2uiFunctionMap };
+    this.functions = normalizeFunctionsMap(opts.functions);
+    this.slotPropsByComponent = new Map();
+    for (const [comp, slots] of Object.entries(opts.slotPropsByComponent ?? {})) {
+      if (!isForbiddenObjectKey(comp)) {
+        this.slotPropsByComponent.set(comp, new Set(slots));
+      }
+    }
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -202,7 +323,26 @@ export class A2uiStore {
     };
   };
 
+  subscribeSurface(surfaceId: string, listener: () => void): () => void {
+    let set = this.surfaceListeners.get(surfaceId);
+    if (!set) {
+      set = new Set();
+      this.surfaceListeners.set(surfaceId, set);
+    }
+    set.add(listener);
+    return () => {
+      const cur = this.surfaceListeners.get(surfaceId);
+      if (!cur) return;
+      cur.delete(listener);
+      if (cur.size === 0) this.surfaceListeners.delete(surfaceId);
+    };
+  }
+
   getRevision = (): number => this.revision;
+
+  getSurfaceRevision(surfaceId: string): number {
+    return this.surfaces.get(surfaceId)?.revision ?? 0;
+  }
 
   getSurface(surfaceId: string): A2uiSurfaceState | undefined {
     return this.surfaces.get(surfaceId);
@@ -212,8 +352,14 @@ export class A2uiStore {
     return Array.from(this.surfaces.keys());
   }
 
-  private notify(): void {
+  private notify(surfaceId: string): void {
     this.revision += 1;
+    const scoped = this.surfaceListeners.get(surfaceId);
+    if (scoped) {
+      for (const listener of scoped) {
+        listener();
+      }
+    }
     for (const listener of this.listeners) {
       listener();
     }
@@ -227,10 +373,10 @@ export class A2uiStore {
           catalogId: message.catalogId,
           rootId: message.rootId ?? 'root',
           components: new Map(),
-          dataModel: message.dataModel ? structuredClone(message.dataModel) : {},
+          dataModel: message.dataModel ? safeCopyObject(message.dataModel) : Object.create(null),
           revision: 1,
         });
-        this.notify();
+        this.notify(message.surfaceId);
         break;
       }
       case 'updateComponents': {
@@ -242,10 +388,11 @@ export class A2uiStore {
           surface.rootId = message.rootId;
         }
         for (const node of message.components) {
-          surface.components.set(node.id, node);
+          // Deep-clone stored nodes so external caller mutations cannot corrupt store state.
+          surface.components.set(node.id, structuredClone(node));
         }
         surface.revision += 1;
-        this.notify();
+        this.notify(message.surfaceId);
         break;
       }
       case 'updateDataModel': {
@@ -257,12 +404,12 @@ export class A2uiStore {
           ? deletePointer(surface.dataModel, message.path)
           : setPointer(surface.dataModel, message.path, message.value);
         surface.revision += 1;
-        this.notify();
+        this.notify(message.surfaceId);
         break;
       }
       case 'deleteSurface': {
         if (this.surfaces.delete(message.surfaceId)) {
-          this.notify();
+          this.notify(message.surfaceId);
         }
         break;
       }
@@ -277,11 +424,60 @@ export class A2uiStore {
     return msgs.length;
   }
 
-  /** Resolves the flat adjacency list for `surfaceId` into a cycle-safe tree with bound props. */
+  /** Resolves the flat adjacency list for `surfaceId` into a cycle-safe tree with bound props & slots. */
   resolveTree(surfaceId: string): ResolvedA2uiNode | null {
     const surface = this.surfaces.get(surfaceId);
     if (!surface) return null;
-    return this.resolveNode(surface, surface.rootId, new Set(), undefined, '');
+    return this.resolveNode(surface, surface.rootId, new Set(), undefined, 'root');
+  }
+
+  private resolveChildListValue(
+    surface: A2uiSurfaceState,
+    childSpec: unknown,
+    ancestors: Set<string>,
+    scopeData: unknown,
+    pathPrefix: string,
+  ): ResolvedA2uiNode[] {
+    const out: ResolvedA2uiNode[] = [];
+    if (typeof childSpec === 'string') {
+      const child = this.resolveNode(
+        surface,
+        childSpec,
+        ancestors,
+        scopeData,
+        `${pathPrefix}/${childSpec}#0`,
+      );
+      if (child) out.push(child);
+    } else if (Array.isArray(childSpec)) {
+      for (let i = 0; i < childSpec.length; i += 1) {
+        const cid = childSpec[i];
+        if (typeof cid === 'string') {
+          const child = this.resolveNode(
+            surface,
+            cid,
+            ancestors,
+            scopeData,
+            `${pathPrefix}/${cid}#${i}`,
+          );
+          if (child) out.push(child);
+        }
+      }
+    } else if (isChildListTemplate(childSpec)) {
+      const listVal = resolvePointer(surface.dataModel, childSpec.path, scopeData);
+      if (Array.isArray(listVal)) {
+        for (let i = 0; i < listVal.length; i += 1) {
+          const child = this.resolveNode(
+            surface,
+            childSpec.componentId,
+            ancestors,
+            listVal[i],
+            `${pathPrefix}/${childSpec.componentId}[${i}]`,
+          );
+          if (child) out.push(child);
+        }
+      }
+    }
+    return out;
   }
 
   private resolveNode(
@@ -289,7 +485,7 @@ export class A2uiStore {
     nodeId: string,
     ancestors: Set<string>,
     scopeData: unknown,
-    idSuffix: string,
+    instanceKey: string,
   ): ResolvedA2uiNode | null {
     if (ancestors.has(nodeId)) return null;
     const raw = surface.components.get(nodeId);
@@ -298,67 +494,108 @@ export class A2uiStore {
     const nextAncestors = new Set(ancestors);
     nextAncestors.add(nodeId);
 
-    const resolvedProps: Record<string, unknown> = {};
+    const declaredSlots = this.slotPropsByComponent.get(raw.component);
+    const resolvedProps: Record<string, unknown> = Object.create(null);
+    const slots: Record<string, ResolvedA2uiNode[]> = Object.create(null);
+
     for (const [k, v] of Object.entries(raw.props ?? {})) {
+      if (isForbiddenObjectKey(k) || k === 'children') continue;
+      // Resolve named `Child` / `ChildList` slot props into `slots[k]` instead of leaving raw IDs.
+      const isDeclaredSlot = declaredSlots?.has(k) ?? false;
+      const isImplicitTemplateSlot = isChildListTemplate(v);
+      const isImplicitRefSlot =
+        isDeclaredSlot &&
+        (typeof v === 'string' ||
+          (Array.isArray(v) && v.every((item) => typeof item === 'string')) ||
+          isChildListTemplate(v));
+      if (isImplicitRefSlot || isImplicitTemplateSlot) {
+        slots[k] = this.resolveChildListValue(
+          surface,
+          v,
+          nextAncestors,
+          scopeData,
+          `${instanceKey}:slot(${k})`,
+        );
+        continue;
+      }
       resolvedProps[k] = resolveDynamicValue(v, surface.dataModel, this.functions, scopeData);
     }
 
-    const children: ResolvedA2uiNode[] = [];
-    const childList = raw.children ?? (raw.props?.children as unknown);
-    if (Array.isArray(childList)) {
-      for (const cid of childList) {
-        if (typeof cid === 'string') {
-          const child = this.resolveNode(surface, cid, nextAncestors, scopeData, idSuffix);
-          if (child) children.push(child);
-        }
-      }
-    } else if (isChildListTemplate(childList)) {
-      const listVal = resolvePointer(surface.dataModel, childList.path, scopeData);
-      if (Array.isArray(listVal)) {
-        for (let i = 0; i < listVal.length; i += 1) {
-          const child = this.resolveNode(
-            surface,
-            childList.componentId,
-            nextAncestors,
-            listVal[i],
-            `${idSuffix}[${i}]`,
-          );
-          if (child) children.push(child);
-        }
-      }
-    }
+    const childSpec = raw.children ?? raw.props?.children;
+    const children = this.resolveChildListValue(
+      surface,
+      childSpec,
+      nextAncestors,
+      scopeData,
+      instanceKey,
+    );
 
     return {
-      id: idSuffix ? `${raw.id}${idSuffix}` : raw.id,
+      id: raw.id,
+      instanceKey,
       component: raw.component,
       props: resolvedProps,
       children,
+      slots,
       fallbackText: raw.fallbackText,
     };
   }
 }
 
+const GENERIC_TEXT_KEYS = [
+  'title',
+  'heading',
+  'label',
+  'text',
+  'summary',
+  'description',
+  'message',
+  'body',
+] as const;
+
 /**
- * Automatic plain-text fallback renderer for headless / non-visual surfaces or unknown components.
+ * Automatic, host-agnostic plain-text fallback renderer for headless / non-visual surfaces
+ * or unregistered / disallowed components.
  */
-export function renderNodePlainText(node: ResolvedA2uiNode, depth = 0): string {
+export function renderNodePlainText(
+  node: ResolvedA2uiNode,
+  depth = 0,
+  propSanitizer?: (component: string, raw: Record<string, unknown>) => Record<string, unknown>,
+): string {
   const indent = '  '.repeat(depth);
   const lines: string[] = [];
+  const visibleProps = propSanitizer ? propSanitizer(node.component, node.props) : node.props;
+
   if (node.fallbackText) {
     lines.push(`${indent}${node.fallbackText}`);
   } else {
     const summaryParts: string[] = [];
-    for (const key of ['eyebrow', 'title', 'heading', 'label', 'statusText', 'summary', 'prompt']) {
-      const v = node.props[key];
+    for (const key of GENERIC_TEXT_KEYS) {
+      const v = hasOwn(visibleProps, key) ? visibleProps[key] : undefined;
       if (typeof v === 'string' && v.trim().length > 0) {
         summaryParts.push(v.trim());
+      }
+    }
+    // If none of the canonical keys matched, fall back to the first non-empty string prop.
+    if (summaryParts.length === 0) {
+      for (const v of Object.values(visibleProps)) {
+        if (typeof v === 'string' && v.trim().length > 0) {
+          summaryParts.push(v.trim());
+          break;
+        }
       }
     }
     const detail = summaryParts.length > 0 ? `: ${summaryParts.join(' — ')}` : '';
     lines.push(`${indent}[${node.component}]${detail}`);
   }
+  for (const [slotName, slotNodes] of Object.entries(node.slots)) {
+    for (const sNode of slotNodes) {
+      lines.push(`${indent}  (${slotName})`);
+      lines.push(renderNodePlainText(sNode, depth + 2, propSanitizer));
+    }
+  }
   for (const child of node.children) {
-    lines.push(renderNodePlainText(child, depth + 1));
+    lines.push(renderNodePlainText(child, depth + 1, propSanitizer));
   }
   return lines.join('\n');
 }

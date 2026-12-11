@@ -4,16 +4,16 @@
 //! toolchains while enabling real side-by-side Web + iOS SwiftUI 6 + Android Compose visual
 //! previews:
 //! 1. Probes local Kotlin/Android toolchains (`kotlinc`, `gradle`, `java`, `ANDROID_HOME`/`adb`).
-//! 2. Exposes canonical Android device presets (`pixel9`, `tablet`, `fold`) and Compose primitives
+//! 2. Exposes canonical Android device presets (`pixel9`, `fold`, `tablet`) and Compose primitives
 //!    (`Column`, `Row`, `Box`, `Text`, `Icon`) via `SurfaceRunnerDescriptor`.
-//! 3. Renders live Material 3 Compose previews (honoring light/dark `CompositionLocal` themes,
-//!    Material 3 components, and `DotworkView` fallback surfaces) via the shared warm
-//!    [`crate::cdp_pool::ChromeCdpPool`], returning real PNG pixels + bounding rects.
+//! 3. Renders live Material 3 Compose snapshots (honoring HiDPI `scale`, light/dark
+//!    `CompositionLocal` themes, Material 3 components, and `DotworkView` fallback surfaces) via
+//!    the shared warm [`crate::cdp_pool::ChromeCdpPool`], returning real PNG pixels + layout rects.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -137,13 +137,14 @@ impl SurfaceRunnerBackend for ComposeRunnerBackend {
     }
 
     fn descriptor(&self) -> SurfaceRunnerDescriptor {
-        let toolchain = probe_compose_toolchain();
         SurfaceRunnerDescriptor {
             target_id: "compose".to_string(),
             label: "Jetpack Compose".to_string(),
             category_label: "Android / Kotlin".to_string(),
             plural_label: "Compose Screens".to_string(),
-            supports_stream: toolchain.has_kotlin_compiler(),
+            // Built-in backend provides Material 3 snapshot previews; 60fps streaming is provided
+            // by an external `engines/compose/runner.json` host when installed.
+            supports_stream: false,
             supports_snapshot: true,
             presets: vec![
                 SurfacePresetDescriptor {
@@ -196,22 +197,14 @@ impl SurfaceRunnerBackend for ComposeRunnerBackend {
             })?;
         let _ = kotlin;
 
-        let toolchain = probe_compose_toolchain();
-        let msg = if toolchain.has_kotlin_compiler() || toolchain.gradle.is_some() {
-            "Compose 60fps streaming requires a Compose Desktop stream host in `engines/compose/runner.json` (live Material 3 snapshot previews remain available via `/native-preview`)."
-        } else {
-            "Live Jetpack Compose 60fps streaming requires a Kotlin/Compose Desktop toolchain + `engines/compose/runner.json` (live Material 3 snapshot previews remain available via `/native-preview`)."
-        };
         Err(SurfaceRunnerError {
-            message: msg.to_string(),
+            message: "Compose 60fps streaming requires an external Compose Desktop stream host in `engines/compose/runner.json` (live Material 3 snapshot previews remain available via `/native-preview`).".to_string(),
             diagnostics: Vec::new(),
             unavailable: true,
         })
     }
 }
 
-/// Extracts structured Material 3 preview nodes from generated Jetpack Compose Kotlin code so
-/// the Material 3 snapshot preview renders real component hierarchy, strings, colors, and controls.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ComposePreviewItem {
@@ -224,27 +217,44 @@ struct ComposePreviewItem {
 fn extract_compose_preview_items(kotlin: &str, component: &str) -> Vec<ComposePreviewItem> {
     let mut items = Vec::new();
     let fn_marker = format!("fun {component}(");
-    let slice = kotlin
-        .find(&fn_marker)
-        .map(|i| &kotlin[i..])
-        .unwrap_or(kotlin);
+    let body = if let Some(i) = kotlin.find(&fn_marker) {
+        let slice = &kotlin[i..];
+        slice
+            .get(fn_marker.len()..)
+            .and_then(|rest| rest.find("\n@Composable"))
+            .map(|end| &slice[..fn_marker.len() + end])
+            .unwrap_or(slice)
+    } else {
+        kotlin
+    };
 
-    // Limit to this composable's body by stopping at the next top-level `@Composable`.
-    let body = slice
-        .get(fn_marker.len()..)
-        .and_then(|rest| rest.find("\n@Composable"))
-        .map(|end| &slice[..fn_marker.len() + end])
-        .unwrap_or(slice);
-
+    let lines: Vec<&str> = body.lines().map(str::trim).collect();
     let mut idx = 0usize;
-    for raw_line in body.lines() {
-        let line = raw_line.trim();
-        if line.contains("TopAppBar(") || line.contains("CenterAlignedTopAppBar(") {
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        if line.is_empty()
+            || line.starts_with("//")
+            || line.starts_with('@')
+            || line.starts_with("fun ")
+            || line.contains(" fun ")
+            || line.starts_with("import ")
+            || line.starts_with("package ")
+        {
+            i += 1;
+            continue;
+        }
+        if line.contains("TopAppBar(") || line.contains("CenterAlignedTopBar(") || line.contains("CenterAlignedTopAppBar(") {
             idx += 1;
+            let mut label = extract_first_quoted(line);
+            if label.is_none() && i + 1 < lines.len() && lines[i + 1].contains("Text(") {
+                label = extract_text_label(lines[i + 1]);
+                i += 1;
+            }
             items.push(ComposePreviewItem {
                 id: format!("m3-topbar-{idx}"),
                 kind: "TopAppBar".to_string(),
-                label: extract_first_quoted(line).unwrap_or_else(|| component.to_string()),
+                label: label.unwrap_or_else(|| component.to_string()),
                 accent: extract_kotlin_color_hex(line),
             });
         } else if line.contains("DotworkView(") {
@@ -265,10 +275,16 @@ fn extract_compose_preview_items(kotlin: &str, component: &str) -> Vec<ComposePr
             });
         } else if line.starts_with("Button(") || line.contains(" Button(") {
             idx += 1;
+            let mut label = extract_first_quoted(line);
+            // Fold multi-line `Button(...) {\n Text("Send")\n }` into one Material 3 Button.
+            if label.is_none() && i + 1 < lines.len() && lines[i + 1].contains("Text(") {
+                label = extract_text_label(lines[i + 1]);
+                i += 1;
+            }
             items.push(ComposePreviewItem {
                 id: format!("m3-button-{idx}"),
                 kind: "Button".to_string(),
-                label: extract_first_quoted(line).unwrap_or_else(|| "Action".to_string()),
+                label: label.unwrap_or_else(|| "Action".to_string()),
                 accent: extract_kotlin_color_hex(line),
             });
         } else if line.contains("Switch(") {
@@ -318,27 +334,15 @@ fn extract_compose_preview_items(kotlin: &str, component: &str) -> Vec<ComposePr
                 accent: extract_kotlin_color_hex(line),
             });
         } else if line.contains("Text(") {
-            let label = extract_first_quoted(line).unwrap_or_else(|| {
-                // Capture variable binding like `Text(text = title`
-                line.split("text = ")
-                    .nth(1)
-                    .map(|s| {
-                        s.split(|c: char| c == ',' || c == ')')
-                            .next()
-                            .unwrap_or("Text")
-                            .trim()
-                            .to_string()
-                    })
-                    .unwrap_or_else(|| "Text".to_string())
-            });
             idx += 1;
             items.push(ComposePreviewItem {
                 id: format!("m3-text-{idx}"),
                 kind: "Text".to_string(),
-                label,
+                label: extract_text_label(line).unwrap_or_else(|| "Text".to_string()),
                 accent: extract_kotlin_color_hex(line),
             });
         }
+        i += 1;
     }
 
     if items.is_empty() {
@@ -352,12 +356,44 @@ fn extract_compose_preview_items(kotlin: &str, component: &str) -> Vec<ComposePr
     items
 }
 
+fn extract_text_label(line: &str) -> Option<String> {
+    extract_first_quoted(line).or_else(|| {
+        line.split("text = ")
+            .nth(1)
+            .map(|s| {
+                s.split(|c: char| c == ',' || c == ')')
+                    .next()
+                    .unwrap_or("Text")
+                    .trim()
+                    .to_string()
+            })
+            .filter(|s| !s.is_empty())
+    })
+}
+
 fn extract_first_quoted(s: &str) -> Option<String> {
-    let start = s.find('"')? + 1;
-    let rest = &s[start..];
-    let end = rest.find('"')?;
-    let val = rest[..end].trim();
-    (!val.is_empty()).then(|| val.to_string())
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            let mut out = String::new();
+            let mut escaped = false;
+            for ch in chars {
+                if escaped {
+                    out.push(ch);
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    let trimmed = out.trim();
+                    return (!trimmed.is_empty()).then(|| trimmed.to_string());
+                } else {
+                    out.push(ch);
+                }
+            }
+            return None;
+        }
+    }
+    None
 }
 
 fn extract_kotlin_color_hex(s: &str) -> Option<String> {
@@ -399,15 +435,20 @@ fn build_material3_compose_preview_html(req: &ComposePreviewRequest) -> String {
     for item in &items {
         let id = escape_html(&item.id);
         let label = escape_html(&item.label);
+        let accent_style = item
+            .accent
+            .as_deref()
+            .map(|hex| format!(" style=\"border-color: {}\"", escape_html(hex)))
+            .unwrap_or_default();
         match item.kind.as_str() {
             "TopAppBar" => {
                 body_html.push_str(&format!(
-                    r#"<header class="m3-topbar" data-dw-node="{id}"><span>{label}</span><span class="m3-pill">M3</span></header>"#
+                    r#"<header class="m3-topbar" data-dw-node="{id}"{accent_style}><span>{label}</span><span class="m3-pill">M3</span></header>"#
                 ));
             }
             "DotworkView" => {
                 body_html.push_str(&format!(
-                    r#"<div class="m3-dotwork" data-dw-node="{id}"><div class="m3-dotwork-title">DotworkView · {label}</div><div class="m3-dotwork-sub">Fallback: Metal → WebGPU → WebGL2 → StaticSVG → Calm</div></div>"#
+                    r#"<div class="m3-dotwork" data-dw-node="{id}"{accent_style}><div class="m3-dotwork-title">DotworkView · {label}</div><div class="m3-dotwork-sub">Fallback: Metal → WebGPU → WebGL2 → StaticSVG → Calm</div></div>"#
                 ));
             }
             "OutlinedTextField" => {
@@ -437,7 +478,7 @@ fn build_material3_compose_preview_html(req: &ComposePreviewRequest) -> String {
             }
             _ => {
                 body_html.push_str(&format!(
-                    r#"<div class="m3-card" data-dw-node="{id}">{label}</div>"#
+                    r#"<div class="m3-card" data-dw-node="{id}"{accent_style}>{label}</div>"#
                 ));
             }
         }
@@ -461,7 +502,7 @@ fn build_material3_compose_preview_html(req: &ComposePreviewRequest) -> String {
   .m3-status {{ display: flex; justify-content: space-between; font-size: 12px; color: {muted}; padding: 0 4px; }}
   .m3-topbar {{ display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; border-radius: 16px; background: {surface}; font-size: 18px; font-weight: 600; }}
   .m3-pill {{ font-size: 11px; padding: 3px 8px; border-radius: 999px; background: {surface_var}; color: {primary}; }}
-  .m3-card {{ padding: 14px 16px; border-radius: 16px; background: {surface}; font-size: 15px; line-height: 1.4; }}
+  .m3-card {{ padding: 14px 16px; border-radius: 16px; background: {surface}; font-size: 15px; line-height: 1.4; border: 1px solid transparent; }}
   .m3-dotwork {{ padding: 16px; border-radius: 16px; background: linear-gradient(135deg, {primary}33, {surface_var}); border: 1px solid {primary}66; }}
   .m3-dotwork-title {{ font-size: 14px; font-weight: 600; }}
   .m3-dotwork-sub {{ font-size: 11px; color: {muted}; margin-top: 4px; }}
@@ -518,6 +559,19 @@ pub async fn render_compose_preview(
             unavailable: false,
         });
     }
+    if !req.available_components.is_empty()
+        && !req.available_components.iter().any(|c| c == &req.component)
+    {
+        return Err(NativePreviewError {
+            error: format!(
+                "Compose component \"{}\" not found. Available: {}",
+                req.component,
+                req.available_components.join(", ")
+            ),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        });
+    }
 
     let started = Instant::now();
     let html = build_material3_compose_preview_html(req);
@@ -543,7 +597,7 @@ pub async fn render_compose_preview(
                     let body = html.clone();
                     tokio::spawn(async move {
                         let mut buf = [0u8; 1024];
-                        let _ = sock.read(&mut buf).await;
+                        let _ = tokio::time::timeout(Duration::from_secs(3), sock.read(&mut buf)).await;
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
@@ -562,7 +616,8 @@ pub async fn render_compose_preview(
         req.width,
         req.height,
         false,
-    );
+    )
+    .with_scale(req.scale);
     let cdp_res = cdp_pool.render(&cdp_req).await;
     let _ = shutdown_tx.send(());
     let _ = srv.await;
@@ -571,7 +626,8 @@ pub async fn render_compose_preview(
         Ok(Some(out)) => out,
         Ok(None) => {
             return Err(NativePreviewError {
-                error: "Headless Chrome unavailable for Material 3 Compose preview rendering.".to_string(),
+                error: "Headless Chrome unavailable for Material 3 Compose preview rendering."
+                    .to_string(),
                 diagnostics: Vec::new(),
                 unavailable: true,
             });
@@ -608,7 +664,10 @@ pub async fn render_compose_preview(
 
     let (pixel_width, pixel_height) = image::load_from_memory(&rendered.png_bytes)
         .map(|img| (img.width(), img.height()))
-        .unwrap_or((req.width, req.height));
+        .unwrap_or((
+            (req.width as f64 * req.scale).round() as u32,
+            (req.height as f64 * req.scale).round() as u32,
+        ));
 
     Ok(NativePreviewResult {
         png_base64: B64.encode(&rendered.png_bytes),
@@ -634,6 +693,7 @@ mod tests {
     fn compose_backend_exposes_android_presets_and_primitives() {
         let desc = COMPOSE_RUNNER_BACKEND.descriptor();
         assert_eq!(desc.target_id, "compose");
+        assert!(!desc.supports_stream, "built-in backend must not advertise unimplemented stream");
         assert!(desc.supports_snapshot);
         assert!(desc.presets.iter().any(|p| p.id == "pixel9"));
         let prims = desc.primitives.expect("compose primitives");
@@ -652,6 +712,22 @@ mod tests {
         assert_eq!(diags[0].line, Some(14));
         assert_eq!(diags[0].column, Some(9));
         assert_eq!(diags[1].severity, "warning");
+    }
+
+    #[test]
+    fn folds_multiline_button_text_and_escaped_quotes() {
+        let kt = r#"
+@Composable
+fun Card() {
+    Button(onClick = {}) {
+        Text(text = "Send \"Now\"")
+    }
+}
+"#;
+        let items = extract_compose_preview_items(kt, "Card");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "Button");
+        assert_eq!(items[0].label, "Send \"Now\"");
     }
 
     #[tokio::test]
@@ -698,6 +774,9 @@ public component AndroidFeedScreen {
 
         let png = B64.decode(&res.png_base64).expect("decode png");
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        // Verify HiDPI pixel dimensions truly match 2.0x scale!
+        assert_eq!(res.pixel_width, 824);
+        assert_eq!(res.pixel_height, 1830);
         assert!(res.rects.contains_key("root"), "must extract root rect");
         assert!(
             res.rects.keys().any(|k| k.starts_with("m3-dotwork-")),

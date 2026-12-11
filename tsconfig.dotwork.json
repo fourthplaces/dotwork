@@ -9,6 +9,8 @@
       "@dotwork/vite": ["./libs/vite/src/index.ts"],
       "@dotwork/live-bar": ["./libs/live-bar/src/index.ts"],
       "@fourthplaces/a2ui": ["./libs/a2ui/src/index.ts"],
+      "@fourthplaces/a2ui/protocol": ["./libs/a2ui/src/protocol.ts"],
+      "@fourthplaces/a2ui/store": ["./libs/a2ui/src/store.ts"],
       "@fourthplaces/a2ui/server": ["./libs/a2ui/src/server.ts"]
     }
   },
@@ -17,6 +19,8 @@
     "libs/a2ui/src/**/*.ts",
     "libs/a2ui/src/**/*.tsx",
     "libs/a2ui/test/**/*.ts",
+    "examples/prism-phone/a2ui/**/*.ts",
+    "examples/prism-phone/a2ui/**/*.tsx",
     "libs/stage-protocol/src/**/*.ts",
     "libs/stage-protocol/test/**/*.ts",
     "libs/code-runtime/src/**/*.ts",

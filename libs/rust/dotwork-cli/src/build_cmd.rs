@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use crate::exit;
 
 const BUILD_USAGE: &str = "\
-Usage: dotwork build [--package] [--lib] [--a2ui [<catalog.json>]] [--out <dir>] [--target <name>] [--check] [--watch] [--json] [<dir-or-dotwork.toml-or-file.pc>]";
+Usage: dotwork build [--package] [--lib] [--a2ui [<catalog.json>]] [--a2ui-allow <A,B>] [--a2ui-hide-prop <p1,p2>] [--out <dir>] [--target <name>] [--check] [--watch] [--json] [<dir-or-dotwork.toml-or-file.pc>]";
 
 #[derive(Default)]
 struct BuildCliOpts {
@@ -1021,6 +1021,7 @@ let package = Package(\n\
     if lib_mode || opts.a2ui_out.is_some() {
         let a2ui_path = match &opts.a2ui_out {
             Some(Some(custom)) => project_cfg.resolve_path(custom),
+            Some(None) if lib_mode => project_cfg.resolve_path(&format!("{lib_root_rel}/a2ui/catalog.json")),
             Some(None) => project_cfg.resolve_path("dist/a2ui/catalog.json"),
             None => project_cfg.resolve_path(&format!("{lib_root_rel}/a2ui/catalog.json")),
         };
@@ -1031,6 +1032,7 @@ let package = Package(\n\
             description: format!(
                 "A2UI v1.0 multi-target component catalog generated from `{project_slug}` Paperclip contracts."
             ),
+            base_dir: Some(project_cfg.root_dir.to_string_lossy().to_string()),
             allowlist: opts.a2ui_allow.clone(),
             global_hidden_props: opts.a2ui_hide_props.clone(),
             ..Default::default()

@@ -5,16 +5,19 @@
 //! loopback-only headless Chrome instance (`--remote-debugging-port=0 --remote-debugging-address=127.0.0.1`)
 //! over a single multiplexed CDP WebSocket connection.
 //!
-//! Each render runs inside a fresh isolated `BrowserContext` + `Target` (zero shared cookies,
-//! localStorage, or DOM leakage across renders), awaits `#dw-matrix-report` (and `#dw-engine-report`
-//! when custom WebGL2 engines are present), captures both JSON reports and a crisp PNG screenshot
-//! in **one** page load (~100–180ms warm), and disposes the context immediately on completion.
+//! Each render runs inside a fresh isolated `BrowserContext` + `Target` protected by a
+//! cancel-safe RAII [`CdpContextGuard`] (zero shared cookies, localStorage, or leaked tabs even
+//! when futures are cancelled mid-flight), awaits exact `Page.frameStoppedLoading` matching the
+//! navigated `frameId` plus `#dw-matrix-report` (and `#dw-engine-report` when custom WebGL2
+//! engines are present), captures both JSON reports and a crisp PNG screenshot in **one** page
+//! load (~100–180ms warm), and disposes the context immediately on completion.
 //!
 //! Safety & lifecycle guarantees:
 //! - Loopback-only (`127.0.0.1`, ephemeral OS port `0`).
 //! - Bounded concurrency semaphore (default 4 concurrent isolated contexts).
+//! - Single shared render deadline across all CDP steps.
 //! - Automatic self-healing respawn if Chrome crashes or disconnects mid-flight.
-//! - Clean `Drop` process termination (`start_kill()`) and temp profile cleanup (zero zombies).
+//! - Clean async `shutdown()` (kills + reaps child before removing temp profile) & infallible `Drop`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +39,7 @@ use tokio_tungstenite::tungstenite::Message;
 /// Maximum concurrent isolated browser contexts executing on the shared warm Chrome instance.
 pub const DEFAULT_MAX_CONCURRENT_CONTEXTS: usize = 4;
 
-/// Default per-render timeout (covers navigation, DOM/WebGL report readiness, and PNG capture).
+/// Default total per-render deadline (shared across all CDP commands for one render).
 pub const DEFAULT_RENDER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Input parameters for a single isolated CDP render.
@@ -45,6 +48,8 @@ pub struct CdpRenderRequest {
     pub url: String,
     pub width: u32,
     pub height: u32,
+    /// Logical-to-physical pixel scale passed to `Emulation.setDeviceMetricsOverride`.
+    pub device_scale_factor: f64,
     /// When true, also wait for `#dw-engine-report` emitted by `surface-runtime.js`.
     pub wait_for_engine_report: bool,
     pub timeout: Duration,
@@ -56,9 +61,19 @@ impl CdpRenderRequest {
             url,
             width: width.max(1),
             height: height.max(1),
+            device_scale_factor: 1.0,
             wait_for_engine_report,
             timeout: DEFAULT_RENDER_TIMEOUT,
         }
+    }
+
+    pub fn with_scale(mut self, scale: f64) -> Self {
+        self.device_scale_factor = if scale.is_finite() {
+            scale.clamp(1.0, 3.0)
+        } else {
+            1.0
+        };
+        self
     }
 }
 
@@ -92,10 +107,16 @@ enum CdpDriverMsg {
         session_id: Option<String>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
-    WaitEvent {
+    FireAndForget {
+        id: u64,
+        method: String,
+        params: Value,
+        session_id: Option<String>,
+    },
+    SubscribeEvents {
         session_id: String,
         method: String,
-        reply: oneshot::Sender<Value>,
+        tx: mpsc::UnboundedSender<Value>,
     },
 }
 
@@ -138,13 +159,37 @@ impl CdpBrowserHandle {
         }
     }
 
+    /// Kills and reaps the Chrome child process before returning so `_profile_dir` can be
+    /// removed cleanly without `ENOTEMPTY` races on shutdown.
+    async fn shutdown_and_reap(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        self.driver_task.abort();
+        self.stderr_task.abort();
+        let taken = self.child.lock().take();
+        if let Some(mut child) = taken {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        }
+    }
+
+    fn send_fire_and_forget(&self, method: &str, params: Value, session_id: Option<&str>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tx.send(CdpDriverMsg::FireAndForget {
+            id,
+            method: method.to_string(),
+            params,
+            session_id: session_id.map(str::to_string),
+        });
+    }
+
     async fn send_cmd(
         &self,
         method: &str,
         params: Value,
         session_id: Option<&str>,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<Value, String> {
+        let rem = remaining_budget(deadline, method)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
@@ -156,23 +201,27 @@ impl CdpBrowserHandle {
                 reply: reply_tx,
             })
             .map_err(|_| "CDP driver channel closed".to_string())?;
-        match tokio::time::timeout(timeout, reply_rx).await {
+        match tokio::time::timeout(rem, reply_rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(format!("CDP response dropped for {method}")),
-            Err(_) => Err(format!("CDP command {method} timed out after {timeout:?}")),
+            Err(_) => Err(format!("CDP command {method} timed out")),
         }
     }
 
-    fn subscribe_event(&self, session_id: &str, method: &str) -> Result<oneshot::Receiver<Value>, String> {
-        let (reply_tx, reply_rx) = oneshot::channel();
+    fn subscribe_events(
+        &self,
+        session_id: &str,
+        method: &str,
+    ) -> Result<mpsc::UnboundedReceiver<Value>, String> {
+        let (tx, rx) = mpsc::unbounded_channel();
         self.tx
-            .send(CdpDriverMsg::WaitEvent {
+            .send(CdpDriverMsg::SubscribeEvents {
                 session_id: session_id.to_string(),
                 method: method.to_string(),
-                reply: reply_tx,
+                tx,
             })
             .map_err(|_| "CDP driver channel closed".to_string())?;
-        Ok(reply_rx)
+        Ok(rx)
     }
 
     async fn spawn(chrome_bin: &Path) -> Result<Arc<Self>, String> {
@@ -229,18 +278,31 @@ impl CdpBrowserHandle {
         .await
         .map_err(|_| "Timed out waiting for Chrome DevTools WebSocket URL".to_string())??;
 
-        // Keep draining stderr in the background so the pipe buffer never blocks Chrome.
+        // Drain stderr continuously so the pipe buffer never blocks Chrome; abort on connect error.
         let stderr_task = tokio::spawn(async move {
             while let Ok(Some(_)) = lines.next_line().await {}
         });
 
-        let (ws_stream, _) = tokio::time::timeout(
+        let ws_res = tokio::time::timeout(
             Duration::from_secs(4),
             tokio_tungstenite::connect_async(&ws_url),
         )
-        .await
-        .map_err(|_| "Timed out connecting to Chrome DevTools WebSocket".to_string())?
-        .map_err(|e| format!("connect Chrome DevTools WebSocket ({ws_url}): {e}"))?;
+        .await;
+        let ws_stream = match ws_res {
+            Ok(Ok((stream, _))) => stream,
+            Ok(Err(e)) => {
+                stderr_task.abort();
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                return Err(format!("connect Chrome DevTools WebSocket ({ws_url}): {e}"));
+            }
+            Err(_) => {
+                stderr_task.abort();
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                return Err("Timed out connecting to Chrome DevTools WebSocket".to_string());
+            }
+        };
 
         let (mut ws_sink, mut ws_rx) = ws_stream.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<CdpDriverMsg>();
@@ -249,7 +311,7 @@ impl CdpBrowserHandle {
 
         let driver_task = tokio::spawn(async move {
             let mut pending: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
-            let mut event_waiters: HashMap<(String, String), Vec<oneshot::Sender<Value>>> =
+            let mut event_subs: HashMap<(String, String), Vec<mpsc::UnboundedSender<Value>>> =
                 HashMap::new();
 
             loop {
@@ -257,6 +319,8 @@ impl CdpBrowserHandle {
                     Some(msg) = rx.recv() => {
                         match msg {
                             CdpDriverMsg::Command { id, method, params, session_id, reply } => {
+                                // Prune timed-out/cancelled pending senders so the map stays bounded.
+                                pending.retain(|_, tx| !tx.is_closed());
                                 let mut payload = json!({
                                     "id": id,
                                     "method": method,
@@ -270,16 +334,28 @@ impl CdpBrowserHandle {
                                     break;
                                 }
                             }
-                            CdpDriverMsg::WaitEvent { session_id, method, reply } => {
-                                // Prune dropped waiters so aborted/timed-out renders never leak map entries.
-                                event_waiters.retain(|_, list| {
-                                    list.retain(|tx| !tx.is_closed());
+                            CdpDriverMsg::FireAndForget { id, method, params, session_id } => {
+                                let mut payload = json!({
+                                    "id": id,
+                                    "method": method,
+                                    "params": params,
+                                });
+                                if let Some(sid) = session_id {
+                                    payload["sessionId"] = Value::String(sid);
+                                }
+                                if ws_sink.send(Message::Text(payload.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            CdpDriverMsg::SubscribeEvents { session_id, method, tx } => {
+                                event_subs.retain(|_, list| {
+                                    list.retain(|s| !s.is_closed());
                                     !list.is_empty()
                                 });
-                                event_waiters
+                                event_subs
                                     .entry((session_id, method))
                                     .or_default()
-                                    .push(reply);
+                                    .push(tx);
                             }
                         }
                     }
@@ -303,10 +379,12 @@ impl CdpBrowserHandle {
                                         .and_then(Value::as_str)
                                         .unwrap_or_default()
                                         .to_string();
-                                    if let Some(waiters) = event_waiters.remove(&(sid, method.to_string())) {
+                                    let key = (sid, method.to_string());
+                                    if let Some(subs) = event_subs.get_mut(&key) {
                                         let params = val.get("params").cloned().unwrap_or(Value::Null);
-                                        for w in waiters {
-                                            let _ = w.send(params.clone());
+                                        subs.retain(|s| s.send(params.clone()).is_ok());
+                                        if subs.is_empty() {
+                                            event_subs.remove(&key);
                                         }
                                     }
                                 }
@@ -349,6 +427,79 @@ impl Drop for CdpBrowserHandle {
     }
 }
 
+/// Cancel-safe RAII guard ensuring every isolated `Target` and `BrowserContext` is disposed
+/// even if the outer future is dropped/cancelled mid-render.
+struct CdpContextGuard {
+    browser: Arc<CdpBrowserHandle>,
+    ctx_id: String,
+    target_id: Option<String>,
+    disposed: bool,
+}
+
+impl CdpContextGuard {
+    fn new(browser: Arc<CdpBrowserHandle>, ctx_id: String) -> Self {
+        Self {
+            browser,
+            ctx_id,
+            target_id: None,
+            disposed: false,
+        }
+    }
+
+    fn set_target(&mut self, target_id: String) {
+        self.target_id = Some(target_id);
+    }
+
+    async fn dispose_async(mut self) {
+        self.disposed = true;
+        let cleanup_deadline = Instant::now() + Duration::from_secs(2);
+        if let Some(ref tid) = self.target_id {
+            let _ = self
+                .browser
+                .send_cmd(
+                    "Target.closeTarget",
+                    json!({ "targetId": tid }),
+                    None,
+                    cleanup_deadline,
+                )
+                .await;
+        }
+        let _ = self
+            .browser
+            .send_cmd(
+                "Target.disposeBrowserContext",
+                json!({ "browserContextId": self.ctx_id }),
+                None,
+                cleanup_deadline,
+            )
+            .await;
+    }
+}
+
+impl Drop for CdpContextGuard {
+    fn drop(&mut self) {
+        if self.disposed {
+            return;
+        }
+        if let Some(ref tid) = self.target_id {
+            self.browser
+                .send_fire_and_forget("Target.closeTarget", json!({ "targetId": tid }), None);
+        }
+        self.browser.send_fire_and_forget(
+            "Target.disposeBrowserContext",
+            json!({ "browserContextId": self.ctx_id }),
+            None,
+        );
+    }
+}
+
+fn remaining_budget(deadline: Instant, op: &str) -> Result<Duration, String> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| format!("CDP render deadline exceeded before {op}"))
+}
+
 /// Shared warm persistent headless Chrome pool owned by [`crate::SessionStore`].
 pub struct ChromeCdpPool {
     explicit_bin: Option<PathBuf>,
@@ -385,11 +536,11 @@ impl ChromeCdpPool {
         s
     }
 
-    /// Explicitly shuts down the warm browser process if running.
+    /// Gracefully kills and reaps the warm browser process before cleaning its temp profile.
     pub async fn shutdown(&self) {
         let mut guard = self.handle.lock().await;
         if let Some(h) = guard.take() {
-            h.kill_now();
+            h.shutdown_and_reap().await;
         }
         self.stats.lock().warm = false;
     }
@@ -411,14 +562,18 @@ impl ChromeCdpPool {
         discover_headless_chrome_bin()
     }
 
-    async fn ensure_browser(&self, chrome_bin: &Path) -> Result<(Arc<CdpBrowserHandle>, bool), String> {
+    async fn ensure_browser(
+        &self,
+        chrome_bin: &Path,
+        is_respawn_retry: bool,
+    ) -> Result<(Arc<CdpBrowserHandle>, bool), String> {
         let mut guard = self.handle.lock().await;
-        let had_previous = guard.is_some();
+        let had_previous = guard.is_some() || is_respawn_retry;
         if let Some(ref existing) = *guard {
             if existing.is_alive() {
                 return Ok((Arc::clone(existing), true));
             }
-            existing.kill_now();
+            existing.shutdown_and_reap().await;
             *guard = None;
         }
         let fresh = CdpBrowserHandle::spawn(chrome_bin).await?;
@@ -439,7 +594,7 @@ impl ChromeCdpPool {
         let mut guard = self.handle.lock().await;
         if let Some(ref current) = *guard {
             if Arc::ptr_eq(current, failed) {
-                current.kill_now();
+                current.shutdown_and_reap().await;
                 *guard = None;
                 self.stats.lock().warm = false;
             }
@@ -461,16 +616,18 @@ impl ChromeCdpPool {
             .map_err(|_| "CDP pool concurrency semaphore closed".to_string())?;
 
         let started = Instant::now();
-        let (browser, warm_hit) = self.ensure_browser(&chrome_bin).await?;
+        let deadline = started + req.timeout;
+        let (browser, warm_hit) = self.ensure_browser(&chrome_bin, false).await?;
 
-        let outcome = match self.render_in_context(&browser, req).await {
+        let outcome = match self.render_in_context(&browser, req, deadline).await {
             Ok(res) => Ok((res, warm_hit)),
             Err(first_err) => {
                 // If the browser process died mid-flight, self-heal with one clean respawn.
                 if !browser.is_alive() {
                     self.invalidate_browser(&browser).await;
-                    let (respawned, _) = self.ensure_browser(&chrome_bin).await?;
-                    self.render_in_context(&respawned, req)
+                    let (respawned, _) = self.ensure_browser(&chrome_bin, true).await?;
+                    let retry_deadline = Instant::now() + req.timeout;
+                    self.render_in_context(&respawned, req, retry_deadline)
                         .await
                         .map(|res| (res, false))
                 } else {
@@ -503,15 +660,14 @@ impl ChromeCdpPool {
         &self,
         browser: &Arc<CdpBrowserHandle>,
         req: &CdpRenderRequest,
+        deadline: Instant,
     ) -> Result<(Vec<u8>, Option<Value>, Option<Value>), String> {
-        let step_timeout = req.timeout;
-
         let ctx = browser
             .send_cmd(
                 "Target.createBrowserContext",
                 json!({ "disposeOnDetach": true }),
                 None,
-                step_timeout,
+                deadline,
             )
             .await?;
         let ctx_id = ctx
@@ -520,70 +676,34 @@ impl ChromeCdpPool {
             .ok_or_else(|| "Target.createBrowserContext missing browserContextId".to_string())?
             .to_string();
 
+        // Cancel-safe RAII guard: disposes target + context even if future is dropped mid-flight.
+        let mut guard = CdpContextGuard::new(Arc::clone(browser), ctx_id.clone());
+
         let target_res = browser
             .send_cmd(
                 "Target.createTarget",
                 json!({
-                    "url": "about:blank",
+                    "url": "",
                     "browserContextId": ctx_id,
                     "width": req.width,
                     "height": req.height,
                 }),
                 None,
-                step_timeout,
+                deadline,
             )
-            .await;
-
-        let target_id = match target_res {
-            Ok(v) => match v.get("targetId").and_then(Value::as_str) {
-                Some(id) => id.to_string(),
-                None => {
-                    let _ = browser
-                        .send_cmd(
-                            "Target.disposeBrowserContext",
-                            json!({ "browserContextId": ctx_id }),
-                            None,
-                            Duration::from_secs(2),
-                        )
-                        .await;
-                    return Err("Target.createTarget missing targetId".to_string());
-                }
-            },
-            Err(e) => {
-                let _ = browser
-                    .send_cmd(
-                        "Target.disposeBrowserContext",
-                        json!({ "browserContextId": ctx_id }),
-                        None,
-                        Duration::from_secs(2),
-                    )
-                    .await;
-                return Err(e);
-            }
-        };
+            .await?;
+        let target_id = target_res
+            .get("targetId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Target.createTarget missing targetId".to_string())?
+            .to_string();
+        guard.set_target(target_id.clone());
 
         let result = self
-            .run_attached_target(browser, &target_id, req)
+            .run_attached_target(browser, &target_id, req, deadline)
             .await;
 
-        // Always close target and dispose isolated BrowserContext regardless of outcome.
-        let _ = browser
-            .send_cmd(
-                "Target.closeTarget",
-                json!({ "targetId": target_id }),
-                None,
-                Duration::from_secs(2),
-            )
-            .await;
-        let _ = browser
-            .send_cmd(
-                "Target.disposeBrowserContext",
-                json!({ "browserContextId": ctx_id }),
-                None,
-                Duration::from_secs(2),
-            )
-            .await;
-
+        guard.dispose_async().await;
         result
     }
 
@@ -592,14 +712,14 @@ impl ChromeCdpPool {
         browser: &Arc<CdpBrowserHandle>,
         target_id: &str,
         req: &CdpRenderRequest,
+        deadline: Instant,
     ) -> Result<(Vec<u8>, Option<Value>, Option<Value>), String> {
-        let step_timeout = req.timeout;
         let attached = browser
             .send_cmd(
                 "Target.attachToTarget",
                 json!({ "targetId": target_id, "flatten": true }),
                 None,
-                step_timeout,
+                deadline,
             )
             .await?;
         let session_id = attached
@@ -614,37 +734,47 @@ impl ChromeCdpPool {
                 json!({
                     "width": req.width,
                     "height": req.height,
-                    "deviceScaleFactor": 1,
+                    "deviceScaleFactor": req.device_scale_factor,
                     "mobile": false,
                 }),
                 Some(&session_id),
-                step_timeout,
+                deadline,
             )
             .await?;
 
         browser
-            .send_cmd("Page.enable", json!({}), Some(&session_id), step_timeout)
+            .send_cmd("Page.enable", json!({}), Some(&session_id), deadline)
             .await?;
 
-        let load_rx = browser.subscribe_event(&session_id, "Page.loadEventFired")?;
+        // Subscribe to `Page.frameStoppedLoading` BEFORE `Page.navigate`, then match the exact
+        // `frameId` returned by `Page.navigate` to eliminate any `about:blank` load race.
+        let mut frame_rx = browser.subscribe_events(&session_id, "Page.frameStoppedLoading")?;
 
         let nav = browser
             .send_cmd(
                 "Page.navigate",
                 json!({ "url": req.url }),
                 Some(&session_id),
-                step_timeout,
+                deadline,
             )
             .await?;
         if let Some(err_text) = nav.get("errorText").and_then(Value::as_str) {
             return Err(format!("Page.navigate failed: {err_text}"));
         }
+        let expected_frame_id = nav.get("frameId").and_then(Value::as_str).map(str::to_string);
 
-        // Wait for window `load` so the new document execution context is guaranteed active.
-        tokio::time::timeout(step_timeout, load_rx)
-            .await
-            .map_err(|_| "Timed out waiting for Page.loadEventFired".to_string())?
-            .map_err(|_| "CDP loadEventFired waiter cancelled".to_string())?;
+        loop {
+            let rem = remaining_budget(deadline, "Page.frameStoppedLoading")?;
+            let ev = tokio::time::timeout(rem, frame_rx.recv())
+                .await
+                .map_err(|_| "Timed out waiting for Page.frameStoppedLoading".to_string())?
+                .ok_or_else(|| "CDP frameStoppedLoading channel closed".to_string())?;
+            let got_id = ev.get("frameId").and_then(Value::as_str);
+            if expected_frame_id.as_deref().is_none() || got_id == expected_frame_id.as_deref() {
+                break;
+            }
+        }
+        drop(frame_rx);
 
         // Await `#dw-matrix-report` (and `#dw-engine-report` when custom WebGL2 engines exist)
         // in one single JS Promise evaluation using MutationObserver + short poll fallback.
@@ -712,7 +842,7 @@ impl ChromeCdpPool {
                     "returnByValue": true,
                 }),
                 Some(&session_id),
-                step_timeout,
+                deadline,
             )
             .await?;
 
@@ -738,7 +868,7 @@ impl ChromeCdpPool {
                     "fromSurface": true,
                 }),
                 Some(&session_id),
-                step_timeout,
+                deadline,
             )
             .await?;
         let b64 = shot
@@ -755,10 +885,8 @@ impl ChromeCdpPool {
 
 impl Drop for ChromeCdpPool {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.handle.try_lock() {
-            if let Some(h) = guard.take() {
-                h.kill_now();
-            }
+        if let Some(h) = self.handle.get_mut().take() {
+            h.kill_now();
         }
     }
 }
@@ -821,7 +949,7 @@ mod tests {
                         let body = html.clone();
                         tokio::spawn(async move {
                             let mut buf = [0u8; 1024];
-                            let _ = sock.read(&mut buf).await;
+                            let _ = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut buf)).await;
                             let resp = format!(
                                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                 body.len(),
@@ -896,14 +1024,15 @@ mod tests {
         assert_eq!(rep1["failedCount"], 0);
         assert_eq!(rep1["leakedStorage"], false);
 
-        // 2. Warm render reuses persistent Chrome with an isolated BrowserContext.
+        // 2. Warm render reuses persistent Chrome with an isolated BrowserContext + 2x HiDPI scale.
         let r2 = pool
-            .render(&CdpRenderRequest::new(url.clone(), 480, 320, false))
+            .render(&CdpRenderRequest::new(url.clone(), 480, 320, false).with_scale(2.0))
             .await
             .expect("warm render")
             .expect("chrome available");
         assert!(r2.warm_hit, "second render must hit warm CDP browser");
-        assert!(r2.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let img2 = image::load_from_memory(&r2.png_bytes).expect("decode 2x png");
+        assert_eq!((img2.width(), img2.height()), (960, 640));
         let rep2 = r2.matrix_report.expect("matrix report present");
         assert_eq!(
             rep2["leakedStorage"], false,

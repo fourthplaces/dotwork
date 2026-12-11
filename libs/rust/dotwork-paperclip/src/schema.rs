@@ -279,22 +279,22 @@ pub fn brushwork_target_schema() -> TargetSchema {
 
 /// Canonical portable-GPU fallback ladder (`Metal -> WebGPU -> WebGL2 -> StaticSVG -> Calm`).
 pub fn portable_gpu_fallback_chain() -> Vec<RendererFallbackTier> {
-    vec![
-        RendererFallbackTier::Metal,
-        RendererFallbackTier::WebGpu,
-        RendererFallbackTier::WebGl2,
-        RendererFallbackTier::StaticSvg,
-        RendererFallbackTier::Calm,
-    ]
+    TargetSchema {
+        runtime: TargetRuntimeKind::PortableGpu,
+        ..Default::default()
+    }
+    .resolved_fallback_chain()
 }
 
 /// Canonical reactive theme-token bindings propagated automatically into mounted engines across
 /// Web CSS custom properties, SwiftUI `@Environment`, and Jetpack Compose `CompositionLocal`.
 pub fn default_dotwork_theme_bindings() -> Vec<ReactiveThemeBinding> {
+    let mut target_bindings = std::collections::BTreeMap::new();
+    target_bindings.insert("web".to_string(), "--dw-".to_string());
+    target_bindings.insert("swiftui".to_string(), "\\.themeValues".to_string());
+    target_bindings.insert("compose".to_string(), "LocalThemeValues.current".to_string());
     vec![ReactiveThemeBinding {
-        web_css_var: Some("--dw-".to_string()),
-        swiftui_env_path: Some("\\.themeValues".to_string()),
-        compose_local_path: Some("LocalThemeValues.current".to_string()),
+        target_bindings,
         token_keys: vec![
             "accent".to_string(),
             "accentInk".to_string(),
@@ -307,11 +307,11 @@ pub fn default_dotwork_theme_bindings() -> Vec<ReactiveThemeBinding> {
 }
 
 /// Builds a structured portable-engine fallback & reactive theme binding matrix across all
-/// mountable targets registered in `registry` (first-party + workspace `engines/*/schema.json`).
+/// mountable non-NativeUi engines registered in `registry` (first-party + `engines/*/schema.json`).
 pub fn portable_engine_fallback_matrix(registry: &TargetSchemaRegistry) -> serde_json::Value {
     let mut entries = serde_json::Map::new();
     for schema in registry.list() {
-        if !schema.mountable {
+        if !schema.mountable || schema.runtime == TargetRuntimeKind::NativeUi {
             continue;
         }
         let chain: Vec<&'static str> = schema
@@ -319,7 +319,21 @@ pub fn portable_engine_fallback_matrix(registry: &TargetSchemaRegistry) -> serde
             .into_iter()
             .map(|t| t.as_str())
             .collect();
-        let bindings = schema.resolved_theme_bindings();
+        let bindings = {
+            let explicit = schema.resolved_theme_bindings();
+            if explicit.is_empty() {
+                default_dotwork_theme_bindings()
+            } else {
+                explicit
+            }
+        };
+        let target_binding = |k: &str, fallback: &str| -> String {
+            bindings
+                .first()
+                .and_then(|b| b.target_bindings.get(k))
+                .cloned()
+                .unwrap_or_else(|| fallback.to_string())
+        };
         entries.insert(
             schema.id.clone(),
             serde_json::json!({
@@ -328,15 +342,15 @@ pub fn portable_engine_fallback_matrix(registry: &TargetSchemaRegistry) -> serde
                 "themeBindings": bindings,
                 "targets": {
                     "web": {
-                        "cssVarPrefix": bindings.first().and_then(|b| b.web_css_var.clone()).unwrap_or_else(|| "--dw-".to_string()),
+                        "cssVarPrefix": target_binding("web", "--dw-"),
                         "preferredTier": chain.iter().find(|&&t| matches!(t, "webgpu" | "webgl2" | "canvas2d" | "static-svg" | "calm")).copied().unwrap_or("calm"),
                     },
                     "swiftui": {
-                        "environmentPath": bindings.first().and_then(|b| b.swiftui_env_path.clone()).unwrap_or_else(|| "\\.themeValues".to_string()),
+                        "environmentPath": target_binding("swiftui", "\\.themeValues"),
                         "preferredTier": chain.iter().find(|&&t| matches!(t, "metal" | "static-svg" | "calm")).copied().unwrap_or("calm"),
                     },
                     "compose": {
-                        "compositionLocal": bindings.first().and_then(|b| b.compose_local_path.clone()).unwrap_or_else(|| "LocalThemeValues.current".to_string()),
+                        "compositionLocal": target_binding("compose", "LocalThemeValues.current"),
                         "preferredTier": chain.iter().find(|&&t| matches!(t, "static-svg" | "calm")).copied().unwrap_or("calm"),
                     },
                 }
@@ -351,9 +365,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn portable_engine_fallback_and_theme_matrix_covers_skin_and_brushwork() {
+    fn portable_engine_fallback_and_theme_matrix_covers_skin_and_brushwork_only() {
         let reg = dotwork_schema_registry();
         let matrix = portable_engine_fallback_matrix(&reg);
+        // NativeUi host targets must NEVER appear as bogus portable engines!
+        assert!(matrix.get("html").is_none());
+        assert!(matrix.get("swiftui").is_none());
+        assert!(matrix.get("compose").is_none());
+
         let skin = &matrix["dotwork/skin"];
         assert_eq!(
             skin["fallbackChain"],

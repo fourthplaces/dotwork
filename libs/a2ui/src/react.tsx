@@ -2,22 +2,40 @@
  * Minimal React A2UI v1.0 surface renderer + curated catalog adapter builder.
  *
  * Enforces T66's Layer 2 / Layer 3 boundary:
- * - Only components registered in the curated allowlist render natively.
- * - Host-injected props (e.g. active theme tokens/colors) ALWAYS override any LLM-supplied keys.
- * - Unknown/unlisted components gracefully degrade to readable plain-text fallback.
+ * - Only own-property components registered in the curated allowlist render natively
+ *   (immune to prototype-chain names like `"constructor"` / `"toString"` / `"valueOf"`).
+ * - Enforces `allowedParents` and `allowedChildren` (including empty `[]` for strict leaf nodes).
+ * - Strips hidden LLM props BEFORE both component rendering AND plain-text fallback.
+ * - Host-injected props ALWAYS override any LLM-supplied keys.
+ * - Verifies `surface.catalogId === catalog.catalogId` and subscribes per-surface.
  */
 
-import React, { useSyncExternalStore } from 'react';
+import React, { useCallback, useSyncExternalStore } from 'react';
+
+import type { A2uiFunctionSpec, UserActionEvent } from './protocol.ts';
+import {
+  type A2uiStore,
+  type ResolvedA2uiNode,
+  isForbiddenObjectKey,
+  renderNodePlainText,
+} from './store.ts';
 
 export const h = React.createElement;
 
-import type { UserActionEvent } from './protocol.ts';
-import { type A2uiStore, type ResolvedA2uiNode, renderNodePlainText } from './store.ts';
+function hasOwn(obj: object | undefined, key: string): boolean {
+  return (
+    obj !== undefined &&
+    !isForbiddenObjectKey(key) &&
+    Object.prototype.hasOwnProperty.call(obj, key)
+  );
+}
 
 export interface A2uiComponentRenderProps<THostContext = Record<string, unknown>> {
   id: string;
   props: Record<string, unknown>;
   children: React.ReactNode;
+  /** Rendered named `Child` / `ChildList` slots declared on this component. */
+  slots: Record<string, React.ReactNode>;
   hostContext: THostContext;
   emitAction: (action: string, payload?: Record<string, unknown>) => void;
 }
@@ -36,8 +54,10 @@ export interface CuratedCatalogConfig<THostContext = Record<string, unknown>> {
   hiddenPropsByComponent?: Record<string, string[]>;
   /** Optional per-component allowed parent component names (A2UI v1.0 structural guard). */
   allowedParents?: Record<string, string[]>;
-  /** Optional per-component allowed child component names (A2UI v1.0 structural guard). */
+  /** Optional per-component allowed child component names (`[]` forbids all children). */
   allowedChildren?: Record<string, string[]>;
+  /** Optional declared user-callable catalog functions enforced on `emitAction`. */
+  functions?: Record<string, Pick<A2uiFunctionSpec, 'allowedCallers' | 'requiresUserActivation'>>;
   /** Optional host-injected prop resolver merged AFTER stripping hidden LLM props. */
   injectHostProps?: (
     componentName: string,
@@ -49,34 +69,63 @@ export interface CuratedCatalogConfig<THostContext = Record<string, unknown>> {
 export interface CuratedCatalogAdapter<THostContext = Record<string, unknown>> {
   catalogId: string;
   allowlist: string[];
+  isActionAllowed: (action: string) => boolean;
+  sanitizeForFallback: (
+    componentName: string,
+    rawProps: Record<string, unknown>,
+  ) => Record<string, unknown>;
   renderNode: (
     node: ResolvedA2uiNode,
     hostContext: THostContext,
     emitAction: (componentId: string, action: string, payload?: Record<string, unknown>) => void,
+    parentComponent?: string,
   ) => React.ReactNode;
 }
 
-/** Creates a curated Layer 2 catalog adapter enforcing allowlist & host-injected prop protection. */
+/** Creates a curated Layer 2 catalog adapter enforcing allowlist, slots & host-injected prop protection. */
 export function createCuratedCatalogAdapter<THostContext = Record<string, unknown>>(
   config: CuratedCatalogConfig<THostContext>,
 ): CuratedCatalogAdapter<THostContext> {
   const globalHidden = new Set(config.hiddenProps ?? []);
-  const allowlist = Object.keys(config.components);
+  const allowlist = Object.keys(config.components).filter((k) => !isForbiddenObjectKey(k));
+
+  const stripHiddenProps = (
+    componentName: string,
+    rawProps: Record<string, unknown>,
+  ): Record<string, unknown> => {
+    const compHiddenList = hasOwn(config.hiddenPropsByComponent, componentName)
+      ? config.hiddenPropsByComponent![componentName]!
+      : [];
+    const compHidden = new Set(compHiddenList);
+    const clean: Record<string, unknown> = Object.create(null);
+    for (const [k, v] of Object.entries(rawProps)) {
+      if (isForbiddenObjectKey(k) || globalHidden.has(k) || compHidden.has(k)) continue;
+      clean[k] = v;
+    }
+    return clean;
+  };
 
   const sanitizeProps = (
     componentName: string,
     rawProps: Record<string, unknown>,
     hostContext: THostContext,
   ): Record<string, unknown> => {
-    const compHidden = new Set(config.hiddenPropsByComponent?.[componentName] ?? []);
-    const clean: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(rawProps)) {
-      if (globalHidden.has(k) || compHidden.has(k)) continue;
-      clean[k] = v;
+    const clean = stripHiddenProps(componentName, rawProps);
+    if (!config.injectHostProps) return clean;
+    const injected = config.injectHostProps(componentName, clean, hostContext);
+    for (const [k, v] of Object.entries(injected)) {
+      if (!isForbiddenObjectKey(k)) {
+        clean[k] = v;
+      }
     }
-    return config.injectHostProps
-      ? { ...clean, ...config.injectHostProps(componentName, clean, hostContext) }
-      : clean;
+    return clean;
+  };
+
+  const isActionAllowed = (action: string): boolean => {
+    if (!config.functions) return true;
+    if (!hasOwn(config.functions, action)) return false;
+    const spec = config.functions[action]!;
+    return spec.allowedCallers.length === 0 || spec.allowedCallers.includes('user');
   };
 
   const renderNode = (
@@ -85,25 +134,30 @@ export function createCuratedCatalogAdapter<THostContext = Record<string, unknow
     emitAction: (componentId: string, action: string, payload?: Record<string, unknown>) => void,
     parentComponent?: string,
   ): React.ReactNode => {
-    const renderer = config.components[node.component];
-    const allowedParentList = config.allowedParents?.[node.component];
+    const renderer = hasOwn(config.components, node.component)
+      ? config.components[node.component]
+      : undefined;
+
+    const allowedParentList = hasOwn(config.allowedParents, node.component)
+      ? config.allowedParents![node.component]
+      : undefined;
     const parentDisallowed =
       allowedParentList !== undefined &&
-      allowedParentList.length > 0 &&
       (!parentComponent || !allowedParentList.includes(parentComponent));
-    const parentAllowedChildList = parentComponent
-      ? config.allowedChildren?.[parentComponent]
-      : undefined;
+
+    const parentAllowedChildList =
+      parentComponent && hasOwn(config.allowedChildren, parentComponent)
+        ? config.allowedChildren![parentComponent]
+        : undefined;
+    // Note: an empty array `[]` explicitly declares a leaf component that forbids ALL children!
     const childDisallowed =
-      parentAllowedChildList !== undefined &&
-      parentAllowedChildList.length > 0 &&
-      !parentAllowedChildList.includes(node.component);
+      parentAllowedChildList !== undefined && !parentAllowedChildList.includes(node.component);
 
     if (!renderer || parentDisallowed || childDisallowed) {
       return React.createElement(
         'pre',
         {
-          key: node.id,
+          key: node.instanceKey,
           'data-a2ui-fallback': node.component,
           'data-a2ui-fallback-reason': !renderer
             ? 'unregistered'
@@ -117,24 +171,36 @@ export function createCuratedCatalogAdapter<THostContext = Record<string, unknow
             fontSize: 'inherit',
           },
         },
-        renderNodePlainText(node),
+        renderNodePlainText(node, 0, stripHiddenProps),
       );
     }
 
     const renderedChildren = node.children.map((child) =>
       renderNode(child, hostContext, emitAction, node.component),
     );
+    const renderedSlots: Record<string, React.ReactNode> = Object.create(null);
+    for (const [slotName, slotNodes] of Object.entries(node.slots)) {
+      if (isForbiddenObjectKey(slotName)) continue;
+      renderedSlots[slotName] = slotNodes.map((child) =>
+        renderNode(child, hostContext, emitAction, node.component),
+      );
+    }
     const finalProps = sanitizeProps(node.component, node.props, hostContext);
 
     return React.createElement(
       React.Fragment,
-      { key: node.id },
+      { key: node.instanceKey },
       renderer({
         id: node.id,
         props: finalProps,
         children: renderedChildren.length > 0 ? renderedChildren : null,
+        slots: renderedSlots,
         hostContext,
-        emitAction: (action, payload) => emitAction(node.id, action, payload),
+        emitAction: (action, payload) => {
+          if (isActionAllowed(action)) {
+            emitAction(node.id, action, payload);
+          }
+        },
       }),
     );
   };
@@ -142,6 +208,8 @@ export function createCuratedCatalogAdapter<THostContext = Record<string, unknow
   return {
     catalogId: config.catalogId,
     allowlist,
+    isActionAllowed,
+    sanitizeForFallback: stripHiddenProps,
     renderNode,
   };
 }
@@ -158,7 +226,7 @@ export interface A2uiSurfaceProps<THostContext = Record<string, unknown>> {
 
 /**
  * Shared React A2UI v1.0 surface renderer.
- * Re-renders reactively on every `updateComponents` / `updateDataModel` / `deleteSurface`.
+ * Subscribes strictly to `surfaceId` mutations and verifies catalog ID parity.
  */
 export function A2uiSurface<THostContext = Record<string, unknown>>({
   surfaceId,
@@ -168,15 +236,31 @@ export function A2uiSurface<THostContext = Record<string, unknown>>({
   onUserAction,
   plainTextFallback = false,
 }: A2uiSurfaceProps<THostContext>): React.ReactElement | null {
-  useSyncExternalStore(store.subscribe, store.getRevision, store.getRevision);
-  const tree = store.resolveTree(surfaceId);
-  if (!tree) return null;
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => store.subscribeSurface(surfaceId, onStoreChange),
+    [store, surfaceId],
+  );
+  const getSnapshot = useCallback(() => store.getSurfaceRevision(surfaceId), [store, surfaceId]);
+  useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
-  if (plainTextFallback) {
+  const surface = store.getSurface(surfaceId);
+  const tree = store.resolveTree(surfaceId);
+  if (!surface || !tree) return null;
+
+  const catalogMismatch = surface.catalogId !== catalog.catalogId;
+  if (plainTextFallback || catalogMismatch) {
     return React.createElement(
       'pre',
-      { 'data-a2ui-surface': surfaceId, 'data-a2ui-mode': 'plain-text' },
-      renderNodePlainText(tree),
+      {
+        'data-a2ui-surface': surfaceId,
+        'data-a2ui-mode': 'plain-text',
+        ...(catalogMismatch
+          ? {
+              'data-a2ui-catalog-mismatch': `${surface.catalogId}!=${catalog.catalogId}`,
+            }
+          : {}),
+      },
+      renderNodePlainText(tree, 0, catalog.sanitizeForFallback),
     );
   }
 

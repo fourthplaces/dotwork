@@ -3005,7 +3005,7 @@ impl<'a> SwiftCtx<'a> {
                 let bundle = el
                     .args
                     .iter()
-                    .find(|(k, _)| k == "bundle" || k == "name")
+                    .find(|(k, _)| k == "bundle" || k == "bundleName" || k == "name")
                     .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
                     .unwrap_or_else(|| "\"agent-thinking\"".to_string());
                 out.push_str(&format!("{pad}DotworkView({bundle})"));
@@ -3058,7 +3058,12 @@ impl<'a> SwiftCtx<'a> {
                     let fb = self.swift_prop_or_expr(file, comp, fallback, None);
                     out.push_str(&format!("\n{pad}.fallback({fb})"));
                 }
-                out.push_str(&format!("\n{pad}.calm(_pcReduceMotion)"));
+                if let Some((_, calm)) = el.args.iter().find(|(k, _)| k == "calm") {
+                    let c_expr = self.swift_prop_or_expr(file, comp, calm, None);
+                    out.push_str(&format!("\n{pad}.calm({c_expr})"));
+                } else {
+                    out.push_str(&format!("\n{pad}.calm(_pcReduceMotion)"));
+                }
                 self.emit_style_modifiers(
                     StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
                     out,

@@ -168,6 +168,10 @@ impl EmbeddedSessionServer {
                     let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
                 });
             }
+            let cdp = self.store.cdp_pool().clone();
+            runtime.block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(2), cdp.shutdown()).await;
+            });
         }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(Duration::from_millis(500));

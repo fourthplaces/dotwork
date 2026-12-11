@@ -114,6 +114,7 @@ impl Server {
                 shutdown.await;
             })
             .await;
+        self.sessions.cdp_pool().shutdown().await;
         crate::surface_runner::shutdown_all_runners();
         drop(watcher);
     }
@@ -130,6 +131,7 @@ impl Server {
                     let _ = shutdown.await;
                 })
                 .await;
+            self.sessions.cdp_pool().shutdown().await;
             crate::surface_runner::shutdown_all_runners();
             drop(watcher);
         });
@@ -201,6 +203,12 @@ impl RunningServer {
         if let (Some(task), Some(runtime)) = (self.task.take(), self.runtime.as_ref()) {
             let _ = runtime.block_on(async {
                 tokio::time::timeout(std::time::Duration::from_secs(5), task).await
+            });
+        }
+        if let Some(runtime) = self.runtime.as_ref() {
+            let cdp = self.sessions.cdp_pool().clone();
+            let _ = runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), cdp.shutdown()).await
             });
         }
         if let Some(runtime) = self.runtime.take() {

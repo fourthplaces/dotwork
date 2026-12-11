@@ -206,21 +206,14 @@ impl RendererFallbackTier {
     }
 }
 
-/// Declarative reactive theme-token binding across Web CSS custom properties,
-/// SwiftUI `@Environment`, and Jetpack Compose `CompositionLocal`.
+/// Declarative reactive theme-token binding propagated into mounted engines across host targets.
+/// Pure and target-agnostic: concrete target prefixes/expressions live in target adapters.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactiveThemeBinding {
-    /// CSS custom property prefix or var name read by web engines (e.g. `"--dw-"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub web_css_var: Option<String>,
-    /// SwiftUI `@Environment` keypath providing reactive theme values (e.g. `"\\.themeValues"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swiftui_env_path: Option<String>,
-    /// Jetpack Compose `CompositionLocal` expression providing reactive theme values
-    /// (e.g. `"LocalThemeValues.current"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compose_local_path: Option<String>,
+    /// Target-keyed binding expressions (e.g. `"web" -> "--dw-"`, `"swiftui" -> "\\.themeValues"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub target_bindings: BTreeMap<String, String>,
     /// Semantic token keys forwarded reactively to the mounted engine (e.g. `["accent", "bg", "text"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_keys: Vec<String>,
@@ -391,26 +384,12 @@ impl TargetSchema {
         }
     }
 
-    /// Returns the effective reactive theme-token bindings for mounted engines across
-    /// Web CSS custom properties, SwiftUI `@Environment`, and Compose `CompositionLocal`.
+    /// Returns the declared reactive theme-token bindings for non-NativeUi mountable engines.
     pub fn resolved_theme_bindings(&self) -> Vec<ReactiveThemeBinding> {
-        if !self.theme_bindings.is_empty() {
-            return self.theme_bindings.clone();
-        }
-        if !self.mountable {
+        if self.runtime == TargetRuntimeKind::NativeUi || !self.mountable {
             return Vec::new();
         }
-        vec![ReactiveThemeBinding {
-            web_css_var: Some("--dw-".to_string()),
-            swiftui_env_path: Some("\\.themeValues".to_string()),
-            compose_local_path: Some("LocalThemeValues.current".to_string()),
-            token_keys: vec![
-                "accent".to_string(),
-                "bg".to_string(),
-                "surface".to_string(),
-                "text".to_string(),
-            ],
-        }]
+        self.theme_bindings.clone()
     }
 }
 

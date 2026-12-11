@@ -2393,17 +2393,18 @@ impl<'a> ComposeCtx<'a> {
                     .unwrap_or_else(|| "\"default\"".to_string());
                 let mut args_out = vec![format!("bundleName = {bundle}")];
                 let mut role_pairs = Vec::new();
+                let resolve_compose_role_hex = |v: &Expr| -> String {
+                    let resolved = self.graph.resolve_expr(file, v);
+                    if let Some(hex) = crate::color::color_expr_to_hex(&resolved) {
+                        return format!("\"{}\"", hex.replace('"', "\\\""));
+                    }
+                    self.kotlin_prop_or_expr(file, comp, v, None)
+                };
                 if let Some((_, accent)) = el.args.iter().find(|(k, _)| k == "accentRole") {
-                    role_pairs.push(format!(
-                        "\"accent\" to {}",
-                        self.kotlin_prop_or_expr(file, comp, accent, None)
-                    ));
+                    role_pairs.push(format!("\"accent\" to {}", resolve_compose_role_hex(accent)));
                 }
                 if let Some((_, ground)) = el.args.iter().find(|(k, _)| k == "groundRole") {
-                    role_pairs.push(format!(
-                        "\"ground\" to {}",
-                        self.kotlin_prop_or_expr(file, comp, ground, None)
-                    ));
+                    role_pairs.push(format!("\"ground\" to {}", resolve_compose_role_hex(ground)));
                 }
                 if !role_pairs.is_empty() {
                     args_out.push(format!("roles = mapOf({})", role_pairs.join(", ")));

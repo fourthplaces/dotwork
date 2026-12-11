@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { A2uiStore, renderSurfacePlainText } from '../../../libs/a2ui/src/index.ts';
-import { renderA2uiSurfaceToStaticMarkup } from '../../../libs/a2ui/src/server.ts';
+import { A2uiStore, renderSurfacePlainText } from '@fourthplaces/a2ui';
+import { renderA2uiSurfaceToStaticMarkup } from '@fourthplaces/a2ui/server';
 import {
   PRISM_A2UI_ALLOWLIST,
   PRISM_OKLCH_THEMES,
@@ -14,7 +14,6 @@ test('Prism curated A2UI v1.0 catalog renders streaming JSONL with host-injected
   const catalog = createPrismCatalogAdapter();
   assert.deepEqual(catalog.allowlist, [...PRISM_A2UI_ALLOWLIST]);
 
-  // Stream realistic A2UI v1.0 payload referencing Prism UI contracts
   store.applyJsonl(
     [
       JSON.stringify({
@@ -43,7 +42,7 @@ test('Prism curated A2UI v1.0 catalog renders streaming JSONL with host-injected
           {
             id: 'root',
             component: 'Stack',
-            props: { gap: 16 },
+            props: { gap: 'not-a-number' },
             children: ['thinking', 'chips', 'stories', 'callout', 'gate', 'composer', 'viz'],
           },
           {
@@ -52,7 +51,7 @@ test('Prism curated A2UI v1.0 catalog renders streaming JSONL with host-injected
             props: {
               statusText: { path: '/status' },
               active: true,
-              // Attempted LLM override of host-injected theme props must be rejected!
+              // Attempted LLM override of host-injected theme props must be stripped!
               accentHex: '#ff00aa',
               groundHex: '#00ffaa',
             },
@@ -108,18 +107,19 @@ test('Prism curated A2UI v1.0 catalog renders streaming JSONL with host-injected
               title: 'Publish briefing to team digest?',
               summary: 'Includes 6 verified claims and 1 field note.',
               confirmLabel: 'Publish',
+              cancelLabel: 'Dismiss',
               actionId: 'publish-digest',
             },
           },
           {
             id: 'composer',
             component: 'AskComposerBar',
-            props: { prompt: '', placeholder: 'Ask a follow-up…', thinking: false },
+            props: { prompt: 'Compare pilot yields', placeholder: 'Ask a follow-up…', thinking: false },
           },
           {
             id: 'viz',
             component: 'DotworkSurface',
-            props: { bundle: 'agent-thinking' },
+            props: { bundle: 'agent-thinking', accentHex: '#deadbe' },
           },
         ],
       }),
@@ -137,7 +137,10 @@ test('Prism curated A2UI v1.0 catalog renders streaming JSONL with host-injected
   assert.match(lightHtml, /data-accent-hex="#2563eb"/);
   assert.match(lightHtml, /data-ground-hex="#faf8f5"/);
   assert.doesNotMatch(lightHtml, /#ff00aa/);
+  assert.doesNotMatch(lightHtml, /#deadbe/);
+  assert.doesNotMatch(lightHtml, /NaN/);
   assert.match(lightHtml, /Solid-state battery yield crosses 92% pilot threshold/);
+  assert.match(lightHtml, /Dismiss/);
   assert.match(lightHtml, /data-prism-escape-hatch="DotworkSurface"/);
 
   // Switch host theme to Dark Slate+Amber OKLCH without touching A2UI payload!

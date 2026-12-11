@@ -35,6 +35,7 @@ public struct DotworkView: View {
     private var cueTrigger: (id: String, nonce: Int)?
     private var playing: Bool = true
     private var calm: Bool?
+    private var fallbackTier: String?
     private var allowOutsideSweet: Bool = false
     private var stopAtPass: String?
     private var onCueHandler: (@MainActor (DotworkEvent) -> Void)?
@@ -112,6 +113,17 @@ public struct DotworkView: View {
     public func calm(_ isCalm: Bool?) -> DotworkView {
         var copy = self
         copy.calm = isCalm
+        return copy
+    }
+
+    /// Declares an explicit preferred fallback tier (`"metal"`, `"static-svg"`, `"calm"`).
+    /// Setting `"calm"` automatically forces calm-mode rendering when no GPU fallback is desired.
+    public func fallback(_ tier: String?) -> DotworkView {
+        var copy = self
+        copy.fallbackTier = tier
+        if tier?.lowercased() == "calm" && copy.calm == nil {
+            copy.calm = true
+        }
         return copy
     }
 
