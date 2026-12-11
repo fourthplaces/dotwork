@@ -99,12 +99,6 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
       }
       return;
     }
-    case 'designer/escalationLogged': {
-      if (!ds.escalations.some((e) => e.id === event.escalation.id)) {
-        ds.escalations.unshift(event.escalation);
-      }
-      return;
-    }
     case 'designer/turnFinished':
     case 'designer/turnFailed': {
       if (ds.turn && ds.turn.callId === event.callId) {

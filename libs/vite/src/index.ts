@@ -46,6 +46,68 @@ export interface DotworkViteOptions {
   editor?: EditorHandoffOption | string | false;
 }
 
+/**
+ * Enforce strict loopback same-origin + CSRF checks before proxying `/__dotwork/mcp` or
+ * `/__dotwork/api/*` with the local daemon's owner Bearer token.
+ * Rejects cross-origin, cross-port loopback, DNS-rebinding Host headers, and non-JSON mutating POSTs.
+ */
+export function validateLocalProxyRequest(req: IncomingMessage): { ok: true } | { ok: false; status: number; error: string } {
+  const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
+  const hostWithoutPort = hostHeader.startsWith('[')
+    ? hostHeader.slice(0, hostHeader.indexOf(']') + 1)
+    : hostHeader.split(':')[0] ?? '';
+  if (
+    hostWithoutPort !== 'localhost' &&
+    hostWithoutPort !== '127.0.0.1' &&
+    hostWithoutPort !== '[::1]'
+  ) {
+    return { ok: false, status: 403, error: `Refusing non-loopback Host "${hostHeader}".` };
+  }
+
+  const originHeader = req.headers.origin ? String(req.headers.origin).trim() : '';
+  if (originHeader) {
+    let originHost = '';
+    try {
+      originHost = new URL(originHeader).host.toLowerCase();
+    } catch {
+      return { ok: false, status: 403, error: 'Malformed Origin header.' };
+    }
+    if (originHost !== hostHeader) {
+      return {
+        ok: false,
+        status: 403,
+        error: `Cross-origin request rejected (Origin "${originHeader}" != Host "${hostHeader}").`,
+      };
+    }
+  }
+
+  const secFetchSite = req.headers['sec-fetch-site']
+    ? String(req.headers['sec-fetch-site']).trim().toLowerCase()
+    : '';
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    return {
+      ok: false,
+      status: 403,
+      error: `Blocked cross-site/cross-port fetch (Sec-Fetch-Site: "${secFetchSite}").`,
+    };
+  }
+
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+    const contentType = String(req.headers['content-type'] ?? '').trim().toLowerCase();
+    const contentLength = Number(req.headers['content-length'] ?? '0');
+    if (contentLength > 0 && !contentType.startsWith('application/json')) {
+      return {
+        ok: false,
+        status: 415,
+        error: 'Mutating proxy requests must use Content-Type: application/json.',
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
 /** Minimal structural Vite types so `@dotwork/vite` compiles without forcing a Vite dep in core checks. */
 interface ViteModuleNodeLike {
   id: string | null;
@@ -314,6 +376,11 @@ export function dotwork(options: DotworkViteOptions = {}): DotworkVitePlugin {
           }
 
           if (pathname === '/mcp' || pathname.startsWith('/mcp/')) {
+            const guard = validateLocalProxyRequest(req);
+            if (!guard.ok) {
+              sendJson(res, guard.status, { error: guard.error });
+              return;
+            }
             const suffix = pathname === '/mcp' ? '' : pathname.slice('/mcp'.length);
             const upstreamUrl = `${active.daemon.endpoint}/mcp${suffix}${query ? `?${query}` : ''}`;
             const headers: Record<string, string> = {};
@@ -336,12 +403,36 @@ export function dotwork(options: DotworkViteOptions = {}): DotworkVitePlugin {
             const mcpSid = upstream.headers.get('mcp-session-id');
             if (mcpSid) res.setHeader('mcp-session-id', mcpSid);
             res.setHeader('cache-control', 'no-store');
+            if (ct?.includes('text/event-stream') && upstream.body) {
+              const reader = upstream.body.getReader();
+              req.once('close', () => {
+                void reader.cancel().catch(() => {});
+              });
+              try {
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  if (res.writableEnded || res.destroyed) break;
+                  res.write(Buffer.from(value));
+                }
+              } catch {
+                // Client disconnected or upstream SSE closed cleanly
+              } finally {
+                if (!res.writableEnded) res.end();
+              }
+              return;
+            }
             const buf = Buffer.from(await upstream.arrayBuffer());
             res.end(buf);
             return;
           }
 
           if (pathname.startsWith('/api/')) {
+            const guard = validateLocalProxyRequest(req);
+            if (!guard.ok) {
+              sendJson(res, guard.status, { error: guard.error });
+              return;
+            }
             const targetPath = `/api/dotwork/${pathname.slice('/api/'.length)}${query ? `?${query}` : ''}`;
             const upstreamUrl = `${active.daemon.endpoint}${targetPath}`;
             const headers: Record<string, string> = {};

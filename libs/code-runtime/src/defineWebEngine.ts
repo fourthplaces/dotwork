@@ -661,6 +661,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
     supportsMultiSurface: useSharedPool,
     supportsChildMounts: isWrapperCapable,
     supportsBundleExport: false,
+    supportsFrameCapture: true,
   };
 
   const aiManifest: EngineAiManifest | undefined =

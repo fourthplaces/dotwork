@@ -66,7 +66,11 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
 
   const syncPeersIntoMachine = () => {
     const selfId = channel?.currentSessionId;
-    const peers = Array.from(peerMap.values()).filter((p) => p.id !== selfId);
+    // Match `wsSessionSync.ts` filtering: hide idle agents so an idle MCP peer does not
+    // linger in `collaborators` and silently mute Studio's built-in Chat Designer.
+    const peers = Array.from(peerMap.values()).filter(
+      (p) => p.id !== selfId && !(p.kind === 'agent' && p.activity?.status === 'idle'),
+    );
     dispatch({ type: 'session/collaboratorsUpdated', collaborators: peers });
     deps.onPresenceChange?.(peers);
   };

@@ -645,7 +645,7 @@ async fn flow_4_multi_card_mixed_media_shotgun_wave_receives_installed_engines_w
         outcome
             .agent_steps
             .iter()
-            .any(|s| s["tool"] == "dotwork_shotgun"),
+            .any(|s| s["action"] == "dotwork_shotgun"),
         "Flow 4 multi-card showcase must auto-route to Shotgun: {outcome:?}"
     );
     assert_eq!(

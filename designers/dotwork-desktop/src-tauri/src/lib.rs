@@ -1500,6 +1500,18 @@ pub fn run() {
     let server = SessionBackend::connect_or_spawn_from_env()
         .expect("dotwork-server backend initialized");
     let projects_dir = default_projects_dir();
+    let mut lock_roots = vec![projects_dir.clone()];
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd != projects_dir {
+            lock_roots.push(cwd);
+        }
+    }
+    let _daemon_lock = dotwork_server::register_daemon_lockfiles(
+        &server.http_base(),
+        &lock_roots,
+        None,
+        "dotwork-desktop",
+    );
     let recents_file = default_recents_file();
     let saved_state = load_gallery_state(&recents_file);
     let starter_modules_dir = find_starter_modules_dir();

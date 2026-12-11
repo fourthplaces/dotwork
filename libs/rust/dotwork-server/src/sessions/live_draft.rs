@@ -471,9 +471,13 @@ fn resolve_target_ast_context(
                 {
                     return None;
                 }
-                std::fs::read_to_string(root.join(file_rel))
-                    .ok()
-                    .or_else(|| root.parent().and_then(|par| std::fs::read_to_string(par.join(file_rel)).ok()))
+                let candidate = root.join(file_rel);
+                let canon_root = SessionStore::canonical_or_absolute(root);
+                let canon_candidate = SessionStore::canonical_or_absolute(&candidate);
+                if !canon_candidate.starts_with(&canon_root) {
+                    return None;
+                }
+                std::fs::read_to_string(&candidate).ok()
             });
         if let (Some(text), Some(ln)) = (src_text, line_num) {
             return json!({
@@ -1134,11 +1138,14 @@ impl SessionStore {
                                 .any(|c| matches!(c, std::path::Component::ParentDir))
                         {
                             let dst = root.join(rel_on_disk);
-                            let allowed = allowed_roots.is_empty()
-                                || allowed_roots.iter().any(|r| {
-                                    SessionStore::canonical_or_absolute(&dst)
-                                        .starts_with(&SessionStore::canonical_or_absolute(r))
-                                });
+                            let canon_root = SessionStore::canonical_or_absolute(root);
+                            let canon_dst = SessionStore::canonical_or_absolute(&dst);
+                            let inside_root = canon_dst.starts_with(&canon_root);
+                            let allowed = inside_root
+                                && (allowed_roots.is_empty()
+                                    || allowed_roots.iter().any(|r| {
+                                        canon_dst.starts_with(&SessionStore::canonical_or_absolute(r))
+                                    }));
                             if allowed {
                                 if let Some(bytes) = live_view.read_bytes(ws_path) {
                                     if let Some(parent) = dst.parent() {

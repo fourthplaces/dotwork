@@ -49,12 +49,22 @@ pub fn normalize_llm_pc_draft(source: &str) -> NormalizedDraft {
     let mut slips: Vec<NormalizedSlip> = Vec::new();
     let mut out_lines: Vec<String> = Vec::new();
     let mut in_block_comment = false;
+    // Track brace depth inside `style ... { ... }` blocks so kebab-case CSS normalization
+    // NEVER corrupts hyphenated SVG/element attributes (`stroke-width: "2"`) or `token { ... }` keys.
+    let mut brace_depth: usize = 0;
+    let mut style_block_depths: Vec<usize> = Vec::new();
+    // Track open multiline element/component call argument lists `Tag(\n  key="val"\n)`.
+    let mut call_arg_paren_depth: usize = 0;
 
     for (idx, raw_line) in source.split('\n').enumerate() {
         let line_no = idx + 1;
         let mut line = raw_line.to_string();
 
         if !in_block_comment {
+            let trimmed = line.trim_start();
+            let line_starts_style = is_style_block_header(trimmed);
+            let inside_style_block = !style_block_depths.is_empty();
+
             // 1. Top-level `export <decl>` -> `public <decl>`
             if let Some((patched, slip)) = normalize_export_keyword(&line, line_no) {
                 line = patched;
@@ -67,17 +77,33 @@ pub fn normalize_llm_pc_draft(source: &str) -> NormalizedDraft {
                 slips.push(slip);
             }
 
-            // 3. Call args written with `=` instead of `:` on element/component lines (never on prop/token/variant/type/style decls)
-            if let Some((patched, slip)) = normalize_call_arg_equals(&line, line_no) {
+            // 3. Call args written with `=` instead of `:` on single-line OR multiline element/component calls
+            if call_arg_paren_depth > 0 {
+                if let Some((patched, slip)) = normalize_multiline_call_arg_equals(&line, line_no) {
+                    line = patched;
+                    slips.push(slip);
+                }
+            } else if let Some((patched, slip)) = normalize_call_arg_equals(&line, line_no) {
                 line = patched;
                 slips.push(slip);
             }
 
             // 4. Kebab-case CSS style property keys (`border-radius:` -> `borderRadius:`)
-            if let Some((patched, slip)) = normalize_kebab_style_prop(&line, line_no) {
-                line = patched;
-                slips.push(slip);
+            //    ONLY when inside a `style ... { ... }` block (or inline `style { border-radius: ... }`).
+            if inside_style_block || (line_starts_style && line.contains('{')) {
+                if let Some((patched, slip)) = normalize_kebab_style_prop(&line, line_no) {
+                    line = patched;
+                    slips.push(slip);
+                }
             }
+
+            // Update brace / style-block / multiline call-arg paren state across lines.
+            let prev_brace_depth = brace_depth;
+            let (next_brace, next_call_paren) =
+                advance_scope_depths(&line, brace_depth, call_arg_paren_depth, line_starts_style, &mut style_block_depths);
+            let _ = prev_brace_depth;
+            brace_depth = next_brace;
+            call_arg_paren_depth = next_call_paren;
         }
 
         // Update block-comment state cleanly across lines.
@@ -89,6 +115,176 @@ pub fn normalize_llm_pc_draft(source: &str) -> NormalizedDraft {
         text: out_lines.join("\n"),
         slips,
     }
+}
+
+fn is_style_block_header(trimmed: &str) -> bool {
+    let rest = trimmed.strip_prefix("public ").unwrap_or(trimmed);
+    rest.starts_with("style ") || rest.starts_with("style{") || rest == "style"
+}
+
+fn is_non_call_declaration(trimmed: &str) -> bool {
+    trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+        || trimmed.starts_with("prop ")
+        || trimmed.starts_with("public ")
+        || trimmed.starts_with("token ")
+        || trimmed.starts_with("variant ")
+        || trimmed.starts_with("type ")
+        || trimmed.starts_with("import ")
+        || trimmed.starts_with("style")
+        || trimmed.starts_with("transition ")
+        || trimmed.starts_with("blend ")
+        || trimmed.starts_with("trigger ")
+        || trimmed.starts_with("text ")
+}
+
+fn advance_scope_depths(
+    line: &str,
+    mut brace_depth: usize,
+    mut call_paren_depth: usize,
+    line_starts_style: bool,
+    style_block_depths: &mut Vec<usize>,
+) -> (usize, usize) {
+    let trimmed = line.trim_start();
+    let can_open_call = call_paren_depth > 0 || !is_non_call_declaration(trimmed);
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escape = false;
+    let mut pushed_style_for_line = false;
+    let mut saw_colon_before_paren = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if let Some(q) = quote {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && next == Some(b'/') {
+            break;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b':' if call_paren_depth == 0 => saw_colon_before_paren = true,
+            b'(' if can_open_call && (call_paren_depth > 0 || !saw_colon_before_paren) => {
+                call_paren_depth += 1;
+            }
+            b')' if call_paren_depth > 0 => {
+                call_paren_depth -= 1;
+            }
+            b'{' => {
+                brace_depth += 1;
+                if line_starts_style && !pushed_style_for_line {
+                    style_block_depths.push(brace_depth);
+                    pushed_style_for_line = true;
+                }
+            }
+            b'}' => {
+                if style_block_depths.last().copied() == Some(brace_depth) {
+                    style_block_depths.pop();
+                }
+                brace_depth = brace_depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (brace_depth, call_paren_depth)
+}
+
+fn normalize_multiline_call_arg_equals(line: &str, line_no: usize) -> Option<(String, NormalizedSlip)> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+        return None;
+    }
+    let code_end = line.find("//").unwrap_or(line.len());
+    let code = &line[..code_end];
+    let (rewritten, changed) = rewrite_equals_in_arg_segment(code);
+    if !changed {
+        return None;
+    }
+    let mut patched = String::with_capacity(line.len() + 4);
+    patched.push_str(&rewritten);
+    patched.push_str(&line[code_end..]);
+    Some((
+        patched,
+        NormalizedSlip {
+            kind: "call_arg_equals".to_string(),
+            line: line_no,
+            summary: "Rewrote `key=value` element arg syntax to canonical `key: value`.".to_string(),
+        },
+    ))
+}
+
+fn rewrite_equals_in_arg_segment(args: &str) -> (String, bool) {
+    let mut new_args = String::with_capacity(args.len() + 4);
+    let bytes = args.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escape = false;
+    let mut depth = 0usize;
+    let mut changed = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            new_args.push(b as char);
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => {
+                quote = Some(b);
+                new_args.push(b as char);
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                new_args.push(b as char);
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                new_args.push(b as char);
+            }
+            b'=' if depth == 0 => {
+                let prev = if i > 0 { Some(bytes[i - 1]) } else { None };
+                let next = bytes.get(i + 1).copied();
+                let is_op = matches!(prev, Some(b'=' | b'!' | b'<' | b'>'))
+                    || matches!(next, Some(b'=' | b'>'));
+                if !is_op && precedes_ident(&args[..i]) {
+                    while new_args.ends_with(' ') {
+                        new_args.pop();
+                    }
+                    new_args.push(':');
+                    if next != Some(b' ') {
+                        new_args.push(' ');
+                    }
+                    changed = true;
+                } else {
+                    new_args.push('=');
+                }
+            }
+            _ => new_args.push(b as char),
+        }
+        i += 1;
+    }
+    (new_args, changed)
 }
 
 fn advance_block_comment_state(line: &str, mut in_comment: bool) -> bool {
@@ -627,5 +823,37 @@ public component Pill {
         assert_eq!(sites.len(), 1);
         assert!(sites[0].import_hint.contains("pill.pc.tsx"));
         assert!(sites[0].usage.contains("<Pill label=\"New\" tone=\"neutral\" />"));
+    }
+
+    #[test]
+    fn normalizer_scopes_kebab_css_to_style_blocks_and_handles_multiline_call_args() {
+        let src = "\
+target html
+public component IconButton {
+  render button root(
+    type=\"button\",
+    title=\"Save\"
+  ) {
+    style {
+      border-radius: 8px
+      min-height: 44px
+    }
+    svg glyph(
+      viewBox: \"0 0 24 24\",
+      stroke-width: \"2\",
+      stroke-linecap: \"round\"
+    ) {
+      path line(d: \"M4 12h16\")
+    }
+  }
+}
+";
+        let norm = normalize_llm_pc_draft(src);
+        assert!(norm.text.contains("type: \"button\""), "multiline = should normalize:\n{}", norm.text);
+        assert!(norm.text.contains("title: \"Save\""), "multiline = should normalize:\n{}", norm.text);
+        assert!(norm.text.contains("borderRadius: 8px"), "style kebab should normalize:\n{}", norm.text);
+        assert!(norm.text.contains("minHeight: 44px"), "style kebab should normalize:\n{}", norm.text);
+        assert!(norm.text.contains("stroke-width: \"2\""), "SVG attr outside style block must NOT be corrupted:\n{}", norm.text);
+        assert!(norm.text.contains("stroke-linecap: \"round\""), "SVG attr outside style block must NOT be corrupted:\n{}", norm.text);
     }
 }

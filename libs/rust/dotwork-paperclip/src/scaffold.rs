@@ -409,29 +409,29 @@ public component MetricTile {{
   render div card {{
     style {{
       display: flex
-      flex-direction: column
+      flexDirection: column
       gap: 6px
       padding: 16px
       background: t.bgCard
-      border-radius: t.radiusCard
+      borderRadius: t.radiusCard
       border: 1px solid t.borderSubtle
       flex: 1
     }}
     span metricLabel {{
       style {{
         color: t.accentPrimary
-        font-size: 12px
-        font-weight: 700
-        text-transform: uppercase
-        letter-spacing: 0.06em
+        fontSize: 12px
+        fontWeight: 700
+        textTransform: uppercase
+        letterSpacing: 0.06em
       }}
       text label
     }}
     span metricValue {{
       style {{
         color: t.textPrimary
-        font-size: 24px
-        font-weight: 700
+        fontSize: 24px
+        fontWeight: 700
       }}
       text value
     }}
@@ -446,27 +446,27 @@ public component {comp_name} {{
   render div page {{
     style {{
       display: flex
-      flex-direction: column
+      flexDirection: column
       gap: 20px
       padding: 32px
       width: 100%
-      min-height: 100%
+      minHeight: 100%
       background: t.bgCanvas
       color: t.textPrimary
-      font-family: system-ui, -apple-system, sans-serif
+      fontFamily: system-ui, -apple-system, sans-serif
     }}
     div header {{
       style {{
         display: flex
-        flex-direction: column
+        flexDirection: column
         gap: 6px
       }}
       h1 heading {{
-        style {{ font-size: 32px; font-weight: 700; margin: 0 }}
+        style {{ fontSize: 32px; fontWeight: 700; margin: 0 }}
         text title
       }}
       p subheading {{
-        style {{ font-size: 14px; color: t.textSecondary; margin: 0 }}
+        style {{ fontSize: 14px; color: t.textSecondary; margin: 0 }}
         text subtitle
       }}
     }}

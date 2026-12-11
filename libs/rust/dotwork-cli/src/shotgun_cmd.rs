@@ -23,7 +23,7 @@ Usage:
   dotwork shotgun <prompt> [options]
 
 Options:
-  --url <http://host:port>   dotwork-server URL (default: $DOTWORK_SERVER_URL or http://127.0.0.1:4173)
+  --url <http://host:port>   dotwork-server URL (default: auto-discovered daemon, $DOTWORK_SERVER_URL, or http://127.0.0.1:8651)
   --session <id>             Existing live session ID (auto-opens current project if omitted)
   --dir <path>               Project directory to open if --session is omitted (default: .)
   --target <html|swiftui|compose>
@@ -55,7 +55,12 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String), String> {
     Ok((host, port, base_path))
 }
 
-fn http_post_json(base_url: &str, path: &str, body: &Value) -> Result<(u16, Value), String> {
+fn http_post_json(
+    base_url: &str,
+    path: &str,
+    bearer_token: Option<&str>,
+    body: &Value,
+) -> Result<(u16, Value), String> {
     let (host, port, base_path) = parse_http_url(base_url)?;
     let addr = format!("{host}:{port}")
         .to_socket_addrs()
@@ -70,8 +75,13 @@ fn http_post_json(base_url: &str, path: &str, body: &Value) -> Result<(u16, Valu
 
     let payload = serde_json::to_string(body).map_err(|e| e.to_string())?;
     let full_path = format!("{base_path}{path}");
+    let auth_header = bearer_token
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
     let req = format!(
-        "POST {full_path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST {full_path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\n{auth_header}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
         payload.len(),
         payload
     );
@@ -125,10 +135,12 @@ fn decode_chunked_body(raw: &str) -> String {
 
 pub fn run_shotgun_cli(args: &[String]) -> u8 {
     let mut prompt_parts: Vec<String> = Vec::new();
-    let mut url = std::env::var("DOTWORK_SERVER_URL")
+    let mut explicit_url = std::env::var("DOTWORK_SERVER_URL")
         .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "http://127.0.0.1:4173".to_string());
+        .filter(|s| !s.trim().is_empty());
+    let mut bearer_token = std::env::var("DOTWORK_SERVER_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let mut session_id = std::env::var("DOTWORK_SESSION_ID")
         .ok()
         .filter(|s| !s.trim().is_empty());
@@ -150,7 +162,7 @@ pub fn run_shotgun_cli(args: &[String]) -> u8 {
             "--url" => {
                 i += 1;
                 if i < args.len() {
-                    url = args[i].clone();
+                    explicit_url = Some(args[i].clone());
                 }
             }
             "--session" => {
@@ -202,15 +214,31 @@ pub fn run_shotgun_cli(args: &[String]) -> u8 {
         return exit::USAGE;
     }
 
+    let project_dir = dir
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let discovered = if explicit_url.is_none() {
+        crate::mcp_cmd::discover_live_daemon_for_cwd(&project_dir)
+    } else {
+        None
+    };
+    let url = explicit_url
+        .or_else(|| discovered.as_ref().map(|d| d.endpoint.clone()))
+        .unwrap_or_else(|| "http://127.0.0.1:8651".to_string());
+    if bearer_token.is_none() {
+        bearer_token = discovered.as_ref().and_then(|d| d.bearer_token.clone());
+    }
+    if session_id.is_none() {
+        session_id = discovered.as_ref().and_then(|d| d.session_id.clone());
+    }
+
     // Auto-open a session for the target directory if --session was not provided.
     let sid = match session_id {
         Some(id) => id,
         None => {
-            let project_dir = dir
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             let abs = std::fs::canonicalize(&project_dir).unwrap_or(project_dir);
             let open_body = json!({ "sourcePath": abs.to_string_lossy() });
-            match http_post_json(&url, "/api/dotwork/sessions", &open_body) {
+            match http_post_json(&url, "/api/dotwork/sessions", bearer_token.as_deref(), &open_body) {
                 Ok((st, val)) if (200..300).contains(&st) => match val
                     .get("sessionId")
                     .and_then(Value::as_str)
@@ -250,7 +278,12 @@ pub fn run_shotgun_cli(args: &[String]) -> u8 {
         req_body["maxWorkers"] = json!(mw);
     }
 
-    match http_post_json(&url, &format!("/api/dotwork/sessions/{sid}/shotgun"), &req_body) {
+    match http_post_json(
+        &url,
+        &format!("/api/dotwork/sessions/{sid}/shotgun"),
+        bearer_token.as_deref(),
+        &req_body,
+    ) {
         Ok((st, val)) if (200..300).contains(&st) => {
             if json_out {
                 println!(

@@ -87,6 +87,7 @@ export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
   supportsMultiSurface: true,
   supportsChildMounts: true,
   supportsBundleExport: true,
+  supportsFrameCapture: true,
 };
 
 export const HTML_CANVAS_TOOLS: readonly CanvasToolSpec[] = [

@@ -377,3 +377,34 @@ public token borderCol: color = #445566
     );
     assert_eq!(c, Expr::HexColor("#445566".to_string()));
 }
+
+#[test]
+fn emit_react_dts_preserves_react_script_controller_prop_types() {
+    let loader = MemoryFileLoader::default().with_file(
+        "dialog.pc",
+        r#"target html
+public component KitDialog {
+  script(src: "./dialog.controller.tsx", target: "react")
+  prop title: string = "Confirm"
+  render dialog root {
+    h2 heading { text title }
+  }
+}
+"#,
+    );
+    let graph = PcGraph::load("dialog.pc", &loader).expect("load graph");
+    let output = lower_html_css(&graph).expect("lower html/css");
+    let dts = emit_react_dts(&output);
+    assert!(
+        dts.contains("import type * as _script_0 from \"./dialog.controller\";"),
+        "dts must import react script controller type:\n{dts}"
+    );
+    assert!(
+        dts.contains("export declare const KitDialog: ReturnType<typeof _script_0.KitDialog>;"),
+        "dts must type KitDialog via controller HOC ReturnType:\n{dts}"
+    );
+    assert!(
+        dts.contains("export type KitDialogProps = React.ComponentProps<typeof KitDialog>;"),
+        "dts must export wrapped KitDialogProps:\n{dts}"
+    );
+}

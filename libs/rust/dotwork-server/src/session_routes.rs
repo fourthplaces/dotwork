@@ -3422,8 +3422,24 @@ struct LiveDraftPinTurnRequest {
 async fn post_live_draft_pin_turn(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    proxy: Option<axum::Extension<collab_guard::ProxyPrincipal>>,
     Json(body): Json<LiveDraftPinTurnRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Derive author strictly from transport/proxy principal — never trust untrusted JSON body `author`.
+    let transport_author = proxy
+        .as_ref()
+        .and_then(|axum::Extension(p)| {
+            let trimmed = p.label.trim();
+            if !trimmed.is_empty() {
+                Some(trimmed.to_string())
+            } else if !p.principal_id.trim().is_empty() {
+                Some(p.principal_id.trim().to_string())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "Designer".to_string());
+    let _ = &body.author;
     store
         .live_draft_pin_turn(
             &id,
@@ -3431,7 +3447,7 @@ async fn post_live_draft_pin_turn(
             body.target,
             body.ref_name.as_deref(),
             body.screenshot_base64,
-            body.author.as_deref(),
+            Some(&transport_author),
         )
         .await
         .map(Json)

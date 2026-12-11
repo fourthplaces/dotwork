@@ -214,3 +214,94 @@ impl Drop for RunningServer {
         self.stop();
     }
 }
+
+/// RAII daemon discovery lockfile under `~/.dotwork/daemons/` (or `$DOTWORK_DAEMONS_DIR`) so
+/// `dotwork mcp` and `dotwork shotgun` automatically discover running `dotwork-serve` and
+/// `dotwork-desktop` instances without manual `--url` wiring.
+pub struct DaemonLockGuard {
+    paths: Vec<std::path::PathBuf>,
+}
+
+impl Drop for DaemonLockGuard {
+    fn drop(&mut self) {
+        for p in &self.paths {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn default_daemons_dir() -> Option<std::path::PathBuf> {
+    if let Ok(override_dir) = std::env::var("DOTWORK_DAEMONS_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return Some(std::path::PathBuf::from(trimmed));
+        }
+    }
+    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".dotwork").join("daemons"))
+}
+
+fn find_enclosing_git_root(start: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut cur = Some(start);
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() {
+            return Some(dir.to_path_buf());
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+/// Write a `~/.dotwork/daemons/*.json` discovery lockfile for one or more project roots and return
+/// an RAII guard that removes them cleanly on shutdown.
+pub fn register_daemon_lockfiles(
+    endpoint: &str,
+    roots: &[std::path::PathBuf],
+    token: Option<&str>,
+    kind: &str,
+) -> DaemonLockGuard {
+    if std::env::var("DOTWORK_DISABLE_DAEMON_LOCK")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        return DaemonLockGuard { paths: Vec::new() };
+    }
+    let Some(dir) = default_daemons_dir() else {
+        return DaemonLockGuard { paths: Vec::new() };
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return DaemonLockGuard { paths: Vec::new() };
+    }
+    let pid = std::process::id();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let effective_roots: Vec<std::path::PathBuf> = if roots.is_empty() {
+        std::env::current_dir().into_iter().collect()
+    } else {
+        roots.to_vec()
+    };
+    let mut paths = Vec::new();
+    for (idx, root) in effective_roots.iter().enumerate() {
+        let canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        let repo_root = find_enclosing_git_root(&canon).unwrap_or_else(|| canon.clone());
+        let file = dir.join(format!("{kind}-{pid}-{idx}.json"));
+        let payload = serde_json::json!({
+            "pid": pid,
+            "kind": kind,
+            "endpoint": endpoint,
+            "mcpUrl": format!("{}/mcp", endpoint.trim_end_matches('/')),
+            "token": token,
+            "projectRoot": canon.to_string_lossy(),
+            "repoRoot": repo_root.to_string_lossy(),
+            "serverVersion": env!("CARGO_PKG_VERSION"),
+            "startedAtMs": now_ms,
+        });
+        if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
+            if std::fs::write(&file, bytes).is_ok() {
+                paths.push(file);
+            }
+        }
+    }
+    DaemonLockGuard { paths }
+}

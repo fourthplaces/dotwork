@@ -1,23 +1,22 @@
-// Designer domain engine — single responsibility: orchestrate 2-pass "Watching it move" turns
-// against /api/designer/* and dispatch ONLY designer/* facts.
+// Designer domain engine — single responsibility: orchestrate turns against the session
+// backend (`deps.sessionTurn`) and dispatch ONLY `designer/*` facts.
 
 import type { EngineCreator } from '@fourthplaces/machine';
 import { makeShadedPalette, type StageHost } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
-import { selectActiveOverrides, selectActiveProject, selectEntityRows, selectScopedNotes } from '../../app/selectors.ts';
+import { selectActiveProject, selectEntityRows } from '../../app/selectors.ts';
 import { readThreadAnchorTarget } from '../../session/roomAnchors.ts';
 import { coalesceNextQueuedBatch } from './queue.ts';
 import type { QueuedMessageAttachment } from './state.ts';
 
 type DesignerPatch = DotworkState['stage']['overridesByProject'][string]['designerPatches'][number];
 type NoteReply = DotworkState['notes']['items'][number]['replies'][number];
-type EscalationItem = DotworkState['designer']['escalations'][number];
 
 export type DesignerEngineDeps = {
   getStageHost: () => StageHost | null;
-  fetchFn?: typeof fetch;
-  apiBase?: string;
+  /** Optional capability probe (Wall 20): when false, skip `captureFrames` in 0ms instead of waiting 4s. */
+  supportsFrameCapture?: () => boolean;
   /** Optional host-injected status probe (e.g. embedded dotwork-server session capabilities). */
   sessionStatus?: () => Promise<{ ready: boolean; provider: string | null; model: string | null }>;
   /** Optional host-injected LLM turn adapter (e.g. embedded dotwork-server session designer/turn). */
@@ -90,24 +89,7 @@ type BackendPatch = {
   removeEntities?: string[];
 };
 
-type RegeneratedLayer = {
-  entityId: string;
-  paintingName: string;
-  imageUrl: string;
-  prompt?: string;
-  provider?: string;
-};
-
-type DesignerTurnResponse = {
-  ok?: boolean;
-  reply?: string;
-  patch?: BackendPatch | null;
-  regenerated?: RegeneratedLayer | null;
-  escalation?: EscalationItem | null;
-  error?: string;
-};
-
-/** Translate /api/designer/turn's declarative patch ({ look, holds, addEntities, removeEntities }) into canonical DesignerPatch ops. */
+/** Translate declarative backend patches ({ look, holds, addEntities, removeEntities }) into canonical DesignerPatch ops. */
 export function translateBackendPatch(raw: BackendPatch | null | undefined): DesignerPatch | null {
   if (!raw || typeof raw !== 'object') return null;
 
@@ -253,8 +235,6 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
   { dispatch, getState },
   deps,
 ) => {
-  const http = deps.fetchFn ?? globalThis.fetch.bind(globalThis);
-  const base = deps.apiBase ?? '';
   const cancelledCallIds = new Set<string>();
   let activeCallId: string | null = null;
 
@@ -290,6 +270,9 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
   function captureMotionFrames(requestId: string, times: number[]): Promise<string[]> {
     const host = deps.getStageHost();
     if (!host) return Promise.resolve([]);
+    if (deps.supportsFrameCapture && !deps.supportsFrameCapture()) {
+      return Promise.resolve([]);
+    }
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         unsub();
@@ -307,28 +290,12 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
   }
 
   async function fetchStatus() {
-    if (deps.sessionStatus) {
-      try {
-        const data = await deps.sessionStatus();
-        dispatch({
-          type: 'designer/statusLoaded',
-          ready: Boolean(data.ready),
-          provider: data.provider ?? null,
-          model: data.model ?? null,
-        });
-      } catch {
-        dispatch({ type: 'designer/statusLoaded', ready: false, provider: null, model: null });
-      }
+    if (!deps.sessionStatus) {
+      dispatch({ type: 'designer/statusLoaded', ready: false, provider: null, model: null });
       return;
     }
     try {
-      const res = await http(`${base}/api/designer/status`);
-      if (!res.ok) throw new Error(`Designer status HTTP ${res.status}`);
-      const data = (await res.json()) as {
-        ready?: boolean;
-        provider?: string | null;
-        model?: string | null;
-      };
+      const data = await deps.sessionStatus();
       dispatch({
         type: 'designer/statusLoaded',
         ready: Boolean(data.ready),
@@ -336,12 +303,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
         model: data.model ?? null,
       });
     } catch {
-      dispatch({
-        type: 'designer/statusLoaded',
-        ready: false,
-        provider: null,
-        model: null,
-      });
+      dispatch({ type: 'designer/statusLoaded', ready: false, provider: null, model: null });
     }
   }
 
@@ -350,21 +312,10 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
     const callId = event.id;
     activeCallId = callId;
     const noteId = event.pinId ?? `note-${callId}`;
-    const project = selectActiveProject(state);
-    const overrides = selectActiveOverrides(state);
     const entityRows = selectEntityRows(state);
     const targetEnt = event.entityId
       ? entityRows.find((e) => e.id === event.entityId) ?? null
       : null;
-
-    const history: Array<{ author: string; text: string }> = [];
-    for (const n of selectScopedNotes(state)) {
-      if (n.id === noteId || n.isSeed) continue;
-      if (n.text) history.push({ author: 'Craig', text: n.text });
-      for (const r of n.replies) {
-        if (r.text) history.push({ author: r.author === 'designer' ? 'Designer' : 'Craig', text: r.text });
-      }
-    }
 
     try {
       const preFrames = await captureMotionFrames(`${callId}-pre`, [0]);
@@ -441,6 +392,16 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
           if (res.patch.fireCue) {
             host.send({ kind: 'fireCue', cueId: res.patch.fireCue });
           }
+          const translated = translateBackendPatch(res.patch as BackendPatch);
+          if (translated) {
+            dispatch({ type: 'designer/phaseChanged', callId, phase: 'refining' });
+            dispatch({
+              type: 'designer/patchProposed',
+              callId,
+              projectId: event.projectId,
+              patch: translated,
+            });
+          }
         }
         const reply: NoteReply = {
           id: `reply-${callId}`,
@@ -460,168 +421,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
         return;
       }
 
-      const basePayload = {
-        phase: 'act',
-        message: event.text,
-        project: {
-          id: event.projectId,
-          title: project?.title ?? 'Untitled',
-          look: overrides.look,
-          canvasSource: overrides.canvasSource,
-        },
-        scope: targetEnt
-          ? { kind: 'entity', entityId: targetEnt.id, entityName: targetEnt.name }
-          : { kind: 'project', projectTitle: project?.title ?? 'Untitled' },
-        entities: entityRows.map((e) => ({
-          id: e.id,
-          name: e.name,
-          color: e.color,
-          at: e.at,
-          size: e.size,
-          parentId: e.parentId ?? null,
-          hidden: e.hidden,
-        })),
-        history: history.slice(-8),
-        sources: (event.attachments ?? []).map((a) => ({ name: a.name, url: a.url, kind: a.kind })),
-        frames: preFrames.map((url) => ({ label: 'Current canvas', image: url })),
-      };
-
-      const res1 = await http(`${base}/api/designer/turn`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(basePayload),
-      });
-      const rawText1 = await res1.text();
-      let pass1: DesignerTurnResponse = {};
-      if (rawText1) {
-        try {
-          pass1 = JSON.parse(rawText1) as DesignerTurnResponse;
-        } catch (parseErr) {
-          if (!res1.ok) throw new Error(`Designer turn failed (HTTP ${res1.status})`);
-          throw parseErr;
-        }
-      }
-      if (!res1.ok) {
-        throw new Error(pass1.error || `Designer turn failed (HTTP ${res1.status})`);
-      }
-      if (pass1.error) throw new Error(pass1.error);
-
-      if (pass1.escalation && pass1.escalation.id) {
-        dispatch({ type: 'designer/escalationLogged', escalation: pass1.escalation });
-      }
-
-      let translated1 = translateBackendPatch(pass1.patch);
-      let sampledPaintings: Record<string, Record<string, unknown>> | undefined;
-
-      if (pass1.regenerated?.imageUrl && pass1.regenerated.entityId && pass1.regenerated.paintingName) {
-        const reg = pass1.regenerated;
-        let imgModUrl: string | null = null;
-        try {
-          const pr = await http(`${base}/api/projects`);
-          if (pr.ok) {
-            const pdata = (await pr.json()) as { packs?: Array<{ imageToCanvasUrl?: string | null }> };
-            imgModUrl = pdata.packs?.find((p) => p.imageToCanvasUrl)?.imageToCanvasUrl ?? null;
-          }
-        } catch (err) {
-          console.warn('Could not resolve imageToCanvasUrl from /api/projects:', err);
-        }
-        const imgMod = imgModUrl
-          ? ((await import(/* @vite-ignore */ imgModUrl)) as {
-              rgbaImageToPainting?: (
-                url: string,
-                opts?: { name?: string; dots?: number; zRelief?: number; role?: string },
-              ) => Promise<Record<string, unknown>>;
-            })
-          : null;
-        if (imgMod && typeof imgMod.rgbaImageToPainting === 'function') {
-          const targetDots =
-            entityRows.find((e) => e.id === reg.entityId)?.dots || 14000;
-          const painting = await imgMod.rgbaImageToPainting(reg.imageUrl, {
-            name: reg.paintingName,
-            dots: Math.max(6000, targetDots),
-            zRelief: 0.34,
-            role: 'subject',
-          });
-          sampledPaintings = { [reg.paintingName]: painting };
-          const setOp: DesignerPatch['ops'][number] = {
-            op: 'set_entity_painting',
-            entityId: reg.entityId,
-            paintingName: reg.paintingName,
-            imageUrl: reg.imageUrl,
-          };
-          if (translated1) {
-            translated1 = { ...translated1, ops: [...translated1.ops, setOp] };
-          } else {
-            translated1 = {
-              summary: `Regenerated ${reg.entityId.replace(/_/g, ' ')}`,
-              ops: [setOp],
-            };
-          }
-        }
-      }
-
-      if (translated1) {
-        dispatch({
-          type: 'designer/patchProposed',
-          callId,
-          projectId: event.projectId,
-          patch: translated1,
-          paintings: sampledPaintings,
-        });
-      }
-
-      let finalReplyText = pass1.reply || 'Updated.';
-      let filmstrip: Array<{ label: string; url: string }> = [];
-
-      if (translated1) {
-        dispatch({ type: 'designer/phaseChanged', callId, phase: 'watching' });
-        // Allow stageEngine a brief moment to compile & paint the applied patch before capturing frames
-        await new Promise((r) => setTimeout(r, 260));
-        const motionFrames = await captureMotionFrames(`${callId}-watch`, [0, 1.5, 3.5]);
-        filmstrip = motionFrames.map((url, idx) => ({
-          label: `t +${[0, 1.5, 3.5][idx].toFixed(1)}s`,
-          url,
-        }));
-
-        if (motionFrames.length > 0) {
-          dispatch({ type: 'designer/phaseChanged', callId, phase: 'refining' });
-          const res2 = await http(`${base}/api/designer/turn`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ...basePayload,
-              phase: 'review',
-              skipEscalation: Boolean(pass1.escalation),
-              priorPatch: pass1.patch,
-              frames: filmstrip.map((f) => ({ label: f.label, image: f.url })),
-            }),
-          });
-          if (res2.ok) {
-            const pass2 = (await res2.json()) as DesignerTurnResponse;
-            const translated2 = translateBackendPatch(pass2.patch);
-            if (translated2) {
-              dispatch({
-                type: 'designer/patchProposed',
-                callId,
-                projectId: event.projectId,
-                patch: translated2,
-              });
-            }
-            if (pass2.reply) finalReplyText = pass2.reply;
-          }
-        }
-      }
-
-      if (cancelledCallIds.has(callId)) return;
-      const reply: NoteReply = {
-        id: `reply-${callId}`,
-        author: 'designer',
-        text: finalReplyText,
-        at: event.at,
-        images: filmstrip.length > 0 ? filmstrip : undefined,
-        patchSummary: translated1?.summary ?? null,
-      };
-      dispatch({ type: 'designer/turnFinished', callId, noteId, reply });
+      throw new Error('No session LLM backend connected.');
     } catch (err) {
       if (cancelledCallIds.has(callId)) return;
       dispatch({

@@ -38,9 +38,18 @@ fn main() {
         .resolved_ui_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "none".to_string());
+    let endpoint = format!("http://{}", server.local_addr());
+    let bearer_token = std::env::var("DOTWORK_SERVER_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let _daemon_lock = dotwork_server::register_daemon_lockfiles(
+        &endpoint,
+        &server.config().roots,
+        bearer_token.as_deref(),
+        "dotwork-serve",
+    );
     eprintln!(
-        "dotwork-serve: http://{}/api/dotwork (roots: {}, studio: {})",
-        server.local_addr(),
+        "dotwork-serve: {endpoint}/api/dotwork (roots: {}, studio: {})",
         roots.join(", "),
         studio
     );

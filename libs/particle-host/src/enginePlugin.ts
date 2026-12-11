@@ -81,6 +81,7 @@ export const BRUSHWORK_ENGINE_CAPABILITIES: EngineCapabilities = {
   supportsMultiSurface: false,
   supportsChildMounts: false,
   supportsBundleExport: true,
+  supportsFrameCapture: true,
 };
 
 export const BRUSHWORK_CANVAS_TOOLS: readonly CanvasToolSpec[] = [

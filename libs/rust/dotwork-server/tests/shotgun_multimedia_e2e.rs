@@ -657,7 +657,7 @@ async fn kitchen_sink_03_interactive_pipeline_engines_never_hijacked_and_properl
             .await
             .expect("brushwork designer turn");
         assert!(
-            !outcome.agent_steps.iter().any(|s| s["tool"] == "dotwork_shotgun"),
+            !outcome.agent_steps.iter().any(|s| s["action"] == "dotwork_shotgun"),
             "Brushwork interactive-pipeline session must NEVER be hijacked into text-only Shotgun: {outcome:?}"
         );
         assert_eq!(designer.worker_calls.load(Ordering::SeqCst), 0);

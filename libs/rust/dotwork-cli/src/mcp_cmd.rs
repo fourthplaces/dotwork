@@ -163,6 +163,10 @@ pub struct DiscoveredDaemon {
     pub bearer_token: Option<String>,
 }
 
+pub fn discover_live_daemon_for_cwd(cwd: &Path) -> Option<DiscoveredDaemon> {
+    default_daemons_dir().and_then(|dir| discover_live_daemon_in_dir(&dir, cwd))
+}
+
 fn default_daemons_dir() -> Option<PathBuf> {
     if let Ok(override_dir) = std::env::var("DOTWORK_DAEMONS_DIR") {
         let trimmed = override_dir.trim();
@@ -657,7 +661,15 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
                         && cfg.session_id.is_none()
                         && !args.get("stage").and_then(Value::as_bool).unwrap_or(false)));
 
-            if is_local_tool(name) || run_verify_locally {
+            // `dotwork_engine_scaffold` forwards to `dotwork-server` when connected AND targeting a live
+            // session (matching the remote schema advertised in `tools/list`), avoiding silent shadowing.
+            let forward_scaffold_remote = name == "dotwork_engine_scaffold"
+                && cfg.remote_url.is_some()
+                && (args.get("sessionId").is_some() || cfg.session_id.is_some())
+                && args.get("dir").is_none()
+                && args.get("surface").is_none();
+
+            if (!forward_scaffold_remote && is_local_tool(name)) || run_verify_locally {
                 match execute_local_tool(cfg, name, &args) {
                     Ok(content) => json!({
                         "jsonrpc": "2.0",
@@ -1483,6 +1495,37 @@ fn remix_from_json(args: &Value) -> Remix {
 
 /// Minimal zero-dependency HTTP/1.1 JSON POST client over `std::net::TcpStream`.
 /// Supports `http://host[:port]/path`, `Content-Length`, and `Transfer-Encoding: chunked`.
+fn compute_http_read_timeout(payload: &Value) -> Duration {
+    let params = payload.get("params");
+    let tool_name = params
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let args = params.and_then(|p| p.get("arguments"));
+    if tool_name == "room_wait" {
+        let wait_ms = args
+            .and_then(|a| a.get("timeoutMs"))
+            .and_then(Value::as_u64)
+            .unwrap_or(18_000)
+            .min(120_000);
+        return Duration::from_millis(wait_ms + 15_000);
+    }
+    if matches!(
+        tool_name,
+        "dotwork_shotgun"
+            | "session_designer_turn"
+            | "session_export"
+            | "session_export_dotwork"
+            | "session_paint_asset"
+            | "dotwork_craft_medium"
+            | "project_apply_style"
+            | "paperclip_verify"
+    ) {
+        return Duration::from_secs(180);
+    }
+    Duration::from_secs(60)
+}
+
 fn http_post_json(url: &str, cfg: &McpBridgeConfig, payload: &Value) -> Result<Value, String> {
     let rest = url
         .strip_prefix("http://")
@@ -1529,8 +1572,9 @@ fn http_post_json(url: &str, cfg: &McpBridgeConfig, payload: &Value) -> Result<V
 
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| format!("connect {host}:{port}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let read_timeout = compute_http_read_timeout(payload);
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
     let body_bytes =
         serde_json::to_vec(payload).map_err(|e| format!("serialize JSON-RPC body: {e}"))?;

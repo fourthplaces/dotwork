@@ -439,13 +439,24 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     case 'notes/chatDeltaReceived': {
       const pid = draft.workspace.openProjectId;
       if (!pid || !event.text.trim()) return;
-      // Attach live streaming text onto the latest non-seed, non-pin chat message for this project.
+      // Route streaming tokens to the matching pin thread when `threadId` is provided
+      // (and not `'main'`), falling back to the latest non-seed main chat message.
       let targetNote: NoteItem | null = null;
-      for (let i = ns.items.length - 1; i >= 0; i -= 1) {
-        const candidate = ns.items[i];
-        if (candidate && candidate.projectId === pid && !candidate.isSeed && !candidate.pin) {
-          targetNote = candidate;
-          break;
+      if (event.threadId && event.threadId !== 'main') {
+        targetNote =
+          ns.items.find(
+            (n) =>
+              n.projectId === pid &&
+              (n.id === event.threadId || n.clientNoteId === event.threadId),
+          ) ?? null;
+      }
+      if (!targetNote) {
+        for (let i = ns.items.length - 1; i >= 0; i -= 1) {
+          const candidate = ns.items[i];
+          if (candidate && candidate.projectId === pid && !candidate.isSeed && !candidate.pin) {
+            targetNote = candidate;
+            break;
+          }
         }
       }
       if (!targetNote) return;

@@ -1003,6 +1003,20 @@ export function StageTopBar(props: {
                 </div>
               );
             })}
+            <StageToolSep root={{ 'aria-hidden': true }} />
+            <StageModeBtn
+              active={followMode.kind === 'auto'}
+              root={{
+                'data-testid': 'auto-follow-toggle-btn',
+                title:
+                  followMode.kind === 'auto'
+                    ? 'Disable Auto-Follow'
+                    : 'Auto-follow active collaborator or agent',
+                onClick: () => send({ type: 'session/autoFollowToggled' }),
+              }}
+            >
+              Auto-Follow
+            </StageModeBtn>
           </StagePresenceGroup>
         </StageToolbarPill>
       );

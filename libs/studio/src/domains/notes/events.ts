@@ -119,6 +119,7 @@ export type NotesEvent =
   | {
       type: 'notes/chatDeltaReceived';
       turnId: string;
+      threadId?: string | null;
       text: string;
       streaming: boolean;
     }

@@ -7140,6 +7140,7 @@ fn prune_shadowed_named_nodes(comp: &LoweredComponent, meta: &mut ComponentReact
         "className".to_string(),
         "style".to_string(),
         "children".to_string(),
+        "pcStyle".to_string(),
         "$$scopeClassName".to_string(),
     ]
     .into_iter()
@@ -7736,6 +7737,25 @@ pub fn emit_react_dts_with_import_ext(
             ));
         }
     }
+    let mut script_aliases: BTreeMap<String, String> = BTreeMap::new();
+    for comp in &output.components {
+        for script in &comp.scripts {
+            let is_react = script.target.is_empty()
+                || script.target.eq_ignore_ascii_case("react")
+                || script.target.eq_ignore_ascii_case("tsx");
+            if is_react && !script.src.is_empty() {
+                let import_path = strip_ts_ext(&script.src).to_string();
+                let next_idx = script_aliases.len();
+                script_aliases
+                    .entry(import_path)
+                    .or_insert_with(|| format!("_script_{next_idx}"));
+            }
+        }
+    }
+    for (import_path, alias) in &script_aliases {
+        let escaped = serde_json::to_string(import_path).unwrap_or_else(|_| "\"\"".to_string());
+        out.push_str(&format!("import type * as {alias} from {escaped};\n"));
+    }
     if !out.is_empty() {
         out.push('\n');
     }
@@ -7761,11 +7781,45 @@ pub fn emit_react_dts_with_import_ext(
         let root_el_ty = component_root_tag(comp)
             .map(html_element_type_for_tag)
             .unwrap_or("HTMLElement");
+        let react_script = comp.scripts.iter().find(|s| {
+            !s.src.is_empty()
+                && (s.target.is_empty()
+                    || s.target.eq_ignore_ascii_case("react")
+                    || s.target.eq_ignore_ascii_case("tsx"))
+        });
         if comp.is_public {
-            out.push_str(&format!(
-                "export declare const {}: React.ComponentType<Base{}Props & React.RefAttributes<{root_el_ty}>>;\n\n",
-                comp.name, comp.name
-            ));
+            if let Some(script) = react_script {
+                let import_path = strip_ts_ext(&script.src);
+                let alias = script_aliases
+                    .get(import_path)
+                    .map(String::as_str)
+                    .unwrap_or("_script_0");
+                let fn_name = script.name.as_deref().unwrap_or(&comp.name);
+                let member_access = if is_safe_js_ident(fn_name) {
+                    format!("{alias}.{fn_name}")
+                } else {
+                    let key =
+                        serde_json::to_string(fn_name).unwrap_or_else(|_| "\"default\"".to_string());
+                    format!("{alias}[{key}]")
+                };
+                out.push_str(&format!(
+                    "export declare const {}: ReturnType<typeof {member_access}>;\n",
+                    comp.name
+                ));
+                out.push_str(&format!(
+                    "export type {}Props = React.ComponentProps<typeof {}>;\n\n",
+                    comp.name, comp.name
+                ));
+            } else {
+                out.push_str(&format!(
+                    "export type {}Props = Base{}Props;\n",
+                    comp.name, comp.name
+                ));
+                out.push_str(&format!(
+                    "export declare const {}: React.ComponentType<Base{}Props & React.RefAttributes<{root_el_ty}>>;\n\n",
+                    comp.name, comp.name
+                ));
+            }
         }
     }
     out

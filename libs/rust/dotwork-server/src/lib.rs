@@ -73,7 +73,7 @@ pub use reconciler::{
     FieldLock, FieldPath, ReconcileDecision, ReconcileEntry, SessionReconciler, StateOp,
 };
 pub use routes::{router, App};
-pub use server::{RunningServer, Server, StartError};
+pub use server::{register_daemon_lockfiles, DaemonLockGuard, RunningServer, Server, StartError};
 pub use session_routes::{session_router_with_config, standalone_session_router, SessionRouterConfig};
 pub use channel::{
     ActivityScope, AvatarStore, BlobStore, CanvasSpotlight, ChannelGrant, ChannelGrantRegistry,

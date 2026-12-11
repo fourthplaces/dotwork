@@ -1710,8 +1710,13 @@ export function Stage(props: {
                       worldX: draftPin.worldX,
                       worldY: draftPin.worldY,
                       entityId: draftPin.entityId,
+                      sourceId: draftPin.sourceId,
+                      sourceFile: draftPin.sourceFile,
+                      elementLabel: draftPin.entityName,
+                      targetBox: draftPin.targetBox,
                       rects: stageRects,
                       pcInterface,
+                      pcTree: pcTree?.nodes ?? null,
                     })
                   : {
                       surface: 'stage' as const,

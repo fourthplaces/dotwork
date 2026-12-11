@@ -2065,8 +2065,8 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         let (rev, snap) = self.snapshot(session_id)?;
                         let agent_steps = vec![json!({
                             "step": 1,
-                            "tool": "dotwork_shotgun",
-                            "summary": format!(
+                            "action": "dotwork_shotgun",
+                            "thought": format!(
                                 "Parallel Shotgun ({}, pipelined={}): {} slices in {}ms",
                                 outcome.worker_model,
                                 outcome.pipelined,
@@ -2074,6 +2074,11 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                 outcome.elapsed_ms
                             ),
                             "ok": true,
+                            "result": {
+                                "file": outcome.file,
+                                "committedComponents": outcome.committed_components,
+                                "elapsedMs": outcome.elapsed_ms,
+                            },
                         })];
                         let _ = self.post_room_message_with_blocks(
                             session_id,

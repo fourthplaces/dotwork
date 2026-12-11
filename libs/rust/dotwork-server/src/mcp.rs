@@ -1168,7 +1168,7 @@ pub fn tools_list() -> Value {
                     "op": { "type": "object", "description": "Tagged paperclip::GraphMutationOp object (e.g. {\"op\":\"renameComponent\",\"file\":\"ui.pc\",\"old_name\":\"Btn\",\"new_name\":\"PrimaryBtn\"})." },
                     "dryRun": { "type": "boolean", "description": "If true, validates and returns cross-file impact without mutating workspace state (default false)." },
                     "baseRev": { "type": "integer" },
-                    "policy": { "type": "string", "enum": ["lastWriteWins", "rejectOnConflict", "mergeIfDisjoint"] },
+                    "policy": { "type": "string", "enum": ["lastWriteWins", "rejectOnConflict", "deferOnLease"] },
                     "includeSnapshot": { "type": "boolean" }
                 },
                 "required": ["sessionId", "op"]
@@ -3926,11 +3926,21 @@ async fn handle_paperclip_verify(
         .collect();
 
     // 7. Optional visual capture via CapturePlan / FrameRenderer (graceful headless fallback).
+    // Invariant I3: NEVER return stale pre-edit pixels when candidate `source` differs from the
+    // committed session document (preventing false-positive visual verification).
     let mut captured_png: Option<Vec<u8>> = None;
     let mut image_source = "none".to_string();
     let mut capture_metrics: Option<Value> = None;
+    let mut visual_skipped_stale_candidate = false;
     if capture_visual {
         if let Some(ref sid) = session_id {
+            let committed_source = store.read_pc_file(sid, &clean_path).ok().flatten();
+            let candidate_differs_from_committed = args
+                .get("source")
+                .and_then(Value::as_str)
+                .is_some()
+                && committed_source.as_deref() != Some(effective_source.as_str());
+
             let times: Vec<f32> = args
                 .get("times")
                 .and_then(Value::as_array)
@@ -3955,22 +3965,33 @@ async fn handle_paperclip_verify(
                 .capture_visual_for_window(sid, ctx.window_id.as_deref(), &plan)
                 .await
             {
-                capture_metrics = serde_json::to_value(&cap.metrics).ok();
-                if let Some(png) = cap.contact_sheet_png {
-                    captured_png = Some(png);
-                    image_source = cap.source;
+                let is_stale_live_canvas =
+                    candidate_differs_from_committed && cap.source.starts_with("live");
+                if is_stale_live_canvas {
+                    image_source = "candidate-uncommitted-skipped".to_string();
+                    visual_skipped_stale_candidate = true;
+                } else {
+                    capture_metrics = serde_json::to_value(&cap.metrics).ok();
+                    if let Some(png) = cap.contact_sheet_png {
+                        captured_png = Some(png);
+                        image_source = cap.source;
+                    }
                 }
             }
-            if captured_png.is_none() {
+            if captured_png.is_none() && !candidate_differs_from_committed {
                 if let Ok(obs) = store.observe(sid) {
                     if let Some(png) = obs.preview_png {
                         captured_png = Some(png);
                         image_source = "cached-preview".to_string();
                     }
                 }
+            } else if captured_png.is_none() && candidate_differs_from_committed {
+                image_source = "candidate-uncommitted-skipped".to_string();
+                visual_skipped_stale_candidate = true;
             }
         }
     }
+    let _ = visual_skipped_stale_candidate;
 
     // 8. Optional non-destructive staging into `StagingSet` for Studio preview & 1-click approval.
     let mut staged_variation_id: Option<String> = None;

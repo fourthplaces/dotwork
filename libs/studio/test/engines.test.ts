@@ -119,50 +119,10 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     machine.dispose();
   });
 
-  it('sends message + entity scope to /api/designer/turn and applies backend holds/look patches live', async () => {
+  it('dispatches sessionTurn with zero-ms capture skip when host lacks supportsFrameCapture', async () => {
     const fakeHost = createFakeStageHost();
-    const seenPayloads: Array<Record<string, unknown>> = [];
-    const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      const u = String(url);
-      if (u.endsWith('/api/designer/status')) {
-        return new Response(JSON.stringify({ ready: true, provider: 'anthropic', model: 'claude' }), { status: 200 });
-      }
-      if (u.endsWith('/api/designer/turn')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-        seenPayloads.push(body);
-        if (body.phase === 'act') {
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              reply: 'Made Sun smaller and warmer.',
-              patch: {
-                look: 'luminous',
-                holds: { sun: { size: 0.2, color: '#ffaa33' } },
-              },
-            }),
-            { status: 200 },
-          );
-        }
-        return new Response(JSON.stringify({ ok: true, reply: 'Looks balanced now.', patch: null }), { status: 200 });
-      }
-      return new Response('{}', { status: 404 });
-    }) as typeof fetch;
-
-    // Respond immediately to captureFrames so the test runs fast
-    const origSend = fakeHost.send.bind(fakeHost);
-    const wrappedHost = {
-      ...fakeHost,
-      send: (cmd: Parameters<typeof origSend>[0]) => {
-        origSend(cmd);
-        if (cmd.kind === 'captureFrames') {
-          fakeHost.emit({
-            kind: 'framesCaptured',
-            requestId: cmd.requestId,
-            frames: cmd.times.map(() => 'data:image/jpeg;base64,AA=='),
-          });
-        }
-      },
-    };
+    const seenTurns: Array<{ prompt: string; frames: string[] }> = [];
+    const t0 = Date.now();
 
     const machine = createMachine<
       DotworkState,
@@ -173,9 +133,14 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
       engines: [catalogEngine, stageEngine, designerEngine],
       initialState,
       deps: {
-        getStageHost: () => wrappedHost,
+        getStageHost: () => fakeHost,
         loadBook: async () => ({ book: BOOK, sceneIndex: 0 }),
-        fetchFn: mockFetch,
+        supportsFrameCapture: () => false,
+        sessionStatus: async () => ({ ready: true, provider: 'anthropic', model: 'claude' }),
+        sessionTurn: async (prompt, frames) => {
+          seenTurns.push({ prompt, frames });
+          return { reply: 'Made Sun smaller and warmer.', provider: 'anthropic', model: 'claude' };
+        },
       },
     });
 
@@ -201,21 +166,19 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
       attachments: [],
     });
 
-    // Wait for pass 1 + 260ms settle + pass 2 review
-    await new Promise((r) => setTimeout(r, 360));
+    await new Promise((r) => setTimeout(r, 30));
+    const elapsedMs = Date.now() - t0;
 
-    assert.equal(seenPayloads.length, 2);
-    assert.equal(seenPayloads[0].phase, 'act');
-    assert.equal(seenPayloads[0].message, 'make this smaller please');
-    assert.deepEqual(seenPayloads[0].scope, { kind: 'entity', entityId: 'sun', entityName: 'Sun' });
-    assert.equal(seenPayloads[1].phase, 'review');
-
-    // StageHost received updated setBook with sun.size = 0.2 and look = 'luminous'
-    const setBooks = fakeHost.commands.filter((c) => c.kind === 'setBook');
-    assert.ok(setBooks.length >= 2);
-    const latest = setBooks.at(-1)!;
-    assert.equal(latest.book.scenes[0].holds?.sun?.size, 0.2);
-    assert.equal(latest.style?.look, 'luminous');
+    assert.equal(seenTurns.length, 1);
+    assert.equal(seenTurns[0].prompt, 'make this smaller please');
+    assert.deepEqual(seenTurns[0].frames, []);
+    assert.ok(elapsedMs < 1500, `Expected 0ms capture skip without 4s stall, took ${elapsedMs}ms`);
+    assert.equal(
+      fakeHost.commands.filter((c) => c.kind === 'captureFrames').length,
+      0,
+      'Must not send captureFrames when supportsFrameCapture() is false',
+    );
+    assert.equal(machine.getState().designer.ready, true);
 
     machine.dispose();
   });

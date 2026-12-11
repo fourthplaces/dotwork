@@ -1194,6 +1194,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             await channelClientRef.current.doodleClear(document);
           },
           // Inject session-backed Rust dotwork-server LLM Designer
+          supportsFrameCapture: () =>
+            Boolean(activeEngineId && engineRegistry.get(activeEngineId)?.capabilities?.supportsFrameCapture),
           sessionStatus: async () => {
             if (!sessionClient) return { ready: false, provider: null, model: null };
             const caps = await sessionClient.getCapabilities();

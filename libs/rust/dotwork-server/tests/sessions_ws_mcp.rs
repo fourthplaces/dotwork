@@ -3547,6 +3547,19 @@ public component Card {
     )
     .await;
     assert!(blocked_code.is_err(), "ScopedAgent must be denied dotwork_write_code");
+    for forbidden in [
+        "dotwork_workspace_tx",
+        "dotwork_take_commit",
+        "dotwork_engine_scaffold",
+        "dotwork_provision_engine",
+        "dotwork_live_draft_stage",
+        "feedback_submit",
+    ] {
+        assert!(
+            !dotwork_server::room::ToolPolicy::ScopedAgent.allows_tool(forbidden),
+            "ScopedAgent explicit allowlist must deny `{forbidden}`"
+        );
+    }
 
     let ok_resolve = mcp::dispatch_session_tool(
         &store,

@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { dotwork } from '../src/index.ts';
+import { dotwork, validateLocalProxyRequest } from '../src/index.ts';
 
 function makeFixtureProject(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw_vite_e2e_'));
@@ -191,4 +191,38 @@ test('@dotwork/vite is strictly apply: serve, injects bar, serves virtual Draft 
     else process.env.DOTWORK_HISTORY_DIR = prevHistDir;
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
+});
+
+test('validateLocalProxyRequest blocks cross-origin, cross-port loopback, DNS rebinding, and non-JSON POSTs', () => {
+  const req = (method: string, headers: Record<string, string>) =>
+    ({ method, headers }) as unknown as http.IncomingMessage;
+
+  assert.equal(
+    validateLocalProxyRequest(req('POST', { host: '127.0.0.1:5173', origin: 'http://127.0.0.1:5173', 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', 'content-length': '2' })).ok,
+    true,
+  );
+  assert.equal(
+    validateLocalProxyRequest(req('GET', { host: 'localhost:5173' })).ok,
+    true,
+  );
+
+  // Cross-origin attacker rejected
+  const evil = validateLocalProxyRequest(req('POST', { host: '127.0.0.1:5173', origin: 'https://evil.example', 'content-type': 'application/json', 'content-length': '2' }));
+  assert.equal(evil.ok, false);
+
+  // Cross-port loopback origin rejected
+  const crossPort = validateLocalProxyRequest(req('POST', { host: '127.0.0.1:5173', origin: 'http://127.0.0.1:9999', 'content-type': 'application/json', 'content-length': '2' }));
+  assert.equal(crossPort.ok, false);
+
+  // Cross-port Sec-Fetch-Site: same-site rejected
+  const sameSite = validateLocalProxyRequest(req('GET', { host: '127.0.0.1:5173', 'sec-fetch-site': 'same-site' }));
+  assert.equal(sameSite.ok, false);
+
+  // DNS rebinding Host rejected
+  const rebind = validateLocalProxyRequest(req('GET', { host: 'attacker.local:5173' }));
+  assert.equal(rebind.ok, false);
+
+  // Simple CORS text/plain POST rejected
+  const textPost = validateLocalProxyRequest(req('POST', { host: '127.0.0.1:5173', 'content-type': 'text/plain', 'content-length': '10' }));
+  assert.equal(textPost.ok, false);
 });

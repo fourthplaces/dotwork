@@ -699,11 +699,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
 
       if (ev.eventType === 'chat_delta') {
         const turnId = typeof payload.turnId === 'string' ? payload.turnId : '';
+        const threadId = typeof payload.threadId === 'string' ? payload.threadId : null;
         const text = typeof payload.text === 'string' ? payload.text : '';
         if (turnId && text) {
           deps.dispatch({
             type: 'notes/chatDeltaReceived',
             turnId,
+            threadId,
             text,
             streaming: payload.streaming !== false,
           });

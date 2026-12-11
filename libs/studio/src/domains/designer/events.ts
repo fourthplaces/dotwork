@@ -14,7 +14,6 @@ export type DesignerEvent =
       patch: DesignerPatch;
       paintings?: Record<string, Record<string, unknown>>;
     }
-  | { type: 'designer/escalationLogged'; escalation: EscalationItem }
   | { type: 'designer/turnFinished'; callId: string; noteId: string; reply: NoteReply }
   | { type: 'designer/turnFailed'; callId: string; said: string }
   | {

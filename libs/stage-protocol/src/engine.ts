@@ -533,6 +533,8 @@ export type EngineCapabilities = {
   supportsMultiSurface: boolean;
   supportsChildMounts: boolean;
   supportsBundleExport: boolean;
+  /** True when the host implements `captureFrames` and emits `framesCaptured` (prevents 4s timeout stalls on hosts that do not). */
+  supportsFrameCapture?: boolean;
 };
 
 export type ArtifactKey = {
