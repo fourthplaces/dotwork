@@ -737,3 +737,411 @@ public component IconPin {
     }
   }
 }
+
+public component IconZap {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g81(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p83(d: "M13 2 3 14h9l-1 8 10-12h-9l1-8z")
+    }
+  }
+}
+
+public component IconEngine {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g82(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p84(d: "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z")
+      path p85(d: "m3.3 7 8.7 5 8.7-5")
+      path p86(d: "M12 22V12")
+    }
+  }
+}
+
+public component IconToken {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g83(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      circle c83(cx: "7.5", cy: "7.5", r: "2.5")
+      circle c84(cx: "16.5", cy: "7.5", r: "2.5")
+      circle c85(cx: "7.5", cy: "16.5", r: "2.5")
+      circle c86(cx: "16.5", cy: "16.5", r: "2.5")
+    }
+  }
+}
+
+public component IconImage {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g84(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      rect r84(width: "18", height: "18", x: "3", y: "3", rx: "2", ry: "2")
+      circle c87(cx: "9", cy: "9", r: "2")
+      path p87(d: "m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21")
+    }
+  }
+}
+
+public component IconEyeOff {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g85(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p88(d: "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49")
+      path p89(d: "M14.084 14.158a3 3 0 0 1-4.242-4.242")
+      path p90(d: "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143")
+      path p91(d: "m2 2 20 20")
+    }
+  }
+}
+
+public component IconTrash {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g86(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p92(d: "M3 6h18")
+      path p93(d: "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6")
+      path p94(d: "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2")
+    }
+  }
+}
+
+public component IconMotion {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g87(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      circle c88(cx: "19", cy: "5", r: "2")
+      circle c89(cx: "5", cy: "19", r: "2")
+      path p95(d: "M5 17A12 12 0 0 1 17 5")
+    }
+  }
+}
+
+public component IconLink {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g88(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p96(d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71")
+      path p97(d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71")
+    }
+  }
+}
+
+public component IconAlignLeft {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g89(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p98(d: "M15 12H3")
+      path p99(d: "M17 18H3")
+      path p100(d: "M21 6H3")
+    }
+  }
+}
+
+public component IconAlignCenter {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g90(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p101(d: "M17 12H7")
+      path p102(d: "M19 18H5")
+      path p103(d: "M21 6H3")
+    }
+  }
+}
+
+public component IconAlignRight {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g91(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p104(d: "M21 12H9")
+      path p105(d: "M21 18H7")
+      path p106(d: "M21 6H3")
+    }
+  }
+}
+
+public component IconAlignJustify {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g92(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p107(d: "M3 12h18")
+      path p108(d: "M3 18h18")
+      path p109(d: "M3 6h18")
+    }
+  }
+}
+
+public component IconFlipH {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g93(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p110(d: "M12 3v18")
+      path p111(d: "M8 7l-5 5 5 5V7z")
+      path p112(d: "M16 7l5 5-5 5V7z")
+    }
+  }
+}
+
+public component IconFlipV {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g94(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p113(d: "M3 12h18")
+      path p114(d: "M7 8l5-5 5 5H7z")
+      path p115(d: "M7 16l5 5 5-5H7z")
+    }
+  }
+}
+
+public component IconGlobe {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g95(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      circle c95(cx: "12", cy: "12", r: "9")
+      path p116(d: "M12 3a14 14 0 0 0 0 18 14 14 0 0 0 0-18")
+      path p117(d: "M3 12h18")
+    }
+  }
+}
+
+public component IconMonitor {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g96(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      rect r96(width: "20", height: "14", x: "2", y: "3", rx: "2")
+      path p118(d: "M8 21h8")
+      path p119(d: "M12 17v4")
+    }
+  }
+}
+
+public component IconSmartphone {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g97(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      rect r97(width: "14", height: "20", x: "5", y: "2", rx: "2")
+      path p120(d: "M12 18h.01")
+    }
+  }
+}
+
+public component IconSplit {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g98(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      rect r98(width: "18", height: "18", x: "3", y: "3", rx: "2")
+      path p121(d: "M12 3v18")
+    }
+  }
+}
+
+public component IconEraser {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g99(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p122(d: "m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21")
+      path p123(d: "M22 21H7")
+      path p124(d: "m5 11 9 9")
+    }
+  }
+}
+
+public component IconPause {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g100(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      rect r99(x: "6", y: "4", width: "4", height: "16", rx: "1")
+      rect r100(x: "14", y: "4", width: "4", height: "16", rx: "1")
+    }
+  }
+}
+
+public component IconRepeat {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g101(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p125(d: "m17 2 4 4-4 4")
+      path p126(d: "M3 11v-1a4 4 0 0 1 4-4h14")
+      path p127(d: "m7 22-4-4 4-4")
+      path p128(d: "M21 13v1a4 4 0 0 1-4 4H3")
+    }
+  }
+}
+
+public component IconPenTool {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g102(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p129(d: "M15.707 21.293a1 1 0 0 1-1.414 0l-1.586-1.586a1 1 0 0 1 0-1.414l5.586-5.586a1 1 0 0 1 1.414 0l1.586 1.586a1 1 0 0 1 0 1.414z")
+      path p130(d: "m18 13-1.375-6.874a1 1 0 0 0-.746-.776L3.235 2.028a1 1 0 0 0-1.207 1.207L5.35 15.879a1 1 0 0 0 .776.746L13 18")
+      path p131(d: "m2.3 2.3 7.286 7.286")
+      circle c102(cx: "11", cy: "11", r: "2")
+    }
+  }
+}
+
+public component IconPalette {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g103(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      circle c103(cx: "13.5", cy: "6.5", r: "0.5", fill: "currentColor")
+      circle c104(cx: "17.5", cy: "10.5", r: "0.5", fill: "currentColor")
+      circle c105(cx: "8.5", cy: "7.5", r: "0.5", fill: "currentColor")
+      circle c106(cx: "6.5", cy: "12.5", r: "0.5", fill: "currentColor")
+      path p132(d: "M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z")
+    }
+  }
+}
+
+public component IconHome {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g104(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p133(d: "M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8")
+      path p134(d: "M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
+    }
+  }
+}
+
+public component IconMic {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g105(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p135(d: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z")
+      path p136(d: "M19 10v2a7 7 0 0 1-14 0v-2")
+      line l137(x1: "12", x2: "12", y1: "19", y2: "22")
+    }
+  }
+}
+
+public component IconBookOpen {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g106(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      path p138(d: "M12 7v14")
+      path p139(d: "M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z")
+    }
+  }
+}
+
+public component IconLayout {
+  variant size = sm | xs | md
+
+  render svg root(viewBox: "0 0 24 24", fill: "none") {
+    style extends iconBase
+    style variant xs { width: 12px; height: 12px }
+    style variant md { width: 16px; height: 16px }
+    g g107(fill: "none", stroke: "currentColor", stroke-linecap: "round", stroke-linejoin: "round", stroke-width: "1.65") {
+      rect r107a(x: "3", y: "3", width: "4.5", height: "4.5", rx: "1")
+      rect r107b(x: "16.5", y: "3", width: "4.5", height: "4.5", rx: "1")
+      rect r107c(x: "3", y: "16.5", width: "4.5", height: "4.5", rx: "1")
+      rect r107d(x: "16.5", y: "16.5", width: "4.5", height: "4.5", rx: "1")
+      line l107a(x1: "7.5", y1: "5.25", x2: "16.5", y2: "5.25")
+      line l107b(x1: "7.5", y1: "18.75", x2: "16.5", y2: "18.75")
+      line l107c(x1: "5.25", y1: "7.5", x2: "5.25", y2: "16.5")
+      line l107d(x1: "18.75", y1: "7.5", x2: "18.75", y2: "16.5")
+    }
+  }
+}

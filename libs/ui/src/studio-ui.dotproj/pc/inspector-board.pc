@@ -170,9 +170,9 @@ public component InspectorSwatchChip {
       color: theme.ink
     }
     style variant active {
-      borderColor: theme.canvasGreen
-      background: rgba(110, 231, 183, 0.14)
-      color: theme.canvasGreen
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
+      color: theme.accent
     }
 
     slot swatch
@@ -202,8 +202,8 @@ public component BoardNodeCard {
       background: theme.surfaceHover
     }
     style variant active {
-      borderColor: theme.canvasGreen
-      background: rgba(110, 231, 183, 0.06)
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
     }
 
     div head {
@@ -271,8 +271,8 @@ public component ActivityRow {
       transition: background 110ms ease
     }
     style variant agent {
-      borderColor: rgba(110, 231, 183, 0.24)
-      background: rgba(110, 231, 183, 0.04)
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
     }
     style variant hovered {
       background: theme.surfaceHover

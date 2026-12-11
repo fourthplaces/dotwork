@@ -6,6 +6,15 @@ import type {
   InspectorTokenSwatch,
 } from '@dotwork/stage-protocol';
 import {
+  IconAlignCenter,
+  IconAlignJustify,
+  IconAlignLeft,
+  IconAlignRight,
+  IconCheck,
+  IconClose,
+  IconSearch,
+} from '../../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
+import {
   InspectorAngleField,
   InspectorInlineDiagnostic,
   InspectorLinkToggle,
@@ -145,6 +154,18 @@ export function SegmentedControlRow(props: {
       >
         {control.options.map((opt) => {
           const isActive = opt.value === control.value;
+          const isTextAlign = /text[-_]?align/i.test(control.id) || /text[-_]?align/i.test(control.label);
+          const alignIcon = isTextAlign
+            ? opt.value === 'left' || opt.value === 'start'
+              ? <IconAlignLeft size="xs" />
+              : opt.value === 'center'
+                ? <IconAlignCenter size="xs" />
+                : opt.value === 'right' || opt.value === 'end'
+                  ? <IconAlignRight size="xs" />
+                  : opt.value === 'justify'
+                    ? <IconAlignJustify size="xs" />
+                    : null
+            : null;
           return (
             <InspectorSegmentedOption
               key={opt.value}
@@ -152,12 +173,13 @@ export function SegmentedControlRow(props: {
               root={{
                 role: 'radio',
                 'aria-checked': isActive,
+                'aria-label': opt.title ?? opt.label,
                 title: opt.title ?? opt.label,
                 'data-testid': `inspector-segmented-${control.id}-${opt.value}`,
                 onClick: () => onChange(targetId, control.id, opt.value),
               }}
             >
-              {opt.label}
+              {alignIcon ?? opt.label}
             </InspectorSegmentedOption>
           );
         })}
@@ -573,6 +595,7 @@ export function StylePresetControlRow(props: {
 }) {
   const { targetId, control, onChange, onReset } = props;
   const [open, setOpen] = useState(false);
+  const [styleFilter, setStyleFilter] = useState('');
   const [draftName, setDraftName] = useState('');
   const activePreset = control.presets.find((p) => p.value === control.value);
   const hasActive = Boolean(control.value);
@@ -748,7 +771,7 @@ export function StylePresetControlRow(props: {
                 flexShrink: 0,
               }}
             >
-              ×
+              <IconClose size="xs" />
             </button>
           ) : null}
         </div>
@@ -768,9 +791,52 @@ export function StylePresetControlRow(props: {
               background: 'var(--dw-panel, var(--dw-panel-bg, var(--dw-surface)))',
             }}
           >
+            {control.presets.length >= 4 ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  height: 24,
+                  padding: '0 7px',
+                  borderRadius: 6,
+                  background: 'var(--dw-bg-well, rgba(255,255,255,0.045))',
+                  border: '1px solid var(--dw-border-hairline, rgba(255,255,255,0.075))',
+                }}
+              >
+                <IconSearch size="xs" />
+                <input
+                  type="text"
+                  value={styleFilter}
+                  placeholder="Filter styles…"
+                  aria-label="Filter styles"
+                  data-testid={`inspector-style-filter-${control.id}`}
+                  onChange={(e) => setStyleFilter(e.target.value)}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    border: 'none',
+                    outline: 'none',
+                    background: 'transparent',
+                    color: 'var(--dw-ink-primary, var(--dw-ink))',
+                    fontSize: 11,
+                  }}
+                />
+              </div>
+            ) : null}
             {control.presets.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 196, overflowY: 'auto' }}>
-                {control.presets.map((preset) => {
+                {control.presets
+                  .filter((preset) => {
+                    const q = styleFilter.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      preset.label.toLowerCase().includes(q) ||
+                      preset.value.toLowerCase().includes(q) ||
+                      (preset.summary ?? '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map((preset) => {
                   const isSelected = preset.value === control.value;
                   return (
                     <button
@@ -849,7 +915,9 @@ export function StylePresetControlRow(props: {
                         ) : null}
                       </span>
                       {isSelected ? (
-                        <span style={{ fontSize: 11, color: 'var(--dw-accent, #818cf8)', flexShrink: 0 }}>✓</span>
+                        <span style={{ color: 'var(--dw-accent, #85aed1)', flexShrink: 0, display: 'inline-flex' }}>
+                          <IconCheck size="xs" />
+                        </span>
                       ) : null}
                     </button>
                   );

@@ -1,6 +1,16 @@
-import { useReducer } from 'react';
+import { useReducer, useState } from 'react';
 import type { VariantComboItem, VariantItem } from '@dotwork/stage-protocol';
 import { IconCheck, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
+import {
+  KitCheckbox,
+  KitDot,
+  KitPropPill,
+  KitText,
+} from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import {
+  IconSearch,
+  IconZap,
+} from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import {
   SegmentedPillBtn,
   SegmentedPillGroup,
@@ -177,25 +187,14 @@ function statesUiReducer(state: StatesUiState, action: StatesUiAction): StatesUi
   }
 }
 
-const DEVICE_WIDTH_PRESETS: Array<{ width: number | null; label: string; title: string }> = [
-  { width: null, label: 'Auto', title: 'Natural artboard width' },
-  { width: 390, label: '390', title: 'iPhone (390pt)' },
-  { width: 507, label: '507', title: 'iPad Split View (507pt)' },
-  { width: 1024, label: '1024', title: 'iPad Landscape (1024pt)' },
-  { width: 1440, label: '1440', title: 'Desktop (1440px)' },
-];
-
-const A11Y_PREVIEW_FLAGS: Array<{ id: string; label: string; title: string }> = [
-  { id: 'highContrast', label: 'Contrast', title: 'Simulate High Contrast (prefers-contrast: more)' },
-  { id: 'reducedTransparency', label: 'No Blur', title: 'Simulate Reduced Transparency (prefers-reduced-transparency: reduce)' },
-  { id: 'reducedMotion', label: 'Calm', title: 'Simulate Reduced Motion (prefers-reduced-motion: reduce)' },
-  { id: 'rtl', label: 'RTL', title: 'Simulate Right-to-Left layout direction (dir="rtl")' },
-];
-
 function PreviewEnvironmentBar({ env }: { env: PreviewEnvProps }) {
   const activeSet = new Set(env.activeDocVariants);
   const pageVariants = env.pageVariants ?? [];
   const accentVariants = env.accentVariants ?? [];
+  const hasThemeControls =
+    Boolean(env.hasDarkVariant) || pageVariants.length > 0 || accentVariants.length > 0;
+  if (!hasThemeControls) return null;
+
   const activePage = pageVariants.find((p) => activeSet.has(p.id))?.id ?? pageVariants[0]?.id ?? '';
   const activeAccent = accentVariants.find((a) => activeSet.has(a.id))?.id ?? accentVariants[0]?.id ?? '';
   const isDark = activeSet.has('dark');
@@ -205,9 +204,9 @@ function PreviewEnvironmentBar({ env }: { env: PreviewEnvProps }) {
     padding: '0 6px',
     borderRadius: 5,
     border: active
-      ? '1px solid var(--dw-accent, #7c9bff)'
+      ? '1px solid var(--dw-accent, #85aed1)'
       : '1px solid var(--dw-border, rgba(255,255,255,0.1))',
-    background: active ? 'var(--dw-accentSoft, rgba(124,155,255,0.16))' : 'transparent',
+    background: active ? 'var(--dw-accentSoft, rgba(133,174,209,0.14))' : 'transparent',
     color: 'inherit',
     fontSize: 10,
     fontWeight: active ? 600 : 500,
@@ -234,145 +233,91 @@ function PreviewEnvironmentBar({ env }: { env: PreviewEnvProps }) {
       data-testid="preview-environment-bar"
       style={{
         display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
+        alignItems: 'center',
+        gap: 5,
+        flexWrap: 'wrap',
         padding: '6px 10px 8px',
-        borderBottom: '1px solid var(--dw-border, rgba(255,255,255,0.08))',
+        borderBottom: '1px solid var(--dw-border-hairline, rgba(255,255,255,0.075))',
       }}
     >
-      {/* Orthogonal Theme: Light/Dark + Page Color × Accent */}
-      {env.hasDarkVariant || pageVariants.length > 0 || accentVariants.length > 0 ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-          {env.hasDarkVariant ? (
-            <div style={{ display: 'inline-flex', gap: 2 }} role="group" aria-label="Appearance">
-              <button
-                type="button"
-                data-testid="preview-mode-light"
-                aria-pressed={!isDark}
-                style={pillBtnStyle(!isDark)}
-                onClick={() => {
-                  if (isDark) env.onToggleDocVariant('dark');
-                }}
-              >
-                Light
-              </button>
-              <button
-                type="button"
-                data-testid="preview-mode-dark"
-                aria-pressed={isDark}
-                style={pillBtnStyle(isDark)}
-                onClick={() => {
-                  if (!isDark) env.onToggleDocVariant('dark');
-                }}
-              >
-                Dark
-              </button>
-            </div>
-          ) : null}
-
-          {pageVariants.length > 0 ? (
-            <select
-              aria-label="Page Color"
-              data-testid="preview-page-color"
-              value={activePage}
-              style={selectStyle}
-              onChange={(e) => {
-                const next = e.target.value;
-                const peers = pageVariants.map((p) => p.id);
-                if (next && !activeSet.has(next)) {
-                  env.onToggleDocVariant(next, peers);
-                }
-              }}
-            >
-              {pageVariants.map((p) => (
-                <option key={p.id} value={p.id}>
-                  Page: {p.label}
-                </option>
-              ))}
-            </select>
-          ) : null}
-
-          {accentVariants.length > 0 ? (
-            <select
-              aria-label="Accent Color"
-              data-testid="preview-accent-color"
-              value={activeAccent}
-              style={selectStyle}
-              onChange={(e) => {
-                const next = e.target.value;
-                const peers = accentVariants.map((a) => a.id);
-                if (next && !activeSet.has(next)) {
-                  env.onToggleDocVariant(next, peers);
-                }
-              }}
-            >
-              {accentVariants.map((a) => (
-                <option key={a.id} value={a.id}>
-                  Accent: {a.label}
-                </option>
-              ))}
-            </select>
-          ) : null}
+      {env.hasDarkVariant ? (
+        <div style={{ display: 'inline-flex', gap: 2 }} role="group" aria-label="Appearance">
+          <button
+            type="button"
+            data-testid="preview-mode-light"
+            aria-pressed={!isDark}
+            style={pillBtnStyle(!isDark)}
+            onClick={() => {
+              if (isDark) env.onToggleDocVariant('dark');
+            }}
+          >
+            Light
+          </button>
+          <button
+            type="button"
+            data-testid="preview-mode-dark"
+            aria-pressed={isDark}
+            style={pillBtnStyle(isDark)}
+            onClick={() => {
+              if (!isDark) env.onToggleDocVariant('dark');
+            }}
+          >
+            Dark
+          </button>
         </div>
       ) : null}
 
-      {/* Device Breakpoint Presets */}
-      {env.onSelectViewportWidth ? (
-        <div
-          style={{ display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}
-          role="group"
-          aria-label="Viewport breakpoint presets"
+      {pageVariants.length > 0 ? (
+        <select
+          aria-label="Page Color"
+          data-testid="preview-page-color"
+          value={activePage}
+          style={selectStyle}
+          onChange={(e) => {
+            const next = e.target.value;
+            const peers = pageVariants.map((p) => p.id);
+            if (next && !activeSet.has(next)) {
+              env.onToggleDocVariant(next, peers);
+            }
+          }}
         >
-          <span style={{ fontSize: 9.5, opacity: 0.55, marginRight: 2 }}>Width</span>
-          {DEVICE_WIDTH_PRESETS.map((preset) => {
-            const active = (env.previewViewportWidth ?? null) === preset.width;
-            return (
-              <button
-                key={preset.label}
-                type="button"
-                title={preset.title}
-                aria-pressed={active}
-                data-testid={`preview-viewport-${preset.width ?? 'auto'}`}
-                style={pillBtnStyle(active)}
-                onClick={() => env.onSelectViewportWidth?.(preset.width)}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
-        </div>
+          {pageVariants.map((p) => (
+            <option key={p.id} value={p.id}>
+              Page: {p.label}
+            </option>
+          ))}
+        </select>
       ) : null}
 
-      {/* Portable OS Accessibility Toggles */}
-      <div
-        style={{ display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}
-        role="group"
-        aria-label="Accessibility preferences"
-      >
-        <span style={{ fontSize: 9.5, opacity: 0.55, marginRight: 2 }}>A11y</span>
-        {A11Y_PREVIEW_FLAGS.map((flag) => {
-          const active = activeSet.has(flag.id);
-          return (
-            <button
-              key={flag.id}
-              type="button"
-              title={flag.title}
-              aria-pressed={active}
-              data-testid={`preview-a11y-${flag.id}`}
-              style={pillBtnStyle(active)}
-              onClick={() => env.onToggleDocVariant(flag.id)}
-            >
-              {flag.label}
-            </button>
-          );
-        })}
-      </div>
+      {accentVariants.length > 0 ? (
+        <select
+          aria-label="Accent Color"
+          data-testid="preview-accent-color"
+          value={activeAccent}
+          style={selectStyle}
+          onChange={(e) => {
+            const next = e.target.value;
+            const peers = accentVariants.map((a) => a.id);
+            if (next && !activeSet.has(next)) {
+              env.onToggleDocVariant(next, peers);
+            }
+          }}
+        >
+          {accentVariants.map((a) => (
+            <option key={a.id} value={a.id}>
+              Accent: {a.label}
+            </option>
+          ))}
+        </select>
+      ) : null}
     </div>
   );
 }
 
 export function StatesSection(props: StatesSectionProps) {
   const [ui, dispatch] = useReducer(statesUiReducer, INITIAL_STATES_UI);
+  const [variantQuery, setVariantQuery] = useState('');
+  const [inspectTriggerId, setInspectTriggerId] = useState<string | null>(null);
   const activeRenamingId =
     ui.renamingId && props.variants.some((v) => v.id === ui.renamingId) ? ui.renamingId : null;
 
@@ -650,7 +595,11 @@ export function StatesSection(props: StatesSectionProps) {
           }
         },
       }}
-      label={props.scopeLabel ? `Variant · ${props.scopeLabel}` : 'Variant'}
+      label={
+        <span title={props.scopeLabel ? `Variant scope: ${props.scopeLabel}` : 'Variant'}>
+          Variant
+        </span>
+      }
       dropdown={
         <>
           {ui.menuOpen ? (
@@ -675,10 +624,20 @@ export function StatesSection(props: StatesSectionProps) {
             }}
             dot={<VariantBarDot active={!isBaseActive} />}
             label={
-              <>
-                {triggerLabel}
-                {activeComboRecord ? ` · ${activeComboRecord.overrideCount}` : ''}
-              </>
+              isBaseActive ? (
+                'Base'
+              ) : (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                  {activeComposableLabels.map((lbl) => (
+                    <KitPropPill key={lbl} name={lbl} />
+                  ))}
+                  {activeComboRecord ? (
+                    <KitText role="mono" tone="muted">
+                      · {activeComboRecord.overrideCount}
+                    </KitText>
+                  ) : null}
+                </span>
+              )
             }
             chevron={<ChevronDown open={ui.menuOpen} />}
           />
@@ -692,7 +651,7 @@ export function StatesSection(props: StatesSectionProps) {
               }}
             >
               <VariantPopoverHead
-                title="Switch or combine"
+                title="Variants"
                 action={
                   !isBaseActive && props.onResetVariants ? (
                     <VariantPopoverResetBtn
@@ -709,6 +668,40 @@ export function StatesSection(props: StatesSectionProps) {
                   ) : null
                 }
               />
+
+              {permanentVariants.length >= 4 ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    height: 26,
+                    padding: '0 8px',
+                    borderRadius: 6,
+                    background: 'var(--dw-bg-well, rgba(255,255,255,0.045))',
+                    border: '1px solid var(--dw-border-hairline, rgba(255,255,255,0.075))',
+                  }}
+                >
+                  <IconSearch size="xs" />
+                  <input
+                    type="text"
+                    value={variantQuery}
+                    placeholder="Filter variants…"
+                    aria-label="Filter variants"
+                    data-testid="variant-filter-input"
+                    onChange={(e) => setVariantQuery(e.target.value)}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      border: 'none',
+                      outline: 'none',
+                      background: 'transparent',
+                      color: 'var(--dw-ink-primary, var(--dw-ink))',
+                      fontSize: 11.5,
+                    }}
+                  />
+                </div>
+              ) : null}
 
               {groupedVariants.size > 0 ? (
                 <div
@@ -786,15 +779,27 @@ export function StatesSection(props: StatesSectionProps) {
                   }
                 />
 
-                {checkableVariants.map((variant) => {
+                {checkableVariants
+                  .filter((variant) => {
+                    const q = variantQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      variant.label.toLowerCase().includes(q) ||
+                      variant.id.toLowerCase().includes(q) ||
+                      (variant.triggers ?? []).some((t) => t.toLowerCase().includes(q))
+                    );
+                  })
+                  .map((variant) => {
                   const active = Boolean(variant.active);
                   const isSaved = variant.lifecycle === 'saved';
                   const isRenaming = activeRenamingId === variant.id;
-                  const triggerBadge = variant.triggers?.[0] ?? null;
+                  const triggerList = variant.triggers ?? [];
+                  const hasTriggers = triggerList.length > 0;
+                  const showingTrigger = inspectTriggerId === variant.id;
 
                   return (
+                    <div key={variant.id} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                     <VariantPopoverRow
-                      key={variant.id}
                       active={active}
                       root={{ 'data-testid': `variant-row-${variant.id}` }}
                       main={
@@ -840,20 +845,37 @@ export function StatesSection(props: StatesSectionProps) {
                               },
                             }}
                           >
+                            <KitCheckbox state={active ? 'checked' : 'unchecked'} />
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {variant.label}
                             </span>
                             {variant.modified ? (
-                              <span className="dw-variant-modified-dot" title="Has custom overrides" />
-                            ) : null}
-                            {triggerBadge ? (
-                              <span className="dw-variant-chip-trigger">{triggerBadge}</span>
+                              <KitDot tone="prop" root={{ title: 'Has custom overrides' }} />
                             ) : null}
                           </VariantPopoverRowBtn>
                         )
                       }
                       actions={
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                          <VariantPopoverMiniBtn
+                            active={hasTriggers || showingTrigger}
+                            root={{
+                              title: hasTriggers
+                                ? `Trigger: ${triggerList.join(' OR ')}`
+                                : `Inspect trigger for ${variant.label}`,
+                              'aria-label': `Trigger for ${variant.label}`,
+                              'data-testid': `variant-trigger-${variant.id}`,
+                              style: hasTriggers
+                                ? { color: 'var(--dw-accent, #85aed1)' }
+                                : { opacity: 0.45 },
+                              onClick: (e) => {
+                                e.stopPropagation();
+                                setInspectTriggerId((cur) => (cur === variant.id ? null : variant.id));
+                              },
+                            }}
+                          >
+                            <IconZap size="xs" />
+                          </VariantPopoverMiniBtn>
                           {checkableVariants.length > 1 ? (
                             <VariantPopoverMiniBtn
                               active={active}
@@ -913,6 +935,37 @@ export function StatesSection(props: StatesSectionProps) {
                         </div>
                       }
                     />
+                    {showingTrigger ? (
+                      <div
+                        data-testid={`variant-trigger-detail-${variant.id}`}
+                        style={{
+                          marginLeft: 18,
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: 'var(--dw-bg-well, rgba(255,255,255,0.045))',
+                          border: '1px solid var(--dw-border-hairline, rgba(255,255,255,0.075))',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                        }}
+                      >
+                        <KitText role="micro" tone="faint">
+                          TRIGGER RULE
+                        </KitText>
+                        {hasTriggers ? (
+                          triggerList.map((trig, tidx) => (
+                            <KitText key={`${variant.id}-t-${tidx}`} role="mono" tone="accent">
+                              {trig}
+                            </KitText>
+                          ))
+                        ) : (
+                          <KitText role="small" tone="muted">
+                            Manual toggle (no automatic trigger)
+                          </KitText>
+                        )}
+                      </div>
+                    ) : null}
+                    </div>
                   );
                 })}
               </div>

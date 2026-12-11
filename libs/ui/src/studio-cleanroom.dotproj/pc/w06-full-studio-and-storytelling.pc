@@ -1,0 +1,2243 @@
+target html
+
+import "./kit-tokens.pc" as kt
+import "./icons.pc" as i
+import "./kit-atoms.pc" as a
+import "./kit-inputs.pc" as inp
+import "./kit-chrome.pc" as kit
+
+style desktopShell {
+  position: relative
+  display: flex
+  flexDirection: column
+  width: 100%
+  height: 100%
+  background: kt.bgCanvas
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  overflow: hidden
+}
+
+style studioWorkspace {
+  position: relative
+  display: flex
+  flexDirection: row
+  alignItems: stretch
+  justifyContent: space-between
+  flex: 1
+  minHeight: 0
+  padding: kt.space4
+  overflow: hidden
+}
+
+style stageCol {
+  position: relative
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: space-between
+  flex: 1
+  minWidth: 0
+  height: 100%
+  padding: { x: kt.space5, y: kt.space2 }
+}
+
+style stageCenter {
+  position: relative
+  display: flex
+  alignItems: center
+  justifyContent: center
+  flex: 1
+  width: 100%
+  minHeight: 0
+}
+
+style panelChromeTop {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space2
+  height: 36px
+  padding: { x: kt.space4, y: 0 }
+  borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+  flexShrink: 0
+}
+
+style trafficGroup {
+  display: inline-flex
+  alignItems: center
+  gap: 6px
+  paddingRight: kt.space2
+}
+
+style trafficDot {
+  width: 10px
+  height: 10px
+  radius: kt.radiusPill
+  background: kt.borderStrong
+}
+
+style barSep {
+  width: 1px
+  height: 16px
+  background: kt.borderHairline
+  flexShrink: 0
+}
+
+style avatarStack {
+  display: inline-flex
+  alignItems: center
+  gap: kt.space1
+  padding: { x: kt.space1, y: 0 }
+}
+
+style miniAvatar {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 24px
+  height: 24px
+  radius: kt.radiusPill
+  background: kt.bgWellActive
+  border: { width: 1px, style: solid, color: kt.border }
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 600 }
+  flexShrink: 0
+}
+
+style heroCard {
+  position: relative
+  display: flex
+  flexDirection: column
+  width: 364px
+  radius: kt.radiusLg
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.border }
+  shadow: { x: 0, y: 22px, blur: 52px, color: kt.shadowOverlay }
+  overflow: hidden
+}
+
+style spreadCanvas {
+  position: relative
+  display: flex
+  flexDirection: column
+  width: 620px
+  height: 416px
+  radius: kt.radiusLg
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  shadow: { x: 0, y: 26px, blur: 64px, color: kt.shadowOverlay }
+  overflow: hidden
+}
+
+style artDawn {
+  position: relative
+  width: 100%
+  height: 164px
+  background: "linear-gradient(155deg, #162130 0%, #26394f 48%, #47627d 100%)"
+  overflow: hidden
+}
+
+style artDawnLight {
+  position: relative
+  width: 100%
+  height: 164px
+  background: "linear-gradient(155deg, #c6d6e6 0%, #dce6f0 55%, #f2f5f9 100%)"
+  overflow: hidden
+}
+
+style artAtelier {
+  position: relative
+  width: 100%
+  height: 220px
+  background: "linear-gradient(155deg, #241e18 0%, #5a4633 48%, #b38a5e 100%)"
+  overflow: hidden
+}
+
+style selWrap {
+  position: relative
+  display: inline-flex
+}
+
+style selBox {
+  position: absolute
+  inset: -1px
+  border: { width: 1.5px, style: solid, color: kt.accent }
+  pointerEvents: none
+}
+
+style selTag {
+  position: absolute
+  top: -24px
+  left: 0
+  display: inline-flex
+  alignItems: center
+  gap: kt.space2
+  height: 20px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusXs
+  background: kt.accent
+  color: kt.inkOnSolid
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 600 }
+  whiteSpace: nowrap
+}
+
+style hDot {
+  position: absolute
+  width: 8px
+  height: 8px
+  radius: 2px
+  background: kt.thumbFill
+  border: { width: 1.5px, style: solid, color: kt.accent }
+}
+
+style aiBarSurface {
+  display: flex
+  flexDirection: column
+  gap: kt.space3
+  width: 424px
+  padding: { top: kt.space5, right: kt.space3, bottom: kt.space3, left: kt.space6 }
+  radius: 18px
+  background: kt.bgPill
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  shadow: { x: 0, y: 18px, blur: 44px, color: kt.shadowOverlay }
+}
+
+style bookCueBox {
+  display: flex
+  flexDirection: column
+  gap: kt.space3
+  padding: kt.space4
+  radius: kt.radiusSm
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style cueWord {
+  display: inline-flex
+  alignItems: center
+  padding: { x: kt.space2, y: 1px }
+  radius: kt.radiusXs
+  background: kt.accentSoft
+  color: kt.accent
+  font: { weight: 600 }
+}
+
+style voiceRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space3
+  padding: { x: kt.space4, y: kt.space3 }
+  radius: kt.radiusSm
+  background: kt.accentSoft
+  border: { width: 1px, style: solid, color: kt.accentBorder }
+}
+
+style waveBars {
+  display: inline-flex
+  alignItems: center
+  gap: 3px
+  height: 18px
+  flex: 1
+}
+
+style wBar {
+  width: 2px
+  radius: kt.radiusPill
+  background: kt.accent
+}
+
+style pageCard {
+  display: flex
+  flexDirection: row
+  alignItems: center
+  gap: kt.space3
+  padding: kt.space3
+  radius: kt.radiusSm
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style pageCardActive {
+  display: flex
+  flexDirection: row
+  alignItems: center
+  gap: kt.space3
+  padding: kt.space3
+  radius: kt.radiusSm
+  background: kt.accentSoft
+  border: { width: 1px, style: solid, color: kt.accentBorder }
+}
+
+style pageThumb {
+  width: 56px
+  height: 38px
+  radius: kt.radiusXs
+  overflow: hidden
+  flexShrink: 0
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style scrubRail {
+  display: flex
+  alignItems: center
+  gap: kt.space2
+  width: 210px
+  padding: { x: kt.space2, y: 0 }
+}
+
+style railTrack {
+  flex: 1
+  height: 2px
+  radius: kt.radiusPill
+  background: kt.borderStrong
+}
+
+style railTrackFill {
+  flex: 1
+  height: 2px
+  radius: kt.radiusPill
+  background: kt.accent
+}
+
+style railDot {
+  width: 6px
+  height: 6px
+  radius: kt.radiusPill
+  background: kt.inkFaint
+  flexShrink: 0
+}
+
+style railDotDone {
+  width: 6px
+  height: 6px
+  radius: kt.radiusPill
+  background: kt.accent
+  flexShrink: 0
+}
+
+style railThumb {
+  width: 12px
+  height: 12px
+  radius: kt.radiusPill
+  background: kt.thumbFill
+  border: { width: 2.5px, style: solid, color: kt.accent }
+  flexShrink: 0
+}
+
+/**
+ * 01 · Full 1440 × 900 Studio Composition — Obsidian Slate-Steel (Base Theme)
+ * @frame(x: 40, y: 40, width: 1440, height: 900)
+ */
+public component W06_01_FullStudio_Obsidian {
+  render div app {
+    style extends desktopShell
+    div ws {
+      style extends studioWorkspace
+      div left {
+        style {
+          width: 240px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          div winChrome {
+            style extends panelChromeTop
+            div leftWin {
+              style extends a.row {
+                gap: kt.space2
+              }
+              div lights {
+                style extends trafficGroup
+                span d1 {
+                  style extends trafficDot
+                }
+                span d2 {
+                  style extends trafficDot
+                }
+                span d3 {
+                  style extends trafficDot
+                }
+              }
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") {
+                text "Dawn Ridge"
+              }
+            }
+            a.KitIconButton(size: "xs", tone: "ghost") {
+              i.IconHome(size: "xs")
+            }
+          }
+          kit.KitTabBar(spread: "even") {
+            kit.KitTab(active: true) {
+              insert icon {
+                i.IconLayers(size: "xs")
+              }
+              text "Layers"
+            }
+            kit.KitTab {
+              insert icon {
+                i.IconFile(size: "xs")
+              }
+              text "Files"
+            }
+            kit.KitTab {
+              insert icon {
+                i.IconToken(size: "xs")
+              }
+              text "System"
+            }
+          }
+          div tree {
+            style extends a.col {
+              flex: 1
+              padding: kt.space3
+              gap: kt.space1
+              overflow: hidden
+            }
+            kit.KitTreeRow(state: "selected") {
+              insert icon {
+                i.IconComponent(size: "xs")
+              }
+              insert label {
+                text "HeroCard"
+              }
+              insert meta {
+                a.KitText(role: "mono", tone: "faint") {
+                  text "364"
+                }
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconImage(size: "xs")
+              }
+              insert label {
+                text "DawnArtwork"
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconBox(size: "xs")
+              }
+              insert label {
+                text "Body"
+              }
+            }
+            kit.KitTreeRow(indent: "d2") {
+              insert icon {
+                i.IconType(size: "xs")
+              }
+              insert label {
+                text "ChapterTag"
+              }
+            }
+            kit.KitTreeRow(indent: "d2") {
+              insert icon {
+                i.IconType(size: "xs")
+              }
+              insert label {
+                text "Title"
+              }
+            }
+            kit.KitTreeRow(indent: "d2") {
+              insert icon {
+                i.IconType(size: "xs")
+              }
+              insert label {
+                text "Subtitle"
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconBox(size: "xs")
+              }
+              insert label {
+                text "Footer"
+              }
+            }
+          }
+          kit.KitPanelFooter {
+            insert left {
+              a.KitText(role: "mono", tone: "faint") {
+                text "hero-card.pc"
+              }
+            }
+            insert right {
+              a.KitIconButton(size: "xs") {
+                i.IconPlus(size: "xs")
+              }
+            }
+          }
+        }
+      }
+      div center {
+        style extends stageCol
+        kit.KitFloatingPill {
+          div m {
+            style extends a.row {
+              gap: kt.space1
+            }
+            a.KitIconButton(size: "pill", tone: "active") {
+              i.IconLayout(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconPlay(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconHistory(size: "sm")
+            }
+          }
+          div sep {
+            style extends barSep
+          }
+          div avs {
+            style extends avatarStack
+            span a1 {
+              style extends miniAvatar
+              text "C"
+            }
+            span a2 {
+              style extends miniAvatar {
+                background: kt.accentSoft
+                color: kt.accent
+                border: { width: 1px, style: solid, color: kt.accentBorder }
+              }
+              text "M"
+            }
+          }
+        }
+        div area {
+          style extends stageCenter
+          div sel {
+            style extends selWrap
+            div card {
+              style extends heroCard
+              div art {
+                style extends artDawn
+                svg ridge(viewBox: "0 0 364 164", fill: "none") {
+                  style {
+                    width: 100%
+                    height: 100%
+                  }
+                  circle s1(cx: "260", cy: "50", r: "24", fill: "rgba(238,242,246,0.18)")
+                  circle s2(cx: "260", cy: "50", r: "11", fill: "rgba(238,242,246,0.58)")
+                  path h1(d: "M 0 128 Q 102 82, 202 112 T 364 96 L 364 164 L 0 164 Z", fill: "rgba(15,18,22,0.48)")
+                  path h2(d: "M 0 146 Q 138 110, 250 132 T 364 124 L 364 164 L 0 164 Z", fill: "#151920")
+                }
+              }
+              div body {
+                style extends a.col {
+                  gap: kt.space2
+                  padding: kt.space6
+                }
+                a.KitText(role: "micro", tone: "accent") {
+                  text "CHAPTER IV"
+                }
+                a.KitText(role: "title", tone: "primary", weight: "semibold") {
+                  text "Dawn Over the Ridge"
+                }
+                a.KitText(role: "caption", tone: "muted") {
+                  text "Interactive atmospheric lighting study"
+                }
+              }
+            }
+            div frame {
+              style extends selBox
+            }
+            span tag {
+              style extends selTag
+              i.IconComponent(size: "xs")
+              text "HeroCard"
+            }
+            span c1 {
+              style extends hDot {
+                top: -4px
+                left: -4px
+              }
+            }
+            span c2 {
+              style extends hDot {
+                top: -4px
+                right: -4px
+              }
+            }
+            span c3 {
+              style extends hDot {
+                bottom: -4px
+                left: -4px
+              }
+            }
+            span c4 {
+              style extends hDot {
+                bottom: -4px
+                right: -4px
+              }
+            }
+          }
+        }
+        kit.KitBottomDock
+      }
+      div right {
+        style {
+          width: 280px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          kit.KitTabBar(spread: "icons") {
+            kit.KitTab(iconOnly: true, active: true) {
+              insert icon {
+                i.IconPalette(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSliders(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconMotion(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSparkles(size: "sm")
+              }
+            }
+          }
+          kit.KitVariantScopeBar(scoped: true) {
+            insert children {
+              a.KitPropPill {
+                insert name {
+                  text "hover"
+                }
+              }
+              a.KitPropPill {
+                insert name {
+                  text "phone"
+                }
+              }
+            }
+          }
+          div body_2 {
+            style extends a.col {
+              flex: 1
+              gap: 0
+              overflow: hidden
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "STYLES"
+                }
+              }
+              inp.KitInput(pill: true) {
+                a.KitTokenPill {
+                  insert name {
+                    text "cardSurface"
+                  }
+                }
+                insert trailing {
+                  i.IconChevronDown(size: "xs")
+                }
+              }
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "LAYOUT"
+                }
+              }
+              div r {
+                style extends a.row {
+                  gap: kt.space3
+                  alignItems: stretch
+                }
+                div c {
+                  style extends a.col {
+                    flex: 1
+                    gap: kt.space3
+                  }
+                  a.KitSegmentBar(full: true) {
+                    a.KitSegmentItem(grow: true) {
+                      text "Row"
+                    }
+                    a.KitSegmentItem(grow: true, active: true) {
+                      text "Col"
+                    }
+                    a.KitSegmentItem(grow: true) {
+                      text "Grid"
+                    }
+                  }
+                  inp.KitFieldRow(provenance: "variable") {
+                    insert label {
+                      text "Gap"
+                    }
+                    inp.KitInput(pill: true) {
+                      a.KitTokenPill {
+                        insert name {
+                          text "space3"
+                        }
+                        insert value {
+                          text "12"
+                        }
+                      }
+                    }
+                  }
+                }
+                inp.KitAlignGrid(active: "topLeft")
+              }
+              inp.KitBoxModel
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "TYPOGRAPHY"
+                }
+              }
+              div t1 {
+                style extends a.row {
+                  gap: kt.space3
+                }
+                inp.KitInput {
+                  text "Inter"
+                  insert trailing {
+                    i.IconChevronDown(size: "xs")
+                  }
+                }
+                inp.KitInput {
+                  text "600"
+                  insert trailing {
+                    i.IconChevronDown(size: "xs")
+                  }
+                }
+              }
+              div t2 {
+                style extends a.row {
+                  gap: kt.space3
+                }
+                inp.KitInput {
+                  text "18"
+                  insert trailing {
+                    a.KitText(role: "micro", tone: "faint") {
+                      text "px"
+                    }
+                  }
+                }
+                a.KitSegmentBar(full: true) {
+                  a.KitSegmentItem(grow: true, active: true) {
+                    i.IconAlignLeft(size: "xs")
+                  }
+                  a.KitSegmentItem(grow: true) {
+                    i.IconAlignCenter(size: "xs")
+                  }
+                  a.KitSegmentItem(grow: true) {
+                    i.IconAlignRight(size: "xs")
+                  }
+                  a.KitSegmentItem(grow: true) {
+                    i.IconAlignJustify(size: "xs")
+                  }
+                }
+              }
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "APPEARANCE"
+                }
+              }
+              inp.KitFieldRow(provenance: "variable") {
+                insert label {
+                  text "Fill"
+                }
+                inp.KitInput(pill: true) {
+                  a.KitTokenPill {
+                    insert leading {
+                      a.KitSwatch(fill: "panel")
+                    }
+                    insert name {
+                      text "bgPanel"
+                    }
+                  }
+                  insert trailing {
+                    a.KitText(role: "mono", tone: "muted") {
+                      text "100%"
+                    }
+                  }
+                }
+              }
+              inp.KitFieldRow(provenance: "overridden") {
+                insert label {
+                  text "Border"
+                }
+                inp.KitInput {
+                  insert leading {
+                    a.KitSwatch(fill: "accent")
+                  }
+                  text "1px solid"
+                  insert trailing {
+                    a.KitText(role: "mono", tone: "muted") {
+                      text "24%"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 02 · Full 1440 × 900 Studio Composition — Live Paper Daylight (`mode: kt.daylight`)
+ * @frame(x: 1540, y: 40, width: 1440, height: 900)
+ */
+public component W06_02_FullStudio_PaperDaylight {
+  render div app_2(mode: kt.daylight) {
+    style extends desktopShell
+    div ws_2 {
+      style extends studioWorkspace
+      div left_2 {
+        style {
+          width: 240px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          div winChrome_2 {
+            style extends panelChromeTop
+            div leftWin_2 {
+              style extends a.row {
+                gap: kt.space2
+              }
+              div lights_2 {
+                style extends trafficGroup
+                span d1_2 {
+                  style extends trafficDot
+                }
+                span d2_2 {
+                  style extends trafficDot
+                }
+                span d3_2 {
+                  style extends trafficDot
+                }
+              }
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") {
+                text "Dawn Ridge"
+              }
+            }
+            a.KitIconButton(size: "xs", tone: "ghost") {
+              i.IconHome(size: "xs")
+            }
+          }
+          kit.KitTabBar(spread: "even") {
+            kit.KitTab(active: true) {
+              insert icon {
+                i.IconLayers(size: "xs")
+              }
+              text "Layers"
+            }
+            kit.KitTab {
+              insert icon {
+                i.IconFile(size: "xs")
+              }
+              text "Files"
+            }
+            kit.KitTab {
+              insert icon {
+                i.IconToken(size: "xs")
+              }
+              text "System"
+            }
+          }
+          div tree_2 {
+            style extends a.col {
+              flex: 1
+              padding: kt.space3
+              gap: kt.space1
+              overflow: hidden
+            }
+            kit.KitTreeRow(state: "selected") {
+              insert icon {
+                i.IconComponent(size: "xs")
+              }
+              insert label {
+                text "HeroCard"
+              }
+              insert meta {
+                a.KitText(role: "mono", tone: "faint") {
+                  text "364"
+                }
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconImage(size: "xs")
+              }
+              insert label {
+                text "DawnArtwork"
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconBox(size: "xs")
+              }
+              insert label {
+                text "Body"
+              }
+            }
+            kit.KitTreeRow(indent: "d2") {
+              insert icon {
+                i.IconType(size: "xs")
+              }
+              insert label {
+                text "ChapterTag"
+              }
+            }
+            kit.KitTreeRow(indent: "d2") {
+              insert icon {
+                i.IconType(size: "xs")
+              }
+              insert label {
+                text "Title"
+              }
+            }
+            kit.KitTreeRow(indent: "d2") {
+              insert icon {
+                i.IconType(size: "xs")
+              }
+              insert label {
+                text "Subtitle"
+              }
+            }
+          }
+          kit.KitPanelFooter {
+            insert left {
+              a.KitText(role: "mono", tone: "faint") {
+                text "hero-card.pc"
+              }
+            }
+            insert right {
+              a.KitIconButton(size: "xs") {
+                i.IconPlus(size: "xs")
+              }
+            }
+          }
+        }
+      }
+      div center_2 {
+        style extends stageCol
+        kit.KitFloatingPill {
+          div m_2 {
+            style extends a.row {
+              gap: kt.space1
+            }
+            a.KitIconButton(size: "pill", tone: "active") {
+              i.IconLayout(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconPlay(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconHistory(size: "sm")
+            }
+          }
+          div sep_2 {
+            style extends barSep
+          }
+          div avs_2 {
+            style extends avatarStack
+            span a1_2 {
+              style extends miniAvatar
+              text "C"
+            }
+            span a2_2 {
+              style extends miniAvatar {
+                background: kt.accentSoft
+                color: kt.accent
+                border: { width: 1px, style: solid, color: kt.accentBorder }
+              }
+              text "M"
+            }
+          }
+        }
+        div area_2 {
+          style extends stageCenter
+          div sel_2 {
+            style extends selWrap
+            div card_2 {
+              style extends heroCard
+              div art_2 {
+                style extends artDawnLight
+                svg ridge_2(viewBox: "0 0 364 164", fill: "none") {
+                  style {
+                    width: 100%
+                    height: 100%
+                  }
+                  circle s1_2(cx: "260", cy: "50", r: "22", fill: "rgba(44,102,158,0.16)")
+                  circle s2_2(cx: "260", cy: "50", r: "10", fill: "#2c669e")
+                  path h1_2(d: "M 0 128 Q 102 82, 202 112 T 364 96 L 364 164 L 0 164 Z", fill: "rgba(44,102,158,0.14)")
+                  path h2_2(d: "M 0 146 Q 138 110, 250 132 T 364 124 L 364 164 L 0 164 Z", fill: "#ffffff")
+                }
+              }
+              div body_3 {
+                style extends a.col {
+                  gap: kt.space2
+                  padding: kt.space6
+                }
+                a.KitText(role: "micro", tone: "accent") {
+                  text "CHAPTER IV"
+                }
+                a.KitText(role: "title", tone: "primary", weight: "semibold") {
+                  text "Dawn Over the Ridge"
+                }
+                a.KitText(role: "caption", tone: "muted") {
+                  text "Interactive atmospheric lighting study"
+                }
+              }
+            }
+            div frame_2 {
+              style extends selBox
+            }
+            span tag_2 {
+              style extends selTag
+              i.IconComponent(size: "xs")
+              text "HeroCard"
+            }
+            span c1_2 {
+              style extends hDot {
+                top: -4px
+                left: -4px
+              }
+            }
+            span c2_2 {
+              style extends hDot {
+                top: -4px
+                right: -4px
+              }
+            }
+            span c3_2 {
+              style extends hDot {
+                bottom: -4px
+                left: -4px
+              }
+            }
+            span c4_2 {
+              style extends hDot {
+                bottom: -4px
+                right: -4px
+              }
+            }
+          }
+        }
+        kit.KitBottomDock
+      }
+      div right_2 {
+        style {
+          width: 280px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          kit.KitTabBar(spread: "icons") {
+            kit.KitTab(iconOnly: true, active: true) {
+              insert icon {
+                i.IconPalette(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSliders(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconMotion(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSparkles(size: "sm")
+              }
+            }
+          }
+          kit.KitVariantScopeBar(scoped: true) {
+            insert children {
+              a.KitPropPill {
+                insert name {
+                  text "daylight"
+                }
+              }
+            }
+          }
+          div body_4 {
+            style extends a.col {
+              flex: 1
+              gap: 0
+              overflow: hidden
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "LAYOUT"
+                }
+              }
+              div r_2 {
+                style extends a.row {
+                  gap: kt.space3
+                  alignItems: stretch
+                }
+                div c_2 {
+                  style extends a.col {
+                    flex: 1
+                    gap: kt.space3
+                  }
+                  a.KitSegmentBar(full: true) {
+                    a.KitSegmentItem(grow: true) {
+                      text "Row"
+                    }
+                    a.KitSegmentItem(grow: true, active: true) {
+                      text "Col"
+                    }
+                    a.KitSegmentItem(grow: true) {
+                      text "Grid"
+                    }
+                  }
+                  inp.KitFieldRow(provenance: "variable") {
+                    insert label {
+                      text "Gap"
+                    }
+                    inp.KitInput(pill: true) {
+                      a.KitTokenPill {
+                        insert name {
+                          text "space3"
+                        }
+                        insert value {
+                          text "12"
+                        }
+                      }
+                    }
+                  }
+                }
+                inp.KitAlignGrid(active: "topLeft")
+              }
+              inp.KitBoxModel
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "APPEARANCE"
+                }
+              }
+              inp.KitFieldRow(provenance: "variable") {
+                insert label {
+                  text "Fill"
+                }
+                inp.KitInput(pill: true) {
+                  a.KitTokenPill {
+                    insert leading {
+                      a.KitSwatch(fill: "panel")
+                    }
+                    insert name {
+                      text "bgPanel"
+                    }
+                  }
+                  insert trailing {
+                    a.KitText(role: "mono", tone: "muted") {
+                      text "100%"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 03 · Full 1440 × 900 Studio Composition — Live Warm Atelier (`mode: kt.atelier`) · Brushwork + AI
+ * @frame(x: 40, y: 1120, width: 1440, height: 900)
+ */
+public component W06_03_FullStudio_WarmAtelier {
+  render div app_3(mode: kt.atelier) {
+    style extends desktopShell
+    div ws_3 {
+      style extends studioWorkspace
+      div left_3 {
+        style {
+          width: 240px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          div winChrome_3 {
+            style extends panelChromeTop
+            div leftWin_3 {
+              style extends a.row {
+                gap: kt.space2
+              }
+              div lights_3 {
+                style extends trafficGroup
+                span d1_3 {
+                  style extends trafficDot
+                }
+                span d2_3 {
+                  style extends trafficDot
+                }
+                span d3_3 {
+                  style extends trafficDot
+                }
+              }
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") {
+                text "Golden Valley"
+              }
+            }
+            a.KitIconButton(size: "xs", tone: "ghost") {
+              i.IconHome(size: "xs")
+            }
+          }
+          kit.KitTabBar(spread: "even") {
+            kit.KitTab(active: true) {
+              insert icon {
+                i.IconLayers(size: "xs")
+              }
+              text "Layers"
+            }
+            kit.KitTab {
+              insert icon {
+                i.IconFile(size: "xs")
+              }
+              text "Files"
+            }
+            kit.KitTab {
+              insert icon {
+                i.IconToken(size: "xs")
+              }
+              text "System"
+            }
+          }
+          div tree_3 {
+            style extends a.col {
+              flex: 1
+              padding: kt.space3
+              gap: kt.space1
+              overflow: hidden
+            }
+            kit.KitTreeRow(state: "selected") {
+              insert icon {
+                i.IconEngine(size: "xs")
+              }
+              insert label {
+                text "ValleyScene"
+              }
+              insert meta {
+                a.KitText(role: "mono", tone: "faint") {
+                  text "wgsl"
+                }
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconSun(size: "xs")
+              }
+              insert label {
+                text "KeySun"
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconLayers(size: "xs")
+              }
+              insert label {
+                text "FarRidgeWash"
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconLayers(size: "xs")
+              }
+              insert label {
+                text "ForegroundMist"
+              }
+            }
+          }
+          kit.KitPanelFooter {
+            insert left {
+              a.KitText(role: "mono", tone: "faint") {
+                text "valley.pc"
+              }
+            }
+            insert right {
+              a.KitIconButton(size: "xs") {
+                i.IconPlus(size: "xs")
+              }
+            }
+          }
+        }
+      }
+      div center_3 {
+        style extends stageCol
+        kit.KitFloatingPill {
+          div m_3 {
+            style extends a.row {
+              gap: kt.space1
+            }
+            a.KitIconButton(size: "pill", tone: "active") {
+              i.IconLayout(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconPlay(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconHistory(size: "sm")
+            }
+          }
+          div sep_3 {
+            style extends barSep
+          }
+          div avs_3 {
+            style extends avatarStack
+            span a1_3 {
+              style extends miniAvatar
+              text "C"
+            }
+          }
+        }
+        div area_3 {
+          style extends stageCenter
+          div canvasCard {
+            style extends spreadCanvas
+            div art_3 {
+              style extends artAtelier {
+                flex: 1
+                height: auto
+              }
+              svg landscape(viewBox: "0 0 620 416", fill: "none") {
+                style {
+                  width: 100%
+                  height: 100%
+                }
+                circle halo(cx: "438", cy: "118", r: "64", fill: "rgba(247,232,208,0.16)")
+                circle orb(cx: "438", cy: "118", r: "26", fill: "rgba(247,232,208,0.62)")
+                path far(d: "M 0 286 Q 160 190, 340 248 T 620 210 L 620 416 L 0 416 Z", fill: "rgba(38,29,22,0.52)")
+                path near(d: "M 0 338 Q 210 264, 410 318 T 620 296 L 620 416 L 0 416 Z", fill: "#1b1714")
+                path strokeArc(d: "M 396 118 C 402 68, 480 68, 484 118 C 488 166, 392 166, 396 118 Z", stroke: "#d6a46b", stroke-width: "2.4", stroke-dasharray: "5 4")
+              }
+            }
+          }
+        }
+        div aiBar {
+          style extends aiBarSurface
+          div pLine {
+            style extends a.rowBetween {
+              gap: kt.space4
+              paddingRight: kt.space3
+            }
+            a.KitText(role: "body", tone: "primary") {
+              text "Soften the ridge rim glow with warm ochre bleed…"
+            }
+            a.KitPropPill {
+              insert name {
+                text "KeySun"
+              }
+            }
+          }
+          div rail {
+            style extends a.rowBetween
+            div l {
+              style extends a.row {
+                gap: kt.space1
+              }
+              a.KitIconButton(size: "pill", tone: "ghost") {
+                i.IconPencil(size: "sm")
+              }
+              a.KitIconButton(size: "pill", tone: "ghost") {
+                i.IconComment(size: "sm")
+              }
+              a.KitIconButton(size: "pill", tone: "ghost") {
+                i.IconImage(size: "sm")
+              }
+            }
+            div r_3 {
+              style extends a.row {
+                gap: kt.space1
+              }
+              a.KitIconButton(size: "pill", tone: "ghost") {
+                i.IconClose(size: "sm")
+              }
+              a.KitIconButton(size: "pill", tone: "solid") {
+                i.IconSend(size: "sm")
+              }
+            }
+          }
+        }
+      }
+      div right_3 {
+        style {
+          width: 280px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          kit.KitTabBar(spread: "icons") {
+            kit.KitTab(iconOnly: true, active: true) {
+              insert icon {
+                i.IconPalette(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSliders(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconMotion(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSparkles(size: "sm")
+              }
+            }
+          }
+          div body_5 {
+            style extends a.col {
+              flex: 1
+              gap: 0
+              overflow: hidden
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "ATMOSPHERE"
+                }
+              }
+              inp.KitFieldRow {
+                insert label {
+                  text "Sun"
+                }
+                a.KitSlider(fill: "high", sweet: true) {
+                  insert readout {
+                    a.KitText(role: "mono", tone: "secondary") {
+                      text "0.74"
+                    }
+                  }
+                }
+              }
+              inp.KitFieldRow {
+                insert label {
+                  text "Haze"
+                }
+                a.KitSlider(fill: "mid") {
+                  insert readout {
+                    a.KitText(role: "mono", tone: "secondary") {
+                      text "0.42"
+                    }
+                  }
+                }
+              }
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "PIGMENT & PAPER"
+                }
+              }
+              inp.KitFieldRow {
+                insert label {
+                  text "Bleed"
+                }
+                a.KitSlider(fill: "mid", sweet: true) {
+                  insert readout {
+                    a.KitText(role: "mono", tone: "secondary") {
+                      text "0.58"
+                    }
+                  }
+                }
+              }
+              inp.KitFieldRow {
+                insert label {
+                  text "Grain"
+                }
+                a.KitSlider(fill: "low") {
+                  insert readout {
+                    a.KitText(role: "mono", tone: "secondary") {
+                      text "0.26"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 04 · Full 1440 × 900 Studio Composition — Live Compact Density (`mode: kt.compact`) · Files + Tokens
+ * @frame(x: 1540, y: 1120, width: 1440, height: 900)
+ */
+public component W06_04_FullStudio_CompactDensity {
+  render div app_4(mode: kt.compact) {
+    style extends desktopShell
+    div ws_4 {
+      style extends studioWorkspace
+      div left_4 {
+        style {
+          width: 224px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          div winChrome_4 {
+            style extends panelChromeTop
+            div leftWin_4 {
+              style extends a.row {
+                gap: kt.space2
+              }
+              div lights_4 {
+                style extends trafficGroup
+                span d1_4 {
+                  style extends trafficDot
+                }
+                span d2_4 {
+                  style extends trafficDot
+                }
+                span d3_4 {
+                  style extends trafficDot
+                }
+              }
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") {
+                text "Studio UI Kit"
+              }
+            }
+            a.KitIconButton(size: "xs", tone: "ghost") {
+              i.IconHome(size: "xs")
+            }
+          }
+          kit.KitTabBar(spread: "even") {
+            kit.KitTab {
+              insert icon {
+                i.IconLayers(size: "xs")
+              }
+              text "Layers"
+            }
+            kit.KitTab(active: true) {
+              insert icon {
+                i.IconFile(size: "xs")
+              }
+              text "Files"
+            }
+            kit.KitTab {
+              insert icon {
+                i.IconToken(size: "xs")
+              }
+              text "System"
+            }
+          }
+          div tree_4 {
+            style extends a.col {
+              flex: 1
+              padding: kt.space3
+              gap: kt.space1
+              overflow: hidden
+            }
+            kit.KitTreeRow {
+              insert icon {
+                i.IconFolderOpen(size: "xs")
+              }
+              insert label {
+                text "tokens"
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconToken(size: "xs")
+              }
+              insert label {
+                text "kit-tokens.pc"
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconZap(size: "xs")
+              }
+              insert label {
+                text "triggers.pc"
+              }
+            }
+            kit.KitTreeRow {
+              insert icon {
+                i.IconFolderOpen(size: "xs")
+              }
+              insert label {
+                text "components"
+              }
+            }
+            kit.KitTreeRow(indent: "d1", state: "selected") {
+              insert icon {
+                i.IconComponent(size: "xs")
+              }
+              insert label {
+                text "hero-card.pc"
+              }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon {
+                i.IconComponent(size: "xs")
+              }
+              insert label {
+                text "button.pc"
+              }
+            }
+          }
+          kit.KitPanelFooter {
+            insert left {
+              a.KitText(role: "small", tone: "muted") {
+                text "6 files"
+              }
+            }
+            insert right {
+              a.KitIconButton(size: "xs") {
+                i.IconFilePlus(size: "xs")
+              }
+            }
+          }
+        }
+      }
+      div center_4 {
+        style extends stageCol
+        kit.KitFloatingPill {
+          div m_4 {
+            style extends a.row {
+              gap: kt.space1
+            }
+            a.KitIconButton(size: "pill", tone: "active") {
+              i.IconLayout(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconPlay(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconHistory(size: "sm")
+            }
+          }
+          div sep_4 {
+            style extends barSep
+          }
+          div avs_4 {
+            style extends avatarStack
+            span a1_4 {
+              style extends miniAvatar
+              text "C"
+            }
+          }
+        }
+        div area_4 {
+          style extends stageCenter
+          div sel_3 {
+            style extends selWrap
+            div card_3 {
+              style extends heroCard
+              div art_4 {
+                style extends artDawn
+                svg ridge_3(viewBox: "0 0 364 164", fill: "none") {
+                  style {
+                    width: 100%
+                    height: 100%
+                  }
+                  circle s1_3(cx: "260", cy: "50", r: "24", fill: "rgba(238,242,246,0.18)")
+                  circle s2_3(cx: "260", cy: "50", r: "11", fill: "rgba(238,242,246,0.58)")
+                  path h1_3(d: "M 0 128 Q 102 82, 202 112 T 364 96 L 364 164 L 0 164 Z", fill: "rgba(15,18,22,0.48)")
+                  path h2_3(d: "M 0 146 Q 138 110, 250 132 T 364 124 L 364 164 L 0 164 Z", fill: "#151920")
+                }
+              }
+              div body_6 {
+                style extends a.col {
+                  gap: kt.space2
+                  padding: kt.space5
+                }
+                a.KitText(role: "micro", tone: "accent") {
+                  text "COMPACT MODE"
+                }
+                a.KitText(role: "title", tone: "primary", weight: "semibold") {
+                  text "Dawn Over the Ridge"
+                }
+                a.KitText(role: "caption", tone: "muted") {
+                  text "High-density power-user layout"
+                }
+              }
+            }
+            div frame_3 {
+              style extends selBox
+            }
+          }
+        }
+        kit.KitBottomDock
+      }
+      div right_4 {
+        style {
+          width: 256px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          kit.KitTabBar(spread: "icons") {
+            kit.KitTab(iconOnly: true, active: true) {
+              insert icon {
+                i.IconPalette(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSliders(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconMotion(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSparkles(size: "sm")
+              }
+            }
+          }
+          kit.KitVariantScopeBar
+          div body_7 {
+            style extends a.col {
+              flex: 1
+              gap: 0
+              overflow: hidden
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "SIZE"
+                }
+              }
+              div wh {
+                style extends a.row {
+                  gap: kt.space2
+                }
+                inp.KitInput {
+                  insert leading {
+                    a.KitText(role: "micro", tone: "faint") {
+                      text "W"
+                    }
+                  }
+                  text "364"
+                }
+                inp.KitInput {
+                  insert leading {
+                    a.KitText(role: "micro", tone: "faint") {
+                      text "H"
+                    }
+                  }
+                  text "Hug"
+                }
+              }
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "SPACING"
+                }
+              }
+              inp.KitBoxModel
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 05 · Finding Light Storytelling Studio (`dotwork/book`) — Manuscript Cue Strip, 4-State Voice Recorder & Page Cards
+ * @frame(x: 40, y: 2200, width: 1440, height: 900)
+ */
+public component W06_05_FindingLight_BookStudio {
+  render div app_5(mode: kt.atelier) {
+    style extends desktopShell
+    div ws_5 {
+      style extends studioWorkspace
+      div left_5 {
+        style {
+          width: 268px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          div winChrome_5 {
+            style extends panelChromeTop
+            div leftWin_5 {
+              style extends a.row {
+                gap: kt.space2
+              }
+              div lights_5 {
+                style extends trafficGroup
+                span d1_5 {
+                  style extends trafficDot
+                }
+                span d2_5 {
+                  style extends trafficDot
+                }
+                span d3_5 {
+                  style extends trafficDot
+                }
+              }
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") {
+                text "Finding Light"
+              }
+            }
+            a.KitIconButton(size: "xs", tone: "ghost") {
+              i.IconHome(size: "xs")
+            }
+          }
+          kit.KitTabBar(spread: "even") {
+            kit.KitTab(active: true) {
+              insert icon {
+                i.IconBookOpen(size: "xs")
+              }
+              text "Pages"
+            }
+            kit.KitTab {
+              insert icon {
+                i.IconLayers(size: "xs")
+              }
+              text "Layers"
+            }
+            kit.KitTab {
+              insert icon {
+                i.IconFile(size: "xs")
+              }
+              text "Files"
+            }
+          }
+          div bookBody {
+            style extends a.col {
+              flex: 1
+              padding: kt.space4
+              gap: kt.space4
+              overflow: hidden
+            }
+            div cue {
+              style extends bookCueBox
+              div cueHead {
+                style extends a.rowBetween
+                a.KitText(role: "micro", tone: "faint") {
+                  text "MANUSCRIPT · PAGE 02"
+                }
+                a.KitText(role: "mono", tone: "accent") {
+                  text "0:14"
+                }
+              }
+              div cueCopy {
+                style {
+                  lineHeight: 1.5
+                  font: { size: kt.textCaption }
+                  color: kt.inkSecondary
+                }
+                text "As dawn broke over the eastern ridge, the first "
+                span activeWord {
+                  style extends cueWord
+                  text "warm light"
+                }
+                text " spilled across the sleeping valley."
+              }
+            }
+            div voice {
+              style extends voiceRow
+              a.KitIconButton(size: "pill", tone: "solid") {
+                i.IconMic(size: "sm")
+              }
+              div waves {
+                style extends waveBars
+                span b1 {
+                  style extends wBar {
+                    height: 6px
+                  }
+                }
+                span b2 {
+                  style extends wBar {
+                    height: 12px
+                  }
+                }
+                span b3 {
+                  style extends wBar {
+                    height: 16px
+                  }
+                }
+                span b4 {
+                  style extends wBar {
+                    height: 10px
+                  }
+                }
+                span b5 {
+                  style extends wBar {
+                    height: 18px
+                  }
+                }
+                span b6 {
+                  style extends wBar {
+                    height: 14px
+                  }
+                }
+                span b7 {
+                  style extends wBar {
+                    height: 8px
+                  }
+                }
+                span b8 {
+                  style extends wBar {
+                    height: 15px
+                  }
+                }
+                span b9 {
+                  style extends wBar {
+                    height: 11px
+                  }
+                }
+                span b10 {
+                  style extends wBar {
+                    height: 6px
+                    background: kt.borderStrong
+                  }
+                }
+                span b11 {
+                  style extends wBar {
+                    height: 9px
+                    background: kt.borderStrong
+                  }
+                }
+                span b12 {
+                  style extends wBar {
+                    height: 5px
+                    background: kt.borderStrong
+                  }
+                }
+              }
+              a.KitText(role: "mono", tone: "accent") {
+                text "0:14"
+              }
+              a.KitIconButton(size: "xs", tone: "ghost") {
+                i.IconUndo(size: "xs")
+              }
+            }
+            div pagesHead {
+              style extends a.rowBetween
+              a.KitText(role: "micro", tone: "faint") {
+                text "SPREADS (4)"
+              }
+              a.KitIconButton(size: "xs", tone: "ghost") {
+                i.IconPlus(size: "xs")
+              }
+            }
+            div pages {
+              style extends a.col {
+                gap: kt.space2
+              }
+              div p1 {
+                style extends pageCard
+                div th1 {
+                  style extends pageThumb {
+                    background: "linear-gradient(155deg, #161d29 0%, #2b3c52 100%)"
+                  }
+                }
+                div m1 {
+                  style extends a.col {
+                    gap: 2px
+                    flex: 1
+                  }
+                  a.KitText(role: "caption", tone: "secondary", weight: "medium") {
+                    text "01 · Before Dawn"
+                  }
+                  a.KitText(role: "mono", tone: "faint") {
+                    text "0:18"
+                  }
+                }
+              }
+              div p2 {
+                style extends pageCardActive
+                div th2 {
+                  style extends pageThumb {
+                    background: "linear-gradient(155deg, #241e18 0%, #6b5239 55%, #b88f62 100%)"
+                  }
+                }
+                div m2 {
+                  style extends a.col {
+                    gap: 2px
+                    flex: 1
+                  }
+                  a.KitText(role: "caption", tone: "primary", weight: "semibold") {
+                    text "02 · First Light"
+                  }
+                  a.KitText(role: "mono", tone: "accent") {
+                    text "0:28 · Active"
+                  }
+                }
+              }
+              div p3 {
+                style extends pageCard
+                div th3 {
+                  style extends pageThumb {
+                    background: "linear-gradient(155deg, #1f2a2d 0%, #4d676b 100%)"
+                  }
+                }
+                div m3 {
+                  style extends a.col {
+                    gap: 2px
+                    flex: 1
+                  }
+                  a.KitText(role: "caption", tone: "secondary", weight: "medium") {
+                    text "03 · Valley Mist"
+                  }
+                  a.KitText(role: "mono", tone: "faint") {
+                    text "0:22"
+                  }
+                }
+              }
+              div p4 {
+                style extends pageCard
+                div th4 {
+                  style extends pageThumb {
+                    background: "linear-gradient(155deg, #1d1a26 0%, #494163 100%)"
+                  }
+                }
+                div m4 {
+                  style extends a.col {
+                    gap: 2px
+                    flex: 1
+                  }
+                  a.KitText(role: "caption", tone: "secondary", weight: "medium") {
+                    text "04 · Evening Lantern"
+                  }
+                  a.KitText(role: "mono", tone: "faint") {
+                    text "0:24"
+                  }
+                }
+              }
+            }
+          }
+          kit.KitPanelFooter {
+            insert left {
+              a.KitText(role: "mono", tone: "faint") {
+                text "assets/book.json"
+              }
+            }
+            insert right {
+              a.KitText(role: "mono", tone: "muted") {
+                text "1:32 total"
+              }
+            }
+          }
+        }
+      }
+      div center_5 {
+        style extends stageCol
+        kit.KitFloatingPill {
+          div m_5 {
+            style extends a.row {
+              gap: kt.space1
+            }
+            a.KitIconButton(size: "pill", tone: "active") {
+              i.IconLayout(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconPlay(size: "sm")
+            }
+            a.KitIconButton(size: "pill", tone: "ghost") {
+              i.IconHistory(size: "sm")
+            }
+          }
+          div sep_5 {
+            style extends barSep
+          }
+          div avs_5 {
+            style extends avatarStack
+            span a1_5 {
+              style extends miniAvatar
+              text "C"
+            }
+          }
+        }
+        div area_5 {
+          style extends stageCenter
+          div spread {
+            style extends spreadCanvas
+            div art_5 {
+              style extends artAtelier {
+                flex: 1
+                height: auto
+              }
+              svg bookArt(viewBox: "0 0 620 416", fill: "none") {
+                style {
+                  width: 100%
+                  height: 100%
+                }
+                circle glow(cx: "462", cy: "110", r: "84", fill: "rgba(247,232,208,0.18)")
+                circle sun(cx: "462", cy: "110", r: "32", fill: "rgba(247,232,208,0.72)")
+                path mtn1(d: "M 0 278 Q 160 176, 336 240 T 620 198 L 620 416 L 0 416 Z", fill: "rgba(38,29,22,0.52)")
+                path mtn2(d: "M 0 336 Q 214 256, 418 314 T 620 292 L 620 416 L 0 416 Z", fill: "#1b1714")
+                line gutter(x1: "310", y1: "0", x2: "310", y2: "416", stroke: "rgba(255,255,255,0.08)", stroke-width: "1")
+              }
+            }
+          }
+        }
+        kit.KitFloatingPill {
+          a.KitIconButton(size: "pill", tone: "active") {
+            i.IconPause(size: "sm")
+          }
+          div rail_2 {
+            style extends scrubRail
+            span c1_3 {
+              style extends railDotDone
+            }
+            div f1 {
+              style extends railTrackFill
+            }
+            span c2_3 {
+              style extends railDotDone
+            }
+            div f2 {
+              style extends railTrackFill
+            }
+            span th {
+              style extends railThumb
+            }
+            div f3 {
+              style extends railTrack
+            }
+            span c3_3 {
+              style extends railDot
+            }
+          }
+          a.KitText(role: "mono", tone: "secondary") {
+            text "0:14 / 0:28"
+          }
+          div sep_6 {
+            style extends barSep
+          }
+          a.KitIconButton(size: "pill", tone: "accent") {
+            i.IconRepeat(size: "sm")
+          }
+        }
+      }
+      div right_5 {
+        style {
+          width: 280px
+          height: 100%
+          flexShrink: 0
+        }
+        kit.KitPanel {
+          kit.KitTabBar(spread: "icons") {
+            kit.KitTab(iconOnly: true, active: true) {
+              insert icon {
+                i.IconPalette(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSliders(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconMotion(size: "sm")
+              }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon {
+                i.IconSparkles(size: "sm")
+              }
+            }
+          }
+          div body_8 {
+            style extends a.col {
+              flex: 1
+              gap: 0
+              overflow: hidden
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "ACTIVE BEAT CUE"
+                }
+              }
+              inp.KitFieldRow(provenance: "variable") {
+                insert label {
+                  text "Trigger"
+                }
+                inp.KitInput(pill: true) {
+                  a.KitTokenPill {
+                    insert name {
+                      text "warm light"
+                    }
+                    insert value {
+                      text "0:14"
+                    }
+                  }
+                }
+              }
+            }
+            inp.KitSection {
+              insert title {
+                a.KitText(role: "micro", tone: "faint") {
+                  text "FINDING LIGHT PASS"
+                }
+              }
+              inp.KitFieldRow {
+                insert label {
+                  text "Sun"
+                }
+                a.KitSlider(fill: "high", sweet: true) {
+                  insert readout {
+                    a.KitText(role: "mono", tone: "secondary") {
+                      text "0.82"
+                    }
+                  }
+                }
+              }
+              inp.KitFieldRow {
+                insert label {
+                  text "Warmth"
+                }
+                a.KitSlider(fill: "high") {
+                  insert readout {
+                    a.KitText(role: "mono", tone: "secondary") {
+                      text "0.76"
+                    }
+                  }
+                }
+              }
+              inp.KitFieldRow {
+                insert label {
+                  text "Bleed"
+                }
+                a.KitSlider(fill: "mid", sweet: true) {
+                  insert readout {
+                    a.KitText(role: "mono", tone: "secondary") {
+                      text "0.54"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

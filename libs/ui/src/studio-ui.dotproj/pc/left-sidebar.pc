@@ -597,6 +597,7 @@ public component FileNavRow {
       color: #1d4ed8
     }
 
+    slot guides
     slot chevron
     span glyph {
       style {
@@ -616,11 +617,11 @@ public component FileNavRow {
         opacity: 0.88
       }
       style variant token {
-        color: #6ee7b7
-        opacity: 0.9
+        color: theme.accent
+        opacity: 0.85
       }
       style variant theme.light + token {
-        color: #15803d
+        color: theme.accent
       }
       slot icon
     }

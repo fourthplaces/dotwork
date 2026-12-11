@@ -1,4 +1,11 @@
-import { IconHistory } from '../../primitives/Icons.tsx';
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconClose,
+  IconHistory,
+  IconPause,
+  IconPlay,
+} from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import {
   StageModeBtn,
   StageToolbarPill,
@@ -49,7 +56,7 @@ export function HistoryTopBanner(props: HistoryTopBannerProps) {
     >
       <span className="dw-history-mode-badge">
         <span className="dw-history-mode-dot" aria-hidden="true" />
-        <IconHistory />
+        <IconHistory size="xs" />
         <span>History Mode</span>
       </span>
 
@@ -87,7 +94,7 @@ export function HistoryTopBanner(props: HistoryTopBannerProps) {
                 aria-label="Exit element time machine"
                 onClick={props.onClearElementScope}
               >
-                ×
+                <IconClose size="xs" />
               </button>
             ) : null}
           </span>
@@ -369,7 +376,7 @@ export function HistoryReelBar(props: HistoryReelBarProps) {
             disabled={clampedIdx <= 0 || props.loading}
             onClick={() => props.onSeek(clampedIdx - 1)}
           >
-            ‹
+            <IconChevronLeft size="xs" />
           </button>
           <button
             type="button"
@@ -379,7 +386,7 @@ export function HistoryReelBar(props: HistoryReelBarProps) {
             disabled={total <= 1 || props.loading}
             onClick={props.onTogglePlay}
           >
-            {props.playing ? '❚❚' : '▶'}
+            {props.playing ? <IconPause size="xs" /> : <IconPlay size="xs" />}
           </button>
           <button
             type="button"
@@ -389,7 +396,7 @@ export function HistoryReelBar(props: HistoryReelBarProps) {
             disabled={clampedIdx >= total - 1 || props.loading}
             onClick={() => props.onSeek(clampedIdx + 1)}
           >
-            ›
+            <IconChevronRight size="xs" />
           </button>
           <button
             type="button"

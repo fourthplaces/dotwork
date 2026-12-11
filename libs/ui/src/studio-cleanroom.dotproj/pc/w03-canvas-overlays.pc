@@ -1,0 +1,1010 @@
+target html
+
+import "./kit-tokens.pc" as kt
+import "./icons.pc" as i
+import "./kit-atoms.pc" as a
+import "./kit-inputs.pc" as inp
+import "./kit-chrome.pc" as kit
+import "./kit-chat.pc" as chat
+
+/**
+ * WAVE 3 · CANVAS OVERLAYS & ZERO-AI DIRECT MANIPULATION (9 ARTBOARDS · 3 ROWS · 100% KIT)
+ *
+ * Strict 2-Color Discipline (Neutral Chrome + Blue Selection/Guides + Violet/Pink Components/Instances).
+ * Zero tutorial prose. Every interaction works 100% end-to-end without AI.
+ *
+ *   Row 1 (y:   40) — Selection + Spacing/Radius Handles, Flexbox Drag-Reorder, Relative Nudge & Inline Text Edit
+ *   Row 2 (y:  660) — Quick-Insert (`+`/`I`), Canvas Context Menu, Multi-Select Marquee + Align Pill
+ *   Row 3 (y: 1280) — Engine Bleed & 3D Gizmo, Anchored Comment Pin Popover, Live Paper Daylight Canvas Proof
+ */
+
+// ============================================================================
+// SHARED STAGE CANVAS & OVERLAY MIXINS
+// ============================================================================
+
+style stageRoot {
+  position: relative
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: kt.space5
+  width: 100%
+  height: 100%
+  padding: kt.space7
+  background: kt.bgCanvas
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  overflow: hidden
+}
+
+style artboardCard {
+  position: relative
+  display: flex
+  flexDirection: column
+  gap: kt.space4
+  width: 420px
+  padding: kt.space6
+  radius: kt.radiusLg
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.border }
+  shadow: { x: 0, y: 16px, blur: 40px, color: kt.shadowPanel }
+}
+
+style selectedFrame {
+  border: { width: 1.5px, style: solid, color: kt.accent }
+}
+
+style instanceFrame {
+  border: { width: 1.5px, style: solid, color: kt.prop }
+}
+
+style resizeHandle {
+  position: absolute
+  width: 8px
+  height: 8px
+  radius: kt.radiusXs
+  background: kt.thumbFill
+  border: { width: 1.5px, style: solid, color: kt.accent }
+}
+
+style radiusHandle {
+  position: absolute
+  width: 8px
+  height: 8px
+  radius: kt.radiusPill
+  background: kt.thumbFill
+  border: { width: 1.5px, style: solid, color: kt.accent }
+}
+
+style canvasTag {
+  position: absolute
+  top: -24px
+  left: 0
+  display: inline-flex
+  alignItems: center
+  gap: kt.space2
+  height: 20px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusXs
+  background: kt.accent
+  color: kt.inkOnSolid
+  font: { family: kt.fontSans, size: kt.textSmall, weight: 600 }
+  whiteSpace: nowrap
+}
+
+style dimPill {
+  position: absolute
+  bottom: -26px
+  left: 50%
+  transform: translateX(-50%)
+  display: inline-flex
+  alignItems: center
+  height: 20px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusXs
+  background: kt.bgPill
+  border: { width: 1px, style: solid, color: kt.border }
+  color: kt.inkSecondary
+  font: { family: kt.fontMono, size: kt.textSmall, weight: 500 }
+  whiteSpace: nowrap
+}
+
+style padOverlayTop {
+  position: absolute
+  top: 0
+  left: 0
+  right: 0
+  height: 14px
+  background: kt.accentSoft
+  display: flex
+  alignItems: center
+  justifyContent: center
+}
+
+style padOverlayLeft {
+  position: absolute
+  top: 14px
+  bottom: 14px
+  left: 0
+  width: 14px
+  background: kt.accentSoft
+  display: flex
+  alignItems: center
+  justifyContent: center
+}
+
+style gapZone {
+  display: flex
+  alignItems: center
+  justifyContent: center
+  width: 100%
+  height: 14px
+  radius: kt.radiusXs
+  background: kt.accentSoft
+  border: { width: 1px, style: dashed, color: kt.accentBorder }
+}
+
+style cardItem {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  width: 100%
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style insertBar {
+  display: flex
+  alignItems: center
+  width: 100%
+}
+
+style insertLine {
+  flex: 1
+  height: 2px
+  radius: kt.radiusPill
+  background: kt.accent
+}
+
+style ghostCard {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  width: 340px
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.bgSidecar
+  border: { width: 1.5px, style: solid, color: kt.accent }
+  shadow: { x: 0, y: 18px, blur: 40px, color: kt.shadowOverlay }
+}
+
+style sidePair {
+  display: flex
+  flexDirection: row
+  alignItems: center
+  justifyContent: center
+  gap: kt.space7
+  width: 100%
+}
+
+style smallSurface {
+  position: relative
+  display: flex
+  flexDirection: column
+  gap: kt.space4
+  width: 310px
+  padding: kt.space6
+  radius: kt.radiusLg
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.border }
+  shadow: { x: 0, y: 14px, blur: 32px, color: kt.shadowPanel }
+}
+
+style ghostOrigin {
+  position: relative
+  display: flex
+  alignItems: center
+  justifyContent: center
+  width: 100%
+  height: 52px
+  radius: kt.radiusSm
+  border: { width: 1px, style: dashed, color: kt.borderStrong }
+  background: kt.bgWell
+}
+
+style nudgedBox {
+  position: relative
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  width: 100%
+  height: 52px
+  padding: { x: kt.space5, y: 0 }
+  radius: kt.radiusSm
+  background: kt.bgSidecar
+  border: { width: 1.5px, style: solid, color: kt.accent }
+  shadow: { x: 0, y: 10px, blur: 24px, color: kt.shadowPanel }
+}
+
+style textHighlight {
+  display: inline-flex
+  alignItems: center
+  padding: { x: kt.space2, y: kt.space1 }
+  radius: kt.radiusXs
+  background: kt.accentSoft
+  borderRight: { width: 1.5px, style: solid, color: kt.accent }
+}
+
+style primGrid {
+  display: grid
+  gridTemplateColumns: "1fr 1fr 1fr"
+  gap: kt.space2
+  width: 100%
+}
+
+style primTile {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: kt.space2
+  height: 52px
+  radius: kt.radiusSm
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+  color: kt.inkSecondary
+}
+
+style marqueeBox {
+  position: relative
+  display: flex
+  flexDirection: row
+  alignItems: stretch
+  gap: kt.space5
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.accentSoft
+  border: { width: 1px, style: solid, color: kt.accent }
+}
+
+style miniCard {
+  display: flex
+  flexDirection: column
+  gap: kt.space3
+  width: 156px
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.bgPanel
+  border: { width: 1.5px, style: solid, color: kt.accent }
+}
+
+style bleedOuter {
+  position: relative
+  display: flex
+  alignItems: center
+  justifyContent: center
+  padding: kt.space6
+  radius: kt.radiusLg
+  border: { width: 1px, style: dashed, color: kt.accentBorder }
+  background: kt.accentSoft
+}
+
+style bleedInner {
+  display: flex
+  flexDirection: column
+  gap: kt.space3
+  width: 240px
+  padding: kt.space6
+  radius: kt.radiusMd
+  background: kt.bgPanel
+  border: { width: 1.5px, style: solid, color: kt.accent }
+}
+
+style viewport3d {
+  position: relative
+  display: flex
+  flexDirection: column
+  justifyContent: space-between
+  width: 310px
+  height: 260px
+  padding: kt.space4
+  radius: kt.radiusLg
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.border }
+  overflow: hidden
+}
+
+style pinBadge {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 26px
+  height: 26px
+  radius: kt.radiusPill
+  background: kt.accent
+  color: kt.inkOnSolid
+  font: { family: kt.fontSans, size: kt.textCaption, weight: 600 }
+  shadow: { x: 0, y: 6px, blur: 16px, color: kt.shadowOverlay }
+  flexShrink: 0
+}
+
+style slotDropWell {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: kt.space2
+  width: 100%
+  height: 112px
+  radius: kt.radiusSm
+  background: kt.propSoft
+  border: { width: 1.5px, style: dashed, color: kt.propBorder }
+}
+
+style syncedFrame {
+  display: flex
+  flexDirection: column
+  gap: kt.space3
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.border }
+  shadow: { x: 0, y: 12px, blur: 28px, color: kt.shadowPanel }
+}
+
+style edgeGrabber {
+  position: absolute
+  top: 50%
+  right: -6px
+  transform: translateY(-50%)
+  width: 6px
+  height: 44px
+  radius: kt.radiusPill
+  background: kt.accent
+}
+
+style fileChip {
+  display: inline-flex
+  alignItems: center
+  gap: kt.space3
+  padding: { x: kt.space5, y: kt.space4 }
+  radius: kt.radiusMd
+  background: kt.bgSidecar
+  border: { width: 1.5px, style: dashed, color: kt.accent }
+  shadow: { x: 0, y: 14px, blur: 32px, color: kt.shadowOverlay }
+}
+
+component StageCanvas {
+  render div stage {
+    style extends stageRoot
+    slot children
+  }
+}
+
+component HeroSpacingScene {
+  render div card {
+    style extends artboardCard
+    style extends selectedFrame
+
+    div tag {
+      style extends canvasTag
+      i.IconFrame(size: "xs")
+      text "HeroCard · div"
+    }
+    div corners {
+      style { position: absolute; inset: 0; pointerEvents: none }
+      div hTL { style extends resizeHandle { top: -4px; left: -4px } }
+      div hTR { style extends resizeHandle { top: -4px; right: -4px } }
+      div hBL { style extends resizeHandle { bottom: -4px; left: -4px } }
+      div hBR { style extends resizeHandle { bottom: -4px; right: -4px } }
+      div rTL { style extends radiusHandle { top: 14px; left: 14px } }
+      div rTR { style extends radiusHandle { top: 14px; right: 14px } }
+    }
+
+    div padTop {
+      style extends padOverlayTop
+      a.KitText(role: "mono", tone: "accent") { text "14" }
+    }
+    div padLeft {
+      style extends padOverlayLeft
+      a.KitText(role: "mono", tone: "accent") { text "14" }
+    }
+
+    div row1 {
+      style extends cardItem
+      div c1 {
+        style extends a.col { gap: kt.space1 }
+        a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Morning Light" }
+        a.KitText(role: "caption", tone: "muted") { text "Chapter 01 · Interactive Scene" }
+      }
+      a.KitBadge(tone: "accent") { text "14px" }
+    }
+
+    div gapIndicator {
+      style extends gapZone
+      a.KitText(role: "mono", tone: "accent") { text "gap · 8" }
+    }
+
+    div row2 {
+      style extends cardItem
+      a.KitText(role: "body", tone: "secondary") { text "Direct spacing, radius & resize handles" }
+      a.KitButton(tone: "accent", size: "xs") { text "Open" }
+    }
+
+    div dim {
+      style extends dimPill
+      text "420 × 214"
+    }
+  }
+}
+
+// ============================================================================
+// ROW 1 · SELECTION, SPACING HANDLES, FLEXBOX REORDER, RELATIVE NUDGE & TEXT
+// ============================================================================
+
+/**
+ * 01 · Selection Box, Resize Handles, Corner Radius Dots & Interactive Padding/Gap Guides
+ * @frame(x: 40, y: 40, width: 760, height: 540)
+ */
+public component W03_01_SelectionAndSpacingHandles {
+  render StageCanvas {
+    HeroSpacingScene
+    kit.KitBottomDock
+  }
+}
+
+/**
+ * 02 · Flexbox Drag-to-Reorder (Respecting Auto-Layout Flow + Crisp Drop Insertion Bar)
+ * @frame(x: 860, y: 40, width: 760, height: 540)
+ */
+public component W03_02_FlexboxDragReorder {
+  render StageCanvas {
+    div stack {
+      style extends artboardCard { border: { width: 1px, style: dashed, color: kt.accentBorder } }
+      div tag {
+        style extends canvasTag { background: kt.bgSidecar; color: kt.accent; border: { width: 1px, style: solid, color: kt.accentBorder } }
+        i.IconLayers(size: "xs")
+        text "HeroStack · Col"
+      }
+      div item1 {
+        style extends cardItem
+        a.KitText(role: "body", tone: "primary", weight: "medium") { text "1 · Header" }
+        a.KitText(role: "mono", tone: "faint") { text "Fill" }
+      }
+      div dropIndicator {
+        style extends insertBar
+        a.KitDot(tone: "accent")
+        div line { style extends insertLine }
+        a.KitDot(tone: "accent")
+      }
+      div item2 {
+        style extends cardItem
+        a.KitText(role: "body", tone: "primary", weight: "medium") { text "2 · Media Frame" }
+        a.KitText(role: "mono", tone: "faint") { text "240px" }
+      }
+      div item3 {
+        style extends cardItem { opacity: 0.35; border: { width: 1px, style: dashed, color: kt.borderStrong } }
+        a.KitText(role: "body", tone: "muted") { text "3 · Action Row" }
+      }
+    }
+    div lifted {
+      style extends ghostCard
+      div lCopy {
+        style extends a.row
+        i.IconPointer(size: "xs")
+        a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Action Row" }
+      }
+      a.KitBadge(tone: "accent") { text "Insert #2" }
+    }
+  }
+}
+
+/**
+ * 03 · Relative Nudge Offset (`Δx / Δy` in Flow) & Double-Click Inline Text Editing Bar
+ * @frame(x: 1680, y: 40, width: 760, height: 540)
+ */
+public component W03_03_RelativeNudgeAndInlineText {
+  render StageCanvas {
+    div pair {
+      style extends sidePair
+
+      // Left: Relative Position Nudge inside Auto-Layout
+      div nudgeCard {
+        style extends smallSurface
+        a.KitText(role: "micro", tone: "faint") { text "RELATIVE NUDGE" }
+        div origin {
+          style extends ghostOrigin
+          a.KitText(role: "mono", tone: "faint") { text "Flow origin (0, 0)" }
+        }
+        div nudged {
+          style extends nudgedBox
+          a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Badge Pill" }
+          a.KitBadge(tone: "accent") { text "+12, -6" }
+        }
+        div nFoot {
+          style extends a.rowBetween
+          a.KitText(role: "mono", tone: "muted") { text "relative · flow intact" }
+          a.KitButton(tone: "subtle", size: "xs") { text "Reset" }
+        }
+      }
+
+      // Right: Inline Text Editing + Floating Text Toolbar
+      div textCol {
+        style extends a.col { alignItems: center }
+        kit.KitFloatingPill {
+          a.KitText(role: "caption", tone: "primary", weight: "medium") { text "Geist" }
+          a.KitText(role: "caption", tone: "secondary") { text "600" }
+          a.KitText(role: "mono", tone: "primary") { text "18" }
+          a.KitIconButton(size: "xs", tone: "active") { i.IconAlignLeft(size: "xs") }
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconAlignCenter(size: "xs") }
+          a.KitSwatch(tone: "accent")
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconDiamond(size: "xs") }
+        }
+        div textCard {
+          style extends smallSurface
+          style extends selectedFrame
+          div tLine {
+            style extends a.row { gap: kt.space2 }
+            a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Morning" }
+            span hl {
+              style extends textHighlight
+              a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Light" }
+            }
+          }
+          a.KitText(role: "caption", tone: "muted") { text "Double-click any text node to edit in place." }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 2 · QUICK-INSERT (`+`/`I`), CANVAS CONTEXT MENU & MULTI-SELECT MARQUEE
+// ============================================================================
+
+/**
+ * 04 · Quick-Insert Floating Palette (`+` / `I`) — Zero-AI Primitives, Components & Engines
+ * @frame(x: 40, y: 660, width: 760, height: 540)
+ */
+public component W03_04_QuickInsertPalette {
+  render StageCanvas {
+    div popWrap {
+      style { width: 320px }
+      kit.KitDropdown {
+        inp.KitInput(state: "focused") {
+          insert leading { i.IconSearch(size: "xs") }
+          text "Insert element or component…"
+          insert trailing { a.KitKbd { text "I" } }
+        }
+        kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "PRIMITIVES" } }
+        div pGrid {
+          style extends primGrid
+          div p1 {
+            style extends primTile { border: { width: 1px, style: solid, color: kt.accentBorder }; background: kt.accentSoft; color: kt.accent }
+            i.IconFrame(size: "sm")
+            a.KitText(role: "small", tone: "accent", weight: "medium") { text "Frame" }
+          }
+          div p2 {
+            style extends primTile
+            i.IconType(size: "sm")
+            a.KitText(role: "small", tone: "secondary") { text "Text" }
+          }
+          div p3 {
+            style extends primTile
+            i.IconImage(size: "sm")
+            a.KitText(role: "small", tone: "secondary") { text "Image" }
+          }
+          div p4 {
+            style extends primTile
+            i.IconBox(size: "sm")
+            a.KitText(role: "small", tone: "secondary") { text "Stack" }
+          }
+          div p5 {
+            style extends primTile
+            i.IconSlot(size: "sm")
+            a.KitText(role: "small", tone: "secondary") { text "Slot" }
+          }
+          div p6 {
+            style extends primTile
+            i.IconEngine(size: "sm")
+            a.KitText(role: "small", tone: "secondary") { text "Engine" }
+          }
+        }
+        kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "COMPONENTS" } }
+        kit.KitMenuItem {
+          insert icon { i.IconComponent(size: "xs") }
+          insert label { a.KitText(role: "caption", tone: "prop") { text "HeroCard" } }
+          insert trailing { a.KitText(role: "small", tone: "muted") { text "components" } }
+        }
+        kit.KitMenuItem {
+          insert icon { i.IconComponent(size: "xs") }
+          insert label { a.KitText(role: "caption", tone: "prop") { text "KitButton" } }
+          insert trailing { a.KitText(role: "small", tone: "muted") { text "kit-atoms" } }
+        }
+      }
+    }
+    kit.KitBottomDock
+  }
+}
+
+/**
+ * 05 · Canvas Right-Click Context Menu on Component Instance (`ActionButton`)
+ * @frame(x: 860, y: 660, width: 760, height: 540)
+ */
+public component W03_05_CanvasContextMenu {
+  render StageCanvas {
+    div pair {
+      style extends sidePair
+      div inst {
+        style extends smallSurface { width: 240px }
+        style extends instanceFrame
+        div iTag {
+          style extends canvasTag { background: kt.prop }
+          i.IconComponent(size: "xs")
+          text "ActionButton"
+        }
+        a.KitButton(tone: "accent", size: "md") { text "Open Chapter" }
+      }
+      div menuWrap {
+        style { width: 228px }
+        kit.KitDropdown {
+          kit.KitMenuItem {
+            insert icon { i.IconDiamond(size: "xs") }
+            insert label { text "Go to main" }
+          }
+          kit.KitMenuItem {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "Swap component…" }
+          }
+          a.KitDivider
+          kit.KitMenuItem(tone: "active") {
+            insert icon { i.IconBox(size: "xs") }
+            insert label { text "Wrap in Stack" }
+            insert trailing { a.KitKbd { text "⌘G" } }
+          }
+          kit.KitMenuItem {
+            insert icon { i.IconCopy(size: "xs") }
+            insert label { text "Duplicate" }
+            insert trailing { a.KitKbd { text "⌘D" } }
+          }
+          kit.KitMenuItem {
+            insert icon { i.IconLink(size: "xs") }
+            insert label { text "Copy style" }
+            insert trailing { a.KitKbd { text "⌥⌘C" } }
+          }
+          a.KitDivider
+          kit.KitMenuItem {
+            insert icon { i.IconUndo(size: "xs") }
+            insert label { text "Detach instance" }
+          }
+          kit.KitMenuItem(tone: "danger") {
+            insert icon { i.IconTrash(size: "xs") }
+            insert label { text "Delete" }
+            insert trailing { a.KitKbd { text "⌫" } }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 06 · Multi-Select Marquee Drag, Equal-Spacing Smart Guides & Floating Align Bar
+ * @frame(x: 1680, y: 660, width: 760, height: 540)
+ */
+public component W03_06_MultiSelectMarqueeAndAlign {
+  render StageCanvas {
+    kit.KitFloatingPill {
+      a.KitBadge(tone: "accent") { text "3 selected" }
+      a.KitIconButton(size: "xs", tone: "ghost") { i.IconAlignLeft(size: "xs") }
+      a.KitIconButton(size: "xs", tone: "active") { i.IconAlignCenter(size: "xs") }
+      a.KitIconButton(size: "xs", tone: "ghost") { i.IconAlignRight(size: "xs") }
+      a.KitButton(tone: "subtle", size: "xs", shape: "pill") { text "Distribute" }
+      a.KitButton(tone: "accent", size: "xs", shape: "pill") { text "Stack" }
+    }
+    div marquee {
+      style extends marqueeBox
+      div m1 {
+        style extends miniCard
+        a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Card 01" }
+        a.KitText(role: "small", tone: "muted") { text "156 × 92" }
+      }
+      div m2 {
+        style extends miniCard
+        a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Card 02" }
+        a.KitText(role: "small", tone: "muted") { text "156 × 92" }
+      }
+      div m3 {
+        style extends miniCard
+        a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Card 03" }
+        a.KitText(role: "small", tone: "muted") { text "156 × 92" }
+      }
+    }
+    div guides {
+      style extends a.row { gap: kt.space8 }
+      a.KitBadge(tone: "accent") { text "14px" }
+      a.KitBadge(tone: "accent") { text "14px" }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 3 · ENGINE GUIDES (BLEED & 3D GIZMO), COMMENT PIN & DAYLIGHT STAGE PROOF
+// ============================================================================
+
+/**
+ * 07 · Cross-Engine On-Canvas Guides — Mounted Shader Bleed Box (Left) & 3D Viewport Gizmo (Right)
+ * @frame(x: 40, y: 1280, width: 760, height: 540)
+ */
+public component W03_07_EngineBleedAnd3DGizmo {
+  render StageCanvas {
+    div pair {
+      style extends sidePair
+
+      // Left: Mounted Wrapper Bleed Extent Guide (`liquid-glass`, 14px bleed)
+      div bleedWrap {
+        style extends a.col { alignItems: center; gap: kt.space3 }
+        div outer {
+          style extends bleedOuter
+          div inner {
+            style extends bleedInner
+            a.KitText(role: "body", tone: "primary", weight: "semibold") { text "HeroCard" }
+            a.KitText(role: "caption", tone: "muted") { text "liquid-glass · 14px bleed" }
+          }
+        }
+        a.KitBadge(tone: "neutral") { text "Bleed extent · 14px" }
+      }
+
+      // Right: 3D Viewport Transform Gizmo (`ObsidianMonolith`)
+      div vp {
+        style extends viewport3d
+        div vpTop {
+          style extends a.rowBetween
+          a.KitBadge(tone: "neutral") { text "ObsidianMonolith" }
+          a.KitSegmentBar {
+            a.KitSegmentItem(active: true) { text "Move" }
+            a.KitSegmentItem { text "Rot" }
+            a.KitSegmentItem { text "Scale" }
+          }
+        }
+        svg gizmo(viewBox: "0 0 280 150", fill: "none") {
+          style { width: 100%; height: 150px }
+          path floor1(d: "M 30 116 L 140 84 L 250 116 L 140 144 Z", stroke: "rgba(255,255,255,0.08)", stroke-width: "1")
+          path mono(d: "M 118 46 L 162 46 L 168 112 L 112 112 Z", fill: "rgba(133,174,209,0.14)", stroke: "#85aed1", stroke-width: "1.4")
+          path axisY(d: "M 140 78 L 140 24", stroke: "#eef2f6", stroke-width: "1.6", stroke-linecap: "round")
+          path axisX(d: "M 140 78 L 194 90", stroke: "#85aed1", stroke-width: "1.6", stroke-linecap: "round")
+          path axisZ(d: "M 140 78 L 96 98", stroke: "#84909e", stroke-width: "1.6", stroke-linecap: "round")
+          circle gCtr(cx: "140", cy: "78", r: "4", fill: "#eef2f6", stroke: "#151920", stroke-width: "1.5")
+        }
+        div vpBot {
+          style extends a.rowBetween
+          a.KitText(role: "mono", tone: "muted") { text "0.0, 1.4, -2.5" }
+          a.KitBadge(tone: "neutral") { text "World" }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 08 · Anchored Canvas Comment Pin (`C`) & Participant-Neutral Thread Popover
+ * @frame(x: 860, y: 1280, width: 760, height: 540)
+ */
+public component W03_08_CommentPinPopover {
+  render StageCanvas {
+    div pair {
+      style extends sidePair
+      div targetCard {
+        style extends smallSurface { width: 260px }
+        div pinRow {
+          style extends a.rowBetween
+          a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Morning Light" }
+          span pin {
+            style extends pinBadge
+            text "M"
+          }
+        }
+        a.KitText(role: "caption", tone: "muted") { text "Pinned directly to HeroCard" }
+        a.KitButton(tone: "subtle", size: "xs") { text "Open Chapter" }
+      }
+      kit.KitSidecar {
+        insert title {
+          i.IconComment(size: "xs")
+          a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "HeroCard · Thread" }
+        }
+        insert close {
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconCheck(size: "xs") }
+        }
+        chat.KitUserMessage {
+          text "Tighten the card padding to 14px and try a softer hover lift."
+        }
+        chat.KitAgentMessage {
+          text "Updated padding to space6 (14px) and added a 220ms spring lift on Hover."
+        }
+        insert footer {
+          kit.KitPanelFooter {
+            insert left { a.KitText(role: "small", tone: "muted") { text "Reply…" } }
+            insert right { a.KitIconButton(size: "xs", tone: "accent") { i.IconSend(size: "xs") } }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 09 · Live Paper Daylight (`mode: kt.daylight`) Canvas Manipulation Proof
+ * @frame(x: 1680, y: 1280, width: 760, height: 540)
+ */
+public component W03_09_CanvasDaylightProof {
+  render div stage(mode: kt.daylight) {
+    style extends stageRoot
+    HeroSpacingScene
+    kit.KitBottomDock
+  }
+}
+
+// ============================================================================
+// ROW 4 · SLOT DROP-ZONE, SYNCED BREAKPOINT ARTBOARDS & EXTERNAL FILE DROP
+// ============================================================================
+
+/**
+ * 10 · Direct Slot Drop-Zone on a Component Instance (`slot · media`)
+ * @frame(x: 40, y: 1900, width: 760, height: 540)
+ */
+public component W03_10_SlotDropZone {
+  render StageCanvas {
+    div card {
+      style extends artboardCard
+      style extends instanceFrame
+      div iTag {
+        style extends canvasTag { background: kt.prop }
+        i.IconComponent(size: "xs")
+        text "HeroCard"
+      }
+      div head {
+        style extends a.rowBetween
+        a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Morning Light" }
+        a.KitBadge(tone: "prop") { text "slot · media" }
+      }
+      div slotWell {
+        style extends slotDropWell
+        i.IconSlot(size: "md")
+        a.KitText(role: "caption", tone: "prop", weight: "semibold") { text "Drop into slot · media" }
+        a.KitText(role: "small", tone: "muted") { text "Replaces fallback" }
+      }
+      div foot {
+        style extends a.rowBetween
+        a.KitButton(tone: "subtle", size: "xs") { text "Reset fallback" }
+        a.KitButton(tone: "accent", size: "xs") { text "Open" }
+      }
+    }
+    div dragged {
+      style extends ghostCard { width: 220px }
+      div dLeft {
+        style extends a.row
+        i.IconImage(size: "xs")
+        a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "dawn-ridge.png" }
+      }
+      a.KitBadge(tone: "prop") { text "Insert" }
+    }
+  }
+}
+
+/**
+ * 11 · Artboard Breakpoint Edge Resize (`≤ 640px · Phone`) & Multi-Breakpoint Synced Artboards
+ * @frame(x: 860, y: 1900, width: 760, height: 540)
+ */
+public component W03_11_BreakpointEdgeAndSyncedArtboards {
+  render StageCanvas {
+    div pair {
+      style extends sidePair
+
+      // Left: Resizing artboard right edge across `Phone` trigger threshold
+      div desk {
+        style extends syncedFrame { position: relative; width: 260px; height: 280px; border: { width: 1.5px, style: solid, color: kt.accent } }
+        div tag1 {
+          style extends canvasTag
+          text "HomeScreen · 624 × 800"
+        }
+        div grab { style extends edgeGrabber }
+        div trigBar {
+          style extends a.rowBetween
+          a.KitBadge(tone: "prop") { text "⚡ Phone active" }
+          a.KitText(role: "mono", tone: "accent") { text "≤ 640px" }
+        }
+        div b1 {
+          style extends cardItem
+          a.KitText(role: "caption", tone: "primary", weight: "medium") { text "NavBar (Compact)" }
+        }
+        div b2 {
+          style extends cardItem
+          a.KitText(role: "caption", tone: "secondary") { text "HeroCard · 1 col" }
+        }
+      }
+
+      // Middle: Synced Phone 390 artboard
+      div phone {
+        style extends syncedFrame { position: relative; width: 170px; height: 280px }
+        div tag2 {
+          style extends canvasTag { background: kt.bgSidecar; color: kt.inkSecondary; border: { width: 1px, style: solid, color: kt.border } }
+          text "Phone · 390"
+        }
+        div p1 {
+          style extends cardItem
+          a.KitText(role: "small", tone: "primary") { text "NavBar" }
+        }
+        div p2 {
+          style extends cardItem
+          a.KitText(role: "small", tone: "muted") { text "HeroCard" }
+        }
+      }
+
+      // Right: Synced Paper Daylight artboard side-by-side (`mode: kt.daylight`)
+      div day(mode: kt.daylight) {
+        style extends syncedFrame { position: relative; width: 170px; height: 280px }
+        div tag3 {
+          style extends canvasTag { background: kt.bgPanel; color: kt.inkPrimary; border: { width: 1px, style: solid, color: kt.border } }
+          text "Daylight"
+        }
+        div d1 {
+          style extends cardItem
+          a.KitText(role: "small", tone: "primary") { text "NavBar" }
+        }
+        div d2 {
+          style extends cardItem
+          a.KitText(role: "small", tone: "muted") { text "HeroCard" }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 12 · External File Drop Menu (Finder → Canvas: Embed, Fill, Extract Tokens or Engine Import)
+ * @frame(x: 1680, y: 1900, width: 760, height: 540)
+ */
+public component W03_12_ExternalFileDropMenu {
+  render StageCanvas {
+    div pair {
+      style extends sidePair
+      div chip {
+        style extends fileChip
+        i.IconImage(size: "md")
+        div cCopy {
+          style extends a.col { gap: kt.space1 }
+          a.KitText(role: "body", tone: "primary", weight: "semibold") { text "dawn-poster.png" }
+          a.KitText(role: "mono", tone: "muted") { text "2400 × 1600 · 1.8 MB" }
+        }
+      }
+      div menuWrap {
+        style { width: 228px }
+        kit.KitDropdown {
+          kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "DROP ACTION" } }
+          kit.KitMenuItem(tone: "active") {
+            insert icon { i.IconImage(size: "xs") }
+            insert label { text "Embed Image Layer" }
+          }
+          kit.KitMenuItem {
+            insert icon { a.KitSwatch(tone: "accent") }
+            insert label { text "Set as Frame Fill" }
+          }
+          kit.KitMenuItem {
+            insert icon { i.IconToken(size: "xs") }
+            insert label { text "Extract Palette Tokens" }
+          }
+          a.KitDivider
+          kit.KitMenuItem {
+            insert icon { i.IconEngine(size: "xs") }
+            insert label { text "Import to Brushwork" }
+          }
+        }
+      }
+    }
+  }
+}

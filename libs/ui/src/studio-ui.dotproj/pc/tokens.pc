@@ -1,65 +1,116 @@
 target any
 
 /**
- * Light color theme — high-contrast editorial paper surfaces and crisp ink.
+ * Paper Daylight light color theme — crisp luminous editorial surfaces and slate ink.
  */
 public variant light
 
 /**
- * Compact density mode — tightens IBM Carbon spacing tokens across panels and rows.
+ * Warm Atelier dark theme — tactile warm charcoal & amber craft.
+ */
+public variant atelier
+
+/**
+ * Compact density mode — tightens spacing and control rhythm across panels and rows.
  */
 public variant compact
 
 /**
- * Monochrome Geist + Semantic Accent Design Tokens for Dotwork Studio.
- * Portable across Web (`paperclip-html`), GPU Skins, Brushwork, and SwiftUI.
+ * Canonical Dotwork Studio Design Tokens (Obsidian Slate-Steel default + Paper Daylight + Warm Atelier).
+ * Single `:root` token source shared across all `@dotwork/ui` primitives, Kit components, and Studio shells.
  */
 public token {
-  bg: #0a0a0d
-  panel: #0d0f14
-  panelStrong: #12151c
-  panelHover: rgba(236, 235, 230, 0.055)
-  surface: #121216
-  surfaceHover: #1c1c22
-  glass: rgba(16, 16, 20, 0.9)
-  panelGlass: rgba(15, 16, 21, 0.72)
-  tintSubtle: rgba(255, 255, 255, 0.035)
-  tintHover: rgba(255, 255, 255, 0.08)
+  // Core Surface Ladder (Legacy + Canonical Kit aliases harmonized to Obsidian Slate-Steel)
+  bg: #0f1216
+  panel: #151920
+  panelStrong: #12161c
+  panelHover: rgba(255, 255, 255, 0.06)
+  surface: #181d26
+  surfaceHover: #1f2530
+  glass: rgba(21, 25, 32, 0.95)
+  panelGlass: #151920
+  tintSubtle: rgba(255, 255, 255, 0.045)
+  tintHover: rgba(255, 255, 255, 0.085)
   tintActive: rgba(255, 255, 255, 0.13)
-  tintBorder: rgba(255, 255, 255, 0.18)
-  border: #24242c
-  borderStrong: #343440
-  ink: #f3f2ed
-  inkDim: rgba(240, 239, 233, 0.56)
-  prose: #d4d3ce
-  muted: #8d8c88
-  faint: #5f5e5a
-  ivory: #f2f0e8
-  ivoryInk: #101217
+  tintBorder: rgba(255, 255, 255, 0.16)
+  border: rgba(255, 255, 255, 0.1)
+  borderStrong: rgba(255, 255, 255, 0.16)
+  ink: #eef2f6
+  inkDim: rgba(238, 242, 246, 0.56)
+  prose: #b8c2ce
+  muted: #84909e
+  faint: #636f7d
+  ivory: #eef2f6
+  ivoryInk: #11151a
 
-  componentInk: #e9d5ff
-  instanceInk: #dfc3ff
-  slotBlue: #6095ff
-  slotText: #bfdbfe
-  canvasGreen: #6ee7b7
-  successInk: #6ee7b7
-  warnInk: #fbbf24
-  danger: #eb6f7c
-  dangerInk: #fca5a5
-  dangerBg: rgba(224, 92, 92, 0.22)
+  componentInk: #c2ade0
+  instanceInk: #c2ade0
+  slotBlue: #85aed1
+  slotText: #a8cbe8
+  canvasGreen: #6ec49c
+  successInk: #6ec49c
+  warnInk: #d8b577
+  danger: #e87c7c
+  dangerInk: #f3a1a1
+  dangerBg: rgba(232, 124, 124, 0.14)
 
-  accent: #818cf8
-  accentSoft: rgba(129, 140, 248, 0.14)
-  accentSoftHover: rgba(129, 140, 248, 0.22)
-  accentBorder: rgba(129, 140, 248, 0.44)
-  accentBorderStrong: rgba(129, 140, 248, 0.64)
-  accentGlow: rgba(129, 140, 248, 0.24)
+  accent: #85aed1
+  accentSoft: rgba(133, 174, 209, 0.14)
+  accentSoftHover: rgba(133, 174, 209, 0.22)
+  accentBorder: rgba(133, 174, 209, 0.36)
+  accentBorderStrong: rgba(133, 174, 209, 0.56)
+  accentGlow: rgba(133, 174, 209, 0.2)
+
+  // Canonical Kit Semantic Surfaces, Shadows & Provenance Tokens
+  bgCanvas: #0f1216
+  bgPanel: #151920
+  bgPanelSubtle: #12161c
+  bgSidecar: #181d26
+  bgPill: rgba(21, 25, 32, 0.95)
+  bgWell: rgba(255, 255, 255, 0.045)
+  bgWellHover: rgba(255, 255, 255, 0.085)
+  bgWellActive: rgba(255, 255, 255, 0.13)
+  bgBackdrop: rgba(6, 8, 12, 0.56)
+
+  borderHairline: rgba(255, 255, 255, 0.075)
+  shadowPanel: rgba(0, 0, 0, 0.42)
+  shadowOverlay: rgba(0, 0, 0, 0.58)
+
+  inkPrimary: #eef2f6
+  inkSecondary: #b8c2ce
+  inkMuted: #84909e
+  inkFaint: #636f7d
+  inkOnSolid: #11151a
+  thumbFill: #f6f8fb
+  thumbBorder: #151920
+
+  prop: #c2ade0
+  propSoft: rgba(194, 173, 224, 0.14)
+  propBorder: rgba(194, 173, 224, 0.34)
+
+  motion: #88ccb8
+  motionSoft: rgba(136, 204, 184, 0.14)
+  motionBorder: rgba(136, 204, 184, 0.32)
+
+  warn: #d8b577
+  warnSoft: rgba(216, 181, 119, 0.14)
+  warnBorder: rgba(216, 181, 119, 0.34)
+
+  live: #6ec49c
+  liveSoft: rgba(110, 196, 156, 0.14)
+
+  dangerSoft: rgba(232, 124, 124, 0.14)
+  dangerBorder: rgba(232, 124, 124, 0.34)
 }
 
 /**
- * IBM Carbon 2x Grid Spacing Scale (2, 4, 8, 12, 16, 24, 32, 40, 48px)
+ * Typography, Spacing, Chrome Geometry & Radii Scale
  */
 public token {
+  fontSans: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif
+  fontMono: "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, monospace
+
+  // Legacy Carbon spacing tokens preserved for existing views
   space01: 2px
   space02: 4px
   space03: 8px
@@ -70,62 +121,218 @@ public token {
   space08: 40px
   space09: 48px
 
-  space1: 4px
-  space2: 8px
-  space3: 12px
-  radiusPanel: 0px
-  radiusRow: 7px
-  radiusSm: 5px
-  radiusMd: 8px
-  radiusPill: 999px
-  leftWidth: 280px
+  // Canonical Studio UI Kit 9-step spacing scale
+  space1: 2px
+  space2: 4px
+  space3: 6px
+  space4: 8px
+  space5: 11px
+  space6: 14px
+  space7: 20px
+  space8: 24px
+  space9: 34px
+
+  // Control heights & panel geometry
+  controlXs: 22px
+  controlSm: 26px
+  controlMd: 32px
+  controlLg: 40px
+
+  panelHeadH: 42px
+  panelTabH: 36px
+  panelFootH: 36px
+  leftPanelW: 256px
+  rightPanelW: 280px
+  sidecarW: 274px
+  fieldLabelW: 56px
+
+  leftWidth: 256px
   rightWidth: 280px
-  inset: 12px
+  inset: 14px
+
+  // Radii ladder
+  radiusPanel: 14px
+  radiusRow: 6px
+  radiusXs: 4px
+  radiusSm: 6px
+  radiusInput: 7px
+  radiusMd: 12px
+  radiusLg: 14px
+  radiusPill: 999px
+
+  // Typography sizes
   text2xs: 10px
-  textXs: 11.5px
+  textXs: 11px
   textSm: 12px
+  textMicro: 9.5px
+  textSmall: 10px
+  textCaption: 11px
+  textBody: 12px
+  textTitle: 14px
 }
 
 token variant light {
-  bg: #f0f1f4
+  bg: #e7ebf0
   panel: #ffffff
-  panelStrong: #f5f6f8
+  panelStrong: #f5f7fa
   panelHover: rgba(15, 23, 42, 0.05)
-  surface: #f6f7f9
-  surfaceHover: #ebedf2
-  glass: rgba(255, 255, 255, 0.97)
-  panelGlass: rgba(255, 255, 255, 0.96)
-  tintSubtle: rgba(15, 23, 42, 0.035)
-  tintHover: rgba(15, 23, 42, 0.065)
-  tintActive: rgba(15, 23, 42, 0.11)
-  tintBorder: rgba(15, 23, 42, 0.16)
-  border: rgba(15, 23, 42, 0.09)
-  borderStrong: rgba(15, 23, 42, 0.16)
-  ink: #0f172a
-  inkDim: rgba(15, 23, 42, 0.56)
-  prose: #334155
-  muted: #64748b
-  faint: #94a3b8
-  ivory: #0f172a
+  surface: #ffffff
+  surfaceHover: #eff2f6
+  glass: rgba(255, 255, 255, 0.96)
+  panelGlass: #ffffff
+  tintSubtle: rgba(15, 23, 42, 0.045)
+  tintHover: rgba(15, 23, 42, 0.085)
+  tintActive: rgba(15, 23, 42, 0.13)
+  tintBorder: rgba(15, 23, 42, 0.18)
+  border: rgba(15, 23, 42, 0.11)
+  borderStrong: rgba(15, 23, 42, 0.18)
+  ink: #11161f
+  inkDim: rgba(17, 22, 31, 0.56)
+  prose: #3d4756
+  muted: #677282
+  faint: #8e99a8
+  ivory: #11161f
   ivoryInk: #ffffff
 
-  componentInk: #6d28d9
-  instanceInk: #7c3aed
-  slotBlue: #2563eb
-  slotText: #1d4ed8
-  canvasGreen: #059669
-  successInk: #059669
-  warnInk: #b45309
-  danger: #dc2626
-  dangerInk: #dc2626
-  dangerBg: rgba(220, 38, 38, 0.12)
+  componentInk: #7348b8
+  instanceInk: #7348b8
+  slotBlue: #2c669e
+  slotText: #2c669e
+  canvasGreen: #158056
+  successInk: #158056
+  warnInk: #a66c12
+  danger: #c43636
+  dangerInk: #c43636
+  dangerBg: rgba(196, 54, 54, 0.11)
 
-  accent: #4f46e5
-  accentSoft: rgba(79, 70, 229, 0.1)
-  accentSoftHover: rgba(79, 70, 229, 0.16)
-  accentBorder: rgba(79, 70, 229, 0.36)
-  accentBorderStrong: rgba(79, 70, 229, 0.56)
-  accentGlow: rgba(79, 70, 229, 0.2)
+  accent: #2c669e
+  accentSoft: rgba(44, 102, 158, 0.11)
+  accentSoftHover: rgba(44, 102, 158, 0.17)
+  accentBorder: rgba(44, 102, 158, 0.34)
+  accentBorderStrong: rgba(44, 102, 158, 0.52)
+  accentGlow: rgba(44, 102, 158, 0.18)
+
+  bgCanvas: #e7ebf0
+  bgPanel: #ffffff
+  bgPanelSubtle: #f5f7fa
+  bgSidecar: #ffffff
+  bgPill: rgba(255, 255, 255, 0.96)
+  bgWell: rgba(15, 23, 42, 0.045)
+  bgWellHover: rgba(15, 23, 42, 0.085)
+  bgWellActive: rgba(15, 23, 42, 0.13)
+  bgBackdrop: rgba(15, 23, 42, 0.24)
+
+  borderHairline: rgba(15, 23, 42, 0.07)
+  shadowPanel: rgba(15, 23, 42, 0.1)
+  shadowOverlay: rgba(15, 23, 42, 0.18)
+
+  inkPrimary: #11161f
+  inkSecondary: #3d4756
+  inkMuted: #677282
+  inkFaint: #8e99a8
+  inkOnSolid: #ffffff
+  thumbFill: #ffffff
+  thumbBorder: rgba(15, 23, 42, 0.22)
+
+  prop: #7348b8
+  propSoft: rgba(115, 72, 184, 0.11)
+  propBorder: rgba(115, 72, 184, 0.32)
+
+  motion: #0f6b50
+  motionSoft: rgba(15, 107, 80, 0.11)
+  motionBorder: rgba(15, 107, 80, 0.32)
+
+  warn: #a66c12
+  warnSoft: rgba(166, 108, 18, 0.11)
+  warnBorder: rgba(166, 108, 18, 0.32)
+
+  live: #158056
+  liveSoft: rgba(21, 128, 86, 0.12)
+
+  dangerSoft: rgba(196, 54, 54, 0.11)
+  dangerBorder: rgba(196, 54, 54, 0.32)
+}
+
+token variant atelier {
+  bg: #12100e
+  panel: #191613
+  panelStrong: #151210
+  panelHover: rgba(255, 244, 228, 0.06)
+  surface: #1e1a16
+  surfaceHover: #27221d
+  glass: rgba(25, 22, 19, 0.96)
+  panelGlass: #191613
+  tintSubtle: rgba(255, 244, 228, 0.05)
+  tintHover: rgba(255, 244, 228, 0.09)
+  tintActive: rgba(255, 244, 228, 0.14)
+  tintBorder: rgba(255, 242, 222, 0.18)
+  border: rgba(255, 242, 222, 0.11)
+  borderStrong: rgba(255, 242, 222, 0.18)
+  ink: #f4efe6
+  inkDim: rgba(244, 239, 230, 0.56)
+  prose: #cabfa9
+  muted: #8f8577
+  faint: #696054
+  ivory: #f4efe6
+  ivoryInk: #171310
+
+  componentInk: #ceb1e6
+  instanceInk: #ceb1e6
+  slotBlue: #dfa066
+  slotText: #f0c292
+  canvasGreen: #7ec99e
+  successInk: #7ec99e
+  warnInk: #e0be6c
+  danger: #eb847c
+  dangerInk: #f5a69f
+  dangerBg: rgba(235, 132, 124, 0.15)
+
+  accent: #dfa066
+  accentSoft: rgba(223, 160, 102, 0.15)
+  accentSoftHover: rgba(223, 160, 102, 0.22)
+  accentBorder: rgba(223, 160, 102, 0.38)
+  accentBorderStrong: rgba(223, 160, 102, 0.56)
+  accentGlow: rgba(223, 160, 102, 0.22)
+
+  bgCanvas: #12100e
+  bgPanel: #191613
+  bgPanelSubtle: #151210
+  bgSidecar: #1e1a16
+  bgPill: rgba(25, 22, 19, 0.96)
+  bgWell: rgba(255, 244, 228, 0.05)
+  bgWellHover: rgba(255, 244, 228, 0.09)
+  bgWellActive: rgba(255, 244, 228, 0.14)
+  bgBackdrop: rgba(8, 6, 4, 0.62)
+
+  borderHairline: rgba(255, 242, 222, 0.08)
+  shadowPanel: rgba(0, 0, 0, 0.48)
+  shadowOverlay: rgba(0, 0, 0, 0.64)
+
+  inkPrimary: #f4efe6
+  inkSecondary: #cabfa9
+  inkMuted: #8f8577
+  inkFaint: #696054
+  inkOnSolid: #171310
+  thumbFill: #faf5ec
+  thumbBorder: #191613
+
+  prop: #ceb1e6
+  propSoft: rgba(206, 177, 230, 0.15)
+  propBorder: rgba(206, 177, 230, 0.35)
+
+  motion: #8fc7a8
+  motionSoft: rgba(143, 199, 168, 0.14)
+  motionBorder: rgba(143, 199, 168, 0.34)
+
+  warn: #e0be6c
+  warnSoft: rgba(224, 190, 108, 0.15)
+  warnBorder: rgba(224, 190, 108, 0.36)
+
+  live: #7ec99e
+  liveSoft: rgba(126, 201, 158, 0.15)
+
+  dangerSoft: rgba(235, 132, 124, 0.15)
+  dangerBorder: rgba(235, 132, 124, 0.36)
 }
 
 token variant compact {
@@ -135,7 +342,9 @@ token variant compact {
   space05: 12px
   space06: 18px
   space07: 24px
-  space1: 3px
-  space2: 6px
-  space3: 9px
+  space4: 6px
+  space5: 8px
+  space6: 12px
+  controlSm: 24px
+  controlMd: 28px
 }

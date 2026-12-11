@@ -4,7 +4,9 @@ import {
   AttentionOverlay,
   BadgePill,
   ComponentWorkshopBar,
-  IconHistory,
+  IconLayout,
+  IconPlay,
+  KitIconHistory,
   InspectorNoticeActionBtn,
   InspectorNoticeCard,
   PresenceAvatar,
@@ -106,25 +108,52 @@ export function StageTopBar(props: {
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
   const [stateMenuOpen, setStateMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [studioTheme, setStudioTheme] = useState<'dark' | 'light'>(() => {
+  const [studioTheme, setStudioTheme] = useState<'dark' | 'light' | 'atelier'>(() => {
     if (typeof document === 'undefined') return 'dark';
-    const cur = document.documentElement.getAttribute('data-pc-variant') ?? '';
-    return cur.split(/\s+/).includes('light') ? 'light' : 'dark';
+    const tokens = (document.documentElement.getAttribute('data-pc-variant') ?? '').split(/\s+/);
+    if (tokens.includes('light')) return 'light';
+    if (tokens.includes('atelier')) return 'atelier';
+    return 'dark';
+  });
+  const [studioDensity, setStudioDensity] = useState<'default' | 'compact'>(() => {
+    if (typeof document === 'undefined') return 'default';
+    const tokens = (document.documentElement.getAttribute('data-pc-variant') ?? '').split(/\s+/);
+    return tokens.includes('compact') ? 'compact' : 'default';
   });
 
-  const applyStudioTheme = useCallback((next: 'dark' | 'light') => {
-    setStudioTheme(next);
-    if (typeof document === 'undefined') return;
-    const existing = (document.documentElement.getAttribute('data-pc-variant') ?? '')
-      .split(/\s+/)
-      .filter((t) => Boolean(t) && t !== 'light');
-    if (next === 'light') existing.push('light');
-    if (existing.length > 0) {
-      document.documentElement.setAttribute('data-pc-variant', existing.join(' '));
-    } else {
-      document.documentElement.removeAttribute('data-pc-variant');
-    }
-  }, []);
+  const syncDocumentAppearance = useCallback(
+    (theme: 'dark' | 'light' | 'atelier', density: 'default' | 'compact') => {
+      if (typeof document === 'undefined') return;
+      const existing = (document.documentElement.getAttribute('data-pc-variant') ?? '')
+        .split(/\s+/)
+        .filter((t) => Boolean(t) && t !== 'light' && t !== 'atelier' && t !== 'compact');
+      if (theme === 'light') existing.push('light');
+      if (theme === 'atelier') existing.push('atelier');
+      if (density === 'compact') existing.push('compact');
+      if (existing.length > 0) {
+        document.documentElement.setAttribute('data-pc-variant', existing.join(' '));
+      } else {
+        document.documentElement.removeAttribute('data-pc-variant');
+      }
+    },
+    [],
+  );
+
+  const applyStudioTheme = useCallback(
+    (next: 'dark' | 'light' | 'atelier') => {
+      setStudioTheme(next);
+      syncDocumentAppearance(next, studioDensity);
+    },
+    [studioDensity, syncDocumentAppearance],
+  );
+
+  const applyStudioDensity = useCallback(
+    (next: 'default' | 'compact') => {
+      setStudioDensity(next);
+      syncDocumentAppearance(studioTheme, next);
+    },
+    [studioTheme, syncDocumentAppearance],
+  );
 
   const historyItems =
     sessionHistory.length > 0
@@ -619,12 +648,15 @@ export function StageTopBar(props: {
             >
               {stageModes.map((mode) => {
                 const isActive = mode.id === 'preview' ? previewMode : !previewMode;
+                const isStandardIconMode = mode.id === 'design' || mode.id === 'preview';
                 return (
                   <StageModeBtn
                     key={mode.id}
                     active={isActive}
+                    iconOnly={isStandardIconMode}
                     root={{
                       'data-testid': mode.id === 'preview' ? 'stage-preview-btn' : 'stage-design-btn',
+                      'aria-label': mode.label,
                       'aria-pressed': isActive,
                       title:
                         mode.id === 'preview'
@@ -634,7 +666,13 @@ export function StageTopBar(props: {
                         send({ type: 'ui/previewToggled', active: mode.id === 'preview' }),
                     }}
                   >
-                    {mode.label}
+                    {mode.id === 'design' ? (
+                      <IconLayout size="sm" />
+                    ) : mode.id === 'preview' ? (
+                      <IconPlay size="sm" />
+                    ) : (
+                      mode.label
+                    )}
                   </StageModeBtn>
                 );
               })}
@@ -700,35 +738,31 @@ export function StageTopBar(props: {
                 style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
                 onPointerDown={(e) => e.stopPropagation()}
               >
-                <button
-                  type="button"
-                  className={`dw-zoom-pct${historyOpen ? ' dw-tool-btn--active' : ''}`}
-                  title={
-                    props.onEnterHistoryMode
-                      ? `Open History Mode (${historyTotal > 0 ? `${historyCursor} of ${historyTotal}` : 'Change Reel'})`
-                      : `Revision history (step ${historyCursor} of ${historyTotal})`
-                  }
-                  aria-label={
-                    props.onEnterHistoryMode
+                <StageModeBtn
+                  active={historyOpen}
+                  iconOnly
+                  root={{
+                    title: props.onEnterHistoryMode
+                      ? `History Mode (${historyTotal > 0 ? `${historyCursor} of ${historyTotal}` : 'Change Reel'})`
+                      : `Revision history (step ${historyCursor} of ${historyTotal})`,
+                    'aria-label': props.onEnterHistoryMode
                       ? 'Open History Mode'
-                      : `Revision history: step ${historyCursor} of ${historyTotal}`
-                  }
-                  data-testid="history-toggle"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                  onClick={() => {
-                    setOpenPeerId(null);
-                    setStateMenuOpen(false);
-                    if (props.onEnterHistoryMode) {
-                      setHistoryOpen(false);
-                      props.onEnterHistoryMode();
-                      return;
-                    }
-                    setHistoryOpen((o) => !o);
+                      : `Revision history: step ${historyCursor} of ${historyTotal}`,
+                    'data-testid': 'history-toggle',
+                    onClick: () => {
+                      setOpenPeerId(null);
+                      setStateMenuOpen(false);
+                      if (props.onEnterHistoryMode) {
+                        setHistoryOpen(false);
+                        props.onEnterHistoryMode();
+                        return;
+                      }
+                      setHistoryOpen((o) => !o);
+                    },
                   }}
                 >
-                  <IconHistory />
-                  {historyTotal > 0 ? <span>{historyCursor}/{historyTotal}</span> : <span>History</span>}
-                </button>
+                  <KitIconHistory size="sm" />
+                </StageModeBtn>
                 {historyOpen ? (
                   <div
                     className="dw-history-popover dw-history-popover--top"
@@ -867,7 +901,7 @@ export function StageTopBar(props: {
                       aria-pressed={studioTheme === 'dark'}
                       onClick={() => applyStudioTheme('dark')}
                     >
-                      Dark
+                      Obsidian
                     </button>
                     <button
                       type="button"
@@ -876,7 +910,42 @@ export function StageTopBar(props: {
                       aria-pressed={studioTheme === 'light'}
                       onClick={() => applyStudioTheme('light')}
                     >
-                      Light
+                      Daylight
+                    </button>
+                    <button
+                      type="button"
+                      className={`dw-theme-seg-btn${studioTheme === 'atelier' ? ' dw-theme-seg-btn--active' : ''}`}
+                      data-testid="studio-theme-atelier"
+                      aria-pressed={studioTheme === 'atelier'}
+                      onClick={() => applyStudioTheme('atelier')}
+                    >
+                      Atelier
+                    </button>
+                  </div>
+                  <div
+                    className="dw-theme-segmented"
+                    role="group"
+                    aria-label="Studio density"
+                    data-testid="studio-density-toggle"
+                    style={{ marginTop: 6 }}
+                  >
+                    <button
+                      type="button"
+                      className={`dw-theme-seg-btn${studioDensity === 'default' ? ' dw-theme-seg-btn--active' : ''}`}
+                      data-testid="studio-density-default"
+                      aria-pressed={studioDensity === 'default'}
+                      onClick={() => applyStudioDensity('default')}
+                    >
+                      Default
+                    </button>
+                    <button
+                      type="button"
+                      className={`dw-theme-seg-btn${studioDensity === 'compact' ? ' dw-theme-seg-btn--active' : ''}`}
+                      data-testid="studio-density-compact"
+                      aria-pressed={studioDensity === 'compact'}
+                      onClick={() => applyStudioDensity('compact')}
+                    >
+                      Compact
                     </button>
                   </div>
                 </div>
@@ -1003,20 +1072,6 @@ export function StageTopBar(props: {
                 </div>
               );
             })}
-            <StageToolSep root={{ 'aria-hidden': true }} />
-            <StageModeBtn
-              active={followMode.kind === 'auto'}
-              root={{
-                'data-testid': 'auto-follow-toggle-btn',
-                title:
-                  followMode.kind === 'auto'
-                    ? 'Disable Auto-Follow'
-                    : 'Auto-follow active collaborator or agent',
-                onClick: () => send({ type: 'session/autoFollowToggled' }),
-              }}
-            >
-              Auto-Follow
-            </StageModeBtn>
           </StagePresenceGroup>
         </StageToolbarPill>
       );
@@ -1053,6 +1108,81 @@ export type SessionOverlayAttentionActions = {
   centerBeacon: () => void;
 };
 
+function ActiveBeaconOverlay(props: {
+  activeBeacon: NonNullable<import('../app/state.ts').DotworkState['session']['activeBeacon']>;
+  attention?: SessionOverlayAttentionActions;
+  leftPanelOpen: boolean;
+  leftPanelWidth: number;
+  rightPanelOpen: boolean;
+  rightPanelWidth: number;
+}) {
+  const canvasSize = useDotwork((s) => s.canvas.size);
+  const canvasTransform = useDotwork((s) => s.canvas.transform);
+  const { activeBeacon, attention, leftPanelOpen, leftPanelWidth, rightPanelOpen, rightPanelWidth } =
+    props;
+
+  const z = Math.max(0.05, canvasTransform.z || 1);
+  const worldBox = activeBeacon.box
+    ? activeBeacon.box
+    : activeBeacon.point
+      ? {
+          x: activeBeacon.point[0] - 18,
+          y: activeBeacon.point[1] - 18,
+          width: 36,
+          height: 36,
+        }
+      : null;
+  const edge = worldBox
+    ? computeOffscreenEdgeIndicator({
+        worldPoint: [worldBox.x + worldBox.width / 2, worldBox.y + worldBox.height / 2],
+        viewportSize: canvasSize,
+        currentTransform: canvasTransform,
+        panels: {
+          leftOpen: leftPanelOpen,
+          rightOpen: rightPanelOpen,
+          leftWidth: leftPanelWidth,
+          rightWidth: rightPanelWidth,
+        },
+      })
+    : null;
+  const halo =
+    worldBox && !edge
+      ? {
+          x: Math.round(worldBox.x * z + canvasTransform.x),
+          y: Math.round(worldBox.y * z + canvasTransform.y),
+          width: Math.max(24, Math.round(worldBox.width * z)),
+          height: Math.max(24, Math.round(worldBox.height * z)),
+          authorName: activeBeacon.authorName,
+          authorColor: activeBeacon.authorColor,
+          label: activeBeacon.label,
+          hiddenGhost: activeBeacon.hiddenGhost,
+          instanceIndex: activeBeacon.instanceIndex,
+          instanceCount: activeBeacon.instanceCount,
+        }
+      : null;
+  const edgeArrow = edge
+    ? {
+        x: edge.x,
+        y: edge.y,
+        angleDeg: edge.angleDeg,
+        authorName: activeBeacon.authorName,
+        authorColor: activeBeacon.authorColor,
+        label: activeBeacon.label,
+      }
+    : null;
+  if (!halo && !edgeArrow) return null;
+  return (
+    <AttentionOverlay
+      halo={halo}
+      edgeArrow={edgeArrow}
+      onCenterBeacon={() => attention?.centerBeacon()}
+      onCycleInstance={(d) => attention?.cycleInstance(d)}
+      onDismissBeacon={() => attention?.dismissBeacon()}
+      onBeaconHover={(h) => attention?.setBeaconHover(h)}
+    />
+  );
+}
+
 export function SessionOverlays(props: {
   sessionClient: DotworkSessionClient | null;
   engineRegistry?: RenderEngineRegistry;
@@ -1069,8 +1199,6 @@ export function SessionOverlays(props: {
   const leftPanelWidth = useDotwork((s) => s.workspace.leftPanelWidth);
   const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
   const rightPanelWidth = useDotwork((s) => s.workspace.rightPanelWidth);
-  const canvasSize = useDotwork((s) => s.canvas.size);
-  const canvasTransform = useDotwork((s) => s.canvas.transform);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const followMode = useDotwork((s) => s.session.followMode);
@@ -1180,70 +1308,16 @@ export function SessionOverlays(props: {
       ) : null}
 
       {/* Pure Platform-Agnostic Spatial Attention Overlay (`@dotwork/ui`) */}
-      {(() => {
-        const z = Math.max(0.05, canvasTransform.z || 1);
-        const worldBox = activeBeacon?.box
-          ? activeBeacon.box
-          : activeBeacon?.point
-            ? {
-                x: activeBeacon.point[0] - 18,
-                y: activeBeacon.point[1] - 18,
-                width: 36,
-                height: 36,
-              }
-            : null;
-        const edge =
-          activeBeacon && worldBox
-            ? computeOffscreenEdgeIndicator({
-                worldPoint: [worldBox.x + worldBox.width / 2, worldBox.y + worldBox.height / 2],
-                viewportSize: canvasSize,
-                currentTransform: canvasTransform,
-                panels: {
-                  leftOpen: leftPanelOpen,
-                  rightOpen: rightPanelOpen,
-                  leftWidth: leftPanelWidth,
-                  rightWidth: rightPanelWidth,
-                },
-              })
-            : null;
-        const halo =
-          activeBeacon && worldBox && !edge
-            ? {
-                x: Math.round(worldBox.x * z + canvasTransform.x),
-                y: Math.round(worldBox.y * z + canvasTransform.y),
-                width: Math.max(24, Math.round(worldBox.width * z)),
-                height: Math.max(24, Math.round(worldBox.height * z)),
-                authorName: activeBeacon.authorName,
-                authorColor: activeBeacon.authorColor,
-                label: activeBeacon.label,
-                hiddenGhost: activeBeacon.hiddenGhost,
-                instanceIndex: activeBeacon.instanceIndex,
-                instanceCount: activeBeacon.instanceCount,
-              }
-            : null;
-        const edgeArrow =
-          activeBeacon && edge
-            ? {
-                x: edge.x,
-                y: edge.y,
-                angleDeg: edge.angleDeg,
-                authorName: activeBeacon.authorName,
-                authorColor: activeBeacon.authorColor,
-                label: activeBeacon.label,
-              }
-            : null;
-        if (!halo && !edgeArrow) return null;
-        return (
-          <AttentionOverlay
-            halo={halo}
-            edgeArrow={edgeArrow}
-            onCenterBeacon={() => attention?.centerBeacon()}
-            onCycleInstance={(d) => attention?.cycleInstance(d)}
-            onDismissBeacon={() => attention?.dismissBeacon()}
-            onBeaconHover={(h) => attention?.setBeaconHover(h)}
-          />
-        );
-      })()}
+      {activeBeacon ? (
+        <ActiveBeaconOverlay
+          activeBeacon={activeBeacon}
+          attention={attention}
+          leftPanelOpen={leftPanelOpen}
+          leftPanelWidth={leftPanelWidth}
+          rightPanelOpen={rightPanelOpen}
+          rightPanelWidth={rightPanelWidth}
+        />
+      ) : null}
 
     </>
   );

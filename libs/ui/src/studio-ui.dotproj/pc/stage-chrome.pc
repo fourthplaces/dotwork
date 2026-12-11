@@ -16,25 +16,25 @@ style stageControlBar {
   pointerEvents: auto
   display: inline-flex
   alignItems: center
-  gap: theme.space02
-  height: 42px
-  padding: { top: theme.space02, right: 6px, bottom: theme.space02, left: 6px }
-  radius: 12px
-  background: theme.glass
+  gap: theme.space2
+  height: theme.controlLg
+  padding: { top: 0, right: theme.space4, bottom: 0, left: theme.space4 }
+  radius: theme.radiusPill
+  background: theme.bgPill
   backdropFilter: blur(24px)
   border: { width: 1px, style: solid, color: theme.border }
-  shadow: { x: 0, y: 8px, blur: 24px, color: rgba(0, 0, 0, 0.32) }
+  shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
 }
 
 style stageControlBtn {
-  height: 30px
-  radius: 7px
+  height: 28px
+  radius: theme.radiusPill
   border: none
   background: transparent
   display: inline-flex
   alignItems: center
   justifyContent: center
-  color: theme.prose
+  color: theme.inkMuted
   cursor: pointer
   transition: background 110ms ease, color 110ms ease
 }
@@ -69,19 +69,19 @@ public component StageToolBtn {
 
   render button root(type: "button") {
     style extends stageControlBtn {
-      width: 30px
+      width: 28px
     }
     style variant compact {
-      width: 26px
-      height: 26px
+      width: 24px
+      height: 24px
     }
     style variant hovered {
-      background: theme.tintHover
-      color: theme.ink
+      background: theme.bgWellHover
+      color: theme.inkPrimary
     }
     style variant active {
-      background: theme.ivory
-      color: theme.ivoryInk
+      background: theme.bgWellActive
+      color: theme.inkPrimary
     }
     style variant disabled {
       opacity: 0.28
@@ -138,23 +138,28 @@ public component StageModeSegmented {
 
 public component StageModeBtn {
   variant active
+  variant iconOnly
   variant hovered trigger { hover }
 
   render button root(type: "button") {
     style extends stageControlBtn {
-      gap: 6px
-      padding: { x: theme.space04, y: 0 }
-      color: theme.muted
-      font: { family: inherit, size: theme.textXs, weight: 550, letterSpacing: -0.005em }
+      gap: theme.space3
+      padding: { x: theme.space5, y: 0 }
+      color: theme.inkMuted
+      font: { family: inherit, size: theme.textCaption, weight: 500, letterSpacing: -0.005em }
       whiteSpace: nowrap
     }
+    style variant iconOnly {
+      width: 28px
+      padding: 0
+    }
     style variant hovered {
-      color: theme.ink
-      background: theme.tintHover
+      color: theme.inkPrimary
+      background: theme.bgWellHover
     }
     style variant active {
-      background: theme.ivory
-      color: theme.ivoryInk
+      background: theme.bgWellActive
+      color: theme.inkPrimary
       font: { weight: 600 }
     }
 

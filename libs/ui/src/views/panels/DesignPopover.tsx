@@ -6,7 +6,14 @@ import type {
   RollMode,
   VariantItem,
 } from '@dotwork/stage-protocol';
-import { IconClose } from '../../primitives/Icons.tsx';
+import {
+  KitButton,
+  KitIconButton,
+  KitSegmentBar,
+  KitSegmentItem,
+  KitText,
+} from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import { IconClose } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import { Panel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import { InspectorView } from './InspectorView.tsx';
 
@@ -132,19 +139,21 @@ export function DesignPopover(props: DesignPopoverProps) {
       }}
     >
       <div className="dw-design-popover-head">
-        <span className="dw-design-popover-title">
+        <KitText role="caption" tone="primary" weight="semibold">
           {kind === 'explore' ? 'Explore' : (props.transitionTitle || 'Transition')}
-        </span>
-        <button
-          type="button"
-          className="dw-panel-collapse"
-          title="Close (Esc)"
-          aria-label="Close popover"
-          data-testid="close-design-popover"
-          onClick={props.onClose}
+        </KitText>
+        <KitIconButton
+          size="xs"
+          tone="ghost"
+          root={{
+            title: 'Close (Esc)',
+            'aria-label': 'Close popover',
+            'data-testid': 'close-design-popover',
+            onClick: props.onClose,
+          }}
         >
-          <IconClose />
-        </button>
+          <IconClose size="xs" />
+        </KitIconButton>
       </div>
 
       <div className="dw-design-popover-body">
@@ -161,49 +170,58 @@ export function DesignPopover(props: DesignPopoverProps) {
         ) : (
           <div className="dw-popover-explore" data-testid="popover-explore-content">
             <div className="dw-popover-mode-row">
-              <span className="dw-insp-label">Range</span>
-              <div className="dw-mode-seg" role="radiogroup" aria-label="Roll tightness">
+              <KitText role="caption" tone="muted">
+                Range
+              </KitText>
+              <KitSegmentBar root={{ role: 'radiogroup', 'aria-label': 'Roll tightness' }}>
                 {ROLL_MODE_OPTIONS.map((opt) => {
                   const active = rollMode === opt.value;
                   return (
-                    <button
+                    <KitSegmentItem
                       key={opt.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      title={opt.title}
-                      data-testid={`roll-mode-${opt.value}`}
-                      className={`dw-mode-seg-btn${active ? ' dw-mode-seg-btn--active' : ''}`}
-                      onClick={() => props.onChangeRollMode(opt.value)}
+                      active={active}
+                      root={{
+                        role: 'radio',
+                        'aria-checked': active,
+                        title: opt.title,
+                        'data-testid': `roll-mode-${opt.value}`,
+                        onClick: () => props.onChangeRollMode(opt.value),
+                      }}
                     >
                       {opt.label}
-                    </button>
+                    </KitSegmentItem>
                   );
                 })}
-              </div>
+              </KitSegmentBar>
             </div>
 
             <div className="dw-wb-btn-row">
               {playtest?.supportsRoll ? (
-                <button
-                  type="button"
-                  className="dw-wb-btn dw-wb-btn--accent"
-                  data-testid="design-roll"
-                  title="Roll unlocked dials (respects locked controls)"
-                  onClick={props.onRoll}
+                <KitButton
+                  tone="subtle"
+                  size="sm"
+                  root={{
+                    'data-testid': 'design-roll',
+                    title: 'Roll unlocked dials (respects locked controls)',
+                    style: { flex: 1 },
+                    onClick: props.onRoll,
+                  }}
                 >
                   Roll
-                </button>
+                </KitButton>
               ) : null}
-              <button
-                type="button"
-                className="dw-wb-btn dw-wb-btn--accent"
-                data-testid="design-sweep"
-                title="Generate 4 bounded look candidates"
-                onClick={() => props.onSweep(4, rollMode !== 'sweet_only')}
+              <KitButton
+                tone="solid"
+                size="sm"
+                root={{
+                  'data-testid': 'design-sweep',
+                  title: 'Generate 4 bounded look candidates',
+                  style: { flex: 1 },
+                  onClick: () => props.onSweep(4, rollMode !== 'sweet_only'),
+                }}
               >
                 Sweep 4
-              </button>
+              </KitButton>
             </div>
 
             {ephemeralVariants.length > 0 ? (

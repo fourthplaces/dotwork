@@ -1,9 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconCheck, IconComment } from '../../primitives/Icons.tsx';
+import {
+  KitButton,
+  KitIconButton,
+} from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import {
+  IconCheck,
+  IconChevronDown,
+  IconChevronLeft,
+  IconChevronRight,
+  IconComment,
+  IconMonitor,
+  IconSmartphone,
+  IconUndo,
+} from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import { BadgePill, MenuRow, PopoverSurface } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import {
   PreviewCanvasTrigger,
-  PreviewExitBtn,
   PreviewHudBar,
   PreviewIconBtn,
   PreviewSep,
@@ -138,7 +150,7 @@ export function PreviewHud(props: PreviewHudProps) {
                     onClick: stepPrev,
                   }}
                 >
-                  ‹
+                  <IconChevronLeft size="xs" />
                 </PreviewIconBtn>
               ) : null}
 
@@ -159,8 +171,8 @@ export function PreviewHud(props: PreviewHudProps) {
                 label={currentCanvas?.label ?? props.projectTitle}
                 caret={
                   count > 1 ? (
-                    <span style={{ fontSize: 10, opacity: 0.6 }} aria-hidden="true">
-                      ▾
+                    <span style={{ opacity: 0.65, display: 'inline-flex' }} aria-hidden="true">
+                      <IconChevronDown size="xs" />
                     </span>
                   ) : null
                 }
@@ -175,7 +187,7 @@ export function PreviewHud(props: PreviewHudProps) {
                     onClick: stepNext,
                   }}
                 >
-                  ›
+                  <IconChevronRight size="xs" />
                 </PreviewIconBtn>
               ) : null}
 
@@ -204,8 +216,8 @@ export function PreviewHud(props: PreviewHudProps) {
                         icon={<BadgePill tone={active ? 'active' : 'neutral'}>{idx + 1}</BadgePill>}
                         meta={
                           active ? (
-                            <span style={{ color: '#6ee7b7', display: 'inline-flex' }}>
-                              <IconCheck />
+                            <span style={{ color: 'var(--dw-accent, #85aed1)', display: 'inline-flex' }}>
+                              <IconCheck size="xs" />
                             </span>
                           ) : null
                         }
@@ -232,10 +244,31 @@ export function PreviewHud(props: PreviewHudProps) {
                 active={props.viewport === vp.id}
                 root={{
                   'data-testid': `preview-vp-${vp.id}`,
+                  title:
+                    vp.id === 'fill'
+                      ? 'Fill viewport'
+                      : vp.id === '16:9'
+                        ? '16:9 widescreen frame'
+                        : 'Mobile frame (390px)',
+                  'aria-label': vp.label,
+                  style: {
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 4,
+                    height: 24,
+                    padding: vp.id === '16:9' ? '0 8px' : '0 7px',
+                  },
                   onClick: () => props.onChangeViewport(vp.id),
                 }}
               >
-                {vp.label}
+                {vp.id === 'fill' ? (
+                  <IconMonitor size="xs" />
+                ) : vp.id === 'mobile' ? (
+                  <IconSmartphone size="xs" />
+                ) : (
+                  <span style={{ fontFamily: 'var(--dw-fontMono)', fontSize: 10 }}>16:9</span>
+                )}
               </PreviewViewportPill>
             ))}
           </PreviewViewportGroup>
@@ -244,34 +277,26 @@ export function PreviewHud(props: PreviewHudProps) {
       controls={
         <>
           {props.onToggleComment ? (
-            <PreviewViewportPill
-              active={Boolean(props.placingComment)}
+            <KitIconButton
+              size="pill"
+              tone={props.placingComment ? 'active' : 'ghost'}
               root={{
                 title: props.placingComment
                   ? 'Click any element to drop a comment pin (Esc to cancel)'
-                  : 'Comment on an element in Preview',
+                  : 'Comment on Preview',
                 'aria-label': 'Comment on Preview',
                 'aria-pressed': Boolean(props.placingComment),
                 'data-testid': 'preview-comment-btn',
                 onClick: props.onToggleComment,
-                style: props.placingComment
-                  ? {
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      color: '#6ee7b7',
-                      background: 'rgba(110, 231, 183, 0.16)',
-                      borderColor: 'rgba(110, 231, 183, 0.36)',
-                    }
-                  : { display: 'inline-flex', alignItems: 'center', gap: 5 },
               }}
             >
-              <IconComment />
-              <span>{props.placingComment ? 'Pinning…' : 'Comment'}</span>
-            </PreviewViewportPill>
+              <IconComment size="sm" />
+            </KitIconButton>
           ) : null}
           {props.onRestart ? (
-            <PreviewIconBtn
+            <KitIconButton
+              size="pill"
+              tone="ghost"
               root={{
                 title: 'Restart Preview',
                 'aria-label': 'Restart Preview',
@@ -279,24 +304,26 @@ export function PreviewHud(props: PreviewHudProps) {
                 onClick: props.onRestart,
               }}
             >
-              ↺
-            </PreviewIconBtn>
+              <IconUndo size="sm" />
+            </KitIconButton>
           ) : null}
         </>
       }
       exit={
         <>
           <PreviewSep root={{ 'aria-hidden': true }} />
-          <PreviewExitBtn
+          <KitButton
+            tone="solid"
+            size="sm"
+            shape="pill"
             root={{
               title: 'Exit Preview (Esc or ⌘P)',
               'data-testid': 'preview-exit-btn',
               onClick: props.onExitPreview,
             }}
           >
-            <span>Edit</span>
-            <BadgePill>Esc</BadgePill>
-          </PreviewExitBtn>
+            Done
+          </KitButton>
         </>
       }
     />

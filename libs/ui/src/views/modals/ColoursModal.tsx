@@ -1,4 +1,5 @@
 import { Modal } from '../../primitives/Modal.tsx';
+import { KitText } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
 import { PaletteTile } from '../../studio-ui.dotproj/pc/board-home.pc.tsx';
 
 export function ColoursModal(props: {
@@ -9,12 +10,12 @@ export function ColoursModal(props: {
 }) {
   return (
     <Modal title="Colours" onClose={props.onClose}>
-      <div style={{ fontSize: 12, color: 'var(--dw-muted)', marginTop: 8 }}>
+      <KitText role="caption" tone="muted">
         {props.targetLabel
           ? `Tinting "${props.targetLabel}". Pick a swatch to apply live:`
           : 'Select an entity in the left panel or on stage first to tint it.'}
-      </div>
-      <div className="dw-palette-grid">
+      </KitText>
+      <div className="dw-palette-grid" style={{ marginTop: 4 }}>
         {props.swatches.map((sw) => (
           <PaletteTile
             key={sw.hex}

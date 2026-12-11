@@ -68,21 +68,19 @@ function originDotColor(kind: InspectorProvenanceLayerSummary['originKind']): st
   switch (kind) {
     case 'override':
     case 'runtimeHostOverride':
-      return 'var(--dw-accent, #3b82f6)';
     case 'variantStyle':
     case 'runtimeAnimated':
-      return '#f59e0b';
     case 'mixin':
     case 'inheritedComponentStyle':
-      return '#a855f7';
+      return 'var(--dw-prop, #c2ade0)';
     case 'ancestorInherited':
     case 'slotAmbient':
-      return '#14b8a6';
+      return 'var(--dw-accent, #85aed1)';
     case 'baseStyle':
-      return 'var(--dw-ink, var(--dw-prose, #e4e4e7))';
+      return 'var(--dw-inkPrimary, var(--dw-ink, #eef2f6))';
     case 'platformDefault':
     default:
-      return 'var(--dw-muted, rgba(255, 255, 255, 0.36))';
+      return 'var(--dw-inkMuted, var(--dw-muted, #84909e))';
   }
 }
 
@@ -137,8 +135,8 @@ export function ProvenanceIndicators(props: {
             width: 5,
             height: 5,
             borderRadius: '50%',
-            background: '#f59e0b',
-            boxShadow: '0 0 0 1.5px rgba(245, 158, 11, 0.24)',
+            background: 'var(--dw-warn, #d8b577)',
+            boxShadow: '0 0 0 1.5px var(--dw-warnSoft, rgba(216, 181, 119, 0.24))',
           }}
         />
       ) : null}
@@ -150,9 +148,9 @@ export function ProvenanceIndicators(props: {
             lineHeight: '12px',
             padding: '0 3px',
             borderRadius: 3,
-            fontFamily: 'ui-monospace, SFMono-Regular, monospace',
-            background: 'rgba(168, 85, 247, 0.16)',
-            color: '#c084fc',
+            fontFamily: 'var(--dw-fontMono, ui-monospace, SFMono-Regular, monospace)',
+            background: 'var(--dw-propSoft, rgba(194, 173, 224, 0.14))',
+            color: 'var(--dw-prop, #c2ade0)',
             letterSpacing: '0.01em',
           }}
         >
@@ -260,19 +258,19 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
               flexShrink: 0,
               background:
                 fidelityBadge.tone === 'live'
-                  ? 'rgba(34, 197, 94, 0.14)'
+                  ? 'var(--dw-liveSoft, rgba(110, 196, 156, 0.14))'
                   : fidelityBadge.tone === 'baseline'
-                    ? 'rgba(148, 163, 184, 0.15)'
-                    : 'rgba(59, 130, 246, 0.14)',
+                    ? 'var(--dw-bgWell, rgba(255, 255, 255, 0.045))'
+                    : 'var(--dw-accentSoft, rgba(133, 174, 209, 0.14))',
               color:
                 fidelityBadge.tone === 'live'
-                  ? '#4ade80'
+                  ? 'var(--dw-live, #6ec49c)'
                   : fidelityBadge.tone === 'baseline'
-                    ? 'var(--dw-muted, #94a3b8)'
-                    : '#60a5fa',
+                    ? 'var(--dw-inkMuted, var(--dw-muted))'
+                    : 'var(--dw-accent, #85aed1)',
               border:
                 fidelityBadge.tone === 'live'
-                  ? '1px solid rgba(34, 197, 94, 0.28)'
+                  ? '1px solid var(--dw-liveSoft, rgba(110, 196, 156, 0.28))'
                   : '1px solid transparent',
             }}
           >
@@ -331,9 +329,9 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
           style={{
             padding: '5px 7px',
             borderRadius: 6,
-            background: 'rgba(245, 158, 11, 0.1)',
-            border: '1px solid rgba(245, 158, 11, 0.34)',
-            color: '#fbbf24',
+            background: 'var(--dw-warnSoft, rgba(216, 181, 119, 0.14))',
+            border: '1px solid var(--dw-warnBorder, rgba(216, 181, 119, 0.34))',
+            color: 'var(--dw-warn, #d8b577)',
             fontSize: 10.5,
             lineHeight: 1.4,
           }}
@@ -355,9 +353,9 @@ export function ProvenanceStackBody(props: ProvenanceStackBodyProps) {
           style={{
             padding: '5px 7px',
             borderRadius: 6,
-            background: 'rgba(245, 158, 11, 0.1)',
-            border: '1px solid rgba(245, 158, 11, 0.34)',
-            color: '#fbbf24',
+            background: 'var(--dw-warnSoft, rgba(216, 181, 119, 0.14))',
+            border: '1px solid var(--dw-warnBorder, rgba(216, 181, 119, 0.34))',
+            color: 'var(--dw-warn, #d8b577)',
             fontSize: 10.5,
             lineHeight: 1.4,
             display: 'flex',

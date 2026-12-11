@@ -2,12 +2,27 @@
 // and the Right Panel Chat tab. Uses Paperclip primitives from `chat-room.pc` (zero `useEffect`,
 // zero `Date.now()`, zero agent special-casing).
 
-import { useState } from 'react';
+import { memo, useState } from 'react';
+import { useTypingPresence } from '../../primitives/useTypingPresence.ts';
 import {
   CanvasPinReply,
   QuickReplyChip,
-  RoomActionBtn,
 } from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
+import {
+  KitButton,
+  KitDot,
+  KitIconButton,
+  KitText,
+} from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import {
+  IconCheck,
+  IconChevronDown,
+  IconChevronRight,
+  IconClose,
+  IconImage,
+  IconSend,
+  IconUndo,
+} from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import {
   EntryRichBody,
   type ThreadBlockActionCallbacks,
@@ -121,9 +136,9 @@ function StepGroupCard({
     <div
       data-testid="thread-step-group"
       style={{
-        borderRadius: 10,
-        border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.12))',
-        background: 'rgba(255,255,255,0.03)',
+        borderRadius: 8,
+        border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
+        background: 'var(--dw-bgPanelSubtle, rgba(255,255,255,0.03))',
         overflow: 'hidden',
       }}
     >
@@ -147,7 +162,7 @@ function StepGroupCard({
             minWidth: 0,
             border: 'none',
             background: 'transparent',
-            color: 'var(--dw-ink, #f8fafc)',
+            color: 'var(--dw-inkPrimary, var(--dw-ink))',
             fontSize: 11,
             fontWeight: 550,
             cursor: 'pointer',
@@ -155,44 +170,24 @@ function StepGroupCard({
             textAlign: 'left',
           }}
         >
-          <span
-            aria-hidden="true"
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: '999px',
-              flexShrink: 0,
-              background: isRunning
-                ? 'var(--dw-canvas-green, #6ee7b7)'
-                : errCount > 0
-                  ? '#f87171'
-                  : 'var(--dw-canvas-green, #6ee7b7)',
-            }}
-          />
+          <KitDot tone={errCount > 0 ? 'warn' : isRunning ? 'accent' : 'live'} />
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {summaryLabel}
           </span>
-          <span style={{ color: 'var(--dw-muted, #94a3b8)', marginLeft: 'auto' }}>
-            {open ? '▾' : '›'}
+          <span
+            style={{
+              color: 'var(--dw-inkMuted, var(--dw-muted))',
+              marginLeft: 'auto',
+              display: 'inline-flex',
+            }}
+          >
+            {open ? <IconChevronDown size="xs" /> : <IconChevronRight size="xs" />}
           </span>
         </button>
         {isRunning && onCancel ? (
-          <button
-            type="button"
-            onClick={onCancel}
-            style={{
-              border: '1px solid rgba(248, 113, 113, 0.35)',
-              background: 'rgba(248, 113, 113, 0.12)',
-              color: '#fca5a5',
-              borderRadius: 999,
-              padding: '2px 8px',
-              fontSize: 10,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
+          <KitButton tone="danger" size="xs" root={{ onClick: onCancel }}>
             Stop
-          </button>
+          </KitButton>
         ) : null}
       </div>
       {open ? (
@@ -201,8 +196,8 @@ function StepGroupCard({
             display: 'flex',
             flexDirection: 'column',
             gap: 4,
-            padding: '0 9px 7px',
-            borderTop: '1px solid rgba(255,255,255,0.06)',
+            padding: '4px 9px 7px',
+            borderTop: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.07))',
           }}
         >
           {steps.map((step) => (
@@ -210,28 +205,37 @@ function StepGroupCard({
               key={step.id}
               style={{
                 display: 'flex',
-                alignItems: 'baseline',
+                alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 6,
                 fontSize: 11,
-                color: 'var(--dw-prose, #cbd5e1)',
-                paddingTop: 4,
+                color: 'var(--dw-inkSecondary, var(--dw-prose))',
+                paddingTop: 2,
               }}
             >
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {step.status === 'running' ? '● ' : step.status === 'error' ? '✕ ' : '✓ '}
-                {step.summary}
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {step.status === 'running' ? (
+                  <KitDot tone="accent" />
+                ) : step.status === 'error' ? (
+                  <IconClose size="xs" />
+                ) : (
+                  <IconCheck size="xs" />
+                )}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{step.summary}</span>
               </span>
               {step.detail ? (
-                <span
-                  style={{
-                    fontSize: 10,
-                    color: 'var(--dw-muted, #94a3b8)',
-                    flexShrink: 0,
-                  }}
-                >
+                <KitText role="small" tone="muted" root={{ style: { flexShrink: 0 } }}>
                   {step.detail}
-                </span>
+                </KitText>
               ) : null}
             </div>
           ))}
@@ -241,8 +245,109 @@ function StepGroupCard({
   );
 }
 
-export function ThreadView(props: ThreadViewProps) {
+const ThreadReplyComposer = memo(function ThreadReplyComposer(props: {
+  onReply: (text: string) => void;
+  onUploadFile?: (file: File) => void;
+  onTypingChange?: (typing: boolean) => void;
+  onClose?: () => void;
+}) {
   const [draft, setDraft] = useState('');
+  const notifyTyping = useTypingPresence(props.onTypingChange);
+
+  const submitDraft = () => {
+    const clean = draft.trim();
+    if (!clean) return;
+    setDraft('');
+    notifyTyping(false);
+    props.onReply(clean);
+  };
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+      {props.onUploadFile ? (
+        <label
+          title="Attach image or file"
+          data-testid="thread-attach-file-btn"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 26,
+            height: 26,
+            borderRadius: 6,
+            border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
+            background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
+            color: 'var(--dw-inkMuted, var(--dw-muted))',
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <IconImage size="xs" />
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,text/markdown,application/json"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) props.onUploadFile?.(f);
+              e.target.value = '';
+            }}
+          />
+        </label>
+      ) : null}
+      <input
+        type="text"
+        value={draft}
+        data-testid="thread-reply-input"
+        placeholder="Reply…"
+        onChange={(e) => {
+          const next = e.target.value;
+          setDraft(next);
+          notifyTyping(next.trim().length > 0);
+        }}
+        onBlur={() => notifyTyping(false)}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            submitDraft();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            props.onClose?.();
+          }
+        }}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          height: 28,
+          padding: '0 9px',
+          borderRadius: 7,
+          border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
+          background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
+          color: 'var(--dw-inkPrimary, var(--dw-ink))',
+          fontSize: 12,
+          outline: 'none',
+        }}
+      />
+      <KitIconButton
+        size="sm"
+        tone={draft.trim().length > 0 ? 'active' : 'ghost'}
+        root={{
+          'data-testid': 'thread-reply-send',
+          'aria-label': 'Send reply',
+          title: 'Send reply',
+          disabled: draft.trim().length === 0,
+          style: draft.trim().length === 0 ? { opacity: 0.35, cursor: 'default' } : undefined,
+          onClick: submitDraft,
+        }}
+      >
+        <IconSend size="xs" />
+      </KitIconButton>
+    </div>
+  );
+});
+
+function ThreadViewInner(props: ThreadViewProps) {
   const isPopover = props.variant !== 'panel';
 
   const stepEntries: ThreadViewStep[] = [];
@@ -267,14 +372,6 @@ export function ThreadView(props: ThreadViewProps) {
         ? `Claimed by ${props.claimedBy}`
         : null);
 
-  const submitDraft = () => {
-    const clean = draft.trim();
-    if (!clean) return;
-    setDraft('');
-    props.onTypingChange?.(false);
-    props.onReply(clean);
-  };
-
   return (
     <div
       data-testid={`thread-view-${props.threadId}`}
@@ -285,24 +382,24 @@ export function ThreadView(props: ThreadViewProps) {
         minWidth: 0,
       }}
     >
-      {/* Root comment */}
+      {/* Root comment (accent-tinted user card, distinct from neutral agent replies) */}
       <div
         style={{
-          fontSize: 12.5,
+          fontSize: 12,
           lineHeight: 1.5,
-          color: 'var(--dw-ink, #f8fafc)',
+          color: 'var(--dw-inkPrimary, var(--dw-ink))',
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-word',
-          padding: '6px 8px',
+          padding: '7px 9px',
           borderRadius: 8,
-          background: 'rgba(255,255,255,0.04)',
-          border: '1px solid rgba(255,255,255,0.08)',
+          background: 'var(--dw-accentSoft, rgba(133, 174, 209, 0.14))',
+          border: '1px solid var(--dw-accentBorder, rgba(133, 174, 209, 0.36))',
         }}
       >
         {props.rootAuthorName ? (
-          <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--dw-muted, #94a3b8)', marginBottom: 2 }}>
+          <KitText role="small" tone="accent" weight="semibold" root={{ style: { display: 'block', marginBottom: 2 } }}>
             {props.rootAuthorName}
-          </div>
+          </KitText>
         ) : null}
         {props.rootText}
       </div>
@@ -337,24 +434,27 @@ export function ThreadView(props: ThreadViewProps) {
                     gap: 8,
                     padding: '5px 8px',
                     borderRadius: 8,
-                    border: '1px solid rgba(110, 231, 183, 0.28)',
-                    background: 'rgba(110, 231, 183, 0.08)',
+                    border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
+                    background: 'var(--dw-bgPanelSubtle, rgba(255,255,255,0.03))',
                     fontSize: 11,
-                    color: 'var(--dw-ink, #f8fafc)',
+                    color: 'var(--dw-inkPrimary, var(--dw-ink))',
                   }}
                 >
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {entry.text}
                   </span>
                   {props.onRevertTx && (entry.txId || entry.txGroupId) ? (
-                    <RoomActionBtn
+                    <KitButton
+                      tone="subtle"
+                      size="xs"
+                      icon={<IconUndo size="xs" />}
                       root={{
                         onClick: () =>
                           props.onRevertTx?.(entry.txId ?? entry.id, entry.txGroupId ?? null),
                       }}
                     >
                       Undo
-                    </RoomActionBtn>
+                    </KitButton>
                   ) : null}
                 </div>
               );
@@ -410,19 +510,19 @@ export function ThreadView(props: ThreadViewProps) {
                 style={{
                   fontSize: 12,
                   lineHeight: 1.45,
-                  color: 'var(--dw-ink, #f8fafc)',
-                  padding: '5px 8px',
+                  color: 'var(--dw-inkPrimary, var(--dw-ink))',
+                  padding: '6px 9px',
                   borderRadius: 8,
-                  background: 'rgba(125, 211, 252, 0.08)',
-                  border: '1px solid rgba(125, 211, 252, 0.22)',
+                  background: 'var(--dw-accentSoft, rgba(133, 174, 209, 0.14))',
+                  border: '1px solid var(--dw-accentBorder, rgba(133, 174, 209, 0.36))',
                   whiteSpace: 'pre-wrap',
                   wordBreak: 'break-word',
                 }}
               >
                 {entry.authorName ? (
-                  <div style={{ fontSize: 10, fontWeight: 600, color: '#7dd3fc', marginBottom: 2 }}>
+                  <KitText role="small" tone="accent" weight="semibold" root={{ style: { display: 'block', marginBottom: 2 } }}>
                     {entry.authorName}
-                  </div>
+                  </KitText>
                 ) : null}
                 {entry.text}
                 <EntryRichBody
@@ -450,144 +550,79 @@ export function ThreadView(props: ThreadViewProps) {
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 6,
-            padding: '4px 8px',
-            borderRadius: 8,
-            background: 'rgba(110, 231, 183, 0.09)',
-            border: '1px solid rgba(110, 231, 183, 0.26)',
+            padding: '5px 8px',
+            borderRadius: 7,
+            background: 'var(--dw-accentSoft, rgba(133, 174, 209, 0.14))',
+            border: '1px solid var(--dw-accentBorder, rgba(133, 174, 209, 0.36))',
             fontSize: 11,
             fontWeight: 550,
-            color: 'var(--dw-canvas-green, #6ee7b7)',
+            color: 'var(--dw-accent, #85aed1)',
           }}
         >
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            ● {activeStatusLine}
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <KitDot tone="accent" />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{activeStatusLine}</span>
           </span>
           {isWorking && props.onCancelActive ? (
-            <button
-              type="button"
-              onClick={props.onCancelActive}
-              style={{
-                border: 'none',
-                background: 'rgba(248, 113, 113, 0.16)',
-                color: '#fca5a5',
-                borderRadius: 999,
-                padding: '2px 7px',
-                fontSize: 10,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
+            <KitButton tone="danger" size="xs" root={{ onClick: props.onCancelActive }}>
               Stop
-            </button>
+            </KitButton>
           ) : null}
         </div>
       ) : null}
 
       {/* Inline reply composer with optional content-addressed BlobRef file attachment */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        {props.onUploadFile ? (
-          <label
-            title="Attach image or file"
-            data-testid="thread-attach-file-btn"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 26,
-              height: 26,
-              borderRadius: 7,
-              border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.14))',
-              background: 'rgba(255,255,255,0.04)',
-              color: 'var(--dw-muted, #94a3b8)',
-              fontSize: 12,
-              cursor: 'pointer',
-              flexShrink: 0,
-            }}
-          >
-            📎
-            <input
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,text/markdown,application/json"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) props.onUploadFile?.(f);
-                e.target.value = '';
-              }}
-            />
-          </label>
-        ) : null}
-        <input
-          type="text"
-          value={draft}
-          data-testid="thread-reply-input"
-          placeholder="Reply…"
-          onChange={(e) => {
-            const next = e.target.value;
-            setDraft(next);
-            props.onTypingChange?.(next.trim().length > 0);
-          }}
-          onBlur={() => props.onTypingChange?.(false)}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              submitDraft();
-            } else if (e.key === 'Escape') {
-              e.preventDefault();
-              props.onClose?.();
-            }
-          }}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            height: 28,
-            padding: '0 9px',
-            borderRadius: 8,
-            border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.14))',
-            background: 'rgba(0,0,0,0.24)',
-            color: 'var(--dw-ink, #f8fafc)',
-            fontSize: 12,
-            outline: 'none',
-          }}
-        />
-        <RoomActionBtn
-          accent={draft.trim().length > 0}
-          root={{
-            'data-testid': 'thread-reply-send',
-            disabled: draft.trim().length === 0,
-            onClick: submitDraft,
-          }}
-        >
-          Send
-        </RoomActionBtn>
-      </div>
+      <ThreadReplyComposer
+        onReply={props.onReply}
+        onUploadFile={props.onUploadFile}
+        onTypingChange={props.onTypingChange}
+        onClose={props.onClose}
+      />
 
       {/* Footer Resolve / Reopen + Seen-by read receipts */}
       {props.seenBy && props.seenBy.length > 0 ? (
-        <div
-          data-testid="thread-seen-by"
-          style={{ fontSize: 10, color: 'var(--dw-muted, #94a3b8)' }}
-        >
+        <KitText role="small" tone="faint" root={{ 'data-testid': 'thread-seen-by' }}>
           Seen by {props.seenBy.join(', ')}
-        </div>
+        </KitText>
       ) : null}
       {props.onToggleResolve ? (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-          <span style={{ fontSize: 10.5, color: 'var(--dw-muted, #94a3b8)' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            paddingTop: 4,
+            borderTop: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.075))',
+          }}
+        >
+          <KitText role="small" tone="faint">
             {props.resolved ? 'Resolved' : 'Open thread'}
-          </span>
-          <RoomActionBtn
-            accent={!props.resolved}
+          </KitText>
+          <KitButton
+            tone={props.resolved ? 'subtle' : 'accent'}
+            size="xs"
+            icon={<IconCheck size="xs" />}
             root={{
               'data-testid': 'stage-pin-resolve-btn',
               onClick: props.onToggleResolve,
             }}
           >
             {props.resolved ? 'Reopen' : 'Resolve'}
-          </RoomActionBtn>
+          </KitButton>
         </div>
       ) : null}
     </div>
   );
 }
+
+export const ThreadView = memo(ThreadViewInner);

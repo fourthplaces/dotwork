@@ -1,0 +1,258 @@
+target html
+
+import "./kit-tokens.pc" as kt
+import "./icons.pc" as i
+import "./kit-atoms.pc" as a
+
+/**
+ * STUDIO UI KIT · 05 · CONVERSATIONAL CHAT, DRAFTS & ENGINE TILES
+ *
+ * Canonical reusable dialogue & exploration primitives built 100% on `kit-tokens.pc`:
+ *   - `KitChatStream`   — 14px-railed scrollable conversation column
+ *   - `KitUserMessage`  — right-aligned text-hugging bubble with optional top `attachment` slot
+ *   - `KitAgentMessage` — flush-left unboxed 12px prose with optional `sender` header & `widget` slot
+ *   - `KitChatCard`     — single refined hairline inline widget surface (`default | warn`) with optional `footer`
+ *   - `KitChatComposer` — unified bottom composer with sketch button, context chip & circular solid send button
+ *   - `KitChoiceTile`   — selectable preview tile (Mood Cards, Brushwork Style Drafts, Engine Starters)
+ *   - `KitDraftStep`    — numbered step pill for unified Committed <-> Draft scrubbable bottom bars
+ *   - `KitEngineTile`   — 28x28 tinted custom-engine icon badge
+ */
+
+// ============================================================================
+// CONVERSATION STREAM & MESSAGES
+// ============================================================================
+
+public component KitChatStream {
+  render div root {
+    style extends a.col {
+      gap: kt.space6
+      flex: 1
+      padding: kt.space6
+      minHeight: 0
+      overflow: hidden
+    }
+    slot children
+  }
+}
+
+public component KitUserMessage {
+  render div root {
+    style extends a.col {
+      alignItems: flex-end
+      gap: kt.space2
+      width: 100%
+    }
+    slot attachment
+    div bubble {
+      style {
+        maxWidth: 86%
+        padding: { x: kt.space5, y: kt.space4 }
+        radius: kt.radiusMd
+        background: kt.bgWellActive
+        border: { width: 1px, style: solid, color: kt.border }
+        color: kt.inkPrimary
+        font: { family: kt.fontSans, size: kt.textBody }
+        lineHeight: 1.45
+      }
+      slot children { text "Message" }
+    }
+  }
+}
+
+public component KitSketchAttach {
+  render div root {
+    style extends a.row {
+      padding: { x: kt.space3, y: kt.space2 }
+      radius: kt.radiusInput
+      background: kt.bgPanelSubtle
+      border: { width: 1px, style: solid, color: kt.accentBorder }
+    }
+    slot graphic
+    slot label { a.KitText(role: "small", tone: "accent", weight: "medium") { text "Sketch" } }
+  }
+}
+
+public component KitAgentMessage {
+  render div root {
+    style extends a.col {
+      width: 100%
+    }
+    slot sender
+    span prose {
+      style {
+        font: { family: kt.fontSans, size: kt.textBody }
+        lineHeight: 1.5
+        color: kt.inkSecondary
+      }
+      slot children { text "Response" }
+    }
+    slot widget
+  }
+}
+
+// ============================================================================
+// INLINE WIDGET SURFACE & UNIFIED COMPOSER
+// ============================================================================
+
+public style chatSurfaceBase {
+  display: flex
+  flexDirection: column
+  gap: kt.space4
+  padding: kt.space5
+  radius: kt.radiusMd
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.border }
+}
+
+public component KitChatCard {
+  variant tone = default | warn
+
+  render div root {
+    style extends chatSurfaceBase {
+      width: 100%
+    }
+    style variant warn {
+      borderLeft: { width: 2.5px, style: solid, color: kt.warn }
+    }
+    slot children
+    slot footer
+  }
+}
+
+public component KitChatCardFooter {
+  render div root {
+    style extends a.row {
+      paddingTop: kt.space4
+      borderTop: { width: 1px, style: solid, color: kt.borderHairline }
+    }
+    slot children
+  }
+}
+
+public component KitChatComposer {
+  render div root {
+    style extends chatSurfaceBase {
+      margin: kt.space5
+      marginTop: auto
+      flexShrink: 0
+    }
+    slot placeholder {
+      a.KitText(role: "body", tone: "faint") { text "Ask or sketch a change" }
+    }
+    div bar {
+      style extends a.rowBetween
+      div left {
+        style extends a.row { gap: kt.space2 }
+        slot tools {
+          a.KitIconButton(size: "xs", tone: "subtle") { i.IconPencil(size: "xs") }
+          a.KitBadge(tone: "neutral") { text "Claude · MCP" }
+        }
+      }
+      button send(type: "button", aria-label: "Send") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 24px
+          height: 24px
+          padding: 0
+          radius: kt.radiusPill
+          border: { width: 0, style: solid, color: transparent }
+          background: kt.inkPrimary
+          color: kt.inkOnSolid
+          cursor: pointer
+          flexShrink: 0
+        }
+        i.IconSend(size: "xs")
+      }
+    }
+  }
+}
+
+// ============================================================================
+// SELECTABLE PREVIEW TILE, DRAFT STEP & ENGINE ICON BADGE
+// ============================================================================
+
+public component KitChoiceTile {
+  variant state = idle | active | dashed
+
+  render div root {
+    style extends a.col {
+      position: relative
+      gap: kt.space2
+      padding: kt.space3
+      radius: kt.radiusInput
+      background: kt.bgPanelSubtle
+      border: { width: 1px, style: solid, color: kt.borderHairline }
+    }
+    style variant active {
+      background: kt.accentSoft
+      border: { width: 1.5px, style: solid, color: kt.accent }
+    }
+    style variant dashed {
+      alignItems: center
+      justifyContent: center
+      border: { width: 1px, style: dashed, color: kt.borderStrong }
+    }
+    slot preview
+    slot badge
+    slot label
+  }
+}
+
+public component KitCheckDot {
+  render span root {
+    style {
+      position: absolute
+      top: kt.space3
+      right: kt.space3
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      width: 16px
+      height: 16px
+      radius: kt.radiusPill
+      background: kt.accent
+      color: kt.inkOnSolid
+    }
+    i.IconCheck(size: "xs")
+  }
+}
+
+public component KitDraftStep {
+  variant active
+
+  render button root(type: "button") {
+    style extends a.tabTriggerBase {
+      width: 24px
+      height: 24px
+      radius: kt.radiusPill
+      background: kt.bgWell
+      font: { family: kt.fontMono, size: kt.textSmall, weight: 500 }
+    }
+    style variant active {
+      background: kt.accent
+      color: kt.inkOnSolid
+      font: { weight: 600 }
+    }
+    slot children { text "1" }
+  }
+}
+
+public component KitEngineBadge {
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      width: 28px
+      height: 28px
+      radius: kt.radiusInput
+      background: kt.bgWell
+      border: { width: 1px, style: solid, color: kt.border }
+      color: kt.inkSecondary
+      flexShrink: 0
+    }
+    slot children { i.IconEngine(size: "sm") }
+  }
+}

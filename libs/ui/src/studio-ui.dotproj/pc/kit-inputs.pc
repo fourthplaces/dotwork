@@ -1,0 +1,511 @@
+target html
+
+import "./tokens.pc" as kt
+import "./kit-icons.pc" as i
+import "./kit-atoms.pc" as a
+
+/**
+ * STUDIO UI KIT · 03 · EXPRESSIVE INPUT & INSPECTOR SECTIONS
+ *
+ * Occam's Razor inspector architecture:
+ *   - ONE universal `KitInput` (`26px` height, `idle | focused | peeking | mixed`) with
+ *     composable `leading` / `children` / `trailing` slots handles Number+Unit, Color+Opacity,
+ *     Select, Search, Variable Pill, and Prop Pill without duplicating 5 input wrappers.
+ *   - `KitFieldRow` (`56px` locked label width + 5-state provenance color grammar).
+ *   - `KitSection` & `KitCollapsedSection` (flat hairline sections — zero lifted cards).
+ */
+
+// ============================================================================
+// PANEL SECTIONS (FLAT DIVIDERS — ZERO LIFTED CARDS)
+// ============================================================================
+
+public component KitSection {
+  render section root {
+    style extends a.col {
+      padding: { x: kt.space6, y: kt.space5 }
+      borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+    }
+    div head {
+      style extends a.rowBetween
+      div left {
+        style extends a.row { gap: kt.space2 }
+        slot title { a.KitText(role: "micro", tone: "faint") { text "SECTION" } }
+      }
+      div right {
+        style extends a.row { gap: kt.space2 }
+        slot actions
+      }
+    }
+    div body {
+      style extends a.col
+      slot children
+    }
+  }
+}
+
+public component KitCollapsedSection {
+  render div root {
+    style extends a.rowBetween {
+      height: kt.panelTabH
+      padding: { x: kt.space6, y: 0 }
+      borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+    }
+    div left {
+      style extends a.row
+      slot title { a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Border" } }
+      slot summary
+    }
+    div right {
+      style extends a.row { gap: kt.space2 }
+      slot action { a.KitIconButton(size: "xs") { i.IconPlus(size: "xs") } }
+    }
+  }
+}
+
+// ============================================================================
+// PROVENANCE-AWARE INSPECTOR FIELD ROW
+// ============================================================================
+
+public component KitFieldRow {
+  variant provenance = default | variable | local | inherited | overridden
+
+  render div root {
+    style extends a.rowBetween {
+      width: 100%
+    }
+    span label {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: kt.space2
+        width: kt.fieldLabelW
+        font: { family: kt.fontSans, size: kt.textCaption, weight: 500 }
+        color: kt.inkMuted
+        flexShrink: 0
+      }
+      style variant variable { color: kt.accent }
+      style variant local { color: kt.inkPrimary }
+      style variant inherited { color: kt.warn }
+      style variant overridden { color: kt.prop }
+
+      slot label { text "Gap" }
+    }
+    div control {
+      style extends a.row { flex: 1 }
+      slot children
+    }
+  }
+}
+
+// ============================================================================
+// UNIVERSAL EXPRESSIVE INPUT (26px LOCKED HEIGHT)
+// ============================================================================
+
+public component KitInput {
+  variant state = idle | focused | peeking | mixed
+  variant pill
+
+  render div root {
+    style extends a.rowBetween {
+      gap: kt.space3
+      flex: 1
+      minHeight: kt.controlSm
+      height: kt.controlSm
+      flexShrink: 0
+      padding: { x: kt.space4, y: 0 }
+      radius: kt.radiusInput
+      background: kt.bgWell
+      border: { width: 1px, style: solid, color: kt.borderHairline }
+      font: { family: kt.fontSans, size: kt.textCaption }
+      color: kt.inkPrimary
+    }
+    style variant pill {
+      padding: { top: 0, right: kt.space4, bottom: 0, left: kt.space1 }
+    }
+    style variant focused {
+      background: kt.accentSoft
+      border: { width: 1px, style: solid, color: kt.accent }
+    }
+    style variant peeking {
+      background: kt.accentSoft
+      border: { width: 1px, style: dashed, color: kt.accent }
+    }
+    style variant mixed {
+      color: kt.inkMuted
+    }
+
+    div main {
+      style extends a.row { flex: 1 }
+      slot leading
+      slot children { text "14" }
+    }
+    slot trailing
+  }
+}
+
+// ============================================================================
+// VISUAL INSPECTOR WIDGETS: 3x3 ALIGN GRID, COLOR PICKER FIELD & MOTION CURVE
+// ============================================================================
+
+style alignCell {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 16px
+  height: 16px
+  radius: kt.radiusXs
+}
+
+style alignDot {
+  display: block
+  width: 4px
+  height: 4px
+  radius: kt.radiusPill
+  background: kt.inkFaint
+}
+
+style colorRail {
+  position: relative
+  width: 100%
+  height: 10px
+  radius: kt.radiusPill
+}
+
+style colorKnob {
+  position: absolute
+  top: -2px
+  width: 14px
+  height: 14px
+  radius: kt.radiusPill
+  background: kt.thumbFill
+  border: { width: 1.5px, style: solid, color: kt.thumbBorder }
+  shadow: { x: 0, y: 1px, blur: 4px, color: kt.shadowPanel }
+}
+
+public component KitAlignGrid {
+  variant active = center | topLeft | start
+
+  render div root {
+    style {
+      display: grid
+      gridTemplateColumns: "repeat(3, 16px)"
+      gap: kt.space1
+      padding: kt.space1
+      radius: kt.radiusInput
+      background: kt.bgWell
+      border: { width: 1px, style: solid, color: kt.borderHairline }
+      flexShrink: 0
+    }
+    div c1 {
+      style extends alignCell
+      style variant topLeft { background: kt.accentSoft }
+      span d1 {
+        style extends alignDot
+        style variant topLeft { width: 8px; height: 8px; radius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    div c2 {
+      style extends alignCell
+      span d2 { style extends alignDot }
+    }
+    div c3 {
+      style extends alignCell
+      span d3 { style extends alignDot }
+    }
+    div c4 {
+      style extends alignCell
+      style variant start { background: kt.accentSoft }
+      span d4 {
+        style extends alignDot
+        style variant start { width: 8px; height: 8px; radius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    div c5 {
+      style extends alignCell
+      style variant center { background: kt.accentSoft }
+      span d5 {
+        style extends alignDot
+        style variant center { width: 8px; height: 8px; radius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    div c6 {
+      style extends alignCell
+      span d6 { style extends alignDot }
+    }
+    div c7 {
+      style extends alignCell
+      span d7 { style extends alignDot }
+    }
+    div c8 {
+      style extends alignCell
+      span d8 { style extends alignDot }
+    }
+    div c9 {
+      style extends alignCell
+      span d9 { style extends alignDot }
+    }
+  }
+}
+
+public component KitColorField {
+  render div root {
+    style extends a.col {
+      width: 100%
+    }
+    div spectrum {
+      style {
+        position: relative
+        width: 100%
+        height: 126px
+        radius: kt.radiusSm
+        background: "linear-gradient(180deg, transparent 0%, #0b0e13 100%), linear-gradient(90deg, #ffffff 0%, #5b9bd5 100%)"
+        border: { width: 1px, style: solid, color: kt.border }
+      }
+      span handle {
+        style {
+          position: absolute
+          top: 28px
+          right: 44px
+          width: 14px
+          height: 14px
+          radius: kt.radiusPill
+          background: kt.accent
+          border: { width: 2px, style: solid, color: kt.thumbFill }
+          shadow: { x: 0, y: 2px, blur: 6px, color: kt.shadowOverlay }
+        }
+      }
+    }
+    div hueRail {
+      style extends colorRail {
+        background: "linear-gradient(90deg, #e86868, #e0c35a, #6ec49c, #5b9bd5, #a98be0, #e86868)"
+      }
+      span hueKnob {
+        style extends colorKnob {
+          left: 58%
+        }
+      }
+    }
+    div alphaRail {
+      style extends colorRail {
+        background: "linear-gradient(90deg, transparent, #85aed1)"
+        border: { width: 1px, style: solid, color: kt.borderHairline }
+      }
+      span alphaKnob {
+        style extends colorKnob {
+          right: 18px
+        }
+      }
+    }
+  }
+}
+
+public component KitCurvePad {
+  render div root {
+    style extends a.mediaFrame
+    svg plot(viewBox: "0 0 240 100", fill: "none") {
+      style {
+        width: 100%
+        height: 100%
+      }
+      path gridH(d: "M 0 50 H 240", stroke: "rgba(255,255,255,0.06)", stroke-width: "1", stroke-dasharray: "3 4")
+      path gridV(d: "M 120 0 V 100", stroke: "rgba(255,255,255,0.06)", stroke-width: "1", stroke-dasharray: "3 4")
+      path tangent1(d: "M 20 84 L 78 22", stroke: "rgba(136,204,184,0.38)", stroke-width: "1.2")
+      path tangent2(d: "M 220 16 L 154 16", stroke: "rgba(136,204,184,0.38)", stroke-width: "1.2")
+      path curve(d: "M 20 84 C 78 22, 154 16, 220 16", stroke: "#88ccb8", stroke-width: "2.2", stroke-linecap: "round")
+      circle h1(cx: "78", cy: "22", r: "4.5", fill: "#f6f8fb", stroke: "#88ccb8", stroke-width: "2")
+      circle h2(cx: "154", cy: "16", r: "4.5", fill: "#f6f8fb", stroke: "#88ccb8", stroke-width: "2")
+      circle pStart(cx: "20", cy: "84", r: "3", fill: "#88ccb8")
+      circle pEnd(cx: "220", cy: "16", r: "3", fill: "#88ccb8")
+    }
+    div tag {
+      style {
+        position: absolute
+        bottom: kt.space3
+        right: kt.space4
+      }
+      slot label { a.KitText(role: "mono", tone: "motion") { text "0.22, 1, 0.36, 1" } }
+    }
+  }
+}
+
+style boxNum {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  minWidth: 20px
+  height: 16px
+  padding: { x: kt.space1, y: 0 }
+  radius: kt.radiusXs
+  font: { family: kt.fontMono, size: kt.textSmall, weight: 500 }
+  color: kt.inkSecondary
+}
+
+public component KitBoxModel {
+  render div root {
+    style {
+      position: relative
+      display: flex
+      flexDirection: column
+      alignItems: center
+      gap: kt.space1
+      width: 100%
+      padding: kt.space2
+      radius: kt.radiusInput
+      background: kt.bgPanelSubtle
+      border: { width: 1px, style: dashed, color: kt.border }
+    }
+    div mTopRow {
+      style extends a.rowBetween { width: 100%; padding: { x: kt.space2, y: 0 } }
+      a.KitText(role: "micro", tone: "faint") { text "MARGIN" }
+      span mt {
+        style extends boxNum
+        slot marginTop { text "0" }
+      }
+      span spacer { style { width: 38px } }
+    }
+    div mMid {
+      style extends a.rowBetween { width: 100%; gap: kt.space1 }
+      span ml {
+        style extends boxNum
+        slot marginLeft { text "0" }
+      }
+      div padBox {
+        style {
+          display: flex
+          flexDirection: column
+          alignItems: center
+          gap: kt.space1
+          flex: 1
+          padding: kt.space2
+          radius: kt.radiusSm
+          background: kt.accentSoft
+          border: { width: 1px, style: solid, color: kt.accentBorder }
+        }
+        div pTopRow {
+          style extends a.rowBetween { width: 100%; padding: { x: kt.space1, y: 0 } }
+          a.KitText(role: "micro", tone: "accent") { text "PAD" }
+          span pt {
+            style extends boxNum { color: kt.accent }
+            slot padTop { text "14" }
+          }
+          span psp { style { width: 20px } }
+        }
+        div pMid {
+          style extends a.rowBetween { width: 100%; gap: kt.space1 }
+          span pl {
+            style extends boxNum { color: kt.accent }
+            slot padLeft { text "18" }
+          }
+          div core {
+            style {
+              flex: 1
+              height: 20px
+              radius: kt.radiusXs
+              background: kt.bgPanel
+              border: { width: 1px, style: solid, color: kt.borderHairline }
+              display: flex
+              alignItems: center
+              justifyContent: center
+            }
+            slot core { a.KitText(role: "mono", tone: "muted") { text "320 × Auto" } }
+          }
+          span pr {
+            style extends boxNum { color: kt.accent }
+            slot padRight { text "18" }
+          }
+        }
+        span pb {
+          style extends boxNum { color: kt.accent }
+          slot padBottom { text "14" }
+        }
+      }
+      span mr {
+        style extends boxNum
+        slot marginRight { text "0" }
+      }
+    }
+    span mb {
+      style extends boxNum
+      slot marginBottom { text "8" }
+    }
+  }
+}
+
+style vecCell {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space2
+  height: kt.controlSm
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusInput
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+  minWidth: 0
+}
+
+style axisTag {
+  font: { family: kt.fontMono, size: kt.textMicro, weight: 600 }
+  flexShrink: 0
+}
+
+public component KitVec3 {
+  render div root {
+    style {
+      display: grid
+      gridTemplateColumns: "1fr 1fr 1fr"
+      gap: kt.space2
+      width: 100%
+    }
+    div cx {
+      style extends vecCell
+      span lx {
+        style extends axisTag { color: kt.inkMuted }
+        text "X"
+      }
+      slot x { a.KitText(role: "mono", tone: "primary") { text "0.0" } }
+    }
+    div cy {
+      style extends vecCell
+      span ly {
+        style extends axisTag { color: kt.inkMuted }
+        text "Y"
+      }
+      slot y { a.KitText(role: "mono", tone: "primary") { text "0.0" } }
+    }
+    div cz {
+      style extends vecCell
+      span lz {
+        style extends axisTag { color: kt.inkMuted }
+        text "Z"
+      }
+      slot z { a.KitText(role: "mono", tone: "primary") { text "0.0" } }
+    }
+  }
+}
+
+public component KitAngleDial {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      width: kt.controlSm
+      height: kt.controlSm
+      radius: kt.radiusPill
+      background: kt.bgWell
+      border: { width: 1px, style: solid, color: kt.border }
+      flexShrink: 0
+    }
+    svg dial(viewBox: "0 0 24 24", fill: "none") {
+      style {
+        width: 20px
+        height: 20px
+      }
+      circle ring(cx: "12", cy: "12", r: "8", stroke: "rgba(255,255,255,0.12)", stroke-width: "1.2")
+      path hand(d: "M 12 12 L 17.6 6.4", stroke: "#85aed1", stroke-width: "1.8", stroke-linecap: "round")
+      circle center(cx: "12", cy: "12", r: "1.8", fill: "#eef2f6")
+      circle tip(cx: "17.6", cy: "6.4", r: "2", fill: "#85aed1")
+    }
+  }
+}

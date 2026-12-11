@@ -173,28 +173,16 @@ public component DeclProvenancePill {
       color: theme.ink
     }
     style variant inherited {
-      background: rgba(147, 51, 234, 0.24)
-      color: #e9d5ff
+      background: theme.bgWell
+      color: theme.inkMuted
     }
     style variant overridden {
-      background: rgba(37, 99, 235, 0.26)
-      color: #bfdbfe
+      background: theme.propSoft
+      color: theme.prop
     }
     style variant token {
-      background: rgba(16, 185, 129, 0.2)
-      color: #a7f3d0
-    }
-    style variant theme.light + inherited {
-      background: rgba(147, 51, 234, 0.12)
-      color: #6b21a8
-    }
-    style variant theme.light + overridden {
-      background: rgba(37, 99, 235, 0.12)
-      color: #1d4ed8
-    }
-    style variant theme.light + token {
-      background: rgba(16, 185, 129, 0.14)
-      color: #047857
+      background: theme.accentSoft
+      color: theme.accent
     }
 
     slot children {
@@ -623,8 +611,9 @@ public component VariantPopoverCard {
     style {
       position: absolute
       top: calc(100% + 6px)
-      left: 0
       right: 0
+      minWidth: 236px
+      width: 100%
       zIndex: 40
       padding: theme.space03
       radius: theme.radiusMd

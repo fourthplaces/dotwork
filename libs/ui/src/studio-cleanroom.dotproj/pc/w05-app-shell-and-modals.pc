@@ -1,0 +1,902 @@
+target html
+
+import "./kit-tokens.pc" as kt
+import "./icons.pc" as i
+import "./kit-atoms.pc" as a
+import "./kit-inputs.pc" as inp
+import "./kit-chrome.pc" as kit
+
+/**
+ * WAVE 5 · APP SHELL, HOME GALLERY, COMMAND PALETTE, SETTINGS/ENGINES, EXPORT & CASCADING IMPACT
+ *
+ * Principal Designer Standard:
+ *   - 100% Kit-composed (`KitWindowBar`, `KitProjectCard`, `KitModal`, `KitMenuItem`, `KitInput`,
+ *     `KitSwitch`, `KitCheckbox`, `KitSegmentBar`, `KitEmptyState`, `KitToast`).
+ *   - Strict 2-color discipline (`accent` Slate-Blue · `prop` Violet/Pink · `danger` destructive only).
+ *   - Real atmospheric SVG/gradient project & template thumbnails (zero grey placeholder boxes).
+ *   - Zero stray helper frames on canvas — clean 3 × 2 architectural grid.
+ */
+
+// ============================================================================
+// SHARED SHELL, GALLERY, MODAL BACKDROP & ARTWORK MIXINS
+// ============================================================================
+
+style shellFrame {
+  position: relative
+  display: flex
+  flexDirection: column
+  width: 100%
+  height: 100%
+  background: kt.bgCanvas
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  overflow: hidden
+}
+
+style modalBackdrop {
+  position: relative
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: kt.space6
+  width: 100%
+  height: 100%
+  padding: kt.space7
+  background: kt.bgCanvas
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  overflow: hidden
+}
+
+style trafficGroup {
+  display: inline-flex
+  alignItems: center
+  gap: 7px
+  paddingRight: kt.space4
+}
+
+style trafficDot {
+  width: 11px
+  height: 11px
+  radius: kt.radiusPill
+  background: kt.borderStrong
+}
+
+style galleryBody {
+  display: flex
+  flexDirection: column
+  gap: kt.space6
+  flex: 1
+  width: 100%
+  maxWidth: 1040px
+  margin: { x: auto, y: 0 }
+  padding: { x: kt.space7, y: kt.space7 }
+  minHeight: 0
+  overflow: hidden
+}
+
+style galleryGrid {
+  display: grid
+  gridTemplateColumns: "1fr 1fr 1fr"
+  gap: kt.space5
+  width: 100%
+}
+
+style templateGrid {
+  display: grid
+  gridTemplateColumns: "1fr 1fr 1fr"
+  gap: kt.space4
+  width: 100%
+}
+
+style templateTile {
+  display: flex
+  flexDirection: column
+  gap: kt.space3
+  padding: kt.space3
+  radius: kt.radiusSm
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style templateTileActive {
+  display: flex
+  flexDirection: column
+  gap: kt.space3
+  padding: kt.space3
+  radius: kt.radiusSm
+  background: kt.accentSoft
+  border: { width: 1px, style: solid, color: kt.accentBorder }
+}
+
+style thumbBox {
+  width: 100%
+  height: 100%
+  overflow: hidden
+}
+
+style templateThumb {
+  width: 100%
+  height: 68px
+  radius: kt.radiusXs
+  overflow: hidden
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style settingsSplit {
+  display: flex
+  flexDirection: row
+  gap: kt.space6
+  width: 100%
+}
+
+style settingsNav {
+  display: flex
+  flexDirection: column
+  gap: kt.space1
+  width: 156px
+  flexShrink: 0
+  paddingRight: kt.space4
+  borderRight: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style settingsPane {
+  display: flex
+  flexDirection: column
+  gap: kt.space5
+  flex: 1
+  minWidth: 0
+}
+
+style engineRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  padding: { x: kt.space4, y: kt.space3 }
+  radius: kt.radiusSm
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style checkRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  padding: { x: kt.space4, y: kt.space3 }
+  radius: kt.radiusSm
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style impactList {
+  display: flex
+  flexDirection: column
+  gap: kt.space2
+  padding: kt.space3
+  radius: kt.radiusSm
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style impactRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: { x: kt.space3, y: kt.space2 }
+  radius: kt.radiusXs
+}
+
+style cmdSearchHead {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space3
+  padding: { x: kt.space6, y: kt.space4 }
+  borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style cmdBody {
+  display: flex
+  flexDirection: column
+  gap: kt.space1
+  padding: kt.space3
+}
+
+// ============================================================================
+// ROW 1 · DESKTOP HOME GALLERY, NEW PROJECT TEMPLATES & ⌘K COMMAND PALETTE
+// ============================================================================
+
+/**
+ * 01 · Desktop Window Chrome & Populated Home Project Gallery (Multi-Tab + Engine Filter + Real Artwork Cards)
+ * @frame(x: 40, y: 40, width: 1200, height: 760)
+ */
+public component W05_01_DesktopHomeGallery {
+  render div screen {
+    style extends shellFrame
+
+    kit.KitWindowBar {
+      insert left {
+        div lights {
+          style extends trafficGroup
+          span d1 { style extends trafficDot }
+          span d2 { style extends trafficDot }
+          span d3 { style extends trafficDot }
+        }
+        a.KitIconButton(size: "sm", tone: "active") { i.IconHome(size: "sm") }
+        a.KitSegmentItem(kind: "docTab") {
+          insert icon { i.IconEngine(size: "xs") }
+          text "Dawn Over the Ridge"
+        }
+        a.KitSegmentItem(kind: "docTab") {
+          insert icon { i.IconComponent(size: "xs") }
+          text "Studio UI Kit"
+        }
+        a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") }
+      }
+      insert right {
+        a.KitIconButton(size: "sm", tone: "ghost") { i.IconSun(size: "sm") }
+        a.KitIconButton(size: "sm", tone: "ghost") { i.IconSliders(size: "sm") }
+      }
+    }
+
+    div content {
+      style extends galleryBody
+
+      div topBar {
+        style extends a.rowBetween { gap: kt.space5 }
+        div leftCluster {
+          style extends a.row { gap: kt.space4; flex: 1 }
+          div searchWrap {
+            style { width: 260px }
+            inp.KitInput {
+              insert leading { i.IconSearch(size: "xs") }
+              a.KitText(role: "caption", tone: "faint") { text "Search projects…" }
+              insert trailing { a.KitKbd { text "⌘K" } }
+            }
+          }
+          a.KitSegmentBar {
+            a.KitSegmentItem(active: true) { text "All" }
+            a.KitSegmentItem { text "UI" }
+            a.KitSegmentItem { text "Brushwork" }
+            a.KitSegmentItem { text "3D" }
+            a.KitSegmentItem { text "Book" }
+          }
+        }
+        div rightActions {
+          style extends a.row { gap: kt.space3 }
+          a.KitButton(tone: "subtle", size: "sm") {
+            insert icon { i.IconFolderOpen(size: "xs") }
+            text "Open…"
+          }
+          a.KitButton(tone: "solid", size: "sm") {
+            insert icon { i.IconPlus(size: "xs") }
+            text "New Project"
+          }
+        }
+      }
+
+      div grid {
+        style extends galleryGrid
+
+        kit.KitProjectCard(active: true) {
+          insert preview {
+            div t1 {
+              style extends thumbBox { background: "linear-gradient(155deg, #162130 0%, #26394f 48%, #4c6c8a 100%)" }
+              svg s1(viewBox: "0 0 300 132", fill: "none") {
+                style { width: 100%; height: 100% }
+                circle c1(cx: "212", cy: "40", r: "20", fill: "rgba(238,242,246,0.2)")
+                circle c2(cx: "212", cy: "40", r: "9", fill: "rgba(238,242,246,0.6)")
+                path h1(d: "M 0 102 Q 86 64, 170 88 T 300 76 L 300 132 L 0 132 Z", fill: "rgba(15,18,22,0.48)")
+                path h2(d: "M 0 116 Q 112 88, 210 106 T 300 98 L 300 132 L 0 132 Z", fill: "#14181f")
+              }
+            }
+          }
+          insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Dawn Over the Ridge" } }
+          insert meta { a.KitText(role: "small", tone: "muted") { text "Edited 2m ago" } }
+          insert badge { a.KitBadge(tone: "neutral") { text "brushwork" } }
+        }
+
+        kit.KitProjectCard {
+          insert preview {
+            div t2 {
+              style extends thumbBox {
+                background: "linear-gradient(150deg, #12161d 0%, #1a212c 100%)"
+                display: flex
+                alignItems: center
+                justifyContent: center
+                padding: kt.space5
+              }
+              div uiMini {
+                style {
+                  width: 176px
+                  height: 76px
+                  radius: kt.radiusSm
+                  background: kt.bgPanel
+                  border: { width: 1px, style: solid, color: kt.borderStrong }
+                  padding: kt.space4
+                  display: flex
+                  flexDirection: column
+                  justifyContent: space-between
+                }
+                div l1 { style { width: 64px; height: 6px; radius: kt.radiusPill; background: kt.accent } }
+                div l2 { style { width: 118px; height: 6px; radius: kt.radiusPill; background: kt.inkMuted } }
+                div row {
+                  style extends a.row { gap: kt.space2 }
+                  div b1 { style { width: 48px; height: 16px; radius: kt.radiusXs; background: kt.accentSoft; border: { width: 1px, style: solid, color: kt.accentBorder } } }
+                  div b2 { style { width: 48px; height: 16px; radius: kt.radiusXs; background: kt.propSoft; border: { width: 1px, style: solid, color: kt.propBorder } } }
+                }
+              }
+            }
+          }
+          insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Studio Design System" } }
+          insert meta { a.KitText(role: "small", tone: "muted") { text "Edited 18m ago" } }
+          insert badge { a.KitBadge(tone: "neutral") { text "html · swift" } }
+        }
+
+        kit.KitProjectCard {
+          insert preview {
+            div t3 {
+              style extends thumbBox { background: "radial-gradient(circle at 68% 38%, #20344a 0%, #10151d 68%, #0b0e13 100%)" }
+              svg s3(viewBox: "0 0 300 132", fill: "none") {
+                style { width: 100%; height: 100% }
+                circle r1(cx: "204", cy: "52", r: "34", stroke: "rgba(133,174,209,0.22)", stroke-width: "1")
+                circle r2(cx: "204", cy: "52", r: "16", fill: "rgba(133,174,209,0.18)", stroke: "#85aed1", stroke-width: "1.4")
+                path sh(d: "M 118 58 L 146 68 L 118 78 L 125 68 Z", fill: "#eef2f6")
+                path tr(d: "M 54 68 L 118 68", stroke: "#85aed1", stroke-width: "1.8", stroke-dasharray: "4 4")
+              }
+            }
+          }
+          insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Solaris Arena" } }
+          insert meta { a.KitText(role: "small", tone: "muted") { text "Edited 1h ago" } }
+          insert badge { a.KitBadge(tone: "neutral") { text "game" } }
+        }
+
+        kit.KitProjectCard {
+          insert preview {
+            div t4 {
+              style extends thumbBox {
+                background: "linear-gradient(145deg, #1b2434 0%, #2b3b55 52%, #192130 100%)"
+                display: flex
+                alignItems: center
+                justifyContent: center
+              }
+              div glassPill {
+                style {
+                  width: 148px
+                  height: 54px
+                  radius: 16px
+                  background: "rgba(238,242,246,0.12)"
+                  border: { width: 1px, style: solid, color: "rgba(238,242,246,0.28)" }
+                  shadow: { x: 0, y: 12px, blur: 28px, color: kt.shadowOverlay }
+                }
+              }
+            }
+          }
+          insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Liquid Glass Sheet" } }
+          insert meta { a.KitText(role: "small", tone: "muted") { text "Edited 3h ago" } }
+          insert badge { a.KitBadge(tone: "neutral") { text "wrapper" } }
+        }
+
+        kit.KitProjectCard {
+          insert preview {
+            div t5 {
+              style extends thumbBox { background: "radial-gradient(circle at 50% 48%, #213044 0%, #11151d 72%)" }
+              svg s5(viewBox: "0 0 300 132", fill: "none") {
+                style { width: 100%; height: 100% }
+                circle g(cx: "150", cy: "66", r: "42", stroke: "#85aed1", stroke-width: "1.2", fill: "rgba(133,174,209,0.08)")
+                ellipse m1(cx: "150", cy: "66", rx: "20", ry: "42", stroke: "rgba(133,174,209,0.45)", stroke-width: "1")
+                ellipse m2(cx: "150", cy: "66", rx: "42", ry: "16", stroke: "rgba(194,173,224,0.45)", stroke-width: "1")
+              }
+            }
+          }
+          insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Meridian Globe" } }
+          insert meta { a.KitText(role: "small", tone: "muted") { text "Yesterday" } }
+          insert badge { a.KitBadge(tone: "neutral") { text "scene-3d" } }
+        }
+
+        kit.KitProjectCard {
+          insert preview {
+            div t6 {
+              style extends thumbBox { background: "linear-gradient(155deg, #211c17 0%, #4b3d30 58%, #967758 100%)" }
+              svg s6(viewBox: "0 0 300 132", fill: "none") {
+                style { width: 100%; height: 100% }
+                circle glow(cx: "102", cy: "48", r: "26", fill: "rgba(242,232,216,0.22)")
+                path hill(d: "M 0 108 Q 100 72, 198 96 T 300 84 L 300 132 L 0 132 Z", fill: "rgba(22,18,14,0.55)")
+              }
+            }
+          }
+          insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Finding Light · Ch. IV" } }
+          insert meta { a.KitText(role: "small", tone: "muted") { text "2d ago" } }
+          insert badge { a.KitBadge(tone: "neutral") { text "book" } }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 02 · New Project Template Modal (Over Empty First-Run Home Shell)
+ * @frame(x: 1300, y: 40, width: 1200, height: 760)
+ */
+public component W05_02_NewProjectModal {
+  render div screen {
+    style extends shellFrame
+
+    kit.KitWindowBar {
+      insert left {
+        div lights {
+          style extends trafficGroup
+          span d1 { style extends trafficDot }
+          span d2 { style extends trafficDot }
+          span d3 { style extends trafficDot }
+        }
+        a.KitIconButton(size: "sm", tone: "active") { i.IconHome(size: "sm") }
+      }
+      insert right {
+        a.KitIconButton(size: "sm", tone: "ghost") { i.IconSliders(size: "sm") }
+      }
+    }
+
+    div center {
+      style extends modalBackdrop { flex: 1 }
+
+      kit.KitModal(size: "lg") {
+        insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "New Project" } }
+
+        div nameRow {
+          style extends a.row { gap: kt.space4 }
+          div f1 {
+            style extends a.col { flex: 1; gap: kt.space2 }
+            a.KitText(role: "micro", tone: "faint") { text "NAME" }
+            inp.KitInput(state: "focused") { text "Atmospheric Hero" }
+          }
+          div f2 {
+            style extends a.col { flex: 1; gap: kt.space2 }
+            a.KitText(role: "micro", tone: "faint") { text "LOCATION" }
+            inp.KitInput {
+              insert leading { i.IconFolder(size: "xs") }
+              text "~/Projects/dotwork"
+            }
+          }
+        }
+
+        div tmplLabel {
+          style extends a.rowBetween
+          a.KitText(role: "micro", tone: "faint") { text "TEMPLATE" }
+          a.KitText(role: "small", tone: "muted") { text "Add engines anytime" }
+        }
+
+        div tgrid {
+          style extends templateGrid
+
+          div tp1 {
+            style extends templateTileActive
+            div th1 { style extends templateThumb { background: "linear-gradient(155deg, #162130 0%, #2d445f 55%, #6184a6 100%)" } }
+            div row1 {
+              style extends a.rowBetween
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "UI + Shaders" }
+              a.KitDot(tone: "accent")
+            }
+          }
+          div tp2 {
+            style extends templateTile
+            div th2 { style extends templateThumb { background: "linear-gradient(150deg, #151920 0%, #232a36 100%)" } }
+            a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Multi-Target UI" }
+          }
+          div tp3 {
+            style extends templateTile
+            div th3 { style extends templateThumb { background: "linear-gradient(155deg, #1b2235 0%, #445882 60%, #85aed1 100%)" } }
+            a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Brushwork Scene" }
+          }
+          div tp4 {
+            style extends templateTile
+            div th4 { style extends templateThumb { background: "radial-gradient(circle at 50% 48%, #213044 0%, #11151d 76%)" } }
+            a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "3D Viewport" }
+          }
+          div tp5 {
+            style extends templateTile
+            div th5 { style extends templateThumb { background: "linear-gradient(155deg, #211c17 0%, #524334 60%, #9c7b5c 100%)" } }
+            a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Interactive Book" }
+          }
+          div tp6 {
+            style extends templateTile
+            div th6 { style extends templateThumb { background: kt.bgCanvas } }
+            a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Blank Canvas" }
+          }
+        }
+
+        insert footerLeft { a.KitText(role: "mono", tone: "faint") { text "html · swiftui · brushwork" } }
+        insert footerRight {
+          a.KitButton(tone: "ghost", size: "sm") { text "Cancel" }
+          a.KitButton(tone: "solid", size: "sm") { text "Create Project" }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 03 · ⌘K Command Palette Modal — 100% Keyboard-Driven Actions, Files, Components, Variables & Triggers
+ * @frame(x: 2560, y: 40, width: 860, height: 760)
+ */
+public component W05_03_CommandPalette {
+  render div stage {
+    style extends modalBackdrop
+
+    div palette {
+      style {
+        width: 540px
+        radius: kt.radiusMd
+        background: kt.bgPanel
+        border: { width: 1px, style: solid, color: kt.borderStrong }
+        shadow: { x: 0, y: 24px, blur: 64px, color: kt.shadowOverlay }
+        overflow: hidden
+      }
+
+      div head {
+        style extends cmdSearchHead
+        div left {
+          style extends a.row { gap: kt.space4; flex: 1 }
+          i.IconSearch(size: "sm")
+          a.KitText(role: "body", tone: "primary") { text "hero" }
+        }
+        a.KitKbd { text "Esc" }
+      }
+
+      div body {
+        style extends cmdBody
+        kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "ACTIONS" } }
+        kit.KitMenuItem(tone: "active") {
+          insert icon { i.IconPlay(size: "xs") }
+          insert label { text "Preview Responsive" }
+          insert trailing { a.KitKbd { text "⌘P" } }
+        }
+        kit.KitMenuItem {
+          insert icon { i.IconHistory(size: "xs") }
+          insert label { text "Scrub History" }
+          insert trailing { a.KitKbd { text "⌘H" } }
+        }
+        kit.KitMenuItem {
+          insert icon { i.IconExport(size: "xs") }
+          insert label { text "Export Bundle…" }
+          insert trailing { a.KitKbd { text "⇧⌘E" } }
+        }
+        kit.KitMenuItem {
+          insert icon { i.IconSun(size: "xs") }
+          insert label { text "Toggle Paper Daylight" }
+          insert trailing { a.KitKbd { text "⇧⌘L" } }
+        }
+
+        a.KitDivider
+        kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "COMPONENTS & FILES" } }
+        kit.KitMenuItem {
+          insert icon { i.IconComponent(size: "xs") }
+          insert label { text "HeroCard" }
+          insert trailing { a.KitText(role: "mono", tone: "faint") { text "hero-card.pc" } }
+        }
+        kit.KitMenuItem {
+          insert icon { i.IconEngine(size: "xs") }
+          insert label { text "DawnScene" }
+          insert trailing { a.KitText(role: "mono", tone: "faint") { text "dawn.dotwork" } }
+        }
+
+        a.KitDivider
+        kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "VARIABLES & SHARED TRIGGERS" } }
+        kit.KitMenuItem {
+          insert icon { a.KitSwatch(fill: "accent") }
+          insert label { text "accent" }
+          insert trailing { a.KitText(role: "mono", tone: "accent") { text "#85AED1" } }
+        }
+        kit.KitMenuItem {
+          insert icon { i.IconZap(size: "xs") }
+          insert label { text "phone · ≤ 640px" }
+          insert trailing { a.KitText(role: "small", tone: "muted") { text "14 uses" } }
+        }
+      }
+
+      kit.KitPanelFooter {
+        insert left {
+          div hints {
+            style extends a.row { gap: kt.space4 }
+            div h1 {
+              style extends a.row { gap: kt.space2 }
+              a.KitKbd { text "↑↓" }
+              a.KitText(role: "small", tone: "muted") { text "Navigate" }
+            }
+            div h2 {
+              style extends a.row { gap: kt.space2 }
+              a.KitKbd { text "↵" }
+              a.KitText(role: "small", tone: "muted") { text "Run" }
+            }
+          }
+        }
+        insert right { a.KitText(role: "mono", tone: "faint") { text "8 results" } }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 2 · SETTINGS & CUSTOM ENGINES, EXPORT MODAL & CASCADING IMPACT (DAYLIGHT)
+// ============================================================================
+
+/**
+ * 04 · Project Settings, Theme Switcher & Custom Engine Manager Modal
+ * @frame(x: 40, y: 860, width: 1200, height: 700)
+ */
+public component W05_04_SettingsAndEnginesModal {
+  render div stage {
+    style extends modalBackdrop
+
+    kit.KitModal(size: "lg") {
+      insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Project Settings" } }
+
+      div split {
+        style extends settingsSplit
+
+        div nav {
+          style extends settingsNav
+          kit.KitMenuItem(tone: "active") {
+            insert icon { i.IconPalette(size: "xs") }
+            insert label { text "Appearance" }
+          }
+          kit.KitMenuItem {
+            insert icon { i.IconMonitor(size: "xs") }
+            insert label { text "Targets" }
+          }
+          kit.KitMenuItem {
+            insert icon { i.IconShare(size: "xs") }
+            insert label { text "Live Room" }
+          }
+        }
+
+        div pane {
+          style extends settingsPane
+
+          div themeRow {
+            style extends a.rowBetween
+            a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Theme" }
+            a.KitSegmentBar {
+              a.KitSegmentItem(active: true) { text "Obsidian" }
+              a.KitSegmentItem { text "Daylight" }
+              a.KitSegmentItem { text "Atelier" }
+            }
+          }
+
+          div densRow {
+            style extends a.rowBetween
+            a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Density" }
+            a.KitSegmentBar {
+              a.KitSegmentItem(active: true) { text "Default" }
+              a.KitSegmentItem { text "Compact" }
+            }
+          }
+
+          a.KitDivider
+
+          div targetsHead {
+            style extends a.rowBetween
+            a.KitText(role: "micro", tone: "faint") { text "OUTPUT TARGETS" }
+            a.KitText(role: "small", tone: "muted") { text "Auto-synced on save" }
+          }
+
+          div targList {
+            style extends a.col { gap: kt.space2 }
+            div t1 {
+              style extends engineRow
+              div l1 {
+                style extends a.row { gap: kt.space3 }
+                a.KitCheckbox(checked: true)
+                a.KitText(role: "caption", tone: "primary", weight: "medium") { text "Web (React + CSS)" }
+              }
+              a.KitText(role: "mono", tone: "faint") { text "html" }
+            }
+            div t2 {
+              style extends engineRow
+              div l2 {
+                style extends a.row { gap: kt.space3 }
+                a.KitCheckbox(checked: true)
+                a.KitText(role: "caption", tone: "primary", weight: "medium") { text "Apple Native (SwiftUI + Metal)" }
+              }
+              a.KitText(role: "mono", tone: "faint") { text "swiftui" }
+            }
+            div t3 {
+              style extends engineRow
+              div l3 {
+                style extends a.row { gap: kt.space3 }
+                a.KitCheckbox
+                a.KitText(role: "caption", tone: "secondary") { text "Android (Jetpack Compose)" }
+              }
+              a.KitText(role: "mono", tone: "faint") { text "compose" }
+            }
+          }
+
+          a.KitDivider
+
+          div autoEng {
+            style extends a.rowBetween
+            div aeLeft {
+              style extends a.row { gap: kt.space2 }
+              i.IconEngine(size: "xs")
+              a.KitText(role: "small", tone: "muted") { text "All engines auto-detected · 1 local custom (marker)" }
+            }
+            a.KitButton(tone: "ghost", size: "xs") {
+              insert icon { i.IconPlus(size: "xs") }
+              text "New Engine"
+            }
+          }
+        }
+      }
+
+      insert footerLeft { a.KitText(role: "mono", tone: "faint") { text "project.json · dotwork.toml" } }
+      insert footerRight {
+        a.KitButton(tone: "solid", size: "sm") { text "Done" }
+      }
+    }
+  }
+}
+
+/**
+ * 05 · Export Modal — .dotwork Bundle, Multi-Target Code (React / SwiftUI / Compose) & Engine Assets
+ * @frame(x: 1300, y: 860, width: 1200, height: 700)
+ */
+public component W05_05_ExportModal {
+  render div stage {
+    style extends modalBackdrop
+
+    kit.KitModal(size: "md") {
+      insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Export Project" } }
+
+      a.KitSegmentBar(full: true) {
+        a.KitSegmentItem(grow: true, active: true) { text ".dotwork Bundle" }
+        a.KitSegmentItem(grow: true) { text "Code" }
+        a.KitSegmentItem(grow: true) { text "Web Player" }
+        a.KitSegmentItem(grow: true) { text "Media" }
+      }
+
+      div targets {
+        style extends a.col { gap: kt.space2 }
+        a.KitText(role: "micro", tone: "faint") { text "INCLUDED TARGETS" }
+        div r1 {
+          style extends checkRow
+          div c1 {
+            style extends a.row { gap: kt.space3 }
+            a.KitCheckbox(checked: true)
+            a.KitText(role: "caption", tone: "primary", weight: "medium") { text "Web (React + CSS + WebGPU)" }
+          }
+          a.KitText(role: "mono", tone: "faint") { text "142 KB" }
+        }
+        div r2 {
+          style extends checkRow
+          div c2 {
+            style extends a.row { gap: kt.space3 }
+            a.KitCheckbox(checked: true)
+            a.KitText(role: "caption", tone: "primary", weight: "medium") { text "Apple Native (SwiftUI + Metal)" }
+          }
+          a.KitText(role: "mono", tone: "faint") { text "96 KB" }
+        }
+        div r3 {
+          style extends checkRow
+          div c3 {
+            style extends a.row { gap: kt.space3 }
+            a.KitCheckbox(checked: true)
+            a.KitText(role: "caption", tone: "primary", weight: "medium") { text "Android (Jetpack Compose)" }
+          }
+          a.KitText(role: "mono", tone: "faint") { text "46 KB" }
+        }
+        div r4 {
+          style extends checkRow
+          div c4 {
+            style extends a.row { gap: kt.space3 }
+            a.KitCheckbox
+            a.KitText(role: "caption", tone: "secondary") { text "Static Fallback (SVG + PNG @2x)" }
+          }
+          a.KitText(role: "mono", tone: "faint") { text "Optional" }
+        }
+      }
+
+      div dest {
+        style extends a.col { gap: kt.space2 }
+        a.KitText(role: "micro", tone: "faint") { text "OUTPUT" }
+        inp.KitInput {
+          insert leading { i.IconFolder(size: "xs") }
+          text "dist/dawn-over-the-ridge.dotwork"
+        }
+      }
+
+      div srcToggle {
+        style extends a.rowBetween
+        a.KitText(role: "caption", tone: "secondary") { text "Include source .pc files" }
+        a.KitSwitch(checked: true)
+      }
+
+      insert footerLeft { a.KitText(role: "mono", tone: "accent") { text "284 KB · portable-gpu ok" } }
+      insert footerRight {
+        a.KitButton(tone: "ghost", size: "sm") { text "Cancel" }
+        a.KitButton(tone: "solid", size: "sm") {
+          insert icon { i.IconExport(size: "xs") }
+          text "Export"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 06 · Cross-Project Cascading Impact Confirm Modal (Live Paper Daylight Proof · `mode: kt.daylight`)
+ * @frame(x: 2560, y: 860, width: 860, height: 700)
+ */
+public component W05_06_CascadingImpactDaylight {
+  render div stage(mode: kt.daylight) {
+    style extends modalBackdrop
+
+    kit.KitModal(size: "sm") {
+      insert title {
+        div h {
+          style extends a.row { gap: kt.space3 }
+          i.IconZap(size: "sm")
+          a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Update shared trigger \"phone\"?" }
+        }
+      }
+
+      a.KitText(role: "caption", tone: "secondary") { text "Changing max-width from 640px to 720px affects 14 variants across 4 files." }
+
+      div affected {
+        style extends impactList
+        div f1 {
+          style extends impactRow
+          div lf1 {
+            style extends a.row { gap: kt.space2 }
+            i.IconFile(size: "xs")
+            a.KitText(role: "caption", tone: "primary", weight: "medium") { text "hero-card.pc" }
+          }
+          a.KitBadge(tone: "prop") { text "5 uses" }
+        }
+        div f2 {
+          style extends impactRow
+          div lf2 {
+            style extends a.row { gap: kt.space2 }
+            i.IconFile(size: "xs")
+            a.KitText(role: "caption", tone: "primary", weight: "medium") { text "nav-bar.pc" }
+          }
+          a.KitBadge(tone: "prop") { text "4 uses" }
+        }
+        div f3 {
+          style extends impactRow
+          div lf3 {
+            style extends a.row { gap: kt.space2 }
+            i.IconFile(size: "xs")
+            a.KitText(role: "caption", tone: "primary", weight: "medium") { text "pricing-grid.pc" }
+          }
+          a.KitBadge(tone: "prop") { text "3 uses" }
+        }
+        div f4 {
+          style extends impactRow
+          div lf4 {
+            style extends a.row { gap: kt.space2 }
+            i.IconFile(size: "xs")
+            a.KitText(role: "caption", tone: "primary", weight: "medium") { text "sheet.pc" }
+          }
+          a.KitBadge(tone: "prop") { text "2 uses" }
+        }
+      }
+
+      insert footerLeft {
+        a.KitButton(tone: "ghost", size: "sm") { text "Cancel" }
+      }
+      insert footerRight {
+        a.KitButton(tone: "subtle", size: "sm") { text "Detach local" }
+        a.KitButton(tone: "solid", size: "sm") { text "Update all 14" }
+      }
+    }
+
+    kit.KitToast(tone: "neutral") {
+      insert icon { a.KitDot(tone: "accent") }
+      text "Updated 14 variants across 4 files"
+      insert action { a.KitButton(tone: "ghost", size: "xs") { text "Undo" } }
+    }
+  }
+}

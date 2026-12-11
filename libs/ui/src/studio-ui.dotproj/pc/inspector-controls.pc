@@ -23,9 +23,9 @@ public component InspectorPanelRoot {
       overflowY: auto
       display: flex
       flexDirection: column
-      background: theme.surface
-      color: theme.ink
-      font: { family: "Inter, -apple-system, BlinkMacSystemFont, sans-serif", size: theme.textSm }
+      background: theme.bgPanel
+      color: theme.inkPrimary
+      font: { family: theme.fontSans, size: theme.textBody }
     }
     slot children {
       InspectorEmptyState
@@ -68,8 +68,8 @@ public component InspectorSection {
     style {
       display: flex
       flexDirection: column
-      borderBottom: { width: 1px, style: solid, color: theme.border }
-      background: theme.surface
+      borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+      background: transparent
     }
     button head(type: "button") {
       style {
@@ -305,22 +305,22 @@ public component InspectorLabel {
       font: { weight: 520 }
     }
     style variant local extends inspectorLabelHighlight {
-      color: theme.slotText
+      color: theme.inkPrimary
     }
     style variant override extends inspectorLabelHighlight {
-      color: theme.slotText
+      color: theme.prop
     }
     style variant theme.light + local {
-      color: theme.accent
+      color: theme.inkPrimary
     }
     style variant theme.light + override {
-      color: theme.accent
+      color: theme.prop
     }
     style variant token extends inspectorLabelHighlight {
-      color: theme.componentInk
+      color: theme.accent
     }
     style variant inherited {
-      color: theme.canvasGreen
+      color: theme.inkSecondary
     }
     style variant resettable ":hover" {
       background: theme.accentSoftHover
@@ -430,31 +430,31 @@ public component InspectorProvenanceChip {
       background: rgba(15, 23, 42, 0.04)
     }
     style variant inherited {
-      borderColor: rgba(192, 132, 252, 0.34)
-      background: rgba(147, 51, 234, 0.16)
-      color: theme.componentInk
+      borderColor: theme.borderHairline
+      background: theme.bgWell
+      color: theme.inkSecondary
     }
     style variant override {
-      borderColor: rgba(96, 149, 255, 0.42)
-      background: rgba(37, 99, 235, 0.18)
-      color: theme.slotText
+      borderColor: theme.propBorder
+      background: theme.propSoft
+      color: theme.prop
     }
     style variant token {
-      borderColor: rgba(110, 231, 183, 0.38)
-      background: rgba(16, 185, 129, 0.16)
-      color: theme.canvasGreen
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
+      color: theme.accent
     }
     style variant theme.light + inherited {
-      background: rgba(147, 51, 234, 0.1)
-      color: theme.componentInk
+      background: theme.bgWell
+      color: theme.inkSecondary
     }
     style variant theme.light + override {
-      background: rgba(37, 99, 235, 0.1)
-      color: theme.slotText
+      background: theme.propSoft
+      color: theme.prop
     }
     style variant theme.light + token {
-      background: rgba(5, 150, 105, 0.1)
-      color: theme.canvasGreen
+      background: theme.accentSoft
+      color: theme.accent
     }
     slot label {
       text "token"
@@ -1370,9 +1370,9 @@ public component InspectorTokenChip {
       background: theme.surfaceHover
     }
     style variant active {
-      borderColor: theme.componentInk
-      background: rgba(16, 185, 129, 0.14)
-      color: theme.componentInk
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
+      color: theme.accent
       font: { weight: 600 }
     }
     slot children {

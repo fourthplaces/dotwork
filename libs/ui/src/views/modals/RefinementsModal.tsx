@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Modal } from '../../primitives/Modal.tsx';
-import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
+import { KitBadge, KitButton, KitText } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
 
 export type RefinementItem = {
   id: string;
@@ -37,12 +37,12 @@ export function RefinementsModal(props: {
 
   return (
     <Modal title={`Engine & Editor Refinements (${openCount} open)`} onClose={props.onClose}>
-      <div style={{ fontSize: 12, color: 'var(--dw-muted)', marginTop: 8, lineHeight: 1.45 }}>
-        Log engine gaps or editor interaction tweaks here (saved to local{' '}
-        <code>data/escalations.json</code> for training the system).
-      </div>
+      <KitText role="caption" tone="muted" root={{ style: { lineHeight: 1.45 } }}>
+        Log engine gaps or editor interaction tweaks (saved to local{' '}
+        <code style={{ fontFamily: 'var(--dw-fontMono)' }}>data/escalations.json</code>).
+      </KitText>
 
-      <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <input
           type="text"
           value={title}
@@ -53,12 +53,14 @@ export function RefinementsModal(props: {
           }
           onChange={(e) => setTitle(e.target.value)}
           style={{
-            padding: '8px 10px',
-            borderRadius: 8,
-            background: 'rgba(255,255,255,0.05)',
+            height: 32,
+            padding: '0 10px',
+            borderRadius: 7,
+            background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
             border: '1px solid var(--dw-border)',
-            color: 'var(--dw-ink)',
-            fontSize: 12.5,
+            color: 'var(--dw-inkPrimary, var(--dw-ink))',
+            fontSize: 12,
+            outline: 'none',
           }}
         />
         <textarea
@@ -69,34 +71,39 @@ export function RefinementsModal(props: {
             minHeight: 58,
             resize: 'vertical',
             padding: '8px 10px',
-            borderRadius: 8,
-            background: 'rgba(255,255,255,0.04)',
+            borderRadius: 7,
+            background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
             border: '1px solid var(--dw-border)',
-            color: 'var(--dw-ink)',
+            color: 'var(--dw-inkPrimary, var(--dw-ink))',
             fontFamily: 'inherit',
             fontSize: 12,
+            outline: 'none',
           }}
         />
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <label style={{ fontSize: 11.5, color: 'var(--dw-muted)', display: 'flex', gap: 6, alignItems: 'center' }}>
+          <label style={{ fontSize: 11, color: 'var(--dw-inkMuted, var(--dw-muted))', display: 'flex', gap: 6, alignItems: 'center' }}>
             <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />
             Show resolved/dismissed ({props.items.length - openCount})
           </label>
-          <PillButton
-            tone="primary"
-            disabled={!title.trim()}
-            root={{ disabled: !title.trim(), onClick: submit }}
+          <KitButton
+            tone="solid"
+            size="sm"
+            root={{
+              disabled: !title.trim(),
+              style: !title.trim() ? { opacity: 0.4, cursor: 'default' } : undefined,
+              onClick: submit,
+            }}
           >
             Log Refinement
-          </PillButton>
+          </KitButton>
         </div>
       </div>
 
-      <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {visible.length === 0 ? (
-          <div style={{ fontSize: 12, color: 'var(--dw-faint)', padding: '12px 0' }}>
+          <KitText role="caption" tone="faint" root={{ style: { padding: '8px 0' } }}>
             No open refinements queued yet.
-          </div>
+          </KitText>
         ) : (
           visible.map((item) => (
             <div
@@ -104,9 +111,9 @@ export function RefinementsModal(props: {
               data-refinement-id={item.id}
               style={{
                 padding: '10px 12px',
-                borderRadius: 10,
-                background: 'rgba(255,255,255,0.03)',
-                border: '1px solid var(--dw-border)',
+                borderRadius: 8,
+                background: 'var(--dw-bgPanelSubtle, rgba(255,255,255,0.03))',
+                border: '1px solid var(--dw-borderHairline, var(--dw-border))',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 6,
@@ -114,52 +121,54 @@ export function RefinementsModal(props: {
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
-                <strong style={{ fontSize: 12.5, fontWeight: 500 }}>{item.title}</strong>
-                <span style={{ fontSize: 10.5, color: 'var(--dw-faint)', textTransform: 'uppercase' }}>
+                <KitText role="body" tone="primary" weight="medium">
+                  {item.title}
+                </KitText>
+                <KitBadge tone={item.status === 'open' ? 'accent' : 'neutral'}>
                   {item.status}
-                </span>
+                </KitBadge>
               </div>
               {item.userRequest ? (
-                <div style={{ fontSize: 12, color: 'var(--dw-prose)', lineHeight: 1.45 }}>
+                <KitText role="caption" tone="secondary" root={{ style: { lineHeight: 1.45 } }}>
                   {item.userRequest}
-                </div>
+                </KitText>
               ) : null}
               {item.whyBlocked && item.whyBlocked !== item.userRequest ? (
-                <div style={{ fontSize: 11.5, color: 'var(--dw-muted)', lineHeight: 1.4 }}>
+                <KitText role="small" tone="muted" root={{ style: { lineHeight: 1.4 } }}>
                   {item.whyBlocked}
-                </div>
+                </KitText>
               ) : null}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
-                <span style={{ fontSize: 11, color: 'var(--dw-faint)' }}>
+                <KitText role="small" tone="faint">
                   {item.projectTitle || 'Studio'}
                   {item.entityId ? ` · ${item.entityId}` : ''}
-                </span>
-                <div style={{ display: 'flex', gap: 6 }}>
+                </KitText>
+                <div style={{ display: 'flex', gap: 4 }}>
                   {item.status === 'open' ? (
                     <>
-                      <button
-                        type="button"
-                        className="dw-pill-btn"
-                        onClick={() => props.onChangeStatus(item.id, 'resolved')}
+                      <KitButton
+                        tone="subtle"
+                        size="sm"
+                        root={{ onClick: () => props.onChangeStatus(item.id, 'resolved') }}
                       >
                         Resolve
-                      </button>
-                      <button
-                        type="button"
-                        className="dw-pill-btn"
-                        onClick={() => props.onChangeStatus(item.id, 'dismissed')}
+                      </KitButton>
+                      <KitButton
+                        tone="ghost"
+                        size="sm"
+                        root={{ onClick: () => props.onChangeStatus(item.id, 'dismissed') }}
                       >
                         Dismiss
-                      </button>
+                      </KitButton>
                     </>
                   ) : (
-                    <button
-                      type="button"
-                      className="dw-pill-btn"
-                      onClick={() => props.onChangeStatus(item.id, 'open')}
+                    <KitButton
+                      tone="subtle"
+                      size="sm"
+                      root={{ onClick: () => props.onChangeStatus(item.id, 'open') }}
                     >
                       Reopen
-                    </button>
+                    </KitButton>
                   )}
                 </div>
               </div>

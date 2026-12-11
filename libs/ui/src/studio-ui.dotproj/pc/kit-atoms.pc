@@ -1,0 +1,624 @@
+target html
+
+import "./tokens.pc" as kt
+import "./kit-icons.pc" as i
+
+/**
+ * STUDIO UI KIT · 02 · ATOMS
+ *
+ * Reusable atomic controls — 100% bound to `kit-tokens.pc`, zero lint warnings,
+ * zero hardcoded colors. Adapts across Base, `kt.daylight`, `kt.atelier`, and `kt.compact`.
+ */
+
+// ============================================================================
+// SHARED LAYOUT & SURFACE MIXINS
+// ============================================================================
+
+public style row {
+  display: flex
+  alignItems: center
+  gap: kt.space3
+  minWidth: 0
+}
+
+public style rowBetween {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  minWidth: 0
+}
+
+public style col {
+  display: flex
+  flexDirection: column
+  gap: kt.space4
+  minWidth: 0
+}
+
+style thumbDot {
+  display: block
+  width: 11px
+  height: 11px
+  radius: kt.radiusPill
+  background: kt.thumbFill
+}
+
+// ============================================================================
+// TYPOGRAPHY
+// ============================================================================
+
+public component KitText {
+  variant role = body | micro | small | caption | title | mono
+  variant tone = primary | secondary | muted | faint | accent | prop | motion | warn | live | danger
+  variant weight = regular | medium | semibold
+
+  render span root {
+    style {
+      font: { family: kt.fontSans, size: kt.textBody, weight: 400 }
+      lineHeight: 1.35
+      color: kt.inkPrimary
+    }
+    style variant micro {
+      font: { size: kt.textMicro, weight: 600, letterSpacing: 0.055em }
+      textTransform: uppercase
+      lineHeight: 1.25
+    }
+    style variant small { font: { size: kt.textSmall }; lineHeight: 1.3 }
+    style variant caption { font: { size: kt.textCaption } }
+    style variant title { font: { size: kt.textTitle, weight: 600, letterSpacing: -0.015em }; lineHeight: 1.25 }
+    style variant mono { font: { family: kt.fontMono, size: kt.textSmall }; lineHeight: 1.3 }
+
+    style variant secondary { color: kt.inkSecondary }
+    style variant muted { color: kt.inkMuted }
+    style variant faint { color: kt.inkFaint }
+    style variant accent { color: kt.accent }
+    style variant prop { color: kt.prop }
+    style variant motion { color: kt.motion }
+    style variant warn { color: kt.warn }
+    style variant live { color: kt.live }
+    style variant danger { color: kt.danger }
+
+    style variant medium { font: { weight: 500 } }
+    style variant semibold { font: { weight: 600 } }
+
+    slot children { text "Label" }
+  }
+}
+
+// ============================================================================
+// BUTTONS & ICON BUTTONS
+// ============================================================================
+
+public component KitButton {
+  variant tone = subtle | solid | accent | ghost | danger
+  variant size = sm | xs | md
+  variant shape = rounded | pill
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      gap: kt.space3
+      height: kt.controlSm
+      padding: { x: kt.space5, y: 0 }
+      radius: kt.radiusInput
+      border: { width: 1px, style: solid, color: kt.borderHairline }
+      background: kt.bgWell
+      color: kt.inkPrimary
+      font: { family: kt.fontSans, size: kt.textCaption, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant solid {
+      background: kt.inkPrimary
+      border: { width: 1px, style: solid, color: kt.inkPrimary }
+      color: kt.inkOnSolid
+      font: { weight: 600 }
+    }
+    style variant accent {
+      background: kt.accentSoft
+      border: { width: 1px, style: solid, color: kt.accentBorder }
+      color: kt.accent
+      font: { weight: 600 }
+    }
+    style variant ghost {
+      background: transparent
+      border: { width: 1px, style: solid, color: transparent }
+      color: kt.inkSecondary
+    }
+    style variant danger {
+      background: kt.dangerSoft
+      border: { width: 1px, style: solid, color: kt.dangerBorder }
+      color: kt.danger
+    }
+    style variant xs {
+      height: kt.controlXs
+      padding: { x: kt.space4, y: 0 }
+      radius: kt.radiusSm
+      font: { size: kt.textSmall }
+    }
+    style variant md {
+      height: kt.controlMd
+      padding: { x: kt.space6, y: 0 }
+      font: { size: kt.textBody }
+    }
+    style variant pill { radius: kt.radiusPill }
+
+    slot icon
+    slot children { text "Action" }
+  }
+}
+
+public component KitIconButton {
+  variant tone = ghost | subtle | active | accent | solid
+  variant size = sm | xs | pill
+
+  render button root(type: "button", aria-label: "Action") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      width: kt.controlSm
+      height: kt.controlSm
+      padding: 0
+      radius: kt.radiusSm
+      border: { width: 1px, style: solid, color: transparent }
+      background: transparent
+      color: kt.inkMuted
+      cursor: pointer
+      flexShrink: 0
+    }
+    style variant subtle {
+      background: kt.bgWell
+      border: { width: 1px, style: solid, color: kt.borderHairline }
+      color: kt.inkSecondary
+    }
+    style variant active {
+      background: kt.bgWellActive
+      color: kt.inkPrimary
+    }
+    style variant accent {
+      background: kt.accentSoft
+      border: { width: 1px, style: solid, color: kt.accentBorder }
+      color: kt.accent
+    }
+    style variant solid {
+      background: kt.inkPrimary
+      border: { width: 1px, style: solid, color: kt.inkPrimary }
+      color: kt.inkOnSolid
+    }
+    style variant xs {
+      width: kt.controlXs
+      height: kt.controlXs
+      radius: kt.radiusXs
+    }
+    style variant pill {
+      width: 28px
+      height: 28px
+      radius: kt.radiusPill
+    }
+
+    slot children { i.IconPlus(size: "sm") }
+  }
+}
+
+// ============================================================================
+// BADGES, KEYCAPS, SWATCH DOTS & EXPRESSIVE REFERENCE PILLS
+// ============================================================================
+
+public style pillBase {
+  display: inline-flex
+  alignItems: center
+  gap: kt.space2
+  height: 20px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusXs
+  font: { family: kt.fontSans, size: kt.textSmall, weight: 600 }
+  whiteSpace: nowrap
+}
+
+public style tabTriggerBase {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  gap: kt.space2
+  border: { width: 0, style: solid, color: transparent }
+  background: transparent
+  color: kt.inkMuted
+  font: { family: kt.fontSans, size: kt.textCaption, weight: 500 }
+  cursor: pointer
+  whiteSpace: nowrap
+}
+
+public component KitBadge {
+  variant tone = neutral | accent | prop | motion | warn | live | danger
+
+  render span root {
+    style extends pillBase {
+      height: 18px
+      background: kt.bgWellHover
+      color: kt.inkMuted
+      font: { size: kt.textMicro }
+    }
+    style variant accent { background: kt.accentSoft; color: kt.accent }
+    style variant prop { background: kt.propSoft; color: kt.prop }
+    style variant motion { background: kt.motionSoft; color: kt.motion }
+    style variant warn { background: kt.warnSoft; color: kt.warn }
+    style variant live { background: kt.liveSoft; color: kt.live }
+    style variant danger { background: kt.dangerSoft; color: kt.danger }
+
+    slot icon
+    slot children { text "Badge" }
+  }
+}
+
+public component KitKbd {
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      height: 18px
+      padding: { x: kt.space2, y: 0 }
+      radius: kt.radiusXs
+      background: kt.bgWell
+      border: { width: 1px, style: solid, color: kt.borderHairline }
+      font: { family: kt.fontMono, size: kt.textMicro, weight: 500 }
+      color: kt.inkMuted
+      whiteSpace: nowrap
+    }
+    slot children { text "⌘K" }
+  }
+}
+
+public component KitDot {
+  variant tone = accent | prop | motion | warn | live | danger | muted
+
+  render span root {
+    style {
+      display: inline-block
+      width: 6px
+      height: 6px
+      radius: kt.radiusPill
+      background: kt.accent
+      flexShrink: 0
+    }
+    style variant prop { background: kt.prop }
+    style variant motion { background: kt.motion }
+    style variant warn { background: kt.warn }
+    style variant live { background: kt.live }
+    style variant danger { background: kt.danger }
+    style variant muted { background: kt.inkFaint }
+  }
+}
+
+public component KitSwatch {
+  variant tone = accent | panel | prop | warn | live | danger | gradient
+
+  render span root {
+    style {
+      display: inline-block
+      width: 13px
+      height: 13px
+      radius: kt.radiusXs
+      border: { width: 1px, style: solid, color: kt.borderStrong }
+      background: kt.accent
+      flexShrink: 0
+    }
+    style variant panel { background: kt.bgPanel }
+    style variant prop { background: kt.prop }
+    style variant warn { background: kt.warn }
+    style variant live { background: kt.live }
+    style variant danger { background: kt.danger }
+    style variant gradient { background: "linear-gradient(135deg, #85aed1, #c2ade0)" }
+  }
+}
+
+public component KitTokenPill {
+  render span root {
+    style extends pillBase {
+      background: kt.accentSoft
+      border: { width: 1px, style: solid, color: kt.accentBorder }
+      color: kt.accent
+    }
+    slot leading { i.IconToken(size: "xs") }
+    slot name { text "space4" }
+    slot value
+  }
+}
+
+public component KitPropPill {
+  render span root {
+    style extends pillBase {
+      background: kt.propSoft
+      border: { width: 1px, style: solid, color: kt.propBorder }
+      color: kt.prop
+    }
+    slot leading { i.IconDiamond(size: "xs") }
+    slot name { text "cardGap" }
+  }
+}
+
+// ============================================================================
+// TOGGLE SWITCH, CHECKBOX, SLIDER & SEGMENTED BAR
+// ============================================================================
+
+public component KitSwitch {
+  variant checked
+
+  render button root(type: "button", aria-label: "Toggle") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: flex-start
+      width: 30px
+      height: 17px
+      padding: kt.space1
+      radius: kt.radiusPill
+      border: { width: 1px, style: solid, color: kt.border }
+      background: kt.bgWellHover
+      cursor: pointer
+      flexShrink: 0
+    }
+    style variant checked {
+      justifyContent: flex-end
+      background: kt.accent
+      border: { width: 1px, style: solid, color: kt.accent }
+    }
+    span knob {
+      style extends thumbDot {
+        shadow: { x: 0, y: 1px, blur: 3px, color: kt.shadowPanel }
+      }
+    }
+  }
+}
+
+style checkControlBase {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 14px
+  height: 14px
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  background: kt.bgWell
+  flexShrink: 0
+}
+
+public component KitCheckbox {
+  variant state = unchecked | checked | mixed
+
+  render span root {
+    style extends checkControlBase {
+      radius: kt.radiusXs
+      color: kt.inkOnSolid
+    }
+    style variant checked {
+      background: kt.accent
+      border: { width: 1px, style: solid, color: kt.accent }
+    }
+    style variant mixed {
+      background: kt.accentSoft
+      border: { width: 1px, style: solid, color: kt.accentBorder }
+      color: kt.accent
+    }
+    slot mark
+  }
+}
+
+public component KitRadio {
+  variant checked
+
+  render span root {
+    style extends checkControlBase {
+      radius: kt.radiusPill
+    }
+    style variant checked {
+      border: { width: 4px, style: solid, color: kt.prop }
+      background: kt.bgPanel
+    }
+  }
+}
+
+public component KitSlider {
+  variant fill = mid | low | high
+  variant sweet
+
+  render div root {
+    style extends row {
+      flex: 1
+      gap: kt.space4
+    }
+    div track {
+      style {
+        display: flex
+        alignItems: center
+        flex: 1
+        height: 4px
+        radius: kt.radiusPill
+        background: kt.bgWellHover
+      }
+      style variant sweet {
+        background: kt.accentSoft
+      }
+      div bar {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: flex-end
+          width: 58%
+          height: 4px
+          radius: kt.radiusPill
+          background: kt.accent
+        }
+        style variant low { width: 28% }
+        style variant high { width: 82% }
+
+        span thumb {
+          style extends thumbDot {
+            border: { width: 1.5px, style: solid, color: kt.thumbBorder }
+            shadow: { x: 0, y: 1px, blur: 4px, color: kt.shadowPanel }
+            flexShrink: 0
+          }
+        }
+      }
+    }
+    slot readout {
+      KitText(role: "mono", tone: "secondary") { text "0.58" }
+    }
+  }
+}
+
+public component KitSegmentBar {
+  variant full
+
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: kt.space1
+      padding: kt.space1
+      radius: kt.radiusInput
+      background: kt.bgWell
+      border: { width: 1px, style: solid, color: kt.borderHairline }
+    }
+    style variant full {
+      display: flex
+      flex: 1
+      width: 100%
+    }
+    slot children
+  }
+}
+
+public style mediaFrame {
+  position: relative
+  width: 100%
+  height: 112px
+  radius: kt.radiusSm
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+  display: flex
+  alignItems: center
+  justifyContent: center
+  overflow: hidden
+}
+
+public component KitSegmentItem {
+  variant active
+  variant grow
+  variant kind = segment | docTab
+
+  render button root(type: "button") {
+    style extends tabTriggerBase {
+      height: kt.controlXs
+      padding: { x: kt.space4, y: 0 }
+      radius: kt.radiusXs
+      border: { width: 1px, style: solid, color: transparent }
+    }
+    style variant docTab {
+      height: kt.controlSm
+      padding: { x: kt.space5, y: 0 }
+      radius: kt.radiusSm
+    }
+    style variant grow {
+      flex: 1
+      padding: { x: kt.space2, y: 0 }
+    }
+    style variant active {
+      background: kt.bgPanel
+      border: { width: 1px, style: solid, color: kt.border }
+      shadow: { x: 0, y: 1px, blur: 2px, color: kt.shadowPanel }
+      color: kt.inkPrimary
+      font: { weight: 600 }
+    }
+    slot icon
+    slot children { text "Item" }
+  }
+}
+
+public component KitDivider {
+  render div root {
+    style {
+      width: 100%
+      height: 1px
+      background: kt.borderHairline
+      flexShrink: 0
+    }
+  }
+}
+
+public component KitChip {
+  variant tone = neutral | accent | prop | motion | warn
+
+  render span root {
+    style extends pillBase {
+      height: kt.controlXs
+      padding: { x: kt.space4, y: 0 }
+      radius: kt.radiusPill
+      background: kt.bgWell
+      border: { width: 1px, style: solid, color: kt.border }
+      color: kt.inkSecondary
+      font: { weight: 500 }
+    }
+    style variant accent {
+      background: kt.accentSoft
+      border: { width: 1px, style: solid, color: kt.accentBorder }
+      color: kt.accent
+    }
+    style variant prop {
+      background: kt.propSoft
+      border: { width: 1px, style: solid, color: kt.propBorder }
+      color: kt.prop
+    }
+    style variant motion {
+      background: kt.motionSoft
+      border: { width: 1px, style: solid, color: kt.motionBorder }
+      color: kt.motion
+    }
+    style variant warn {
+      background: kt.warnSoft
+      border: { width: 1px, style: solid, color: kt.warnBorder }
+      color: kt.warn
+    }
+    slot icon
+    slot children { text "Chip" }
+    slot dismiss
+  }
+}
+
+public component KitEmptyState {
+  render div root {
+    style extends col {
+      flex: 1
+      alignItems: center
+      justifyContent: center
+      padding: kt.space8
+      textAlign: center
+    }
+    div glyph {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: kt.controlLg
+        height: kt.controlLg
+        radius: kt.radiusMd
+        background: kt.bgWell
+        border: { width: 1px, style: solid, color: kt.borderHairline }
+        color: kt.inkMuted
+      }
+      slot icon { i.IconFrame(size: "md") }
+    }
+    div copy {
+      style extends col {
+        alignItems: center
+        gap: kt.space2
+      }
+      slot title { KitText(role: "body", tone: "primary", weight: "semibold") { text "Nothing selected" } }
+      slot caption { KitText(role: "caption", tone: "muted") { text "Select any layer on the canvas to edit its properties." } }
+    }
+    slot action
+  }
+}

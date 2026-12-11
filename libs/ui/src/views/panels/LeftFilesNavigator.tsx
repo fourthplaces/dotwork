@@ -42,6 +42,8 @@ export type LeftFilesNavigatorProps = {
   entries: LeftPcPageEntry[];
   activePath: string | null;
   symbols?: LeftPcSearchSymbol[];
+  /** Render full-height directly inside the dedicated Left Panel `Files` tab (no redundant collapsible `Pages` header or 240px cap). */
+  embedded?: boolean;
   /** Incrementing nonce triggered by `⌘P` / `⌃F` to expand Pages and focus the filter input. */
   focusSearchNonce?: number;
   onSelectFile: (path: string, focusComponent?: string) => void;
@@ -158,6 +160,25 @@ function fuzzyScore(needle: string, haystack: string): number {
     if (h[i] === q[qi]) qi++;
   }
   return qi === q.length ? 30 : 0;
+}
+
+function renderDepthGuides(depth: number) {
+  if (depth <= 0) return null;
+  return Array.from({ length: depth }, (_, i) => (
+    <span
+      key={i}
+      aria-hidden="true"
+      style={{
+        position: 'absolute',
+        left: 12 + i * 14 + 7,
+        top: 0,
+        bottom: 0,
+        width: 1,
+        background: 'var(--dw-border-hairline, rgba(255,255,255,0.075))',
+        pointerEvents: 'none',
+      }}
+    />
+  ));
 }
 
 function stripPcExt(name: string): string {
@@ -465,6 +486,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
             <FileNavRow
               depth={depth}
               kind="folder"
+              guides={renderDepthGuides(depth)}
               root={{
                 role: 'button',
                 tabIndex: 0,
@@ -482,6 +504,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
       }
 
       const isActive = node.entry.path === activeEntry?.path;
+      const isTokenFile = node.entry.target === 'any';
       const targetTag = shortTargetTag(node.entry.target, hasMultipleTargets);
       const isRenaming = ui.renamingFile === node.entry.path;
       if (isRenaming) {
@@ -492,7 +515,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
               e.preventDefault();
               void handleSubmitRenameFile(node.entry.path);
             }}
-            style={{ display: 'flex', gap: 4, padding: '2px 2px 2px 14px' }}
+            style={{ display: 'flex', gap: 4, padding: '2px 10px 2px 14px' }}
           >
             <FileNavSearch
               root={{
@@ -525,8 +548,9 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
               : undefined
           }
           depth={depth}
-          kind={node.entry.target === 'any' ? 'token' : 'file'}
+          kind={isTokenFile ? 'token' : 'file'}
           active={isActive}
+          guides={renderDepthGuides(depth)}
           root={{
             role: 'button',
             tabIndex: 0,
@@ -543,8 +567,15 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
                 }
               : undefined,
           }}
-          icon={<NodeGlyph kind={node.entry.target === 'any' ? 'token' : 'file'} />}
-          meta={targetTag ? <BadgePill>{targetTag}</BadgePill> : null}
+          chevron={hasAnyFolders ? <span className="dw-entity-chevron-spacer" aria-hidden="true" /> : null}
+          icon={<NodeGlyph kind={isTokenFile ? 'token' : 'file'} />}
+          meta={
+            targetTag ? (
+              <BadgePill>{targetTag}</BadgePill>
+            ) : isTokenFile && props.embedded ? (
+              <BadgePill>tokens</BadgePill>
+            ) : null
+          }
           actions={
             onDeleteFile && entries.length > 1 ? (
               <RowIconAction
@@ -564,12 +595,307 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
             ) : null
           }
         >
-          {stripPcExt(node.name)}
+          {props.embedded ? node.name : stripPcExt(node.name)}
         </FileNavRow>
       );
     });
 
-  const showSearchInput = ui.searchOpen || ui.query.trim().length > 0;
+  const hasAnyFolders = useMemo(() => tree.some((n) => n.kind === 'folder'), [tree]);
+  const showSearchInput = props.embedded || ui.searchOpen || ui.query.trim().length > 0;
+
+  const searchInputEl = (
+    <FileNavSearch
+      ref={searchInputRef}
+      root={{
+        autoFocus: !props.embedded && ui.searchOpen,
+        placeholder: props.embedded
+          ? 'Filter files & symbols… (⌘P)'
+          : 'Filter pages, components, tokens… (⌘P)',
+        value: ui.query,
+        'aria-label': 'Filter pages, components, and tokens',
+        'data-testid': 'files-nav-search',
+        style: { width: '100%', boxSizing: 'border-box' },
+        onChange: (e) => dispatch({ type: 'setQuery', query: e.target.value }),
+        onKeyDown: (e) => {
+          if (e.key === 'Escape') {
+            dispatch({ type: 'closeSearch' });
+            (e.currentTarget as HTMLInputElement).blur();
+          } else if (e.key === 'ArrowDown' && searchResults.length > 0) {
+            e.preventDefault();
+            dispatch({
+              type: 'stepPreselected',
+              delta: 1,
+              max: searchResults.length - 1,
+            });
+          } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
+            e.preventDefault();
+            dispatch({
+              type: 'stepPreselected',
+              delta: -1,
+              max: searchResults.length - 1,
+            });
+          } else if (e.key === 'Enter' && searchResults.length > 0) {
+            e.preventDefault();
+            const hit = searchResults[preselectedIdx] ?? searchResults[0];
+            if (hit) {
+              onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
+              dispatch({ type: 'closeSearch' });
+            }
+          }
+        },
+      }}
+    />
+  );
+
+  const createFileForm = ui.creating ? (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        handleSubmitNewFile();
+      }}
+      style={{ display: 'flex', gap: 4, padding: '4px 10px 6px' }}
+    >
+      <FileNavSearch
+        root={{
+          autoFocus: true,
+          placeholder: 'pages/my-view.pc',
+          value: ui.newFileName,
+          'data-testid': 'files-nav-new-input',
+          onChange: (e) => dispatch({ type: 'setNewFileName', value: e.target.value }),
+          onKeyDown: (e) => {
+            if (e.key === 'Escape') {
+              dispatch({ type: 'closeCreating' });
+            }
+          },
+          onBlur: () => {
+            if (!ui.newFileName.trim()) dispatch({ type: 'closeCreating' });
+          },
+        }}
+      />
+    </form>
+  ) : null;
+
+  const refactorNotice = ui.pendingRefactor ? (
+    <InspectorNoticeCard
+      tone={ui.pendingRefactor.error ? 'error' : 'warning'}
+      root={{ 'data-testid': 'files-nav-refactor-confirm', style: { margin: '2px 8px 6px' } }}
+      title={
+        ui.pendingRefactor.kind === 'rename'
+          ? `Rename → ${ui.pendingRefactor.toFile}`
+          : `Delete ${ui.pendingRefactor.file}`
+      }
+      badge={
+        ui.pendingRefactor.impactCount > 0 ? (
+          <BadgePill>{ui.pendingRefactor.impactCount} ref{ui.pendingRefactor.impactCount === 1 ? '' : 's'}</BadgePill>
+        ) : null
+      }
+      body={
+        ui.pendingRefactor.error ? (
+          <div>{ui.pendingRefactor.error}</div>
+        ) : ui.pendingRefactor.kind === 'rename' ? (
+          <div>
+            Updates {ui.pendingRefactor.impactCount} reference
+            {ui.pendingRefactor.impactCount === 1 ? '' : 's'} across{' '}
+            {Math.max(1, ui.pendingRefactor.affectedFiles)} file
+            {ui.pendingRefactor.affectedFiles === 1 ? '' : 's'} atomically.
+          </div>
+        ) : (
+          <div>
+            Used by {ui.pendingRefactor.impactCount} reference
+            {ui.pendingRefactor.impactCount === 1 ? '' : 's'}. Choose how to handle callers:
+          </div>
+        )
+      }
+      action={
+        ui.pendingRefactor.kind === 'rename' ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {!ui.pendingRefactor.error && onRenameFile ? (
+              <InspectorNoticeActionBtn
+                primary
+                root={{
+                  'data-testid': 'files-nav-refactor-confirm-btn',
+                  onClick: () => {
+                    const { fromFile, toFile } = ui.pendingRefactor as Extract<
+                      PendingFileRefactor,
+                      { kind: 'rename' }
+                    >;
+                    dispatch({ type: 'setPendingRefactor', pending: null });
+                    void onRenameFile(fromFile, toFile);
+                  },
+                }}
+              >
+                Rename & Update
+              </InspectorNoticeActionBtn>
+            ) : null}
+            <InspectorNoticeActionBtn
+              root={{
+                onClick: () => dispatch({ type: 'setPendingRefactor', pending: null }),
+              }}
+            >
+              Cancel
+            </InspectorNoticeActionBtn>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {onDeleteFile ? (
+              <>
+                <InspectorNoticeActionBtn
+                  primary
+                  root={{
+                    'data-testid': 'files-nav-delete-detach-btn',
+                    onClick: () => {
+                      const target = (
+                        ui.pendingRefactor as Extract<PendingFileRefactor, { kind: 'delete' }>
+                      ).file;
+                      dispatch({ type: 'setPendingRefactor', pending: null });
+                      void onDeleteFile(target, 'detachAndInline');
+                    },
+                  }}
+                >
+                  Detach & Inline
+                </InspectorNoticeActionBtn>
+                <InspectorNoticeActionBtn
+                  root={{
+                    'data-testid': 'files-nav-delete-broken-btn',
+                    onClick: () => {
+                      const target = (
+                        ui.pendingRefactor as Extract<PendingFileRefactor, { kind: 'delete' }>
+                      ).file;
+                      dispatch({ type: 'setPendingRefactor', pending: null });
+                      void onDeleteFile(target, 'leaveBrokenRef');
+                    },
+                  }}
+                >
+                  Leave Ref
+                </InspectorNoticeActionBtn>
+                <InspectorNoticeActionBtn
+                  root={{
+                    'data-testid': 'files-nav-delete-cascade-btn',
+                    onClick: () => {
+                      const target = (
+                        ui.pendingRefactor as Extract<PendingFileRefactor, { kind: 'delete' }>
+                      ).file;
+                      dispatch({ type: 'setPendingRefactor', pending: null });
+                      void onDeleteFile(target, 'cascadeDelete');
+                    },
+                  }}
+                >
+                  Cascade
+                </InspectorNoticeActionBtn>
+              </>
+            ) : null}
+            <InspectorNoticeActionBtn
+              root={{
+                onClick: () => dispatch({ type: 'setPendingRefactor', pending: null }),
+              }}
+            >
+              Cancel
+            </InspectorNoticeActionBtn>
+          </div>
+        )
+      }
+    />
+  ) : null;
+
+  const listContent = ui.query.trim() ? (
+    searchResults.length > 0 ? (
+      searchResults.map((hit, idx) => (
+        <FileNavRow
+          key={`${hit.kind}:${hit.path}:${hit.name}`}
+          kind={hit.kind}
+          preselected={idx === preselectedIdx}
+          active={hit.kind === 'file' && hit.path === activeEntry?.path}
+          root={{
+            role: 'button',
+            tabIndex: 0,
+            'data-testid': `pc-search-hit-${hit.kind}-${hit.name}`,
+            onMouseEnter: () => dispatch({ type: 'setPreselectedIdx', index: idx }),
+            onClick: () => {
+              if (hit.kind === 'mixin' && props.onSelectStyleMixin) {
+                props.onSelectStyleMixin({ file: hit.path, name: hit.name });
+              } else {
+                onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
+              }
+              dispatch({ type: 'closeSearch' });
+            },
+          }}
+          icon={<NodeGlyph kind={hit.kind} />}
+          meta={
+            hit.kind === 'file' || hit.kind === 'token'
+              ? dirnameLabel(hit.path) || shortTargetTag(hit.target ?? '', hasMultipleTargets) || null
+              : stripPcExt(hit.path.split('/').pop() ?? '')
+          }
+        >
+          {hit.kind === 'file' || hit.kind === 'token'
+            ? props.embedded
+              ? hit.name
+              : stripPcExt(hit.name)
+            : hit.name}
+        </FileNavRow>
+      ))
+    ) : (
+      <div style={{ padding: '12px 12px', fontSize: 11.5, color: 'var(--dw-ink-muted, var(--dw-muted))' }}>
+        No matching files or symbols
+      </div>
+    )
+  ) : (
+    renderTreeNodes(tree, 0)
+  );
+
+  if (props.embedded) {
+    return (
+      <div
+        data-testid="left-files-navigator"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '8px 10px',
+            borderBottom: '1px solid var(--dw-border-hairline, rgba(255,255,255,0.075))',
+            flexShrink: 0,
+          }}
+        >
+          {searchInputEl}
+          {onCreateFile ? (
+            <RowIconAction
+              root={{
+                title: 'New Paperclip File (.pc)',
+                'aria-label': 'New File',
+                'data-testid': 'files-nav-new-btn',
+                onClick: (e) => {
+                  e.stopPropagation();
+                  dispatch({ type: 'toggleCreating' });
+                },
+              }}
+            >
+              <IconPlus />
+            </RowIconAction>
+          ) : null}
+        </div>
+        {createFileForm}
+        {refactorNotice}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: 'auto',
+            padding: '4px 0 8px',
+          }}
+        >
+          {listContent}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <SidebarSectionPanel
@@ -624,240 +950,10 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
         </>
       }
     >
-      {showSearchInput ? (
-        <div style={{ padding: '4px 12px 6px' }}>
-          <FileNavSearch
-            ref={searchInputRef}
-            root={{
-              autoFocus: ui.searchOpen,
-              placeholder: 'Filter pages, components, tokens… (⌘P)',
-              value: ui.query,
-              'aria-label': 'Filter pages, components, and tokens',
-              'data-testid': 'files-nav-search',
-              style: { width: '100%', boxSizing: 'border-box' },
-              onChange: (e) => dispatch({ type: 'setQuery', query: e.target.value }),
-              onKeyDown: (e) => {
-                if (e.key === 'Escape') {
-                  dispatch({ type: 'closeSearch' });
-                  (e.currentTarget as HTMLInputElement).blur();
-                } else if (e.key === 'ArrowDown' && searchResults.length > 0) {
-                  e.preventDefault();
-                  dispatch({
-                    type: 'stepPreselected',
-                    delta: 1,
-                    max: searchResults.length - 1,
-                  });
-                } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
-                  e.preventDefault();
-                  dispatch({
-                    type: 'stepPreselected',
-                    delta: -1,
-                    max: searchResults.length - 1,
-                  });
-                } else if (e.key === 'Enter' && searchResults.length > 0) {
-                  e.preventDefault();
-                  const hit = searchResults[preselectedIdx] ?? searchResults[0];
-                  if (hit) {
-                    onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
-                    dispatch({ type: 'closeSearch' });
-                  }
-                }
-              },
-            }}
-          />
-        </div>
-      ) : null}
-
-      {ui.creating ? (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSubmitNewFile();
-          }}
-          style={{ display: 'flex', gap: 4, padding: '4px 12px 6px' }}
-        >
-          <FileNavSearch
-            root={{
-              autoFocus: true,
-              placeholder: 'pages/my-view.pc',
-              value: ui.newFileName,
-              'data-testid': 'files-nav-new-input',
-              onChange: (e) => dispatch({ type: 'setNewFileName', value: e.target.value }),
-              onKeyDown: (e) => {
-                if (e.key === 'Escape') {
-                  dispatch({ type: 'closeCreating' });
-                }
-              },
-              onBlur: () => {
-                if (!ui.newFileName.trim()) dispatch({ type: 'closeCreating' });
-              },
-            }}
-          />
-        </form>
-      ) : null}
-
-      {ui.pendingRefactor ? (
-        <InspectorNoticeCard
-          tone={ui.pendingRefactor.error ? 'error' : 'warning'}
-          root={{ 'data-testid': 'files-nav-refactor-confirm', style: { margin: '2px 2px 6px' } }}
-          title={
-            ui.pendingRefactor.kind === 'rename'
-              ? `Rename → ${ui.pendingRefactor.toFile}`
-              : `Delete ${ui.pendingRefactor.file}`
-          }
-          badge={
-            ui.pendingRefactor.impactCount > 0 ? (
-              <BadgePill>{ui.pendingRefactor.impactCount} ref{ui.pendingRefactor.impactCount === 1 ? '' : 's'}</BadgePill>
-            ) : null
-          }
-          body={
-            ui.pendingRefactor.error ? (
-              <div>{ui.pendingRefactor.error}</div>
-            ) : ui.pendingRefactor.kind === 'rename' ? (
-              <div>
-                Updates {ui.pendingRefactor.impactCount} reference
-                {ui.pendingRefactor.impactCount === 1 ? '' : 's'} across{' '}
-                {Math.max(1, ui.pendingRefactor.affectedFiles)} file
-                {ui.pendingRefactor.affectedFiles === 1 ? '' : 's'} atomically.
-              </div>
-            ) : (
-              <div>
-                Used by {ui.pendingRefactor.impactCount} reference
-                {ui.pendingRefactor.impactCount === 1 ? '' : 's'}. Choose how to handle callers:
-              </div>
-            )
-          }
-          action={
-            ui.pendingRefactor.kind === 'rename' ? (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                {!ui.pendingRefactor.error && onRenameFile ? (
-                  <InspectorNoticeActionBtn
-                    primary
-                    root={{
-                      'data-testid': 'files-nav-refactor-confirm-btn',
-                      onClick: () => {
-                        const { fromFile, toFile } = ui.pendingRefactor as Extract<
-                          PendingFileRefactor,
-                          { kind: 'rename' }
-                        >;
-                        dispatch({ type: 'setPendingRefactor', pending: null });
-                        void onRenameFile(fromFile, toFile);
-                      },
-                    }}
-                  >
-                    Rename & Update
-                  </InspectorNoticeActionBtn>
-                ) : null}
-                <InspectorNoticeActionBtn
-                  root={{
-                    onClick: () => dispatch({ type: 'setPendingRefactor', pending: null }),
-                  }}
-                >
-                  Cancel
-                </InspectorNoticeActionBtn>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                {onDeleteFile ? (
-                  <>
-                    <InspectorNoticeActionBtn
-                      primary
-                      root={{
-                        'data-testid': 'files-nav-delete-detach-btn',
-                        onClick: () => {
-                          const target = (
-                            ui.pendingRefactor as Extract<PendingFileRefactor, { kind: 'delete' }>
-                          ).file;
-                          dispatch({ type: 'setPendingRefactor', pending: null });
-                          void onDeleteFile(target, 'detachAndInline');
-                        },
-                      }}
-                    >
-                      Detach & Inline
-                    </InspectorNoticeActionBtn>
-                    <InspectorNoticeActionBtn
-                      root={{
-                        'data-testid': 'files-nav-delete-broken-btn',
-                        onClick: () => {
-                          const target = (
-                            ui.pendingRefactor as Extract<PendingFileRefactor, { kind: 'delete' }>
-                          ).file;
-                          dispatch({ type: 'setPendingRefactor', pending: null });
-                          void onDeleteFile(target, 'leaveBrokenRef');
-                        },
-                      }}
-                    >
-                      Leave Ref
-                    </InspectorNoticeActionBtn>
-                    <InspectorNoticeActionBtn
-                      root={{
-                        'data-testid': 'files-nav-delete-cascade-btn',
-                        onClick: () => {
-                          const target = (
-                            ui.pendingRefactor as Extract<PendingFileRefactor, { kind: 'delete' }>
-                          ).file;
-                          dispatch({ type: 'setPendingRefactor', pending: null });
-                          void onDeleteFile(target, 'cascadeDelete');
-                        },
-                      }}
-                    >
-                      Cascade
-                    </InspectorNoticeActionBtn>
-                  </>
-                ) : null}
-                <InspectorNoticeActionBtn
-                  root={{
-                    onClick: () => dispatch({ type: 'setPendingRefactor', pending: null }),
-                  }}
-                >
-                  Cancel
-                </InspectorNoticeActionBtn>
-              </div>
-            )
-          }
-        />
-      ) : null}
-
-      {ui.query.trim() ? (
-        searchResults.length > 0 ? (
-          searchResults.map((hit, idx) => (
-            <FileNavRow
-              key={`${hit.kind}:${hit.path}:${hit.name}`}
-              kind={hit.kind}
-              preselected={idx === preselectedIdx}
-              active={hit.kind === 'file' && hit.path === activeEntry?.path}
-              root={{
-                role: 'button',
-                tabIndex: 0,
-                'data-testid': `pc-search-hit-${hit.kind}-${hit.name}`,
-                onMouseEnter: () => dispatch({ type: 'setPreselectedIdx', index: idx }),
-                onClick: () => {
-                  if (hit.kind === 'mixin' && props.onSelectStyleMixin) {
-                    props.onSelectStyleMixin({ file: hit.path, name: hit.name });
-                  } else {
-                    onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
-                  }
-                  dispatch({ type: 'closeSearch' });
-                },
-              }}
-              icon={<NodeGlyph kind={hit.kind} />}
-              meta={
-                hit.kind === 'file' || hit.kind === 'token'
-                  ? dirnameLabel(hit.path) || shortTargetTag(hit.target ?? '', hasMultipleTargets) || null
-                  : stripPcExt(hit.path.split('/').pop() ?? '')
-              }
-            >
-              {hit.kind === 'file' || hit.kind === 'token' ? stripPcExt(hit.name) : hit.name}
-            </FileNavRow>
-          ))
-        ) : (
-          <div style={{ padding: '8px 10px', fontSize: 11, opacity: 0.55 }}>
-            No matching pages or symbols
-          </div>
-        )
-      ) : (
-        renderTreeNodes(tree, 0)
-      )}
+      {showSearchInput ? <div style={{ padding: '4px 12px 6px' }}>{searchInputEl}</div> : null}
+      {createFileForm}
+      {refactorNotice}
+      {listContent}
     </SidebarSectionPanel>
   );
 }

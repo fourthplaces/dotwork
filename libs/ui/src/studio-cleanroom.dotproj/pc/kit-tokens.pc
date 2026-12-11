@@ -1,0 +1,242 @@
+target any
+
+/**
+ * STUDIO UI KIT · 01 · CANONICAL TOKENS & MULTI-THEME MODES
+ *
+ * Single source of truth for Dotwork Studio (locked from Sections 1–4).
+ * Zero hardcoded colors, zero duplicate tokens, zero arbitrary spacing.
+ *
+ * Native Paperclip theme variants (switchable globally or per subtree via `mode: kt.<variant>`):
+ *   - Base     : Obsidian Slate-Steel (default dark studio)
+ *   - daylight : Paper Daylight (crisp luminous editorial light)
+ *   - atelier  : Warm Atelier (tactile warm charcoal & amber craft)
+ *   - compact  : Tight pro density
+ */
+
+public font Geist {
+  url: "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap"
+}
+
+public font "Geist Mono" {
+  url: "https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&display=swap"
+}
+
+public variant daylight
+public variant atelier
+public variant compact
+
+// Global reusable breakpoint triggers
+public trigger phone { viewport.width <= 640px }
+public trigger tablet { viewport.width >= 641px + viewport.width <= 1024px }
+public trigger desktop { viewport.width >= 1025px }
+
+// ============================================================================
+// BASE · OBSIDIAN SLATE-STEEL (Locked Default)
+// ============================================================================
+public token {
+  // Surface Elevation Ladder (L0 Canvas -> L1 Floating Panels -> L2 Overlays/Sidecars -> L3 Controls)
+  bgCanvas: #0f1216
+  bgPanel: #151920
+  bgPanelSubtle: #12161c
+  bgSidecar: #181d26
+  bgPill: rgba(21, 25, 32, 0.95)
+  bgWell: rgba(255, 255, 255, 0.045)
+  bgWellHover: rgba(255, 255, 255, 0.085)
+  bgWellActive: rgba(255, 255, 255, 0.13)
+  bgBackdrop: rgba(6, 8, 12, 0.56)
+
+  // Hairlines, Borders & Shadows
+  borderHairline: rgba(255, 255, 255, 0.075)
+  border: rgba(255, 255, 255, 0.1)
+  borderStrong: rgba(255, 255, 255, 0.16)
+  shadowPanel: rgba(0, 0, 0, 0.42)
+  shadowOverlay: rgba(0, 0, 0, 0.58)
+
+  // Ink Hierarchy (`inkPrimary` also serves as solid high-contrast CTA fill)
+  inkPrimary: #eef2f6
+  inkSecondary: #b8c2ce
+  inkMuted: #84909e
+  inkFaint: #636f7d
+  inkOnSolid: #11151a
+  thumbFill: #f6f8fb
+  thumbBorder: #151920
+
+  // Semantic & Provenance Palette (Strict 2-Pill Input Grammar: Accent = Variable, Prop = Component/Override)
+  accent: #85aed1
+  accentSoft: rgba(133, 174, 209, 0.14)
+  accentBorder: rgba(133, 174, 209, 0.36)
+
+  prop: #c2ade0
+  propSoft: rgba(194, 173, 224, 0.14)
+  propBorder: rgba(194, 173, 224, 0.34)
+
+  motion: #88ccb8
+  motionSoft: rgba(136, 204, 184, 0.14)
+  motionBorder: rgba(136, 204, 184, 0.32)
+
+  warn: #d8b577
+  warnSoft: rgba(216, 181, 119, 0.14)
+  warnBorder: rgba(216, 181, 119, 0.34)
+
+  live: #6ec49c
+  liveSoft: rgba(110, 196, 156, 0.14)
+
+  danger: #e87c7c
+  dangerSoft: rgba(232, 124, 124, 0.14)
+  dangerBorder: rgba(232, 124, 124, 0.34)
+
+  // Typography Scale
+  fontSans: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif
+  fontMono: "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, monospace
+
+  textMicro: 9.5px
+  textSmall: 10px
+  textCaption: 11px
+  textBody: 12px
+  textTitle: 14px
+
+  // Canonical Spacing Scale (Strictly Reused Everywhere)
+  space1: 2px
+  space2: 4px
+  space3: 6px
+  space4: 8px
+  space5: 11px
+  space6: 14px
+  space7: 20px
+  space8: 24px
+  space9: 34px
+
+  // Canonical Control Heights & Chrome Geometry
+  controlXs: 22px
+  controlSm: 26px
+  controlMd: 32px
+  controlLg: 40px
+
+  panelHeadH: 42px
+  panelTabH: 36px
+  panelFootH: 36px
+  leftPanelW: 256px
+  rightPanelW: 280px
+  sidecarW: 274px
+  fieldLabelW: 56px
+
+  // Canonical Radii Ladder
+  radiusXs: 4px
+  radiusSm: 6px
+  radiusInput: 7px
+  radiusMd: 12px
+  radiusLg: 14px
+  radiusPill: 999px
+}
+
+// ============================================================================
+// PAPER DAYLIGHT (Crisp Luminous Editorial Light)
+// ============================================================================
+token variant daylight {
+  bgCanvas: #e7ebf0
+  bgPanel: #ffffff
+  bgPanelSubtle: #f5f7fa
+  bgSidecar: #ffffff
+  bgPill: rgba(255, 255, 255, 0.96)
+  bgWell: rgba(15, 23, 42, 0.045)
+  bgWellHover: rgba(15, 23, 42, 0.085)
+  bgWellActive: rgba(15, 23, 42, 0.13)
+  bgBackdrop: rgba(15, 23, 42, 0.24)
+
+  borderHairline: rgba(15, 23, 42, 0.07)
+  border: rgba(15, 23, 42, 0.11)
+  borderStrong: rgba(15, 23, 42, 0.18)
+  shadowPanel: rgba(15, 23, 42, 0.1)
+  shadowOverlay: rgba(15, 23, 42, 0.18)
+
+  inkPrimary: #11161f
+  inkSecondary: #3d4756
+  inkMuted: #677282
+  inkFaint: #8e99a8
+  inkOnSolid: #ffffff
+  thumbFill: #ffffff
+  thumbBorder: rgba(15, 23, 42, 0.22)
+
+  accent: #2c669e
+  accentSoft: rgba(44, 102, 158, 0.11)
+  accentBorder: rgba(44, 102, 158, 0.34)
+
+  prop: #7348b8
+  propSoft: rgba(115, 72, 184, 0.11)
+  propBorder: rgba(115, 72, 184, 0.32)
+
+  motion: #0f6b50
+  motionSoft: rgba(15, 107, 80, 0.11)
+  motionBorder: rgba(15, 107, 80, 0.32)
+
+  warn: #a66c12
+  warnSoft: rgba(166, 108, 18, 0.11)
+  warnBorder: rgba(166, 108, 18, 0.32)
+
+  live: #158056
+  liveSoft: rgba(21, 128, 86, 0.12)
+
+  danger: #c43636
+  dangerSoft: rgba(196, 54, 54, 0.11)
+  dangerBorder: rgba(196, 54, 54, 0.32)
+}
+
+// ============================================================================
+// WARM ATELIER (Tactile Warm Charcoal & Amber Craft)
+// ============================================================================
+token variant atelier {
+  bgCanvas: #12100e
+  bgPanel: #191613
+  bgPanelSubtle: #151210
+  bgSidecar: #1e1a16
+  bgPill: rgba(25, 22, 19, 0.96)
+  bgWell: rgba(255, 244, 228, 0.05)
+  bgWellHover: rgba(255, 244, 228, 0.09)
+  bgWellActive: rgba(255, 244, 228, 0.14)
+  bgBackdrop: rgba(8, 6, 4, 0.62)
+
+  borderHairline: rgba(255, 242, 222, 0.08)
+  border: rgba(255, 242, 222, 0.11)
+  borderStrong: rgba(255, 242, 222, 0.18)
+  shadowPanel: rgba(0, 0, 0, 0.48)
+  shadowOverlay: rgba(0, 0, 0, 0.64)
+
+  inkPrimary: #f4efe6
+  inkSecondary: #cabfa9
+  inkMuted: #8f8577
+  inkFaint: #696054
+  inkOnSolid: #171310
+  thumbFill: #faf5ec
+  thumbBorder: #191613
+
+  accent: #dfa066
+  accentSoft: rgba(223, 160, 102, 0.15)
+  accentBorder: rgba(223, 160, 102, 0.38)
+
+  prop: #ceb1e6
+  propSoft: rgba(206, 177, 230, 0.15)
+  propBorder: rgba(206, 177, 230, 0.35)
+
+  motion: #8fc7a8
+  motionSoft: rgba(143, 199, 168, 0.14)
+  motionBorder: rgba(143, 199, 168, 0.34)
+
+  warn: #e0be6c
+  warnSoft: rgba(224, 190, 108, 0.15)
+  warnBorder: rgba(224, 190, 108, 0.36)
+
+  live: #7ec99e
+  liveSoft: rgba(126, 201, 158, 0.15)
+
+  danger: #eb847c
+  dangerSoft: rgba(235, 132, 124, 0.15)
+  dangerBorder: rgba(235, 132, 124, 0.36)
+}
+
+token variant compact {
+  space4: 6px
+  space5: 8px
+  space6: 12px
+  controlSm: 24px
+  controlMd: 28px
+}

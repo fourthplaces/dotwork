@@ -1,0 +1,584 @@
+target html
+
+import "./kit-tokens.pc" as kt
+import "./icons.pc" as i
+import "./kit-atoms.pc" as a
+
+/**
+ * STUDIO UI KIT · 04 · SHELL, PANELS, TREES, DROPDOWNS, SIDECARS & MODALS
+ *
+ * Canonical layout geometry locked across all screens:
+ *   - Twin full-height floating panels (`256px` Left, `280px` Right), `14px` inset & gap, `14px` radius.
+ *   - Icon-only `40px` floating Top Mode Bar & Bottom Dock, `0.00px` centerline-aligned.
+ *   - Strict overlay grammar:
+ *       1. Anchored Dropdown (`KitDropdown`) — list pickers, search/bind autocomplete, context menus.
+ *       2. Left-Docked Sidecar (`KitSidecar`, `274px`) — live visual mini-editors (Color, Triggers, Curve, Origin).
+ *       3. Modal / Sheet (`KitModal`) — `⌘K` Command Palette, destructive impact confirms, Variables Matrix.
+ */
+
+// ============================================================================
+// SHARED CHROME & OVERLAY MIXINS
+// ============================================================================
+
+public style listRowBase {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  width: 100%
+  height: kt.controlSm
+  padding: { x: kt.space4, y: 0 }
+  radius: kt.radiusSm
+  color: kt.inkSecondary
+  font: { family: kt.fontSans, size: kt.textCaption }
+}
+
+public style overlaySurface {
+  display: flex
+  flexDirection: column
+  radius: kt.radiusLg
+  background: kt.bgSidecar
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  color: kt.inkPrimary
+  overflow: hidden
+}
+
+public style overlayHeader {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: { x: kt.space6, y: 0 }
+  borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+  flexShrink: 0
+}
+
+public style overlayFooterBar {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: { x: kt.space6, y: 0 }
+  borderTop: { width: 1px, style: solid, color: kt.borderHairline }
+  background: kt.bgPanelSubtle
+  flexShrink: 0
+}
+
+public style overlayBody {
+  display: flex
+  flexDirection: column
+  gap: kt.space5
+  padding: kt.space6
+}
+
+// ============================================================================
+// SHELL & FLOATING PANEL CHROME
+// ============================================================================
+
+public component KitShell {
+  render div root {
+    style {
+      display: grid
+      gridTemplateColumns: "256px 1fr 280px"
+      width: 100%
+      height: 100%
+      padding: kt.space6
+      gap: kt.space6
+      background: kt.bgCanvas
+      color: kt.inkPrimary
+      font: { family: kt.fontSans, size: kt.textBody }
+      overflow: hidden
+    }
+    slot left
+    slot stage
+    slot right
+  }
+}
+
+public component KitPanel {
+  render aside root {
+    style extends overlaySurface {
+      height: 100%
+      background: kt.bgPanel
+      border: { width: 1px, style: solid, color: kt.border }
+      shadow: { x: 0, y: 10px, blur: 28px, color: kt.shadowPanel }
+    }
+    slot children
+  }
+}
+
+public component KitPanelHeader {
+  render div root {
+    style extends overlayHeader {
+      height: kt.panelHeadH
+    }
+    div left {
+      style extends a.row
+      slot left
+    }
+    div right {
+      style extends a.row { gap: kt.space2 }
+      slot right
+    }
+  }
+}
+
+public component KitTabBar {
+  variant spread = start | even | icons
+
+  render div root {
+    style extends overlayHeader {
+      justifyContent: flex-start
+      gap: kt.space6
+      height: kt.panelTabH
+    }
+    style variant even {
+      justifyContent: space-between
+      gap: kt.space2
+    }
+    style variant icons {
+      padding: { x: kt.space2, y: 0 }
+      gap: kt.space1
+    }
+    slot children
+  }
+}
+
+public component KitTab {
+  variant active
+  variant iconOnly
+
+  render button root(type: "button", aria-label: "Tab") {
+    style extends a.tabTriggerBase {
+      height: kt.panelTabH
+      padding: { x: kt.space1, y: 0 }
+      borderBottom: { width: 1.5px, style: solid, color: transparent }
+    }
+    style variant iconOnly {
+      flex: 1
+      padding: 0
+    }
+    style variant active {
+      color: kt.inkPrimary
+      font: { weight: 600 }
+      borderBottom: { width: 1.5px, style: solid, color: kt.inkPrimary }
+    }
+    slot icon
+    slot children
+  }
+}
+
+public component KitPanelFooter {
+  render div root {
+    style extends overlayFooterBar {
+      marginTop: auto
+      height: kt.panelFootH
+      color: kt.inkMuted
+      font: { family: kt.fontSans, size: kt.textSmall }
+    }
+    slot left
+    slot right
+  }
+}
+
+public component KitVariantScopeBar {
+  variant scoped
+
+  render div root {
+    style extends a.rowBetween {
+      width: 100%
+      padding: { x: kt.space6, y: kt.space4 }
+      background: kt.bgPanelSubtle
+      borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+      flexShrink: 0
+    }
+    span lbl {
+      style {
+        width: kt.fieldLabelW
+        font: { family: kt.fontSans, size: kt.textCaption, weight: 500 }
+        color: kt.inkMuted
+        flexShrink: 0
+      }
+      style variant scoped {
+        color: kt.prop
+        font: { weight: 600 }
+      }
+      slot label { text "Variant" }
+    }
+    div well {
+      style extends a.rowBetween {
+        flex: 1
+        minHeight: kt.controlSm
+        padding: { top: kt.space1, right: kt.space3, bottom: kt.space1, left: kt.space2 }
+        radius: kt.radiusInput
+        background: kt.bgWell
+        border: { width: 1px, style: solid, color: kt.borderHairline }
+      }
+      style variant scoped {
+        border: { width: 1px, style: solid, color: kt.propBorder }
+      }
+      div chips {
+        style extends a.row { flexWrap: wrap; gap: kt.space2; flex: 1 }
+        slot children { a.KitText(role: "caption", tone: "secondary") { text "Base" } }
+      }
+      div end {
+        style extends a.row { gap: kt.space1; flexShrink: 0 }
+        slot trailing { i.IconChevronDown(size: "xs") }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// FLOATING TOP MODE BAR & BOTTOM DOCK (ICON-ONLY, 40px HEIGHT, CENTER-LOCKED)
+// ============================================================================
+
+public component KitFloatingPill {
+  variant tone = neutral | accent | live
+
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: kt.space2
+      height: kt.controlLg
+      padding: { x: kt.space3, y: 0 }
+      radius: kt.radiusPill
+      background: kt.bgPill
+      border: { width: 1px, style: solid, color: kt.border }
+      shadow: { x: 0, y: 8px, blur: 22px, color: kt.shadowPanel }
+      color: kt.inkPrimary
+      whiteSpace: nowrap
+    }
+    style variant accent { border: { width: 1px, style: solid, color: kt.accentBorder } }
+    style variant live { border: { width: 1px, style: solid, color: kt.live } }
+    slot children
+  }
+}
+
+public component KitTopModeBar {
+  render KitFloatingPill {
+    div modes {
+      style extends a.row { gap: kt.space1 }
+      a.KitIconButton(size: "pill", tone: "active") { i.IconLayout(size: "sm") }
+      a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+      a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+    }
+    div sep { style { width: 1px; height: 16px; background: kt.borderHairline } }
+    div presence {
+      style extends a.row { padding: { x: kt.space2, y: 0 } }
+      a.KitDot(tone: "live")
+      a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Maya" }
+      a.KitBadge(tone: "neutral") { text "+1" }
+    }
+  }
+}
+
+public component KitBottomDock {
+  render KitFloatingPill {
+    div tools {
+      style extends a.row { gap: kt.space1 }
+      a.KitIconButton(size: "pill", tone: "active") { i.IconPointer(size: "sm") }
+      a.KitIconButton(size: "pill", tone: "ghost") { i.IconFrame(size: "sm") }
+      a.KitIconButton(size: "pill", tone: "ghost") { i.IconType(size: "sm") }
+      a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlus(size: "sm") }
+    }
+    div sepAi { style { width: 1px; height: 16px; background: kt.borderHairline; flexShrink: 0 } }
+    a.KitIconButton(size: "pill", tone: "ghost") { i.IconSparkles(size: "sm") }
+    div sepZoom { style { width: 1px; height: 16px; background: kt.borderHairline; flexShrink: 0 } }
+    div zoom {
+      style extends a.row { gap: kt.space1 }
+      a.KitIconButton(size: "pill", tone: "ghost") { i.IconMinus(size: "xs") }
+      a.KitText(role: "mono", tone: "secondary") { text "100%" }
+      a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlus(size: "xs") }
+    }
+  }
+}
+
+// ============================================================================
+// UNIVERSAL TREE ROW (LAYERS, FILES, 3D ENTITIES)
+// ============================================================================
+
+public component KitTreeRow {
+  variant state = idle | selected | hidden
+  variant indent = d0 | d1 | d2
+
+  render div root {
+    style extends listRowBase
+    style variant d1 { padding: { top: 0, right: kt.space4, bottom: 0, left: kt.space7 } }
+    style variant d2 { padding: { top: 0, right: kt.space4, bottom: 0, left: kt.space9 } }
+    style variant selected {
+      background: kt.accentSoft
+      color: kt.inkPrimary
+      font: { weight: 500 }
+    }
+    style variant hidden {
+      color: kt.inkFaint
+    }
+
+    div left {
+      style extends a.row { flex: 1 }
+      slot icon { i.IconBox(size: "xs") }
+      slot label { text "Layer" }
+    }
+    div right {
+      style extends a.row { gap: kt.space2 }
+      slot meta
+    }
+  }
+}
+
+// ============================================================================
+// OVERLAYS: ANCHORED DROPDOWN, LEFT-DOCKED SIDECAR & MODAL SHEET
+// ============================================================================
+
+public component KitDropdown {
+  render div root {
+    style extends overlaySurface {
+      gap: kt.space1
+      width: 100%
+      padding: kt.space2
+      radius: kt.radiusInput
+      shadow: { x: 0, y: 14px, blur: 36px, color: kt.shadowOverlay }
+    }
+    slot children
+  }
+}
+
+public component KitMenuLabel {
+  render div root {
+    style {
+      padding: { top: kt.space3, right: kt.space4, bottom: kt.space1, left: kt.space4 }
+    }
+    slot children { a.KitText(role: "micro", tone: "faint") { text "SECTION" } }
+  }
+}
+
+public component KitMenuItem {
+  variant tone = default | active | danger
+
+  render button root(type: "button") {
+    style extends listRowBase {
+      border: { width: 0, style: solid, color: transparent }
+      background: transparent
+      textAlign: left
+      cursor: pointer
+    }
+    style variant active {
+      background: kt.accentSoft
+      color: kt.inkPrimary
+      font: { weight: 500 }
+    }
+    style variant danger {
+      color: kt.danger
+    }
+
+    div left {
+      style extends a.row { flex: 1 }
+      slot icon
+      slot label { text "Menu Item" }
+    }
+    div right {
+      style extends a.row { gap: kt.space2 }
+      slot trailing
+    }
+  }
+}
+
+public component KitSidecar {
+  render div root {
+    style extends overlaySurface {
+      width: kt.sidecarW
+      shadow: { x: 0, y: 18px, blur: 48px, color: kt.shadowOverlay }
+    }
+    div head {
+      style extends overlayHeader { height: kt.controlLg }
+      div left {
+        style extends a.row
+        slot title { a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Editor" } }
+      }
+      slot close { a.KitIconButton(size: "xs") { i.IconClose(size: "xs") } }
+    }
+    div body {
+      style extends overlayBody
+      slot children
+    }
+    slot footer
+  }
+}
+
+public component KitModal {
+  variant size = sm | md | lg
+
+  render div root {
+    style extends overlaySurface {
+      width: 440px
+      shadow: { x: 0, y: 24px, blur: 64px, color: kt.shadowOverlay }
+    }
+    style variant md { width: 560px }
+    style variant lg { width: 680px }
+    div head {
+      style extends overlayHeader { height: 44px }
+      div left {
+        style extends a.row
+        slot title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Modal Title" } }
+      }
+      slot close { a.KitIconButton(size: "xs") { i.IconClose(size: "xs") } }
+    }
+    div body {
+      style extends overlayBody
+      slot children
+    }
+    div foot {
+      style extends overlayFooterBar {
+        padding: { x: kt.space6, y: kt.space5 }
+      }
+      slot footerLeft
+      div right {
+        style extends a.row
+        slot footerRight
+      }
+    }
+  }
+}
+
+// ============================================================================
+// BANNERS, TOASTS, MATRIX CELLS, PROJECT CARDS & DESKTOP WINDOW CHROME
+// ============================================================================
+
+public component KitBanner {
+  variant tone = neutral | accent | prop | warn
+
+  render div root {
+    style extends a.rowBetween {
+      width: 100%
+      padding: { x: kt.space5, y: kt.space4 }
+      background: kt.bgPanelSubtle
+      borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+      color: kt.inkSecondary
+      font: { family: kt.fontSans, size: kt.textCaption }
+    }
+    style variant accent {
+      background: kt.accentSoft
+      borderBottom: { width: 1px, style: solid, color: kt.accentBorder }
+      color: kt.accent
+    }
+    style variant prop {
+      background: kt.propSoft
+      borderBottom: { width: 1px, style: solid, color: kt.propBorder }
+      color: kt.prop
+    }
+    style variant warn {
+      background: kt.warnSoft
+      borderBottom: { width: 1px, style: solid, color: kt.warnBorder }
+      color: kt.warn
+    }
+    div left {
+      style extends a.row { flex: 1 }
+      slot icon
+      slot children { text "Notice" }
+    }
+    slot action
+  }
+}
+
+public component KitToast {
+  variant tone = neutral | live | warn
+
+  render div root {
+    style extends a.row {
+      gap: kt.space4
+      height: kt.controlMd
+      padding: { x: kt.space5, y: 0 }
+      radius: kt.radiusPill
+      background: kt.bgPill
+      border: { width: 1px, style: solid, color: kt.borderStrong }
+      shadow: { x: 0, y: 12px, blur: 32px, color: kt.shadowOverlay }
+      color: kt.inkPrimary
+      font: { family: kt.fontSans, size: kt.textCaption, weight: 500 }
+      whiteSpace: nowrap
+    }
+    style variant live { border: { width: 1px, style: solid, color: kt.live } }
+    style variant warn { border: { width: 1px, style: solid, color: kt.warnBorder } }
+    slot icon { a.KitDot(tone: "live") }
+    slot children { text "Saved changes" }
+    slot action
+  }
+}
+
+public component KitMatrixCell {
+  variant role = body | header | token
+
+  render div root {
+    style extends a.row {
+      height: kt.controlMd
+      padding: { x: kt.space4, y: 0 }
+      borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+      borderRight: { width: 1px, style: solid, color: kt.borderHairline }
+      font: { family: kt.fontSans, size: kt.textCaption }
+      color: kt.inkPrimary
+    }
+    style variant header {
+      height: kt.controlSm
+      background: kt.bgPanelSubtle
+      color: kt.inkMuted
+      font: { size: kt.textMicro, weight: 600 }
+      textTransform: uppercase
+    }
+    style variant token {
+      background: kt.bgPanelSubtle
+      font: { family: kt.fontMono, size: kt.textSmall }
+      color: kt.accent
+    }
+    slot children { text "Value" }
+  }
+}
+
+public component KitProjectCard {
+  variant active
+
+  render div root {
+    style extends a.col {
+      padding: kt.space4
+      radius: kt.radiusMd
+      background: kt.bgPanel
+      border: { width: 1px, style: solid, color: kt.border }
+      overflow: hidden
+    }
+    style variant active {
+      border: { width: 1px, style: solid, color: kt.accentBorder }
+      background: kt.accentSoft
+    }
+    div thumb {
+      style extends a.mediaFrame
+      slot preview
+    }
+    div foot {
+      style extends a.rowBetween
+      div copy {
+        style extends a.col { gap: kt.space1; flex: 1 }
+        slot title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Project" } }
+        slot meta { a.KitText(role: "small", tone: "muted") { text "Edited 2m ago" } }
+      }
+      slot badge
+    }
+  }
+}
+
+public component KitWindowBar {
+  render div root {
+    style extends a.rowBetween {
+      height: 38px
+      width: 100%
+      background: transparent
+      padding: { x: kt.space5, y: 0 }
+      flexShrink: 0
+    }
+    div left {
+      style extends a.row { gap: kt.space2 }
+      slot left
+    }
+    div right {
+      style extends a.row
+      slot right
+    }
+  }
+}

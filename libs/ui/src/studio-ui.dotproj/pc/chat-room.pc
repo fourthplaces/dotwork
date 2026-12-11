@@ -22,8 +22,8 @@ public component RoomThreadBar {
       background: theme.tintSubtle
     }
     style variant resolved {
-      borderColor: rgba(110, 231, 183, 0.28)
-      background: rgba(110, 231, 183, 0.07)
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
     }
 
     span status {
@@ -78,9 +78,9 @@ public component RoomActionBtn {
       borderColor: theme.tintBorder
     }
     style variant accent {
-      borderColor: rgba(110, 231, 183, 0.42)
-      background: rgba(110, 231, 183, 0.14)
-      color: theme.canvasGreen
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
+      color: theme.accent
     }
 
     slot children {
@@ -93,17 +93,17 @@ public component ChatUserBubble {
   render div root {
     style {
       alignSelf: flex-end
-      maxWidth: 92%
-      padding: { x: theme.space06, y: theme.space05 }
+      maxWidth: 88%
+      padding: { x: theme.space05, y: theme.space04 }
       radius: 12px
-      border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: theme.surfaceHover
-      color: theme.ink
-      font: { size: theme.textSm, weight: 450 }
-      lineHeight: 1.55
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.accentSoft
+      color: theme.inkPrimary
+      font: { size: theme.textSm, weight: 460 }
+      lineHeight: 1.5
       display: flex
       flexDirection: column
-      gap: theme.space04
+      gap: theme.space03
     }
 
     slot attachments
@@ -133,16 +133,16 @@ public component ChatAgentBubble {
     style {
       alignSelf: flex-start
       width: 100%
-      padding: { x: theme.space06, y: theme.space05 }
+      padding: { x: theme.space05, y: theme.space04 }
       radius: 12px
-      border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: theme.tintSubtle
-      color: theme.ink
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgPanelSubtle
+      color: theme.inkPrimary
       font: { size: theme.textSm, weight: 430 }
-      lineHeight: 1.6
+      lineHeight: 1.55
       display: flex
       flexDirection: column
-      gap: theme.space05
+      gap: theme.space04
     }
 
     slot steps
@@ -178,9 +178,9 @@ public component QuickReplyChip {
       transition: background 110ms ease, color 110ms ease, border-color 110ms ease
     }
     style variant hovered {
-      background: rgba(110, 231, 183, 0.14)
-      borderColor: rgba(110, 231, 183, 0.38)
-      color: theme.ink
+      background: theme.accentSoft
+      borderColor: theme.accentBorder
+      color: theme.inkPrimary
     }
 
     slot children {
@@ -218,28 +218,29 @@ public component CanvasPinMarker {
       transition: transform 120ms ease, background 120ms ease, border-color 120ms ease, box-shadow 180ms ease
     }
     style variant hovered {
-      borderColor: theme.ink
-      background: theme.surfaceHover
+      borderColor: theme.inkPrimary
+      background: theme.bgWellHover
     }
     style variant active {
-      background: theme.ink
-      color: theme.bg
-      borderColor: theme.ink
+      background: theme.inkPrimary
+      color: theme.inkOnSolid
+      borderColor: theme.inkPrimary
     }
     style variant claimed {
-      borderColor: theme.canvasGreen
-      background: rgba(110, 231, 183, 0.18)
-      color: theme.canvasGreen
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
+      color: theme.accent
     }
     style variant working {
-      borderColor: theme.canvasGreen
-      background: rgba(110, 231, 183, 0.24)
-      color: theme.canvasGreen
-      shadow: { x: 0, y: 0, blur: 0, spread: 4px, color: rgba(110, 231, 183, 0.32) }
+      borderColor: theme.accent
+      background: theme.accentSoftHover
+      color: theme.accent
+      shadow: { x: 0, y: 0, blur: 0, spread: 3px, color: theme.accentGlow }
     }
     style variant responded {
-      borderColor: rgba(110, 231, 183, 0.65)
-      color: theme.canvasGreen
+      borderColor: theme.accentBorderStrong
+      background: theme.bgSidecar
+      color: theme.accent
     }
     style variant orphaned {
       borderStyle: dashed
@@ -265,30 +266,27 @@ public component CanvasPinActivityPill {
       gap: 6px
       padding: { x: 9px, y: 4px }
       radius: theme.radiusPill
-      border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.42) }
-      background: theme.surface
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.bgPill
       backdropFilter: blur(14px)
-      color: theme.ink
+      color: theme.inkPrimary
       font: { size: 11px, weight: 550 }
       lineHeight: 1.2
       whiteSpace: nowrap
       maxWidth: 220px
       overflow: hidden
       textOverflow: ellipsis
-      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(0, 0, 0, 0.45) }
+      shadow: { x: 0, y: 6px, blur: 18px, color: theme.shadowPanel }
       pointerEvents: auto
       cursor: pointer
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 4px, blur: 14px, color: rgba(15, 23, 42, 0.12) }
     }
 
     span dot {
       style {
-        width: 7px
-        height: 7px
+        width: 6px
+        height: 6px
         radius: theme.radiusPill
-        background: theme.canvasGreen
+        background: theme.accent
         flexShrink: 0
       }
     }
@@ -307,9 +305,8 @@ public component CanvasPinActivityPill {
 }
 
 /**
- * Floating speech-bubble comment popover anchored directly to a canvas target point.
- * Features a top-left pointer beak + anchor dot pointing at the clicked element, and supports
- * a `responded` state when an agent has replied inline.
+ * Floating comment popover card anchored directly to a canvas target point.
+ * Matches KitSidecar / KitDropdown elevation and 2-color discipline.
  * @aka("chat bubble", "comment bubble", "comment popover", "pin bubble", "draft pin")
  */
 public component CanvasPinComposer {
@@ -318,58 +315,31 @@ public component CanvasPinComposer {
   render div root {
     style {
       position: relative
-      width: 292px
-      padding: theme.space05
-      borderRadius: "4px 16px 16px 16px"
+      width: 304px
+      padding: theme.space04
+      radius: 12px
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: theme.surface
+      background: theme.bgSidecar
       backdropFilter: blur(18px)
-      color: theme.ink
-      shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.65) }
+      color: theme.inkPrimary
+      shadow: { x: 0, y: 18px, blur: 44px, color: theme.shadowOverlay }
       display: flex
       flexDirection: column
-      gap: theme.space04
+      gap: theme.space03
     }
     style variant responded {
-      borderColor: rgba(110, 231, 183, 0.42)
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.14) }
+      borderColor: theme.accentBorder
     }
 
     span anchorDot {
       style {
-        position: absolute
-        top: -9px
-        left: -9px
-        width: 10px
-        height: 10px
-        radius: theme.radiusPill
-        background: theme.slotBlue
-        border: { width: 2px, style: solid, color: theme.bg }
-        shadow: { x: 0, y: 0, blur: 0, spread: 2px, color: rgba(96, 149, 255, 0.32) }
-      }
-      style variant responded {
-        background: theme.canvasGreen
-        shadow: { x: 0, y: 0, blur: 0, spread: 2px, color: rgba(110, 231, 183, 0.34) }
+        display: none
       }
     }
 
     span pointerBeak {
       style {
-        position: absolute
-        top: -5px
-        left: 8px
-        width: 10px
-        height: 10px
-        background: theme.surface
-        borderTop: { width: 1px, style: solid, color: theme.borderStrong }
-        borderLeft: { width: 1px, style: solid, color: theme.borderStrong }
-        transform: rotate(45deg)
-      }
-      style variant responded {
-        borderTopColor: rgba(110, 231, 183, 0.42)
-        borderLeftColor: rgba(110, 231, 183, 0.42)
+        display: none
       }
     }
 
@@ -379,11 +349,13 @@ public component CanvasPinComposer {
         alignItems: center
         justifyContent: space-between
         gap: theme.space03
+        padding: { bottom: theme.space02 }
+        borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
         font: { size: theme.textXs, weight: 550 }
-        color: theme.muted
+        color: theme.inkMuted
       }
       slot header {
-        text "Pin on StageChromeCanvas"
+        text "Comment"
       }
     }
 
@@ -402,7 +374,7 @@ public component CanvasPinComposer {
 }
 
 /**
- * Inline agent response card rendered inside a `CanvasPinComposer` speech bubble
+ * Inline agent response card rendered inside a `CanvasPinComposer` comment popover
  * once an AI collaborator claims and replies to an anchored canvas comment pin.
  * @aka("agent pin reply", "comment bubble response", "pin agent response")
  */
@@ -411,16 +383,12 @@ public component CanvasPinReply {
     style {
       display: flex
       flexDirection: column
-      gap: theme.space03
-      padding: theme.space04
-      radius: 10px
-      border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.28) }
-      background: rgba(110, 231, 183, 0.08)
-      color: theme.ink
-    }
-    style variant theme.light {
-      background: rgba(16, 185, 129, 0.08)
-      borderColor: rgba(16, 185, 129, 0.28)
+      gap: theme.space02
+      padding: { x: theme.space04, y: theme.space03 }
+      radius: 8px
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgPanelSubtle
+      color: theme.inkPrimary
     }
 
     div actorRow {
@@ -438,51 +406,51 @@ public component CanvasPinReply {
         }
         span badge {
           style {
-            width: 20px
-            height: 20px
+            width: 18px
+            height: 18px
             radius: theme.radiusPill
-            background: rgba(110, 231, 183, 0.18)
-            border: { width: 1px, style: solid, color: theme.canvasGreen }
-            color: theme.canvasGreen
-            font: { size: 9px, weight: 700 }
+            background: theme.propSoft
+            border: { width: 1px, style: solid, color: theme.propBorder }
+            color: theme.prop
+            font: { size: 8.5px, weight: 700 }
             display: inline-flex
             alignItems: center
             justifyContent: center
             flexShrink: 0
           }
           slot avatar {
-            text "AG"
+            text "AI"
           }
         }
         span name {
           style {
             font: { size: theme.textXs, weight: 600 }
-            color: theme.ink
+            color: theme.inkPrimary
           }
           slot author {
-            text "Antigravity"
+            text "Designer"
           }
         }
       }
       span status {
         style {
-          font: { size: theme.text2xs, weight: 550 }
-          color: theme.canvasGreen
+          font: { size: theme.text2xs, weight: 500 }
+          color: theme.inkFaint
         }
         slot status {
-          text "Applied live"
+          text "Replied"
         }
       }
     }
 
     div message {
       style {
-        font: { size: theme.textXs, weight: 440 }
+        font: { size: theme.textXs, weight: 430 }
         lineHeight: 1.5
-        color: theme.prose
+        color: theme.inkSecondary
       }
       slot children {
-        text "Bumped padding to `theme.space06` and streamed the update live."
+        text "Updated padding and streamed the change live."
       }
     }
   }
@@ -538,14 +506,14 @@ public component PresenceAvatar {
       cursor: default
     }
     style variant agent {
-      borderColor: rgba(110, 231, 183, 0.48)
-      background: rgba(110, 231, 183, 0.14)
-      color: theme.canvasGreen
+      borderColor: theme.propBorder
+      background: theme.propSoft
+      color: theme.prop
     }
     style variant following {
-      borderColor: theme.canvasGreen
-      background: rgba(110, 231, 183, 0.24)
-      color: theme.ink
+      borderColor: theme.accent
+      background: theme.accentSoftHover
+      color: theme.inkPrimary
     }
     style variant hovered {
       borderColor: theme.ink
@@ -1015,8 +983,8 @@ public component RoomPromptCard {
       color: theme.ink
     }
     style variant answered {
-      borderColor: rgba(110, 231, 183, 0.36)
-      background: rgba(110, 231, 183, 0.07)
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
     }
     style variant superseded {
       borderColor: theme.border
@@ -1079,8 +1047,8 @@ public component RoomPromptAnsweredBanner {
       gap: theme.space02
       padding: { x: theme.space03, y: theme.space01 }
       radius: theme.radiusSm
-      background: rgba(110, 231, 183, 0.13)
-      color: theme.canvasGreen
+      background: theme.accentSoft
+      color: theme.accent
       font: { size: theme.textXs, weight: 560 }
     }
     slot children {
@@ -1118,8 +1086,8 @@ public component RoomPromptOptionBtn {
       borderColor: rgba(125, 211, 252, 0.45)
     }
     style variant selected {
-      borderColor: rgba(110, 231, 183, 0.58)
-      background: rgba(110, 231, 183, 0.14)
+      borderColor: theme.accentBorderStrong
+      background: theme.accentSoft
     }
 
     slot media
@@ -1183,8 +1151,8 @@ public component RoomGalleryCard {
       borderColor: rgba(125, 211, 252, 0.42)
     }
     style variant selected {
-      borderColor: rgba(110, 231, 183, 0.75)
-      background: rgba(110, 231, 183, 0.11)
+      borderColor: theme.accent
+      background: theme.accentSoft
     }
 
     slot preview

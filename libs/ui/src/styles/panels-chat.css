@@ -235,7 +235,7 @@
 
 .dw-layer-icon--slot,
 .dw-layer-icon--insert {
-  color: #6095ff;
+  color: var(--dw-accent, #85aed1);
 }
 
 .dw-layer-icon--scene {
@@ -243,29 +243,29 @@
 }
 
 .dw-layer-icon--scene-active {
-  color: #6ee7b7;
+  color: var(--dw-accent, #85aed1);
 }
 
 .dw-entity-row:hover .dw-layer-icon--component,
 .dw-entity-row--selected .dw-layer-icon--component {
-  color: #d8b4fe;
+  color: var(--dw-prop, #c2ade0);
 }
 
 .dw-entity-row:hover .dw-layer-icon--instance,
 .dw-entity-row--selected .dw-layer-icon--instance {
-  color: #e9d5ff;
+  color: var(--dw-prop, #c2ade0);
 }
 
 .dw-entity-row:hover .dw-layer-icon--slot,
 .dw-entity-row--selected .dw-layer-icon--slot,
 .dw-entity-row:hover .dw-layer-icon--insert,
 .dw-entity-row--selected .dw-layer-icon--insert {
-  color: #93c5fd;
+  color: var(--dw-accent, #85aed1);
 }
 
 .dw-entity-row:hover .dw-layer-icon--scene-active,
 .dw-entity-row--selected .dw-layer-icon--scene-active {
-  color: #6ee7b7;
+  color: var(--dw-accent, #85aed1);
 }
 
 /* LayerRow kind/state/drop-zone styles and Popover/Menu styles are compiled from
@@ -487,8 +487,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #6ee7b7;
-  box-shadow: 0 0 6px rgba(110, 231, 183, 0.65);
+  background: var(--dw-accent, #85aed1);
   flex-shrink: 0;
   margin-right: 2px;
 }
@@ -497,8 +496,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--dw-accent, #818cf8);
-  box-shadow: 0 0 5px color-mix(in srgb, var(--dw-accent, #818cf8) 65%, transparent);
+  background: var(--dw-prop, #c2ade0);
   flex-shrink: 0;
   margin-right: 4px;
 }
@@ -690,16 +688,9 @@
   min-width: 0;
 }
 
+/* KitUserMessage owns the right-hugging bubble surface; keep .dw-msg-user as a behavioral hook only. */
 .dw-msg-user {
-  align-self: flex-end;
-  max-width: 92%;
-  padding: 10px 13px;
-  border-radius: 12px 12px 4px 12px;
-  background: var(--dw-surface);
-  border: 1px solid var(--dw-border-strong);
-  color: var(--dw-ink);
-  font-size: 13px;
-  line-height: 1.5;
+  width: 100%;
 }
 
 .dw-msg-user-text {
@@ -717,7 +708,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-bottom: 8px;
+  max-width: 86%;
 }
 
 .dw-msg-img {
@@ -758,15 +749,9 @@
   color: var(--dw-ink);
 }
 
+/* KitAgentMessage owns the flush-left unboxed prose layout; keep .dw-msg-ai as a behavioral hook only. */
 .dw-msg-ai {
-  padding: 2px 2px 4px;
-  color: var(--dw-prose);
-  font-size: 13px;
-  line-height: 1.6;
-  letter-spacing: -0.005em;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  width: 100%;
 }
 
 .dw-msg-ai-text {
@@ -1874,4 +1859,175 @@
   background: rgba(232, 196, 122, 0.12);
   border-color: rgba(232, 196, 122, 0.38);
   color: var(--dw-ink);
+}
+
+/* Swarm Run Settings popover & live per-worker roster */
+.dw-run-settings-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: var(--dw-surface-raised, rgba(24, 24, 27, 0.96));
+  border: 1px solid var(--dw-border);
+  font-size: 11px;
+  color: var(--dw-prose);
+}
+
+.dw-run-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  color: var(--dw-ink);
+}
+
+.dw-run-settings-close,
+.dw-run-settings-reset,
+.dw-swarm-worker-stop {
+  background: transparent;
+  border: none;
+  color: var(--dw-muted, #94a3b8);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 4px;
+  line-height: 1;
+}
+
+.dw-run-settings-close:hover,
+.dw-run-settings-reset:hover,
+.dw-swarm-worker-stop:hover {
+  color: var(--dw-ink);
+}
+
+.dw-run-settings-seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+}
+
+.dw-run-settings-seg-btn,
+.dw-run-settings-count-btn {
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--dw-border);
+  background: var(--dw-tint-subtle);
+  color: var(--dw-prose);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dw-run-settings-seg-btn--active,
+.dw-run-settings-count-btn--active {
+  background: rgba(110, 231, 183, 0.16);
+  border-color: rgba(110, 231, 183, 0.48);
+  color: var(--dw-ink);
+}
+
+.dw-run-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dw-run-settings-label {
+  color: var(--dw-muted, #94a3b8);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.dw-run-settings-counts {
+  display: flex;
+  gap: 4px;
+}
+
+.dw-run-settings-models {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dw-run-settings-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.dw-run-settings-model-row select {
+  max-width: 170px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--dw-border);
+  background: var(--dw-tint-subtle);
+  color: var(--dw-ink);
+  font-size: 11px;
+}
+
+.dw-run-settings-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dw-swarm-workers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.dw-swarm-worker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--dw-tint-subtle);
+  border: 1px solid var(--dw-border);
+  font-size: 11px;
+}
+
+.dw-swarm-worker-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #6ee7b7;
+  flex-shrink: 0;
+}
+
+.dw-swarm-worker-row--cancelled .dw-swarm-worker-dot,
+.dw-swarm-worker-row--failed .dw-swarm-worker-dot {
+  background: #f87171;
+}
+
+.dw-swarm-worker-name {
+  font-weight: 500;
+  color: var(--dw-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dw-swarm-worker-model {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--dw-muted, #94a3b8);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dw-swarm-worker-status {
+  font-size: 10px;
+  color: var(--dw-muted, #94a3b8);
 }

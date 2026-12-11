@@ -1,3 +1,6 @@
+import { KitBadge, KitButton, KitText } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import { IconClose, IconSparkles } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
+
 export interface MultiSelectionItem {
   id: string;
   label: string;
@@ -34,10 +37,12 @@ export function MultiSelectionPanel({
   return (
     <div className="dw-multi-select" data-testid="multi-selection-panel">
       <div className="dw-multi-select-head">
-        <span className="dw-multi-select-count">{items.length} items selected</span>
-        <button type="button" className="dw-multi-select-clear" onClick={onClear}>
+        <KitText role="caption" tone="primary" weight="semibold">
+          {items.length} items selected
+        </KitText>
+        <KitButton tone="ghost" size="sm" root={{ onClick: onClear }}>
           Clear
-        </button>
+        </KitButton>
       </div>
 
       <div className="dw-multi-select-chips">
@@ -51,14 +56,15 @@ export function MultiSelectionPanel({
             >
               {item.label}
             </button>
-            {item.badge ? <span className="dw-multi-select-chip-badge">{item.badge}</span> : null}
+            {item.badge ? <KitBadge tone="neutral">{item.badge}</KitBadge> : null}
             <button
               type="button"
               className="dw-multi-select-chip-remove"
               aria-label={`Remove ${item.label} from selection`}
+              style={{ display: 'inline-flex', alignItems: 'center' }}
               onClick={() => onRemoveItem(item.id)}
             >
-              ×
+              <IconClose size="xs" />
             </button>
           </div>
         ))}
@@ -66,46 +72,56 @@ export function MultiSelectionPanel({
 
       <div className="dw-multi-select-actions">
         {!hideChat ? (
-          <button
-            type="button"
-            className="dw-multi-select-ai-btn"
-            data-testid="multi-select-ask-ai"
-            onClick={onAskAi}
+          <KitButton
+            tone="accent"
+            size="sm"
+            root={{
+              'data-testid': 'multi-select-ask-ai',
+              style: { width: '100%' },
+              onClick: onAskAi,
+            }}
+            icon={<IconSparkles size="xs" />}
           >
             Ask AI about these {items.length}
-          </button>
+          </KitButton>
         ) : null}
 
         {duplicateCount > 0 || deleteCount > 0 ? (
           <div className="dw-multi-select-batch-row">
             {duplicateCount > 0 && onDuplicate ? (
-              <button
-                type="button"
-                className="dw-multi-select-btn"
-                data-testid="multi-select-duplicate"
-                onClick={onDuplicate}
+              <KitButton
+                tone="subtle"
+                size="sm"
+                root={{
+                  'data-testid': 'multi-select-duplicate',
+                  style: { flex: 1 },
+                  onClick: onDuplicate,
+                }}
               >
                 Duplicate ({duplicateCount})
-              </button>
+              </KitButton>
             ) : null}
             {deleteCount > 0 && onDelete ? (
-              <button
-                type="button"
-                className="dw-multi-select-btn dw-multi-select-btn--danger"
-                data-testid="multi-select-delete"
-                onClick={onDelete}
+              <KitButton
+                tone="danger"
+                size="sm"
+                root={{
+                  'data-testid': 'multi-select-delete',
+                  style: { flex: 1 },
+                  onClick: onDelete,
+                }}
               >
                 Delete ({deleteCount})
-              </button>
+              </KitButton>
             ) : null}
           </div>
         ) : null}
 
-        <div className="dw-multi-select-hint">
+        <KitText role="small" tone="faint" root={{ style: { lineHeight: 1.4 } }}>
           {skippedCount > 0
             ? `${skippedCount} read-only/slot item(s) excluded from batch edits. Click any chip to inspect individually.`
             : 'Shift-click canvas or layers to add/remove. Click a chip to solo-inspect.'}
-        </div>
+        </KitText>
       </div>
     </div>
   );

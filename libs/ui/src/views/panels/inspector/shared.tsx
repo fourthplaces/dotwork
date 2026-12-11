@@ -424,11 +424,11 @@ export function ScrubNumberInput(props: ScrubNumberInputProps) {
   const prefixInactiveCount = provenance?.inactive?.length ?? 0;
   const prefixColor =
     prefixOrigin === 'override'
-      ? 'var(--dw-accent, #60a5fa)'
+      ? 'var(--dw-prop, #c2ade0)'
       : prefixOrigin === 'token'
-        ? '#c084fc'
+        ? 'var(--dw-accent, #85aed1)'
         : prefixOrigin === 'inherited'
-          ? '#2dd4bf'
+          ? 'var(--dw-ink-secondary, var(--dw-prose))'
           : undefined;
   const prefixTitleParts: string[] = [];
   if (provenance?.label && prefixOrigin !== 'none') prefixTitleParts.push(provenance.label);

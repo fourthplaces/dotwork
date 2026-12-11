@@ -1,0 +1,1426 @@
+target html
+
+import "./kit-tokens.pc" as kt
+import "./icons.pc" as i
+import "./kit-atoms.pc" as a
+import "./kit-inputs.pc" as inp
+import "./kit-chrome.pc" as kit
+import "./kit-chat.pc" as chat
+
+/**
+ * WAVE 4 · FULL STUDIO CANVAS (HTML/CSS) & ALL MODE / EXIT STATES
+ *
+ * Principal Designer Standard:
+ *   - Every icon button inside every floating pill uses uniform `size: "pill"` (`28×28`) inside
+ *     concentric `KitFloatingPill` (`height: 40px; padding-x: 6px`) — 0.00px optical alignment.
+ *   - `IconSend` (`↑`) appears EXCLUSIVELY inside text composers (AI bar & chat composer) — never
+ *     inside canvas drawing, preview, or history bars.
+ *   - Every temporary mode (Preview, History, Drafts, Doodle) shows unmistakable Exit / Commit controls
+ *     in BOTH the Top Mode Bar (`[⊞]` returns to Design) and the Bottom Bar (`[✕]` / `[✓]` / `[↺]`).
+ *   - Full 1:1 `1440 × 860` Studio Canvas screens show complete HTML/CSS editing controls and live Preview.
+ *   - Zero stray helper frames on canvas — pure 3-row architectural grid.
+ */
+
+// ============================================================================
+// SHARED STAGE, CHROME, CANVAS HANDLE & SPECIMEN MIXINS
+// ============================================================================
+
+style modeStage {
+  position: relative
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: space-between
+  width: 100%
+  height: 100%
+  padding: kt.space6
+  background: kt.bgCanvas
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  overflow: hidden
+}
+
+style fullStudioStage {
+  position: relative
+  display: flex
+  flexDirection: row
+  alignItems: stretch
+  justifyContent: space-between
+  width: 100%
+  height: 100%
+  padding: kt.space5
+  background: kt.bgCanvas
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  overflow: hidden
+}
+
+style centerColumn {
+  position: relative
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: space-between
+  flex: 1
+  minWidth: 0
+  height: 100%
+  padding: { x: kt.space6, y: kt.space2 }
+}
+
+style barSep {
+  width: 1px
+  height: 16px
+  background: kt.borderHairline
+  flexShrink: 0
+}
+
+style stageArea {
+  position: relative
+  display: flex
+  alignItems: center
+  justifyContent: center
+  flex: 1
+  width: 100%
+  minHeight: 0
+}
+
+style specimenCard {
+  position: relative
+  display: flex
+  flexDirection: column
+  width: 348px
+  radius: kt.radiusLg
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.border }
+  shadow: { x: 0, y: 22px, blur: 52px, color: kt.shadowOverlay }
+  overflow: hidden
+}
+
+style artDawn {
+  position: relative
+  width: 100%
+  height: 156px
+  background: "linear-gradient(155deg, #162130 0%, #26394f 48%, #47627d 100%)"
+  overflow: hidden
+}
+
+style specimenBody {
+  display: flex
+  flexDirection: column
+  gap: kt.space2
+  padding: kt.space6
+}
+
+style specimenFoot {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: { top: kt.space4, right: kt.space6, bottom: kt.space5, left: kt.space6 }
+  borderTop: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style selectionWrap {
+  position: relative
+  display: inline-flex
+  padding: 0
+}
+
+style selectionBox {
+  position: absolute
+  inset: -1px
+  border: { width: 1.5px, style: solid, color: kt.accent }
+  pointerEvents: none
+}
+
+style selectionTag {
+  position: absolute
+  top: -26px
+  left: 0
+  display: inline-flex
+  alignItems: center
+  gap: kt.space2
+  height: 20px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusXs
+  background: kt.accent
+  color: kt.inkOnSolid
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 600 }
+  whiteSpace: nowrap
+}
+
+style selectionSize {
+  position: absolute
+  bottom: -24px
+  left: 126px
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  height: 18px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusXs
+  background: kt.accent
+  color: kt.inkOnSolid
+  font: { family: kt.fontMono, size: kt.textMicro, weight: 600 }
+  whiteSpace: nowrap
+}
+
+style handleDot {
+  position: absolute
+  width: 8px
+  height: 8px
+  radius: 2px
+  background: kt.thumbFill
+  border: { width: 1.5px, style: solid, color: kt.accent }
+}
+
+style padTint {
+  position: absolute
+  background: "rgba(133, 174, 209, 0.14)"
+  border: { width: 1px, style: dashed, color: "rgba(133, 174, 209, 0.45)" }
+  pointerEvents: none
+}
+
+style avatarStack {
+  display: inline-flex
+  alignItems: center
+  gap: kt.space1
+  padding: { x: kt.space1, y: 0 }
+}
+
+style miniAvatar {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 24px
+  height: 24px
+  radius: kt.radiusPill
+  background: kt.bgWellActive
+  border: { width: 1px, style: solid, color: kt.border }
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 600 }
+  flexShrink: 0
+}
+
+style aiBarSurface {
+  display: flex
+  flexDirection: column
+  gap: kt.space3
+  width: 424px
+  padding: { top: kt.space5, right: kt.space3, bottom: kt.space3, left: kt.space6 }
+  radius: 18px
+  background: kt.bgPill
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  shadow: { x: 0, y: 18px, blur: 44px, color: kt.shadowOverlay }
+}
+
+style aiPromptLine {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: kt.space4
+  paddingRight: kt.space3
+  minHeight: 22px
+}
+
+style inkDot {
+  width: 12px
+  height: 12px
+  radius: kt.radiusPill
+  background: kt.accent
+  flexShrink: 0
+}
+
+style inkDotActive {
+  width: 12px
+  height: 12px
+  radius: kt.radiusPill
+  background: kt.accent
+  border: { width: 2px, style: solid, color: kt.thumbFill }
+  flexShrink: 0
+}
+
+style pinBadge {
+  position: absolute
+  top: 66px
+  right: 228px
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 24px
+  height: 24px
+  radius: kt.radiusPill
+  background: kt.accent
+  color: kt.inkOnSolid
+  border: { width: 2px, style: solid, color: kt.bgCanvas }
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 600 }
+  shadow: { x: 0, y: 6px, blur: 16px, color: kt.shadowOverlay }
+}
+
+style canvasSvgOverlay {
+  position: absolute
+  inset: 0
+  width: 100%
+  height: 100%
+  pointerEvents: none
+}
+
+style splitRow {
+  display: flex
+  flexDirection: row
+  alignItems: center
+  justifyContent: center
+  gap: kt.space7
+  width: 100%
+  flex: 1
+  minHeight: 0
+}
+
+style scrubWrap {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  gap: kt.space3
+}
+
+style checkpointTip {
+  display: inline-flex
+  alignItems: center
+  gap: kt.space3
+  height: 26px
+  padding: { x: kt.space5, y: 0 }
+  radius: kt.radiusPill
+  background: kt.bgPanel
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  shadow: { x: 0, y: 8px, blur: 20px, color: kt.shadowOverlay }
+  whiteSpace: nowrap
+}
+
+style scrubRail {
+  display: flex
+  alignItems: center
+  gap: kt.space2
+  width: 224px
+  padding: { x: kt.space2, y: 0 }
+}
+
+style railTrack {
+  flex: 1
+  height: 2px
+  radius: kt.radiusPill
+  background: kt.borderStrong
+}
+
+style railTrackFill {
+  flex: 1
+  height: 2px
+  radius: kt.radiusPill
+  background: kt.accent
+}
+
+style railDot {
+  width: 6px
+  height: 6px
+  radius: kt.radiusPill
+  background: kt.inkFaint
+  flexShrink: 0
+}
+
+style railDotDone {
+  width: 6px
+  height: 6px
+  radius: kt.radiusPill
+  background: kt.accent
+  flexShrink: 0
+}
+
+style railThumb {
+  width: 12px
+  height: 12px
+  radius: kt.radiusPill
+  background: kt.thumbFill
+  border: { width: 2.5px, style: solid, color: kt.accent }
+  shadow: { x: 0, y: 0, blur: 10px, color: "rgba(133, 174, 209, 0.55)" }
+  flexShrink: 0
+}
+
+style draftGrid {
+  display: grid
+  gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr"
+  gap: kt.space4
+  width: 680px
+}
+
+style swatchArt {
+  width: 100%
+  height: 92px
+  radius: kt.radiusSm
+  overflow: hidden
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style gameViewport {
+  width: 440px
+  height: 248px
+  radius: kt.radiusLg
+  background: "radial-gradient(circle at 68% 36%, #1f3247 0%, #10151d 68%, #0b0e13 100%)"
+  border: { width: 1px, style: solid, color: kt.border }
+  shadow: { x: 0, y: 22px, blur: 52px, color: kt.shadowOverlay }
+  overflow: hidden
+}
+
+style liveHoverRing {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 28px
+  height: 28px
+  radius: kt.radiusPill
+  background: kt.accent
+  color: kt.inkOnSolid
+  shadow: { x: 0, y: 0, blur: 18px, color: "rgba(133, 174, 209, 0.45)" }
+}
+
+style modeBadge {
+  display: inline-flex
+  alignItems: center
+  gap: kt.space2
+  height: 24px
+  padding: { x: kt.space4, y: 0 }
+  radius: kt.radiusPill
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+  whiteSpace: nowrap
+}
+
+// ============================================================================
+// ROW 1 · FULL 1:1 STUDIO CANVAS SCREENS (HTML/CSS EDITING + LIVE PREVIEW EXIT)
+// ============================================================================
+
+/**
+ * 01 · Full Studio Canvas Screen — Editing HTML & CSS End-to-End (Left Tree + Live Handles + Complete Inspector)
+ * @frame(x: 40, y: 40, width: 1440, height: 860)
+ */
+public component W04_01_FullCanvas_EditHtmlCss {
+  render div screen {
+    style extends fullStudioStage
+
+    // LEFT FLOATING PANEL (244px): LAYERS / FILES / SYSTEM
+    div leftDock {
+      style { width: 244px; height: 100%; flexShrink: 0 }
+      kit.KitPanel {
+        kit.KitTabBar(spread: "even") {
+          kit.KitTab(active: true) {
+            insert icon { i.IconLayers(size: "xs") }
+            text "Layers"
+          }
+          kit.KitTab {
+            insert icon { i.IconFile(size: "xs") }
+            text "Files"
+          }
+          kit.KitTab {
+            insert icon { i.IconToken(size: "xs") }
+            text "System"
+          }
+        }
+        div searchBox {
+          style { padding: { x: kt.space5, y: kt.space4 }; borderBottom: { width: 1px, style: solid, color: kt.borderHairline } }
+          inp.KitInput {
+            insert leading { i.IconSearch(size: "xs") }
+            a.KitText(role: "caption", tone: "faint") { text "Filter layers…" }
+          }
+        }
+        div tree {
+          style extends a.col { flex: 1; padding: kt.space3; gap: kt.space1; overflow: hidden }
+          kit.KitTreeRow(state: "selected") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "HeroCard" }
+            insert meta { a.KitText(role: "mono", tone: "faint") { text "348" } }
+          }
+          kit.KitTreeRow(indent: "d1") {
+            insert icon { i.IconImage(size: "xs") }
+            insert label { text "Artwork" }
+            insert meta { a.KitText(role: "micro", tone: "faint") { text "156px" } }
+          }
+          kit.KitTreeRow(indent: "d1") {
+            insert icon { i.IconBox(size: "xs") }
+            insert label { text "Body" }
+          }
+          kit.KitTreeRow(indent: "d2") {
+            insert icon { i.IconType(size: "xs") }
+            insert label { text "Eyebrow" }
+          }
+          kit.KitTreeRow(indent: "d2") {
+            insert icon { i.IconType(size: "xs") }
+            insert label { text "Title" }
+          }
+          kit.KitTreeRow(indent: "d2") {
+            insert icon { i.IconType(size: "xs") }
+            insert label { text "Caption" }
+          }
+          kit.KitTreeRow(indent: "d1") {
+            insert icon { i.IconBox(size: "xs") }
+            insert label { text "FooterRow" }
+          }
+          kit.KitTreeRow(indent: "d2") {
+            insert icon { i.IconType(size: "xs") }
+            insert label { text "Duration" }
+          }
+          kit.KitTreeRow(indent: "d2") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "PlayButton" }
+          }
+        }
+        kit.KitPanelFooter {
+          insert left { a.KitText(role: "mono", tone: "faint") { text "hero-card.pc" } }
+          insert right { a.KitIconButton(size: "xs") { i.IconPlus(size: "xs") } }
+        }
+      }
+    }
+
+    // CENTER LIVE CANVAS + ICON-ONLY TOP & BOTTOM MODE BARS
+    div center {
+      style extends centerColumn
+
+      kit.KitFloatingPill {
+        div m {
+          style extends a.row { gap: kt.space1 }
+          a.KitIconButton(size: "pill", tone: "active") { i.IconLayout(size: "sm") }
+          a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+          a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+        }
+        div sep { style extends barSep }
+        div avs {
+          style extends avatarStack
+          span a1 {
+            style extends miniAvatar
+            text "C"
+          }
+          span a2 {
+            style extends miniAvatar { background: kt.accentSoft; color: kt.accent; border: { width: 1px, style: solid, color: kt.accentBorder } }
+            text "M"
+          }
+        }
+      }
+
+      div area {
+        style extends stageArea
+        div sel {
+          style extends selectionWrap
+          div card {
+            style extends specimenCard
+            div art {
+              style extends artDawn
+              svg ridge(viewBox: "0 0 348 156", fill: "none") {
+                style { width: 100%; height: 100% }
+                circle sun(cx: "248", cy: "48", r: "22", fill: "rgba(238,242,246,0.16)")
+                circle sunCore(cx: "248", cy: "48", r: "10", fill: "rgba(238,242,246,0.52)")
+                path backHill(d: "M 0 122 Q 98 78, 194 106 T 348 92 L 348 156 L 0 156 Z", fill: "rgba(15,18,22,0.48)")
+                path frontHill(d: "M 0 138 Q 130 104, 240 126 T 348 118 L 348 156 L 0 156 Z", fill: "#151920")
+              }
+            }
+            div body {
+              style extends specimenBody { position: relative }
+              div pLeft { style extends padTint { top: 0; left: 0; bottom: 0; width: 14px } }
+              div pRight { style extends padTint { top: 0; right: 0; bottom: 0; width: 14px } }
+              a.KitText(role: "micro", tone: "accent") { text "CHAPTER IV" }
+              a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Dawn Over the Ridge" }
+              a.KitText(role: "caption", tone: "muted") { text "Interactive atmospheric lighting study" }
+            }
+            div foot {
+              style extends specimenFoot
+              a.KitText(role: "mono", tone: "muted") { text "04:18" }
+              a.KitIconButton(size: "pill", tone: "subtle") { i.IconPlay(size: "xs") }
+            }
+          }
+          div frame { style extends selectionBox }
+          span tag {
+            style extends selectionTag
+            i.IconComponent(size: "xs")
+            text "HeroCard"
+          }
+          span dims {
+            style extends selectionSize
+            text "348 × 292"
+          }
+          span h1 { style extends handleDot { top: -4px; left: -4px } }
+          span h2 { style extends handleDot { top: -4px; right: -4px } }
+          span h3 { style extends handleDot { bottom: -4px; left: -4px } }
+          span h4 { style extends handleDot { bottom: -4px; right: -4px } }
+          span h5 { style extends handleDot { top: 142px; left: -4px } }
+          span h6 { style extends handleDot { top: 142px; right: -4px } }
+        }
+      }
+
+      kit.KitBottomDock
+    }
+
+    // RIGHT FLOATING PANEL (284px): COMPLETE HTML & CSS INSPECTOR
+    div rightDock {
+      style { width: 284px; height: 100%; flexShrink: 0 }
+      kit.KitPanel {
+        kit.KitTabBar(spread: "icons") {
+          kit.KitTab(iconOnly: true, active: true) { insert icon { i.IconPalette(size: "sm") } }
+          kit.KitTab(iconOnly: true) { insert icon { i.IconSliders(size: "sm") } }
+          kit.KitTab(iconOnly: true) { insert icon { i.IconMotion(size: "sm") } }
+          kit.KitTab(iconOnly: true) { insert icon { i.IconSparkles(size: "sm") } }
+        }
+
+        // STICKY VARIANT SCOPE BAR (ALL STYLES BELOW ARE VARIANT-SCOPED)
+        kit.KitVariantScopeBar(scoped: true) {
+          insert children {
+            a.KitPropPill { insert name { text "hover" } }
+            a.KitPropPill { insert name { text "phone" } }
+          }
+        }
+
+        div scrollBody {
+          style extends a.col { flex: 1; gap: 0; overflow: hidden }
+
+          // EXTENDED STYLES (style extends)
+          inp.KitSection {
+            insert title { a.KitText(role: "micro", tone: "faint") { text "STYLES" } }
+            insert actions { a.KitIconButton(size: "xs") { i.IconPlus(size: "xs") } }
+            inp.KitInput(pill: true) {
+              a.KitTokenPill {
+                insert name { text "cardSurface" }
+              }
+              insert trailing { i.IconChevronDown(size: "xs") }
+            }
+          }
+
+          // LAYOUT + ALIGN GRID + INTERACTIVE BOX MODEL
+          inp.KitSection {
+            insert title { a.KitText(role: "micro", tone: "faint") { text "LAYOUT" } }
+            div flexTop {
+              style extends a.row { gap: kt.space3; alignItems: stretch }
+              div flexCol {
+                style extends a.col { flex: 1; gap: kt.space3 }
+                a.KitSegmentBar(full: true) {
+                  a.KitSegmentItem(grow: true) { text "Row" }
+                  a.KitSegmentItem(grow: true, active: true) { text "Col" }
+                  a.KitSegmentItem(grow: true) { text "Grid" }
+                }
+                inp.KitFieldRow(provenance: "variable") {
+                  insert label { text "Gap" }
+                  inp.KitInput(pill: true) {
+                    a.KitTokenPill {
+                      insert name { text "space3" }
+                      insert value { text "12" }
+                    }
+                  }
+                }
+              }
+              inp.KitAlignGrid(active: "topLeft")
+            }
+            inp.KitBoxModel {
+              insert marginTop { text "0" }
+              insert marginLeft { text "0" }
+              insert padTop { text "14" }
+              insert padLeft { text "14" }
+              insert core { a.KitText(role: "mono", tone: "muted") { text "320 × Auto" } }
+              insert padRight { text "14" }
+              insert padBottom { text "14" }
+            }
+          }
+
+          // SIZE & CORNERS
+          inp.KitSection {
+            insert title { a.KitText(role: "micro", tone: "faint") { text "SIZE" } }
+            div wh {
+              style extends a.row { gap: kt.space3 }
+              inp.KitInput {
+                insert leading { a.KitText(role: "micro", tone: "faint") { text "W" } }
+                text "348"
+                insert trailing { a.KitText(role: "micro", tone: "faint") { text "px" } }
+              }
+              inp.KitInput {
+                insert leading { a.KitText(role: "micro", tone: "faint") { text "H" } }
+                text "Hug"
+                insert trailing { i.IconChevronDown(size: "xs") }
+              }
+            }
+            div rad {
+              style extends a.row { gap: kt.space3 }
+              inp.KitInput(pill: true) {
+                a.KitTokenPill {
+                  insert name { text "radiusLg" }
+                  insert value { text "14" }
+                }
+              }
+              inp.KitInput {
+                insert leading { a.KitText(role: "micro", tone: "faint") { text "Clip" } }
+                text "Hidden"
+              }
+            }
+          }
+
+          // TYPOGRAPHY
+          inp.KitSection {
+            insert title { a.KitText(role: "micro", tone: "faint") { text "TYPOGRAPHY" } }
+            div fontRow {
+              style extends a.row { gap: kt.space3 }
+              inp.KitInput {
+                text "Inter"
+                insert trailing { i.IconChevronDown(size: "xs") }
+              }
+              inp.KitInput {
+                text "600"
+                insert trailing { i.IconChevronDown(size: "xs") }
+              }
+            }
+            div typeRow2 {
+              style extends a.row { gap: kt.space3 }
+              inp.KitInput {
+                text "18"
+                insert trailing { a.KitText(role: "micro", tone: "faint") { text "px" } }
+              }
+              a.KitSegmentBar(full: true) {
+                a.KitSegmentItem(grow: true, active: true) { i.IconAlignLeft(size: "xs") }
+                a.KitSegmentItem(grow: true) { i.IconAlignCenter(size: "xs") }
+                a.KitSegmentItem(grow: true) { i.IconAlignRight(size: "xs") }
+                a.KitSegmentItem(grow: true) { i.IconAlignJustify(size: "xs") }
+              }
+            }
+          }
+
+          // APPEARANCE (FILL, BORDER, SHADOW)
+          inp.KitSection {
+            insert title { a.KitText(role: "micro", tone: "faint") { text "APPEARANCE" } }
+            insert actions { a.KitIconButton(size: "xs") { i.IconPlus(size: "xs") } }
+            inp.KitFieldRow(provenance: "variable") {
+              insert label { text "Fill" }
+              inp.KitInput(pill: true) {
+                a.KitTokenPill {
+                  insert leading { a.KitSwatch(fill: "panel") }
+                  insert name { text "bgPanel" }
+                }
+                insert trailing { a.KitText(role: "mono", tone: "muted") { text "100%" } }
+              }
+            }
+            inp.KitFieldRow(provenance: "overridden") {
+              insert label { text "Border" }
+              inp.KitInput {
+                insert leading { a.KitSwatch(fill: "accent") }
+                text "1px solid"
+                insert trailing { a.KitText(role: "mono", tone: "muted") { text "24%" } }
+              }
+            }
+          }
+
+          // TRANSFORM (COMPACT ROW + FLIP ICONS)
+          inp.KitSection {
+            insert title { a.KitText(role: "micro", tone: "faint") { text "TRANSFORM" } }
+            div tfRow {
+              style extends a.row { gap: kt.space2 }
+              inp.KitInput {
+                insert leading { a.KitText(role: "micro", tone: "faint") { text "R" } }
+                text "0°"
+              }
+              a.KitIconButton(size: "sm", tone: "subtle") { i.IconFlipH(size: "xs") }
+              a.KitIconButton(size: "sm", tone: "subtle") { i.IconFlipV(size: "xs") }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 02 · Full Studio Canvas Screen — Live Preview Mode Active (Sidebars Auto-Hidden + Unmistakable Exit Controls)
+ * @frame(x: 1560, y: 40, width: 1440, height: 860)
+ */
+public component W04_02_FullCanvas_PreviewAndExit {
+  render div stage {
+    style extends modeStage { padding: kt.space6 }
+
+    // TOP MODE BAR: `▶` ACTIVE — CLICK `[⊞]` (OR `Esc`) TO RETURN TO DESIGN
+    kit.KitFloatingPill {
+      div m {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconLayout(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconPlay(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+      }
+      div sep { style extends barSep }
+      span badge {
+        style extends modeBadge
+        a.KitDot(tone: "accent")
+        a.KitText(role: "small", tone: "secondary", weight: "medium") { text "Preview" }
+      }
+    }
+
+    // FULL-BLEED INTERACTIVE LIVE STAGE (ZERO SELECTION HANDLES, LIVE HOVER STATE)
+    div area {
+      style extends stageArea
+      div card {
+        style extends specimenCard {
+          width: 420px
+          border: { width: 1px, style: solid, color: kt.borderStrong }
+          shadow: { x: 0, y: 32px, blur: 72px, color: kt.shadowOverlay }
+        }
+        div art {
+          style extends artDawn { height: 196px; background: "linear-gradient(155deg, #1b283b 0%, #324a68 50%, #6385a8 100%)" }
+          svg ridge(viewBox: "0 0 420 196", fill: "none") {
+            style { width: 100%; height: 100% }
+            circle sun(cx: "296", cy: "62", r: "30", fill: "rgba(238,242,246,0.22)")
+            circle sunCore(cx: "296", cy: "62", r: "14", fill: "rgba(238,242,246,0.7)")
+            path backHill(d: "M 0 154 Q 118 98, 234 134 T 420 116 L 420 196 L 0 196 Z", fill: "rgba(15,18,22,0.48)")
+            path frontHill(d: "M 0 174 Q 156 130, 290 158 T 420 148 L 420 196 L 0 196 Z", fill: "#151920")
+          }
+        }
+        div body {
+          style extends specimenBody
+          a.KitText(role: "micro", tone: "accent") { text "CHAPTER IV" }
+          a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Dawn Over the Ridge" }
+          a.KitText(role: "caption", tone: "muted") { text "Interactive atmospheric lighting study" }
+        }
+        div foot {
+          style extends specimenFoot
+          a.KitText(role: "mono", tone: "secondary") { text "04:18" }
+          span hoverPlay {
+            style extends liveHoverRing
+            i.IconPlay(size: "xs")
+          }
+        }
+      }
+    }
+
+    // BOTTOM PREVIEW BAR: DEVICE VIEWPORT + LIVE THEME + RESET + CLEAR EXIT PILL
+    kit.KitFloatingPill {
+      div devices {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconMonitor(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconSmartphone(size: "sm") }
+      }
+      div s1 { style extends barSep }
+      div env {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconSun(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconUndo(size: "sm") }
+      }
+      div s2 { style extends barSep }
+      a.KitIconButton(size: "pill", tone: "subtle") { i.IconClose(size: "sm") }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 2 · DESIGN, AI COMPOSER, DIRECT-ON-CANVAS DOODLE & CHAT HANDOFF
+// ============================================================================
+
+/**
+ * 03 · Design Mode (AI Collapsed) — Zero Doodles, Zero Pins, Concentric Icon-Only Pills
+ * @frame(x: 40, y: 980, width: 860, height: 520)
+ */
+public component W04_03_DesignCollapsed {
+  render div stage {
+    style extends modeStage
+
+    kit.KitFloatingPill {
+      div m {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconLayout(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+      }
+      div sep { style extends barSep }
+      div avs {
+        style extends avatarStack
+        span a1 {
+          style extends miniAvatar
+          text "C"
+        }
+        span a2 {
+          style extends miniAvatar { background: kt.accentSoft; color: kt.accent; border: { width: 1px, style: solid, color: kt.accentBorder } }
+          text "M"
+        }
+      }
+    }
+
+    div area {
+      style extends stageArea
+      div card {
+        style extends specimenCard
+        div art {
+          style extends artDawn
+          svg ridge(viewBox: "0 0 348 156", fill: "none") {
+            style { width: 100%; height: 100% }
+            circle sun(cx: "248", cy: "48", r: "22", fill: "rgba(238,242,246,0.16)")
+            circle sunCore(cx: "248", cy: "48", r: "10", fill: "rgba(238,242,246,0.52)")
+            path backHill(d: "M 0 122 Q 98 78, 194 106 T 348 92 L 348 156 L 0 156 Z", fill: "rgba(15,18,22,0.48)")
+            path frontHill(d: "M 0 138 Q 130 104, 240 126 T 348 118 L 348 156 L 0 156 Z", fill: "#151920")
+          }
+        }
+        div body {
+          style extends specimenBody
+          a.KitText(role: "micro", tone: "accent") { text "CHAPTER IV" }
+          a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Dawn Over the Ridge" }
+          a.KitText(role: "caption", tone: "muted") { text "Interactive atmospheric lighting study" }
+        }
+        div foot {
+          style extends specimenFoot
+          a.KitText(role: "mono", tone: "muted") { text "04:18" }
+          a.KitIconButton(size: "pill", tone: "subtle") { i.IconPlay(size: "xs") }
+        }
+      }
+    }
+
+    kit.KitBottomDock
+  }
+}
+
+/**
+ * 04 · AI Mode Expanded — Text Prompt Bar (`↑` Send Lives ONLY Here) + Revealed AI Canvas Layer
+ * @frame(x: 960, y: 980, width: 860, height: 520)
+ */
+public component W04_04_AIExpanded {
+  render div stage {
+    style extends modeStage
+
+    kit.KitFloatingPill {
+      div m {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconLayout(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+      }
+      div sep { style extends barSep }
+      div avs {
+        style extends avatarStack
+        span a1 {
+          style extends miniAvatar
+          text "C"
+        }
+        span a2 {
+          style extends miniAvatar { background: kt.accentSoft; color: kt.accent; border: { width: 1px, style: solid, color: kt.accentBorder } }
+          text "M"
+        }
+      }
+    }
+
+    div area {
+      style extends stageArea
+      div card {
+        style extends specimenCard
+        div art {
+          style extends artDawn
+          svg ridge(viewBox: "0 0 348 156", fill: "none") {
+            style { width: 100%; height: 100% }
+            circle sun(cx: "248", cy: "48", r: "22", fill: "rgba(238,242,246,0.16)")
+            circle sunCore(cx: "248", cy: "48", r: "10", fill: "rgba(238,242,246,0.52)")
+            path backHill(d: "M 0 122 Q 98 78, 194 106 T 348 92 L 348 156 L 0 156 Z", fill: "rgba(15,18,22,0.48)")
+            path frontHill(d: "M 0 138 Q 130 104, 240 126 T 348 118 L 348 156 L 0 156 Z", fill: "#151920")
+          }
+        }
+        div body {
+          style extends specimenBody
+          a.KitText(role: "micro", tone: "accent") { text "CHAPTER IV" }
+          a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Dawn Over the Ridge" }
+          a.KitText(role: "caption", tone: "muted") { text "Interactive atmospheric lighting study" }
+        }
+      }
+      svg aiLayer(viewBox: "0 0 800 310", fill: "none") {
+        style extends canvasSvgOverlay
+        rect halo(x: "238", y: "48", width: "324", height: "132", rx: "12", stroke: "rgba(133,174,209,0.55)", stroke-width: "1.6", stroke-dasharray: "4 4")
+      }
+      span pin {
+        style extends pinBadge
+        text "1"
+      }
+    }
+
+    div aiSurface {
+      style extends aiBarSurface
+      div prompt {
+        style extends aiPromptLine
+        a.KitText(role: "body", tone: "primary") { text "Warm the horizon glow and lift the ridge…" }
+        a.KitPropPill { insert name { text "HeroCard" } }
+      }
+      div rail {
+        style extends a.rowBetween
+        div leftIcons {
+          style extends a.row { gap: kt.space1 }
+          a.KitIconButton(size: "pill", tone: "ghost") { i.IconPencil(size: "sm") }
+          a.KitIconButton(size: "pill", tone: "ghost") { i.IconComment(size: "sm") }
+          a.KitIconButton(size: "pill", tone: "ghost") { i.IconImage(size: "sm") }
+          a.KitText(role: "mono", tone: "accent") { text "· 1" }
+        }
+        div rightIcons {
+          style extends a.row { gap: kt.space1 }
+          a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "sm") }
+          a.KitIconButton(size: "pill", tone: "solid") { i.IconSend(size: "sm") }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 05 · Direct-on-Canvas Doodle — Pure Drawing Bar (Pen | Eraser | Inks | Undo | Clear | Done ✓ | Cancel ×)
+ * @frame(x: 1880, y: 980, width: 860, height: 520)
+ */
+public component W04_05_DirectCanvasDoodle {
+  render div stage {
+    style extends modeStage
+
+    kit.KitFloatingPill {
+      div m {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconLayout(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+      }
+      div sep { style extends barSep }
+      div avs {
+        style extends avatarStack
+        span a1 {
+          style extends miniAvatar
+          text "C"
+        }
+      }
+    }
+
+    div area {
+      style extends stageArea
+      div card {
+        style extends specimenCard
+        div art {
+          style extends artDawn
+          svg ridge(viewBox: "0 0 348 156", fill: "none") {
+            style { width: 100%; height: 100% }
+            circle sun(cx: "248", cy: "48", r: "22", fill: "rgba(238,242,246,0.16)")
+            circle sunCore(cx: "248", cy: "48", r: "10", fill: "rgba(238,242,246,0.52)")
+            path backHill(d: "M 0 122 Q 98 78, 194 106 T 348 92 L 348 156 L 0 156 Z", fill: "rgba(15,18,22,0.48)")
+            path frontHill(d: "M 0 138 Q 130 104, 240 126 T 348 118 L 348 156 L 0 156 Z", fill: "#151920")
+          }
+        }
+        div body {
+          style extends specimenBody
+          a.KitText(role: "micro", tone: "accent") { text "CHAPTER IV" }
+          a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Dawn Over the Ridge" }
+          a.KitText(role: "caption", tone: "muted") { text "Interactive atmospheric lighting study" }
+        }
+      }
+      svg freehand(viewBox: "0 0 800 320", fill: "none") {
+        style extends canvasSvgOverlay
+        path sunLoop(d: "M 442 104 C 446 66, 514 64, 518 102 C 522 138, 444 140, 442 104 Z", stroke: "#85aed1", stroke-width: "2.6", stroke-linecap: "round")
+        path driftArc(d: "M 532 98 Q 614 68, 668 154", stroke: "#c2ade0", stroke-width: "2.6", stroke-linecap: "round")
+        path tip(d: "M 654 148 L 670 156 L 668 139", stroke: "#c2ade0", stroke-width: "2.6", stroke-linecap: "round", stroke-linejoin: "round")
+      }
+    }
+
+    // PURE SKETCH BAR: ZERO SEND ARROW, ZERO MYSTERY ICONS, UNIFORM 28×28 CONCENTRIC TARGETS
+    kit.KitFloatingPill {
+      div drawTools {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "accent") { i.IconPencil(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconEraser(size: "sm") }
+      }
+      div s1 { style extends barSep }
+      div inks {
+        style extends a.row { gap: kt.space3; padding: { x: kt.space2, y: 0 } }
+        span i1 { style extends inkDotActive }
+        span i2 { style extends inkDot { background: kt.prop } }
+        span i3 { style extends inkDot { background: kt.inkPrimary } }
+      }
+      div s2 { style extends barSep }
+      div editOps {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconUndo(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconTrash(size: "sm") }
+      }
+      div s3 { style extends barSep }
+      div exitOps {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "solid") { i.IconCheck(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "sm") }
+      }
+    }
+  }
+}
+
+/**
+ * 06 · Post-Doodle Handoff — Sketch Attached in Chat + Live Canvas Result
+ * @frame(x: 2800, y: 980, width: 860, height: 520)
+ */
+public component W04_06_DoodleToChatResult {
+  render div stage {
+    style extends modeStage
+
+    kit.KitFloatingPill {
+      div m {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconLayout(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+      }
+      div sep { style extends barSep }
+      div avs {
+        style extends avatarStack
+        span a1 {
+          style extends miniAvatar
+          text "C"
+        }
+      }
+    }
+
+    div split {
+      style extends splitRow
+      div leftStage {
+        style extends a.col { alignItems: center; gap: kt.space5; flex: 1 }
+        div card {
+          style extends specimenCard
+          div art {
+            style extends artDawn { background: "linear-gradient(155deg, #1d2638 0%, #3d4d68 48%, #85aed1 100%)" }
+            svg ridge(viewBox: "0 0 348 156", fill: "none") {
+              style { width: 100%; height: 100% }
+              circle sun(cx: "268", cy: "56", r: "30", fill: "rgba(238,242,246,0.22)")
+              circle sunCore(cx: "268", cy: "56", r: "14", fill: "rgba(238,242,246,0.72)")
+              path backHill(d: "M 0 116 Q 98 70, 194 100 T 348 86 L 348 156 L 0 156 Z", fill: "rgba(15,18,22,0.44)")
+              path frontHill(d: "M 0 134 Q 130 98, 240 120 T 348 112 L 348 156 L 0 156 Z", fill: "#151920")
+            }
+          }
+          div body {
+            style extends specimenBody
+            a.KitText(role: "micro", tone: "accent") { text "CHAPTER IV" }
+            a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Dawn Over the Ridge" }
+          }
+        }
+        kit.KitFloatingPill {
+          div aiTools {
+            style extends a.row { gap: kt.space1 }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconPencil(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconComment(size: "sm") }
+          }
+          div sep { style extends barSep }
+          div aiExit {
+            style extends a.row { gap: kt.space1 }
+            a.KitIconButton(size: "pill", tone: "accent") { i.IconSparkles(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "sm") }
+          }
+        }
+      }
+
+      div chatSide {
+        style { width: 276px; height: 396px; flexShrink: 0 }
+        kit.KitPanel {
+          kit.KitTabBar(spread: "icons") {
+            kit.KitTab(iconOnly: true) { insert icon { i.IconPalette(size: "sm") } }
+            kit.KitTab(iconOnly: true) { insert icon { i.IconSliders(size: "sm") } }
+            kit.KitTab(iconOnly: true) { insert icon { i.IconMotion(size: "sm") } }
+            kit.KitTab(iconOnly: true, active: true) { insert icon { i.IconSparkles(size: "sm") } }
+          }
+          chat.KitChatStream {
+            chat.KitUserMessage {
+              insert attachment {
+                chat.KitSketchAttach {
+                  insert graphic { i.IconPencil(size: "xs") }
+                  insert label { a.KitText(role: "small", tone: "accent", weight: "medium") { text "2 strokes" } }
+                }
+              }
+              text "Lift the sun glow and drift it along that arc."
+            }
+            chat.KitAgentMessage {
+              text "Done — adjust glow live:"
+              insert widget {
+                chat.KitChatCard {
+                  a.KitSlider(fill: "high", sweet: true) {
+                    insert readout { a.KitText(role: "mono", tone: "secondary") { text "0.78" } }
+                  }
+                  insert footer {
+                    chat.KitChatCardFooter {
+                      a.KitButton(tone: "accent", size: "xs") { text "Keep" }
+                      a.KitButton(tone: "ghost", size: "xs") { text "5 more" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          chat.KitChatComposer
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 3 · HISTORY SCRUBBER + EXIT, AI DRAFTS + EXIT, GAME PREVIEW & TIMELINE
+// ============================================================================
+
+/**
+ * 07 · History Mode Scrubber & Exit — Timestamped Checkpoint Callout + Full Scrubber + Restore / Exit
+ * @frame(x: 40, y: 1580, width: 860, height: 520)
+ */
+public component W04_07_HistoryScrubberAndExit {
+  render div stage {
+    style extends modeStage
+
+    // TOP BAR: `↺` ACTIVE — CLICK `[⊞]` TO RETURN TO DESIGN
+    kit.KitFloatingPill {
+      div m {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconLayout(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconHistory(size: "sm") }
+      }
+      div sep { style extends barSep }
+      a.KitText(role: "mono", tone: "secondary") { text "42 / 44" }
+    }
+
+    // READ-ONLY HISTORICAL SNAPSHOT AT CHECKPOINT #42
+    div area {
+      style extends stageArea
+      div card {
+        style extends specimenCard { border: { width: 1px, style: dashed, color: kt.borderStrong } }
+        div art {
+          style extends artDawn { background: "linear-gradient(155deg, #131c29 0%, #24354a 52%, #526f8e 100%)" }
+          svg ridge(viewBox: "0 0 348 156", fill: "none") {
+            style { width: 100%; height: 100% }
+            circle sun(cx: "236", cy: "54", r: "24", fill: "rgba(238,242,246,0.18)")
+            circle sunCore(cx: "236", cy: "54", r: "11", fill: "rgba(238,242,246,0.58)")
+            path backHill(d: "M 0 124 Q 98 82, 194 108 T 348 94 L 348 156 L 0 156 Z", fill: "rgba(15,18,22,0.48)")
+            path frontHill(d: "M 0 138 Q 130 106, 240 128 T 348 118 L 348 156 L 0 156 Z", fill: "#151920")
+          }
+        }
+        div body {
+          style extends specimenBody
+          a.KitText(role: "micro", tone: "accent") { text "CHAPTER IV" }
+          a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Dawn Over the Ridge" }
+          a.KitText(role: "caption", tone: "muted") { text "Interactive atmospheric lighting study" }
+        }
+      }
+    }
+
+    // CHECKPOINT CALLOUT + FULL SCRUBBABLE CHANGE REEL + RESTORE / EXIT CONTROLS
+    div bottomScrub {
+      style extends scrubWrap
+      div tip {
+        style extends checkpointTip
+        a.KitText(role: "mono", tone: "accent", weight: "semibold") { text "#42" }
+        a.KitText(role: "small", tone: "primary") { text "Horizon glow +18%" }
+        a.KitText(role: "small", tone: "faint") { text "· 2m ago" }
+      }
+      kit.KitFloatingPill {
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconChevronLeft(size: "sm") }
+        div rail {
+          style extends scrubRail
+          span d1 { style extends railDotDone }
+          div t1 { style extends railTrackFill }
+          span d2 { style extends railDotDone }
+          div t2 { style extends railTrackFill }
+          span d3 { style extends railDotDone }
+          div t3 { style extends railTrackFill }
+          span th { style extends railThumb }
+          div t4 { style extends railTrack }
+          span d4 { style extends railDot }
+          div t5 { style extends railTrack }
+          span d5 { style extends railDot }
+        }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconChevronRight(size: "sm") }
+        div s1 { style extends barSep }
+        div commitOrExit {
+          style extends a.row { gap: kt.space1 }
+          a.KitIconButton(size: "pill", tone: "solid") { i.IconCheck(size: "sm") }
+          a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "sm") }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 08 · History Drafts Gallery & Exit — 5 Live Painterly Variations + Apply / Discard
+ * @frame(x: 960, y: 1580, width: 860, height: 520)
+ */
+public component W04_08_HistoryDraftsAndExit {
+  render div stage {
+    style extends modeStage
+
+    kit.KitFloatingPill {
+      div m {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconLayout(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconHistory(size: "sm") }
+      }
+      div sep { style extends barSep }
+      a.KitText(role: "mono", tone: "accent") { text "3 / 4" }
+    }
+
+    div area {
+      style extends stageArea
+      div grid {
+        style extends draftGrid
+        chat.KitChoiceTile(state: "idle") {
+          insert preview {
+            div a1 { style extends swatchArt { background: "linear-gradient(155deg, #131c2b 0%, #243850 60%, #4d6a87 100%)" } }
+          }
+          insert label { a.KitText(role: "small", tone: "muted") { text "Oil" } }
+        }
+        chat.KitChoiceTile(state: "idle") {
+          insert preview {
+            div a2 { style extends swatchArt { background: "linear-gradient(155deg, #1b242c 0%, #3a4f5c 55%, #84a3b5 100%)" } }
+          }
+          insert label { a.KitText(role: "small", tone: "muted") { text "Wash" } }
+        }
+        chat.KitChoiceTile(state: "active") {
+          insert preview {
+            div a3 { style extends swatchArt { background: "linear-gradient(155deg, #1a1f34 0%, #445882 52%, #85aed1 100%)" } }
+          }
+          insert badge { chat.KitCheckDot }
+          insert label { a.KitText(role: "small", tone: "accent", weight: "semibold") { text "Indigo" } }
+        }
+        chat.KitChoiceTile(state: "idle") {
+          insert preview {
+            div a4 { style extends swatchArt { background: "linear-gradient(155deg, #211c18 0%, #4f4134 55%, #9c7b5c 100%)" } }
+          }
+          insert label { a.KitText(role: "small", tone: "muted") { text "Ochre" } }
+        }
+        chat.KitChoiceTile(state: "dashed") {
+          insert label { i.IconPlus(size: "sm") }
+        }
+      }
+    }
+
+    kit.KitFloatingPill {
+      a.KitIconButton(size: "pill", tone: "ghost") { i.IconChevronLeft(size: "sm") }
+      div dots {
+        style extends a.row { gap: kt.space2; padding: { x: kt.space2, y: 0 } }
+        chat.KitDraftStep { text "1" }
+        chat.KitDraftStep { text "2" }
+        chat.KitDraftStep(active: true) { text "3" }
+        chat.KitDraftStep { text "4" }
+      }
+      a.KitIconButton(size: "pill", tone: "ghost") { i.IconChevronRight(size: "sm") }
+      div s1 { style extends barSep }
+      div applyOrExit {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "solid") { i.IconCheck(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconClose(size: "sm") }
+      }
+    }
+  }
+}
+
+/**
+ * 09 · Playable Game Engine Preview (`solaris-arena`) — Pure Game Controls + Exit
+ * @frame(x: 1880, y: 1580, width: 860, height: 520)
+ */
+public component W04_09_PreviewGameAndExit {
+  render div stage {
+    style extends modeStage
+
+    kit.KitFloatingPill {
+      div m {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconLayout(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconPlay(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+      }
+      div sep { style extends barSep }
+      span badge {
+        style extends modeBadge
+        a.KitDot(tone: "accent")
+        a.KitText(role: "small", tone: "secondary", weight: "medium") { text "Live" }
+      }
+    }
+
+    div area {
+      style extends stageArea
+      div vp {
+        style extends gameViewport
+        svg arena(viewBox: "0 0 440 248", fill: "none") {
+          style { width: 100%; height: 100% }
+          circle ring1(cx: "292", cy: "94", r: "48", stroke: "rgba(133,174,209,0.22)", stroke-width: "1")
+          circle ring2(cx: "292", cy: "94", r: "24", fill: "rgba(133,174,209,0.16)", stroke: "#85aed1", stroke-width: "1.4")
+          circle moon(cx: "118", cy: "172", r: "14", fill: "rgba(194,173,224,0.14)", stroke: "#c2ade0", stroke-width: "1.2")
+          path ship(d: "M 188 112 L 222 126 L 188 140 L 196 126 Z", fill: "#eef2f6")
+          path wake(d: "M 102 126 L 188 126", stroke: "#85aed1", stroke-width: "2", stroke-dasharray: "4 4")
+        }
+      }
+    }
+
+    kit.KitFloatingPill {
+      div transport {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconPause(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconUndo(size: "sm") }
+      }
+      div s1 { style extends barSep }
+      div keys {
+        style extends a.row { gap: kt.space2; padding: { x: kt.space2, y: 0 } }
+        a.KitKbd { text "WASD" }
+        a.KitKbd { text "␣" }
+      }
+      div s2 { style extends barSep }
+      a.KitIconButton(size: "pill", tone: "subtle") { i.IconClose(size: "sm") }
+    }
+  }
+}
+
+/**
+ * 10 · Scrubbable Motion Engine Timeline (`lottie` / WGSL) in Live Paper Daylight (`mode: kt.daylight`)
+ * @frame(x: 2800, y: 1580, width: 860, height: 520)
+ */
+public component W04_10_DaylightEngineTimeline {
+  render div stage(mode: kt.daylight) {
+    style extends modeStage
+
+    kit.KitFloatingPill {
+      div m {
+        style extends a.row { gap: kt.space1 }
+        a.KitIconButton(size: "pill", tone: "active") { i.IconLayout(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
+        a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
+      }
+      div sep { style extends barSep }
+      div avs {
+        style extends avatarStack
+        span a1 {
+          style extends miniAvatar
+          text "C"
+        }
+      }
+    }
+
+    div area {
+      style extends stageArea
+      div card {
+        style extends specimenCard
+        div art {
+          style extends artDawn { background: "linear-gradient(155deg, #c6d6e6 0%, #dce6f0 55%, #f2f5f9 100%)" }
+          svg ridge(viewBox: "0 0 348 156", fill: "none") {
+            style { width: 100%; height: 100% }
+            circle sun(cx: "248", cy: "48", r: "20", fill: "rgba(44,102,158,0.16)")
+            circle sunCore(cx: "248", cy: "48", r: "9", fill: "#2c669e")
+            path backHill(d: "M 0 122 Q 98 78, 194 106 T 348 92 L 348 156 L 0 156 Z", fill: "rgba(44,102,158,0.14)")
+            path frontHill(d: "M 0 138 Q 130 104, 240 126 T 348 118 L 348 156 L 0 156 Z", fill: "#ffffff")
+          }
+        }
+        div body {
+          style extends specimenBody
+          a.KitText(role: "micro", tone: "accent") { text "CHAPTER IV" }
+          a.KitText(role: "title", tone: "primary", weight: "semibold") { text "Dawn Over the Ridge" }
+          a.KitText(role: "caption", tone: "muted") { text "Interactive atmospheric lighting study" }
+        }
+      }
+    }
+
+    kit.KitFloatingPill {
+      a.KitIconButton(size: "pill", tone: "active") { i.IconPause(size: "sm") }
+      div rail {
+        style extends scrubRail { width: 180px }
+        span m1 { style extends railDotDone }
+        div f1 { style extends railTrackFill }
+        span cur { style extends railThumb }
+        div f2 { style extends railTrack }
+        span m2 { style extends railDot }
+      }
+      a.KitText(role: "mono", tone: "secondary") { text "0:08 / 0:24" }
+      div sep { style extends barSep }
+      a.KitIconButton(size: "pill", tone: "accent") { i.IconRepeat(size: "sm") }
+    }
+  }
+}

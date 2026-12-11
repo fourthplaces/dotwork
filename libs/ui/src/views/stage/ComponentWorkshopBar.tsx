@@ -1,5 +1,10 @@
 import { useState } from 'react';
 import {
+  IconArrowLeft,
+  IconChevronRight,
+  IconComponent,
+} from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
+import {
   StageToolSep,
   StageToolbarPill,
 } from '../../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
@@ -88,17 +93,17 @@ export function ComponentWorkshopBar(props: ComponentWorkshopBarProps) {
             props.onBack();
           }}
         >
-          <span aria-hidden="true">←</span>
+          <IconArrowLeft size="xs" />
           <span>{props.rootLabel}</span>
         </button>
 
-        <span className="dw-workshop-crumb-sep" aria-hidden="true">
-          ›
+        <span className="dw-workshop-crumb-sep" aria-hidden="true" style={{ display: 'inline-flex' }}>
+          <IconChevronRight size="xs" />
         </span>
 
         <span className="dw-workshop-title" data-testid="workshop-component-title">
-          <span className="dw-workshop-glyph" aria-hidden="true">
-            ❖
+          <span className="dw-workshop-glyph" aria-hidden="true" style={{ display: 'inline-flex' }}>
+            <IconComponent size="xs" />
           </span>
           <span>{props.componentName}</span>
           {props.usageCount > 0 ? (

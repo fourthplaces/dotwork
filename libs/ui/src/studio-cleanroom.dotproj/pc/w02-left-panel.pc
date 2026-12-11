@@ -1,0 +1,1285 @@
+target html
+
+import "./kit-tokens.pc" as kt
+import "./icons.pc" as i
+import "./kit-atoms.pc" as a
+import "./kit-inputs.pc" as inp
+import "./kit-chrome.pc" as kit
+
+/**
+ * WAVE 2 · COMPLETE LEFT PANEL KITCHEN SINK (12 ARTBOARDS · 3 ROWS · 100% KIT)
+ *
+ * Strict 2-Color Discipline (Neutral Chrome + Blue Variables/Selection + Violet/Pink Components/Props).
+ * Zero tutorial prose. Works 100% end-to-end with zero AI.
+ *
+ *   Row 1 (y:   40) — Tab 1 (`Layers`): Multi-Artboard Tree, Drag/Rename/Menu, Isolation, Mixed Engines, Empty + App/Theme Menu
+ *   Row 2 (y:  960) — Tab 2 (`Files` CRUD): Nested Folders + Opt-In Outline, New File Templates + Context Menu, Fuzzy Search, Drag-Move Refactor
+ *   Row 3 (y: 1880) — Tab 3 (`System`): 4-Icon Sub-Bar (Variables + Multi-Mode Matrix, Shared Triggers, Components, Assets) + Daylight Proof
+ */
+
+// ============================================================================
+// SHARED ARTBOARD MIXINS & REUSABLE LEFT PANEL HEADERS / TABS
+// ============================================================================
+
+style boardStage {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  justifyContent: center
+  gap: kt.space5
+  width: 100%
+  height: 100%
+  padding: kt.space7
+  background: kt.bgCanvas
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textBody }
+  overflow: hidden
+}
+
+style sideBySide {
+  display: flex
+  flexDirection: row
+  alignItems: flex-start
+  justifyContent: center
+  gap: kt.space6
+  width: 100%
+  flex: 1
+  minHeight: 0
+}
+
+style leftSlot {
+  display: flex
+  flexDirection: column
+  width: kt.leftPanelW
+  height: 100%
+  flexShrink: 0
+}
+
+style treeCol {
+  display: flex
+  flexDirection: column
+  gap: kt.space1
+  padding: kt.space4
+  flex: 1
+  minHeight: 0
+}
+
+style subTabRow {
+  display: grid
+  gridTemplateColumns: "1fr 1fr 1fr 1fr"
+  gap: kt.space1
+  padding: { x: kt.space4, y: kt.space3 }
+  borderBottom: { width: 1px, style: solid, color: kt.borderHairline }
+  flexShrink: 0
+}
+
+style subBtn {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  height: kt.controlSm
+  radius: kt.radiusSm
+  background: transparent
+  color: kt.inkMuted
+}
+
+style dropLine {
+  display: flex
+  alignItems: center
+  width: 100%
+  padding: { top: 0, right: kt.space3, bottom: 0, left: kt.space7 }
+}
+
+style dropBar {
+  flex: 1
+  height: 2px
+  radius: kt.radiusPill
+  background: kt.accent
+}
+
+style pairGrid {
+  display: grid
+  gridTemplateColumns: "1fr 1fr"
+  gap: kt.space3
+  width: 100%
+}
+
+style compThumb {
+  display: flex
+  flexDirection: column
+  gap: kt.space2
+  padding: kt.space3
+  radius: kt.radiusSm
+  background: kt.bgPanelSubtle
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style thumbPreview {
+  display: flex
+  alignItems: center
+  justifyContent: center
+  width: 100%
+  height: 44px
+  radius: kt.radiusXs
+  background: kt.bgWell
+  border: { width: 1px, style: solid, color: kt.borderHairline }
+}
+
+style matrixGrid {
+  display: grid
+  gridTemplateColumns: "1.35fr 1fr 1fr 1fr 0.85fr"
+  width: 100%
+  borderTop: { width: 1px, style: solid, color: kt.borderHairline }
+  borderLeft: { width: 1px, style: solid, color: kt.borderHairline }
+  radius: kt.radiusSm
+  overflow: hidden
+}
+
+style toastFloat {
+  display: flex
+  justifyContent: center
+  width: 100%
+  padding: kt.space4
+}
+
+style dropTargetRow {
+  background: kt.accentSoft
+  border: { width: 1px, style: dashed, color: kt.accentBorder }
+}
+
+component ArtboardCanvas {
+  render div stage {
+    style extends boardStage
+    slot children
+  }
+}
+
+component ProjectHeader {
+  render kit.KitPanelHeader {
+    insert left {
+      a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Finding Light" }
+      i.IconChevronDown(size: "xs")
+    }
+    insert right {
+      a.KitIconButton(size: "xs", tone: "ghost") { i.IconSearch(size: "xs") }
+      a.KitIconButton(size: "xs", tone: "ghost") { i.IconPanelLeft(size: "xs") }
+    }
+  }
+}
+
+component LayersTabs {
+  render kit.KitTabBar(spread: "icons") {
+    kit.KitTab(iconOnly: true, active: true) { insert icon { i.IconLayers(size: "sm") } }
+    kit.KitTab(iconOnly: true) { insert icon { i.IconFolder(size: "sm") } }
+    kit.KitTab(iconOnly: true) { insert icon { i.IconToken(size: "sm") } }
+  }
+}
+
+component FilesTabs {
+  render kit.KitTabBar(spread: "icons") {
+    kit.KitTab(iconOnly: true) { insert icon { i.IconLayers(size: "sm") } }
+    kit.KitTab(iconOnly: true, active: true) { insert icon { i.IconFolder(size: "sm") } }
+    kit.KitTab(iconOnly: true) { insert icon { i.IconToken(size: "sm") } }
+  }
+}
+
+component SystemTabs {
+  render kit.KitTabBar(spread: "icons") {
+    kit.KitTab(iconOnly: true) { insert icon { i.IconLayers(size: "sm") } }
+    kit.KitTab(iconOnly: true) { insert icon { i.IconFolder(size: "sm") } }
+    kit.KitTab(iconOnly: true, active: true) { insert icon { i.IconToken(size: "sm") } }
+  }
+}
+
+component StandardLayersTree {
+  render div tree {
+    style extends treeCol
+    kit.KitTreeRow(indent: "d0", state: "idle") {
+      insert icon { i.IconFrame(size: "xs") }
+      insert label { a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "HomeScreen" } }
+      insert meta { a.KitText(role: "mono", tone: "faint") { text "1440" } }
+    }
+    kit.KitTreeRow(indent: "d1", state: "idle") {
+      insert icon { i.IconComponent(size: "xs") }
+      insert label { a.KitText(role: "caption", tone: "prop") { text "NavBar" } }
+    }
+    kit.KitTreeRow(indent: "d1", state: "selected") {
+      insert icon { i.IconFrame(size: "xs") }
+      insert label { text "HeroCard" }
+      insert meta { a.KitDot(tone: "prop") }
+    }
+    kit.KitTreeRow(indent: "d2", state: "idle") {
+      insert icon { i.IconType(size: "xs") }
+      insert label { text "Headline" }
+    }
+    kit.KitTreeRow(indent: "d2", state: "idle") {
+      insert icon { i.IconSlot(size: "xs") }
+      insert label { a.KitText(role: "caption", tone: "muted") { text "slot · media" } }
+    }
+    kit.KitTreeRow(indent: "d2", state: "idle") {
+      insert icon { i.IconComponent(size: "xs") }
+      insert label { a.KitText(role: "caption", tone: "prop") { text "ActionButton" } }
+    }
+    kit.KitTreeRow(indent: "d2", state: "hidden") {
+      insert icon { i.IconEyeOff(size: "xs") }
+      insert label { text "HiddenBadge" }
+    }
+    kit.KitTreeRow(indent: "d1", state: "idle") {
+      insert icon { i.IconBox(size: "xs") }
+      insert label { text "Backdrop" }
+      insert meta { i.IconLock(size: "xs") }
+    }
+    a.KitDivider
+    kit.KitTreeRow(indent: "d0", state: "idle") {
+      insert icon { i.IconFrame(size: "xs") }
+      insert label { text "MobileScreen" }
+      insert meta { a.KitText(role: "mono", tone: "faint") { text "390" } }
+    }
+  }
+}
+
+component LeftPanelUndoFooter {
+  render kit.KitPanelFooter {
+    insert left { a.KitText(role: "small", tone: "muted") { text "home-screen.pc" } }
+    insert right {
+      a.KitIconButton(size: "xs", tone: "ghost") { i.IconUndo(size: "xs") }
+      a.KitIconButton(size: "xs", tone: "ghost") { i.IconRedo(size: "xs") }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 1 · TAB 1 (`LAYERS`): TREE STATES, DRAG/RENAME, ISOLATION, ENGINES, APP MENU
+// ============================================================================
+
+/**
+ * 01 · Layers Tab — Multi-Artboard UI Tree (Frame, Component, Slot, Hidden, Locked)
+ * @frame(x: 40, y: 40, width: 296, height: 820)
+ */
+public component W02_01_LayersStandard {
+  render ArtboardCanvas {
+    div wrap {
+      style extends leftSlot
+      kit.KitPanel {
+        ProjectHeader
+        LayersTabs
+        StandardLayersTree
+        LeftPanelUndoFooter
+      }
+    }
+  }
+}
+
+/**
+ * 02 · Layers Tab — Drag-Reorder Drop Indicator, Inline Rename & Layer Context Menu
+ * @frame(x: 396, y: 40, width: 296, height: 820)
+ */
+public component W02_02_LayersDragAndRename {
+  render ArtboardCanvas {
+    div wrap {
+      style extends leftSlot
+      kit.KitPanel {
+        ProjectHeader
+        LayersTabs
+        div tree {
+          style extends treeCol
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconFrame(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "HomeScreen" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconFrame(size: "xs") }
+            insert label { text "HeroCard" }
+          }
+          div renameRow {
+            style extends a.row { padding: { top: 0, right: kt.space3, bottom: 0, left: kt.space9 } }
+            inp.KitInput(state: "focused") { text "HeroTitle" }
+          }
+          div indicator {
+            style extends dropLine
+            a.KitDot(tone: "accent")
+            div bar { style extends dropBar }
+          }
+          kit.KitTreeRow(indent: "d2", state: "selected") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "ActionButton" }
+          }
+          kit.KitDropdown {
+            kit.KitMenuItem {
+              insert icon { i.IconPencil(size: "xs") }
+              insert label { text "Rename" }
+              insert trailing { a.KitKbd { text "⌘R" } }
+            }
+            kit.KitMenuItem {
+              insert icon { i.IconCopy(size: "xs") }
+              insert label { text "Duplicate" }
+              insert trailing { a.KitKbd { text "⌘D" } }
+            }
+            kit.KitMenuItem(tone: "active") {
+              insert icon { i.IconBox(size: "xs") }
+              insert label { text "Wrap in Stack" }
+              insert trailing { a.KitKbd { text "⌘G" } }
+            }
+            kit.KitMenuItem {
+              insert icon { i.IconComponent(size: "xs") }
+              insert label { text "Create Component" }
+            }
+            kit.KitMenuItem {
+              insert icon { i.IconSlot(size: "xs") }
+              insert label { text "Convert to Slot" }
+            }
+            a.KitDivider
+            kit.KitMenuItem {
+              insert icon { i.IconEyeOff(size: "xs") }
+              insert label { text "Hide" }
+              insert trailing { a.KitKbd { text "⇧⌘H" } }
+            }
+            kit.KitMenuItem(tone: "danger") {
+              insert icon { i.IconTrash(size: "xs") }
+              insert label { text "Delete" }
+              insert trailing { a.KitKbd { text "⌫" } }
+            }
+          }
+        }
+        LeftPanelUndoFooter
+      }
+    }
+  }
+}
+
+/**
+ * 03 · Layers Tab — Component Isolation / Workshop Mode
+ * @frame(x: 752, y: 40, width: 296, height: 820)
+ */
+public component W02_03_LayersComponentIsolation {
+  render ArtboardCanvas {
+    div wrap {
+      style extends leftSlot
+      kit.KitPanel {
+        ProjectHeader
+        LayersTabs
+        kit.KitBanner(tone: "prop") {
+          insert icon { i.IconArrowLeft(size: "xs") }
+          text "Back to HomeScreen"
+        }
+        div tree {
+          style extends treeCol
+          kit.KitTreeRow(indent: "d0", state: "selected") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "prop", weight: "semibold") { text "HeroCard" } }
+            insert meta { a.KitBadge(tone: "neutral") { text "Main" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconBox(size: "xs") }
+            insert label { text "Header" }
+          }
+          kit.KitTreeRow(indent: "d2", state: "idle") {
+            insert icon { i.IconType(size: "xs") }
+            insert label { text "Headline" }
+            insert meta { a.KitDot(tone: "prop") }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconSlot(size: "xs") }
+            insert label { text "slot · media" }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconSlot(size: "xs") }
+            insert label { text "slot · children" }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "prop") { text "ActionButton" } }
+          }
+        }
+        kit.KitPanelFooter {
+          insert left { a.KitText(role: "small", tone: "muted") { text "HeroCard.pc · 4 uses" } }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 04 · Layers Tab — Mixed-Media Engine Entities (Brushwork, Mounted Wrapper & 3D Scene)
+ * @frame(x: 1108, y: 40, width: 296, height: 820)
+ */
+public component W02_04_LayersMixedEngines {
+  render ArtboardCanvas {
+    div wrap {
+      style extends leftSlot
+      kit.KitPanel {
+        ProjectHeader
+        LayersTabs
+        div tree {
+          style extends treeCol
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconEngine(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "VoyageScene" } }
+            insert meta { a.KitBadge(tone: "neutral") { text "brushwork" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconImage(size: "xs") }
+            insert label { text "TheSky" }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconImage(size: "xs") }
+            insert label { text "TheBoat" }
+          }
+          kit.KitTreeRow(indent: "d1", state: "selected") {
+            insert icon { i.IconSparkles(size: "xs") }
+            insert label { text "TheBird" }
+            insert meta { a.KitBadge(tone: "prop") { text "Gliding" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconImage(size: "xs") }
+            insert label { text "TheNearWave" }
+          }
+          a.KitDivider
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconFrame(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "HeroCard" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconEngine(size: "xs") }
+            insert label { text "liquid-glass" }
+            insert meta { a.KitBadge(tone: "neutral") { text "Wrapper" } }
+          }
+          a.KitDivider
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconBox(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "MonolithScene" } }
+            insert meta { a.KitBadge(tone: "neutral") { text "3D" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconBox(size: "xs") }
+            insert label { text "ObsidianMonolith" }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconSun(size: "xs") }
+            insert label { text "KeyLight" }
+          }
+        }
+        kit.KitPanelFooter {
+          insert left { a.KitText(role: "small", tone: "muted") { text "brushwork.pc" } }
+          insert right { a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") } }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 05 · Layers Tab — Empty Artboard & Project / Theme / Density App Menu
+ * @frame(x: 1464, y: 40, width: 296, height: 820)
+ */
+public component W02_05_LayersEmptyAndAppMenu {
+  render ArtboardCanvas {
+    div wrap {
+      style extends leftSlot
+      kit.KitPanel {
+        ProjectHeader
+        LayersTabs
+        div menuArea {
+          style extends a.col { padding: kt.space4 }
+          kit.KitDropdown {
+            kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "THEME" } }
+            a.KitSegmentBar(full: true) {
+              a.KitSegmentItem(grow: true, active: true) { text "Dark" }
+              a.KitSegmentItem(grow: true) { text "Light" }
+              a.KitSegmentItem(grow: true) { text "Atelier" }
+            }
+            kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "DENSITY" } }
+            a.KitSegmentBar(full: true) {
+              a.KitSegmentItem(grow: true, active: true) { text "Default" }
+              a.KitSegmentItem(grow: true) { text "Compact" }
+            }
+            a.KitDivider
+            kit.KitMenuItem {
+              insert icon { i.IconExport(size: "xs") }
+              insert label { text "Export…" }
+              insert trailing { a.KitKbd { text "⇧⌘E" } }
+            }
+            kit.KitMenuItem {
+              insert icon { i.IconShare(size: "xs") }
+              insert label { text "Share…" }
+            }
+            kit.KitMenuItem {
+              insert icon { i.IconSliders(size: "xs") }
+              insert label { text "Project Settings" }
+            }
+            a.KitDivider
+            kit.KitMenuItem {
+              insert icon { i.IconArrowLeft(size: "xs") }
+              insert label { text "All Projects" }
+            }
+          }
+          a.KitEmptyState {
+            insert icon { i.IconLayers(size: "md") }
+            insert title { a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Empty canvas" } }
+            insert caption { a.KitText(role: "caption", tone: "muted") { text "Press I to insert a frame" } }
+            insert action {
+              a.KitButton(tone: "accent", size: "xs") {
+                insert icon { i.IconPlus(size: "xs") }
+                text "Add Frame"
+              }
+            }
+          }
+        }
+        LeftPanelUndoFooter
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 2 · TAB 2 (`FILES` CRUD): NESTED FOLDERS, TEMPLATES, SEARCH & DRAG-MOVE
+// ============================================================================
+
+/**
+ * 06 · Files Tab — Nested Folders, Export Icons & Opt-In File Outline
+ * @frame(x: 40, y: 960, width: 296, height: 820)
+ */
+public component W02_06_FilesNestedAndOutline {
+  render ArtboardCanvas {
+    div wrap {
+      style extends leftSlot
+      kit.KitPanel {
+        ProjectHeader
+        FilesTabs
+        div searchBar {
+          style extends a.row { padding: kt.space4; borderBottom: { width: 1px, style: solid, color: kt.borderHairline } }
+          inp.KitInput {
+            insert leading { i.IconSearch(size: "xs") }
+            text "Filter files…"
+          }
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconFilePlus(size: "xs") }
+          a.KitIconButton(size: "xs", tone: "ghost") { i.IconFolderPlus(size: "xs") }
+        }
+        div tree {
+          style extends treeCol
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconToken(size: "xs") }
+            insert label { text "tokens.pc" }
+            insert meta { a.KitText(role: "mono", tone: "faint") { text "69" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { a.KitSwatch(tone: "accent") }
+            insert label { a.KitText(role: "mono", tone: "accent") { text "accent" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { a.KitSwatch(tone: "panel") }
+            insert label { a.KitText(role: "mono", tone: "muted") { text "bgPanel" } }
+          }
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconLink(size: "xs") }
+            insert label { text "styles.pc" }
+            insert meta { a.KitText(role: "mono", tone: "faint") { text "12" } }
+          }
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconFolderOpen(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "primary", weight: "medium") { text "components" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "Button.pc" }
+          }
+          kit.KitTreeRow(indent: "d1", state: "selected") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "HeroCard.pc" }
+          }
+          kit.KitTreeRow(indent: "d2", state: "idle") {
+            insert icon { i.IconDiamond(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "prop") { text "HeroCard" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "Input.pc" }
+          }
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconFolderOpen(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "primary", weight: "medium") { text "screens" } }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconFrame(size: "xs") }
+            insert label { text "HomeScreen.pc" }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconFrame(size: "xs") }
+            insert label { text "Pricing.pc" }
+          }
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconFolder(size: "xs") }
+            insert label { text "engines" }
+            insert meta { a.KitText(role: "mono", tone: "faint") { text "2" } }
+          }
+        }
+        kit.KitPanelFooter {
+          insert left { a.KitText(role: "small", tone: "muted") { text "11 files" } }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 07 · Files Tab — New File Template Picker (Left) & File Context Menu + Inline Folder Create (Right)
+ * @frame(x: 396, y: 960, width: 600, height: 820)
+ */
+public component W02_07_FilesNewTemplateAndMenu {
+  render ArtboardCanvas {
+    div pair {
+      style extends sideBySide
+
+      // Left: `+ File` Template Dropdown
+      div leftP {
+        style extends leftSlot
+        kit.KitPanel {
+          ProjectHeader
+          FilesTabs
+          div bar1 {
+            style extends a.row { padding: kt.space4; borderBottom: { width: 1px, style: solid, color: kt.borderHairline } }
+            inp.KitInput {
+              insert leading { i.IconSearch(size: "xs") }
+              text "Filter files…"
+            }
+            a.KitIconButton(size: "xs", tone: "accent") { i.IconFilePlus(size: "xs") }
+            a.KitIconButton(size: "xs", tone: "ghost") { i.IconFolderPlus(size: "xs") }
+          }
+          div area1 {
+            style extends a.col { padding: kt.space4 }
+            kit.KitDropdown {
+              kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "NEW FILE" } }
+              kit.KitMenuItem(tone: "active") {
+                insert icon { i.IconFrame(size: "xs") }
+                insert label { text "Screen" }
+                insert trailing { a.KitText(role: "small", tone: "muted") { text ".pc" } }
+              }
+              kit.KitMenuItem {
+                insert icon { i.IconComponent(size: "xs") }
+                insert label { text "Component" }
+                insert trailing { a.KitText(role: "small", tone: "muted") { text ".pc" } }
+              }
+              kit.KitMenuItem {
+                insert icon { i.IconToken(size: "xs") }
+                insert label { text "Tokens" }
+                insert trailing { a.KitText(role: "small", tone: "muted") { text "any" } }
+              }
+              kit.KitMenuItem {
+                insert icon { i.IconLink(size: "xs") }
+                insert label { text "Shared Styles" }
+              }
+              kit.KitMenuItem {
+                insert icon { i.IconEngine(size: "xs") }
+                insert label { text "Custom Engine" }
+              }
+              a.KitDivider
+              kit.KitMenuItem {
+                insert icon { i.IconFolderPlus(size: "xs") }
+                insert label { text "New Folder" }
+              }
+            }
+          }
+        }
+      }
+
+      // Right: File Context Menu + Inline New Folder Input
+      div rightP {
+        style extends leftSlot
+        kit.KitPanel {
+          ProjectHeader
+          FilesTabs
+          div tree2 {
+            style extends treeCol
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconFolderOpen(size: "xs") }
+              insert label { text "components" }
+            }
+            div newFolderRow {
+              style extends a.row { padding: { top: 0, right: kt.space3, bottom: 0, left: kt.space7 } }
+              i.IconFolder(size: "xs")
+              inp.KitInput(state: "focused") { text "overlays" }
+            }
+            kit.KitTreeRow(indent: "d1", state: "selected") {
+              insert icon { i.IconComponent(size: "xs") }
+              insert label { text "HeroCard.pc" }
+            }
+            kit.KitDropdown {
+              kit.KitMenuItem {
+                insert icon { i.IconPencil(size: "xs") }
+                insert label { text "Rename" }
+              }
+              kit.KitMenuItem {
+                insert icon { i.IconCopy(size: "xs") }
+                insert label { text "Duplicate" }
+              }
+              kit.KitMenuItem(tone: "active") {
+                insert icon { i.IconFolder(size: "xs") }
+                insert label { text "Move to…" }
+              }
+              kit.KitMenuItem {
+                insert icon { i.IconLink(size: "xs") }
+                insert label { text "Copy path" }
+              }
+              a.KitDivider
+              kit.KitMenuItem(tone: "danger") {
+                insert icon { i.IconTrash(size: "xs") }
+                insert label { text "Delete file" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 08 · Files Tab — Global Fuzzy Search Across Files, Components, Styles & Tokens
+ * @frame(x: 1056, y: 960, width: 296, height: 820)
+ */
+public component W02_08_FilesFuzzySearch {
+  render ArtboardCanvas {
+    div wrap {
+      style extends leftSlot
+      kit.KitPanel {
+        ProjectHeader
+        FilesTabs
+        div searchBar {
+          style extends a.row { padding: kt.space4; borderBottom: { width: 1px, style: solid, color: kt.borderHairline } }
+          inp.KitInput(state: "focused") {
+            insert leading { i.IconSearch(size: "xs") }
+            text "card"
+            insert trailing { i.IconClose(size: "xs") }
+          }
+        }
+        div results {
+          style extends treeCol
+          kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "FILES" } }
+          kit.KitTreeRow(indent: "d0", state: "selected") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "HeroCard.pc" }
+            insert meta { a.KitText(role: "small", tone: "muted") { text "components" } }
+          }
+          kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "COMPONENTS" } }
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconDiamond(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "prop") { text "HeroCard" } }
+          }
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconDiamond(size: "xs") }
+            insert label { a.KitText(role: "caption", tone: "prop") { text "ProjectCard" } }
+          }
+          kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "STYLES" } }
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconLink(size: "xs") }
+            insert label { text "cardSurface" }
+            insert meta { a.KitText(role: "small", tone: "muted") { text "styles.pc" } }
+          }
+          kit.KitMenuLabel { a.KitText(role: "micro", tone: "faint") { text "VARIABLES" } }
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconToken(size: "xs") }
+            insert label { a.KitText(role: "mono", tone: "accent") { text "cardGap" } }
+            insert meta { a.KitText(role: "mono", tone: "muted") { text "14px" } }
+          }
+        }
+        kit.KitPanelFooter {
+          insert left { a.KitText(role: "small", tone: "muted") { text "5 matches" } }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 09 · Files Tab — Drag-Move File Into Folder + Auto-Import Refactor Confirmation Toast
+ * @frame(x: 1412, y: 960, width: 296, height: 820)
+ */
+public component W02_09_FilesDragMoveRefactor {
+  render ArtboardCanvas {
+    div wrap {
+      style extends leftSlot
+      kit.KitPanel {
+        ProjectHeader
+        FilesTabs
+        div tree {
+          style extends treeCol
+          kit.KitTreeRow(indent: "d0", state: "idle") {
+            insert icon { i.IconFolderOpen(size: "xs") }
+            insert label { text "components" }
+          }
+          div targetWrap {
+            style extends dropTargetRow { radius: kt.radiusSm }
+            kit.KitTreeRow(indent: "d1", state: "idle") {
+              insert icon { i.IconFolderOpen(size: "xs") }
+              insert label { a.KitText(role: "caption", tone: "accent", weight: "semibold") { text "cards" } }
+              insert meta { a.KitBadge(tone: "accent") { text "Drop" } }
+            }
+          }
+          kit.KitTreeRow(indent: "d1", state: "idle") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "Button.pc" }
+          }
+          kit.KitTreeRow(indent: "d1", state: "hidden") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "HeroCard.pc" }
+          }
+        }
+        div toastArea {
+          style extends toastFloat
+          kit.KitToast(tone: "neutral") {
+            insert icon { a.KitDot(tone: "accent") }
+            text "Updated 4 imports"
+            insert action { a.KitButton(tone: "ghost", size: "xs") { text "Undo" } }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ROW 3 · TAB 3 (`SYSTEM`): VARIABLES + MATRIX, TRIGGERS, COMPONENTS, ASSETS & DAYLIGHT
+// ============================================================================
+
+/**
+ * 10 · System Tab — Variables List (Left) & Full Multi-Mode Variables Matrix Modal (Right)
+ * @frame(x: 40, y: 1880, width: 840, height: 820)
+ */
+public component W02_10_SystemVariablesAndMatrix {
+  render ArtboardCanvas {
+    div pair {
+      style extends sideBySide
+
+      // Left: System -> Variables Sub-Tab
+      div leftP {
+        style extends leftSlot
+        kit.KitPanel {
+          ProjectHeader
+          SystemTabs
+          div subNav {
+            style extends subTabRow
+            div s1 {
+              style extends subBtn { background: kt.bgWellActive; color: kt.inkPrimary }
+              i.IconToken(size: "xs")
+            }
+            div s2 {
+              style extends subBtn
+              i.IconZap(size: "xs")
+            }
+            div s3 {
+              style extends subBtn
+              i.IconComponent(size: "xs")
+            }
+            div s4 {
+              style extends subBtn
+              i.IconImage(size: "xs")
+            }
+          }
+          div tree {
+            style extends treeCol
+            div vHead {
+              style extends a.rowBetween { padding: { x: kt.space3, y: kt.space2 } }
+              a.KitText(role: "micro", tone: "faint") { text "COLORS" }
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") }
+            }
+            kit.KitTreeRow(indent: "d0", state: "selected") {
+              insert icon { a.KitSwatch(tone: "accent") }
+              insert label { a.KitText(role: "mono", tone: "accent") { text "accent" } }
+              insert meta { a.KitText(role: "mono", tone: "muted") { text "#85AED1" } }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { a.KitSwatch(tone: "panel") }
+              insert label { a.KitText(role: "mono", tone: "primary") { text "bgPanel" } }
+              insert meta { a.KitText(role: "mono", tone: "muted") { text "#151920" } }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { a.KitSwatch(tone: "prop") }
+              insert label { a.KitText(role: "mono", tone: "primary") { text "prop" } }
+              insert meta { a.KitText(role: "mono", tone: "muted") { text "#C2ADE0" } }
+            }
+            a.KitDivider
+            div spHead {
+              style extends a.rowBetween { padding: { x: kt.space3, y: kt.space2 } }
+              a.KitText(role: "micro", tone: "faint") { text "SPACING & RADII" }
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconToken(size: "xs") }
+              insert label { a.KitText(role: "mono", tone: "primary") { text "space4" } }
+              insert meta { a.KitText(role: "mono", tone: "muted") { text "8px" } }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconToken(size: "xs") }
+              insert label { a.KitText(role: "mono", tone: "primary") { text "space6" } }
+              insert meta { a.KitText(role: "mono", tone: "muted") { text "14px" } }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconToken(size: "xs") }
+              insert label { a.KitText(role: "mono", tone: "primary") { text "radiusLg" } }
+              insert meta { a.KitText(role: "mono", tone: "muted") { text "14px" } }
+            }
+          }
+          kit.KitPanelFooter {
+            insert left { a.KitText(role: "small", tone: "muted") { text "4 modes" } }
+            insert right { a.KitButton(tone: "accent", size: "xs") { text "Matrix" } }
+          }
+        }
+      }
+
+      // Right: Multi-Mode Variables Matrix Modal (`KitModal` + `KitMatrixCell`)
+      kit.KitModal {
+        insert title {
+          i.IconToken(size: "xs")
+          a.KitText(role: "body", tone: "primary", weight: "semibold") { text "Variables · tokens.pc" }
+        }
+        div mGrid {
+          style extends matrixGrid
+          kit.KitMatrixCell(role: "header") { text "Token" }
+          kit.KitMatrixCell(role: "header") { text "Base" }
+          kit.KitMatrixCell(role: "header") { text "Daylight" }
+          kit.KitMatrixCell(role: "header") { text "Atelier" }
+          kit.KitMatrixCell(role: "header") { text "Compact" }
+
+          kit.KitMatrixCell(role: "token") { text "bgCanvas" }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "secondary") { text "#0f1216" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "primary") { text "#e7ebf0" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "secondary") { text "#12100e" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+
+          kit.KitMatrixCell(role: "token") { text "bgPanel" }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "secondary") { text "#151920" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "primary") { text "#ffffff" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "secondary") { text "#191613" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+
+          kit.KitMatrixCell(role: "token") { text "accent" }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "accent") { text "#85aed1" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "accent") { text "#2c669e" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "secondary") { text "#dfa066" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+
+          kit.KitMatrixCell(role: "token") { text "space4" }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "secondary") { text "8px" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "accent") { text "6px" } }
+
+          kit.KitMatrixCell(role: "token") { text "space6" }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "secondary") { text "14px" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "accent") { text "12px" } }
+
+          kit.KitMatrixCell(role: "token") { text "radiusLg" }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "secondary") { text "14px" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+          kit.KitMatrixCell { a.KitText(role: "mono", tone: "faint") { text "—" } }
+        }
+        insert footerLeft {
+          a.KitButton(tone: "subtle", size: "xs") {
+            insert icon { i.IconPlus(size: "xs") }
+            text "Variable"
+          }
+        }
+        insert footerRight {
+          a.KitButton(tone: "subtle", size: "xs") {
+            insert icon { i.IconPlus(size: "xs") }
+            text "Mode"
+          }
+          a.KitButton(tone: "accent", size: "xs") { text "Done" }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 11 · System Tab — Shared Triggers (Left) & Components Library (Right)
+ * @frame(x: 940, y: 1880, width: 600, height: 820)
+ */
+public component W02_11_SystemTriggersAndComponents {
+  render ArtboardCanvas {
+    div pair {
+      style extends sideBySide
+
+      // Left: System -> Shared Triggers
+      div leftP {
+        style extends leftSlot
+        kit.KitPanel {
+          ProjectHeader
+          SystemTabs
+          div subNav1 {
+            style extends subTabRow
+            div s1 {
+              style extends subBtn
+              i.IconToken(size: "xs")
+            }
+            div s2 {
+              style extends subBtn { background: kt.bgWellActive; color: kt.inkPrimary }
+              i.IconZap(size: "xs")
+            }
+            div s3 {
+              style extends subBtn
+              i.IconComponent(size: "xs")
+            }
+            div s4 {
+              style extends subBtn
+              i.IconImage(size: "xs")
+            }
+          }
+          div tree1 {
+            style extends treeCol
+            div tHead {
+              style extends a.rowBetween { padding: { x: kt.space3, y: kt.space2 } }
+              a.KitText(role: "micro", tone: "faint") { text "BREAKPOINTS" }
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") }
+            }
+            kit.KitTreeRow(indent: "d0", state: "selected") {
+              insert icon { i.IconZap(size: "xs") }
+              insert label { text "Phone" }
+              insert meta {
+                a.KitText(role: "mono", tone: "muted") { text "≤640" }
+                a.KitBadge(tone: "neutral") { text "6" }
+              }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconZap(size: "xs") }
+              insert label { text "Tablet" }
+              insert meta {
+                a.KitText(role: "mono", tone: "muted") { text "641–1024" }
+                a.KitBadge(tone: "neutral") { text "4" }
+              }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconZap(size: "xs") }
+              insert label { text "Desktop" }
+              insert meta {
+                a.KitText(role: "mono", tone: "muted") { text "≥1025" }
+                a.KitBadge(tone: "neutral") { text "3" }
+              }
+            }
+            a.KitDivider
+            div cHead {
+              style extends a.rowBetween { padding: { x: kt.space3, y: kt.space2 } }
+              a.KitText(role: "micro", tone: "faint") { text "CONTAINER & INPUT" }
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconZap(size: "xs") }
+              insert label { text "Narrow Card" }
+              insert meta {
+                a.KitText(role: "mono", tone: "muted") { text "≤320" }
+                a.KitBadge(tone: "neutral") { text "2" }
+              }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconZap(size: "xs") }
+              insert label { text "Touch" }
+              insert meta { a.KitBadge(tone: "neutral") { text "5" } }
+            }
+          }
+          kit.KitPanelFooter {
+            insert left { a.KitText(role: "small", tone: "muted") { text "5 shared triggers" } }
+            insert right { a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") } }
+          }
+        }
+      }
+
+      // Right: System -> Components Library
+      div rightP {
+        style extends leftSlot
+        kit.KitPanel {
+          ProjectHeader
+          SystemTabs
+          div subNav2 {
+            style extends subTabRow
+            div s1 {
+              style extends subBtn
+              i.IconToken(size: "xs")
+            }
+            div s2 {
+              style extends subBtn
+              i.IconZap(size: "xs")
+            }
+            div s3 {
+              style extends subBtn { background: kt.bgWellActive; color: kt.inkPrimary }
+              i.IconComponent(size: "xs")
+            }
+            div s4 {
+              style extends subBtn
+              i.IconImage(size: "xs")
+            }
+          }
+          div compArea {
+            style extends a.col { padding: kt.space4 }
+            inp.KitInput {
+              insert leading { i.IconSearch(size: "xs") }
+              text "Search components…"
+            }
+            a.KitText(role: "micro", tone: "faint") { text "PROJECT" }
+            div cGrid1 {
+              style extends pairGrid
+              div c1 {
+                style extends compThumb
+                div p1 {
+                  style extends thumbPreview
+                  i.IconComponent(size: "sm")
+                }
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "HeroCard" }
+              }
+              div c2 {
+                style extends compThumb
+                div p2 {
+                  style extends thumbPreview
+                  i.IconComponent(size: "sm")
+                }
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "NavBar" }
+              }
+            }
+            a.KitText(role: "micro", tone: "faint") { text "UI KIT" }
+            div cGrid2 {
+              style extends pairGrid
+              div c3 {
+                style extends compThumb
+                div p3 {
+                  style extends thumbPreview
+                  a.KitButton(tone: "accent", size: "xs") { text "Button" }
+                }
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "KitButton" }
+              }
+              div c4 {
+                style extends compThumb
+                div p4 {
+                  style extends thumbPreview
+                  a.KitBadge(tone: "neutral") { text "Input" }
+                }
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "KitInput" }
+              }
+              div c5 {
+                style extends compThumb
+                div p5 {
+                  style extends thumbPreview
+                  a.KitSwitch(checked: true)
+                }
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "KitSwitch" }
+              }
+              div c6 {
+                style extends compThumb
+                div p6 {
+                  style extends thumbPreview
+                  a.KitBadge(tone: "prop") { text "Sidecar" }
+                }
+                a.KitText(role: "small", tone: "primary", weight: "medium") { text "KitSidecar" }
+              }
+            }
+          }
+          kit.KitPanelFooter {
+            insert left { a.KitText(role: "small", tone: "muted") { text "44 components" } }
+            insert right { a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") } }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 12 · System Tab — Assets (Left) & Live Paper Daylight Left Panel Proof (Right)
+ * @frame(x: 1600, y: 1880, width: 600, height: 820)
+ */
+public component W02_12_SystemAssetsAndDaylight {
+  render ArtboardCanvas {
+    div pair {
+      style extends sideBySide
+
+      // Left: System -> Assets (Images, Fonts, Shaders)
+      div leftP {
+        style extends leftSlot
+        kit.KitPanel {
+          ProjectHeader
+          SystemTabs
+          div subNav {
+            style extends subTabRow
+            div s1 {
+              style extends subBtn
+              i.IconToken(size: "xs")
+            }
+            div s2 {
+              style extends subBtn
+              i.IconZap(size: "xs")
+            }
+            div s3 {
+              style extends subBtn
+              i.IconComponent(size: "xs")
+            }
+            div s4 {
+              style extends subBtn { background: kt.bgWellActive; color: kt.inkPrimary }
+              i.IconImage(size: "xs")
+            }
+          }
+          div assetArea {
+            style extends a.col { padding: kt.space4 }
+            div aHead {
+              style extends a.rowBetween
+              a.KitText(role: "micro", tone: "faint") { text "MEDIA" }
+              a.KitIconButton(size: "xs", tone: "ghost") { i.IconPlus(size: "xs") }
+            }
+            div imgGrid {
+              style extends pairGrid
+              div im1 {
+                style extends compThumb
+                div ip1 {
+                  style extends thumbPreview
+                  i.IconImage(size: "sm")
+                }
+                a.KitText(role: "small", tone: "primary") { text "dawn.png" }
+              }
+              div im2 {
+                style extends compThumb
+                div ip2 {
+                  style extends thumbPreview
+                  i.IconImage(size: "sm")
+                }
+                a.KitText(role: "small", tone: "primary") { text "paper.jpg" }
+              }
+            }
+            a.KitDivider
+            a.KitText(role: "micro", tone: "faint") { text "FONTS" }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconType(size: "xs") }
+              insert label { text "Geist" }
+              insert meta { a.KitText(role: "mono", tone: "muted") { text "400–600" } }
+            }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconType(size: "xs") }
+              insert label { text "Geist Mono" }
+              insert meta { a.KitText(role: "mono", tone: "muted") { text "400–500" } }
+            }
+            a.KitDivider
+            a.KitText(role: "micro", tone: "faint") { text "SHADERS" }
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconEngine(size: "xs") }
+              insert label { text "liquid-glass.wgsl" }
+            }
+          }
+          kit.KitPanelFooter {
+            insert left { a.KitText(role: "small", tone: "muted") { text "5 assets" } }
+            insert right { a.KitButton(tone: "subtle", size: "xs") { text "Import" } }
+          }
+        }
+      }
+
+      // Right: Live Paper Daylight Proof (`mode: kt.daylight`)
+      div rightP(mode: kt.daylight) {
+        style extends leftSlot
+        kit.KitPanel {
+          ProjectHeader
+          LayersTabs
+          StandardLayersTree
+          LeftPanelUndoFooter
+        }
+      }
+    }
+  }
+}

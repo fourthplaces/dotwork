@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { PointerEvent, ReactNode } from 'react';
-import { Panel, PanelResizeHandle } from '../studio-ui.dotproj/pc/primitives.pc.tsx';
+import { PanelResizeHandle } from '../studio-ui.dotproj/pc/primitives.pc.tsx';
+import { KitPanel } from '../studio-ui.dotproj/pc/kit-chrome.pc.tsx';
 
 export type FloatingPanelProps = {
   side: 'left' | 'right';
@@ -14,7 +15,8 @@ export type FloatingPanelProps = {
   onResize?: (width: number) => void;
 };
 
-const DEFAULT_WIDTH = 280;
+const DEFAULT_LEFT_WIDTH = 256;
+const DEFAULT_RIGHT_WIDTH = 280;
 
 /**
  * Shared floating sidebar shell backed by the unified `Panel` primitive (Rule U2).
@@ -26,9 +28,10 @@ export function FloatingPanel({
   children,
   ariaLabel,
   width,
-  defaultWidth = DEFAULT_WIDTH,
+  defaultWidth,
   onResize,
 }: FloatingPanelProps) {
+  const resolvedDefaultWidth = defaultWidth ?? (side === 'left' ? DEFAULT_LEFT_WIDTH : DEFAULT_RIGHT_WIDTH);
   const panelRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const [resizing, setResizing] = useState(false);
@@ -41,7 +44,7 @@ export function FloatingPanel({
     e.stopPropagation();
     const measured = panelRef.current?.getBoundingClientRect().width;
     const startWidth =
-      typeof measured === 'number' && measured > 0 ? measured : (width ?? defaultWidth);
+      typeof measured === 'number' && measured > 0 ? measured : (width ?? resolvedDefaultWidth);
     dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startWidth };
     setResizing(true);
     try {
@@ -74,7 +77,7 @@ export function FloatingPanel({
   };
 
   return (
-    <Panel
+    <KitPanel
       ref={panelRef}
       placement={side}
       className="dw-floating-panel"
@@ -102,11 +105,11 @@ export function FloatingPanel({
             onPointerCancel: finishDrag,
             onDoubleClick: (e) => {
               e.stopPropagation();
-              onResize(defaultWidth);
+              onResize(resolvedDefaultWidth);
             },
           }}
         />
       ) : null}
-    </Panel>
+    </KitPanel>
   );
 }

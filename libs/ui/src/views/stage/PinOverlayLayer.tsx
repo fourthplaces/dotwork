@@ -1,11 +1,17 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { Box, Size, Transform } from '@dotwork/stage-protocol';
 import {
   CanvasPinActivityPill,
   CanvasPinComposer,
   CanvasPinMarker,
 } from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
-import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
+import {
+  KitBadge,
+  KitButton,
+  KitIconButton,
+  KitText,
+} from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import { IconClose, IconSend } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import {
   ThreadView,
   type ThreadViewActivePeer,
@@ -73,11 +79,163 @@ export type PinOverlayLayerProps = {
 };
 
 /**
+ * Isolated draft comment bubble leaf so typing a new comment never re-renders
+ * existing stage pins or open thread popovers.
+ */
+const DraftPinBubble = memo(function DraftPinBubble(props: {
+  draftPin: StageDraftPin;
+  stageSize: Size;
+  transform: Transform;
+  activeSketchCount?: number;
+  onSubmit: (text: string, isRule: boolean) => void;
+  onDismiss: () => void;
+}) {
+  const [pinText, setPinText] = useState('');
+  const { draftPin, stageSize, transform } = props;
+  const dx =
+    draftPin.worldX != null
+      ? draftPin.worldX * transform.z + transform.x
+      : draftPin.x * stageSize.width * transform.z + transform.x;
+  const dy =
+    draftPin.worldY != null
+      ? draftPin.worldY * transform.z + transform.y
+      : draftPin.y * stageSize.height * transform.z + transform.y;
+  const flipX = dx + 296 > stageSize.width - 12;
+  const flipY = dy + 210 > stageSize.height - 118;
+
+  return (
+    <CanvasPinComposer
+      className="dw-pin-bubble"
+      style={{
+        position: 'absolute',
+        left: `${dx}px`,
+        top: `${dy}px`,
+        transform: `translate(${flipX ? 'calc(-100% - 10px)' : '10px'}, ${flipY ? 'calc(-100% - 10px)' : '10px'})`,
+        pointerEvents: 'auto',
+        zIndex: 44,
+      }}
+      root={{
+        role: 'dialog',
+        'aria-label': 'Canvas comment bubble',
+        onClick: (e) => e.stopPropagation(),
+        onPointerDown: (e) => e.stopPropagation(),
+        onMouseMove: (e) => e.stopPropagation(),
+      }}
+      header={
+        <>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <KitText role="caption" tone="primary" weight="semibold">
+              Comment
+            </KitText>
+            {draftPin.entityName ? (
+              <KitBadge tone="accent">{draftPin.entityName}</KitBadge>
+            ) : null}
+          </span>
+          <KitIconButton
+            size="xs"
+            tone="ghost"
+            root={{
+              'aria-label': 'Dismiss comment bubble',
+              title: 'Cancel (Esc)',
+              onClick: () => {
+                setPinText('');
+                props.onDismiss();
+              },
+            }}
+          >
+            <IconClose size="xs" />
+          </KitIconButton>
+        </>
+      }
+      body={
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {(props.activeSketchCount ?? 0) > 0 ? (
+            <div
+              data-testid="pin-context-chips"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 5,
+              }}
+            >
+              <KitBadge tone="prop">
+                {props.activeSketchCount}{' '}
+                {props.activeSketchCount === 1 ? 'sketch stroke' : 'sketch strokes'}
+              </KitBadge>
+            </div>
+          ) : null}
+          <textarea
+            autoFocus
+            value={pinText}
+            placeholder="Add a comment or change request…"
+            rows={3}
+            style={{
+              width: '100%',
+              boxSizing: 'border-box',
+              resize: 'vertical',
+              minHeight: 62,
+              padding: '7px 9px',
+              borderRadius: 7,
+              border: '1px solid var(--dw-borderHairline, rgba(255,255,255,0.08))',
+              background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
+              color: 'var(--dw-inkPrimary, var(--dw-ink))',
+              fontFamily: 'inherit',
+              fontSize: 12,
+              lineHeight: 1.45,
+              outline: 'none',
+            }}
+            onChange={(e) => setPinText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setPinText('');
+                props.onDismiss();
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey && pinText.trim()) {
+                e.preventDefault();
+                props.onSubmit(pinText.trim(), false);
+                setPinText('');
+              }
+            }}
+          />
+        </div>
+      }
+      footer={
+        <>
+          <KitText role="small" tone="faint">
+            Enter to pin
+          </KitText>
+          <KitButton
+            tone="solid"
+            size="sm"
+            icon={<IconSend size="xs" />}
+            root={{
+              disabled: !pinText.trim(),
+              style: !pinText.trim() ? { opacity: 0.4, cursor: 'default' } : undefined,
+              onPointerDown: (e) => e.stopPropagation(),
+              onClick: (e) => {
+                e.stopPropagation();
+                if (!pinText.trim()) return;
+                props.onSubmit(pinText.trim(), false);
+                setPinText('');
+              },
+            }}
+          >
+            Pin
+          </KitButton>
+        </>
+      }
+    />
+  );
+});
+
+/**
  * Pure canvas overlay for anchored comment pins, thread popovers, and the draft pin composer.
  */
-export function PinOverlayLayer(props: PinOverlayLayerProps) {
-  const [pinText, setPinText] = useState('');
-
+function PinOverlayLayerInner(props: PinOverlayLayerProps) {
   return (
     <>
       {props.pins.map((pin) => {
@@ -188,20 +346,31 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                 }}
                 header={
                   <>
-                    <span>
-                      Comment #{pin.index}
-                      {pin.orphaned ? ' · detached' : ''}
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <KitText role="caption" tone="primary" weight="semibold">
+                        Comment #{pin.index}
+                      </KitText>
+                      {pin.entityName ? (
+                        <KitBadge tone="neutral">{pin.entityName}</KitBadge>
+                      ) : null}
+                      {pin.orphaned ? (
+                        <KitBadge tone="warn">detached</KitBadge>
+                      ) : null}
                     </span>
-                    <button
-                      type="button"
-                      aria-label="Close comment thread"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onPinClose?.();
+                    <KitIconButton
+                      size="xs"
+                      tone="ghost"
+                      root={{
+                        'aria-label': 'Close comment thread',
+                        title: 'Close (Esc)',
+                        onClick: (e) => {
+                          e.stopPropagation();
+                          props.onPinClose?.();
+                        },
                       }}
                     >
-                      ✕
-                    </button>
+                      <IconClose size="xs" />
+                    </KitIconButton>
                   </>
                 }
                 body={
@@ -251,140 +420,19 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
         );
       })}
 
-      {props.draftPin ? (() => {
-        const dx =
-          props.draftPin.worldX != null
-            ? props.draftPin.worldX * props.transform.z + props.transform.x
-            : props.draftPin.x * props.stageSize.width * props.transform.z + props.transform.x;
-        const dy =
-          props.draftPin.worldY != null
-            ? props.draftPin.worldY * props.transform.z + props.transform.y
-            : props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y;
-        const flipX = dx + 296 > props.stageSize.width - 12;
-        const flipY = dy + 210 > props.stageSize.height - 118;
-        const draftKey = `${props.draftPin.x}:${props.draftPin.y}:${props.draftPin.worldX ?? ''}:${props.draftPin.worldY ?? ''}`;
-        return (
-        <CanvasPinComposer
-          key={draftKey}
-          className="dw-pin-bubble"
-          style={{
-            position: 'absolute',
-            left: `${dx}px`,
-            top: `${dy}px`,
-            transform: `translate(${flipX ? 'calc(-100% - 10px)' : '10px'}, ${flipY ? 'calc(-100% - 10px)' : '10px'})`,
-            pointerEvents: 'auto',
-            zIndex: 44,
-          }}
-          root={{
-            role: 'dialog',
-            'aria-label': 'Canvas comment bubble',
-            onClick: (e) => e.stopPropagation(),
-            onPointerDown: (e) => e.stopPropagation(),
-            onMouseMove: (e) => e.stopPropagation(),
-          }}
-          header={
-            <>
-              <span>Comment</span>
-              <button
-                type="button"
-                aria-label="Dismiss comment bubble"
-                onClick={() => {
-                  setPinText('');
-                  props.onDraftPinDismiss();
-                }}
-              >
-                ✕
-              </button>
-            </>
-          }
-          body={
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {(props.activeSketchCount ?? 0) > 0 ? (
-                <div
-                  data-testid="pin-context-chips"
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    gap: 5,
-                    fontSize: 10.5,
-                    color: 'var(--dw-prose, #cbd5e1)',
-                  }}
-                >
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      padding: '2px 7px',
-                      borderRadius: 999,
-                      background: 'rgba(255, 255, 255, 0.06)',
-                      border: '1px solid rgba(255, 255, 255, 0.14)',
-                      color: 'var(--dw-prose, #e2e8f0)',
-                      fontWeight: 500,
-                    }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: '999px',
-                        background: props.doodleColor || '#f472b6',
-                      }}
-                    />
-                    {props.activeSketchCount}{' '}
-                    {props.activeSketchCount === 1 ? 'sketch stroke' : 'sketch strokes'}
-                  </span>
-                </div>
-              ) : null}
-              <textarea
-                autoFocus
-                value={pinText}
-                placeholder="Describe a note or change here…"
-                onChange={(e) => setPinText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setPinText('');
-                    props.onDraftPinDismiss();
-                    return;
-                  }
-                  if (e.key === 'Enter' && !e.shiftKey && pinText.trim()) {
-                    e.preventDefault();
-                    props.onDraftPinSubmit(pinText.trim(), false);
-                    setPinText('');
-                  }
-                }}
-              />
-            </div>
-          }
-          footer={
-            <>
-              <span style={{ fontSize: 10, color: 'var(--dw-faint, var(--dw-muted))' }}>
-                Enter to pin
-              </span>
-              <PillButton
-                tone="primary"
-                root={{
-                  disabled: !pinText.trim(),
-                  onPointerDown: (e) => e.stopPropagation(),
-                  onClick: (e) => {
-                    e.stopPropagation();
-                    if (!pinText.trim()) return;
-                    props.onDraftPinSubmit(pinText.trim(), false);
-                    setPinText('');
-                  },
-                }}
-              >
-                Pin
-              </PillButton>
-            </>
-          }
+      {props.draftPin ? (
+        <DraftPinBubble
+          key={`${props.draftPin.x}:${props.draftPin.y}:${props.draftPin.worldX ?? ''}:${props.draftPin.worldY ?? ''}`}
+          draftPin={props.draftPin}
+          stageSize={props.stageSize}
+          transform={props.transform}
+          activeSketchCount={props.activeSketchCount}
+          onSubmit={props.onDraftPinSubmit}
+          onDismiss={props.onDraftPinDismiss}
         />
-        );
-      })() : null}
+      ) : null}
     </>
   );
 }
+
+export const PinOverlayLayer = memo(PinOverlayLayerInner);

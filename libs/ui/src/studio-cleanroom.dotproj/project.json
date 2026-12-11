@@ -7,101 +7,66 @@
   "designs": [],
   "pcEntries": [
     {
-      "id": "s02-inspector-inputs",
-      "path": "s02-inspector-inputs.pc",
+      "id": "w00-studio-overview",
+      "path": "w00-studio-overview.pc",
       "target": "html",
-      "label": "10 · Section 2: Expressive Inputs, Progressive Inspector & Sidecars",
-      "active": false
-    },
-    {
-      "id": "s01c-variant-sidecar",
-      "path": "s01c-variant-sidecar.pc",
-      "target": "html",
-      "label": "09 · Section 1C: Multi-Combo Select + Figma Flyout Sidecars",
+      "label": "Overview · All 22 Major Studio Screens on One Canvas",
       "active": true
     },
     {
-      "id": "s01b-variants-triggers",
-      "path": "s01b-variants-triggers.pc",
+      "id": "w06-full-studio-and-storytelling",
+      "path": "w06-full-studio-and-storytelling.pc",
       "target": "html",
-      "label": "08 · Section 1B: Zero-Syntax Interactive Triggers & DNF",
+      "label": "W6 · Full 1440×900 Multi-Theme Studio & Finding Light Book (5 Views · 100% Kit)",
       "active": false
     },
     {
-      "id": "s01-variants",
-      "path": "s01-variants.pc",
+      "id": "w05-app-shell-and-modals",
+      "path": "w05-app-shell-and-modals.pc",
       "target": "html",
-      "label": "07 · Section 1: Variants & Workshop Matrix",
+      "label": "W5 · App Shell, Home Gallery, Command Palette, Settings, Export & Impact (6 Views · 100% Kit)",
       "active": false
     },
     {
-      "id": "canonical-shell",
-      "path": "canonical-shell.pc",
+      "id": "w04-modes-and-bars",
+      "path": "w04-modes-and-bars.pc",
       "target": "html",
-      "label": "06 · Canonical Shell (Locked 3-Zone Architecture)",
+      "label": "W4 · Full HTML/CSS Canvas & All Mode/Exit States (10 Views · 100% Kit)",
       "active": false
     },
     {
-      "id": "left-rail-variations",
-      "path": "left-rail-variations.pc",
+      "id": "w03-canvas-overlays",
+      "path": "w03-canvas-overlays.pc",
       "target": "html",
-      "label": "05 · Left Chrome & Shell Variations (6 Cohesive Layouts)",
+      "label": "W3 · Canvas Overlays & Direct Manipulation (12 Views · Complete · 100% Kit)",
       "active": false
     },
     {
-      "id": "spatial-quiet",
-      "path": "spatial-quiet.pc",
+      "id": "w02-left-panel",
+      "path": "w02-left-panel.pc",
       "target": "html",
-      "label": "04 · Spatial Quiet (Minimal & Top-Aligned)",
+      "label": "W2 · Left Panel Kitchen Sink (12 Views · Layers, Files CRUD, System · 100% Kit)",
       "active": false
     },
     {
-      "id": "spatial-mist",
-      "path": "spatial-mist.pc",
+      "id": "w01-properties-panel",
+      "path": "w01-properties-panel.pc",
       "target": "html",
-      "label": "03 · Spatial Mist (6 Hog-Wild Explorations)",
+      "label": "W1 · Properties Panel Kitchen Sink (19 Views · Complete · 100% Kit)",
       "active": false
     },
     {
-      "id": "editor-variations",
-      "path": "editor-variations.pc",
-      "target": "html",
-      "label": "02 · 10 Editor Variations (Pick a Direction)",
-      "active": false
-    },
-    {
-      "id": "moments",
-      "path": "moments.pc",
-      "target": "html",
-      "label": "01 · Expressive Inputs, AI/Doodle & Modular Engines",
-      "active": false
-    },
-    {
-      "id": "taste-explore",
-      "path": "taste-explore.pc",
-      "target": "html",
-      "label": "00 · Taste Exploration (3 Directions)",
-      "active": false
-    },
-    {
-      "id": "primitives",
-      "path": "primitives.pc",
-      "target": "html",
-      "label": "Primitives & Expressive Inputs",
-      "active": false
-    },
-    {
-      "id": "tokens",
-      "path": "tokens.pc",
+      "id": "kit-tokens",
+      "path": "kit-tokens.pc",
       "target": "any",
-      "label": "Tokens & Multi-Theme Modes",
+      "label": "Kit · Canonical Tokens & Multi-Theme Modes",
       "active": false
     },
     {
       "id": "icons",
       "path": "icons.pc",
       "target": "html",
-      "label": "Icons (Lucide)",
+      "label": "Kit · Icons (Lucide)",
       "active": false
     }
   ],

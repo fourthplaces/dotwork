@@ -1,16 +1,14 @@
 target html
 
-import "./tokens.pc" as theme
-import "./primitives.pc" as ui
-import "./left-sidebar.pc" as sidebar
-import "./right-panel.pc" as rightPanel
-import "./stage-chrome.pc" as chrome
-import "./chat-room.pc" as room
-import "./inspector-board.pc" as insp
-import "./preview-hud.pc" as preview
+import "./tokens.pc" as kt
+import "./kit-icons.pc" as i
+import "./kit-atoms.pc" as a
+import "./kit-inputs.pc" as inp
+import "./kit-chrome.pc" as kit
 
 /**
  * Full-Viewport Dotwork Studio Workspace Shell (1:1 self-hosted shell rendered by `@dotwork/studio`).
+ * Composed 100% from the canonical Studio UI Kit (`kit-chrome`, `kit-inputs`, `kit-atoms`, `kit-icons`).
  * Pure presentation: code owns conditional mounting via slots (`leftPanel`, `rightPanel`, `stage`, `overlays`),
  * while Paperclip owns the outer layout geometry, floating rails, chrome positioning, and tokens.
  * @frame(x: 32, y: 32, width: 1440, height: 900)
@@ -25,9 +23,9 @@ public component StudioWorkspace {
       width: 100%
       height: 100%
       minHeight: 100%
-      background: theme.bg
-      color: theme.ink
-      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      background: kt.bgCanvas
+      color: kt.inkPrimary
+      font: { family: kt.fontSans, size: kt.textBody }
       overflow: hidden
     }
 
@@ -38,7 +36,7 @@ public component StudioWorkspace {
         display: flex
         alignItems: center
         justifyContent: center
-        background: theme.bg
+        background: kt.bgCanvas
       }
 
       slot stage {
@@ -46,33 +44,22 @@ public component StudioWorkspace {
           style {
             width: 560px
             height: 360px
-            radius: 14px
-            background: theme.surface
-            border: { width: 1px, style: solid, color: theme.borderStrong }
-            boxShadow: "0 24px 64px rgba(0, 0, 0, 0.45)"
+            radius: kt.radiusLg
+            background: kt.bgPanel
+            border: { width: 1px, style: solid, color: kt.border }
+            shadow: { x: 0, y: 18px, blur: 48px, color: kt.shadowOverlay }
             display: flex
             flexDirection: column
-            gap: theme.space04
-            padding: theme.space06
-          }
-          style variant theme.light {
-            boxShadow: "0 18px 48px rgba(15, 23, 42, 0.12)"
+            gap: kt.space5
+            padding: kt.space7
           }
 
           div mockHeader {
-            style {
-              display: flex
-              alignItems: center
-              justifyContent: space-between
-            }
-            span mockTitle {
-              style {
-                font: { size: 15px, weight: 600 }
-                color: theme.ink
-              }
+            style extends a.rowBetween
+            a.KitText(role: "title", tone: "primary", weight: "semibold") {
               text "HeroCard · Design Artboard"
             }
-            ui.BadgePill(tone: "active") {
+            a.KitBadge(tone: "accent") {
               text "1440 × 900"
             }
           }
@@ -80,14 +67,14 @@ public component StudioWorkspace {
           div mockHero {
             style {
               flex: 1
-              radius: 10px
-              background: "linear-gradient(135deg, rgba(125, 211, 252, 0.16), rgba(167, 139, 250, 0.18))"
-              border: { width: 1px, style: solid, color: theme.border }
+              radius: kt.radiusMd
+              background: kt.bgPanelSubtle
+              border: { width: 1px, style: solid, color: kt.borderHairline }
               display: flex
               alignItems: center
               justifyContent: center
-              color: theme.muted
-              font: { size: theme.textXs, weight: 500 }
+              color: kt.inkMuted
+              font: { family: kt.fontSans, size: kt.textCaption, weight: 500 }
             }
             text "Live Stage Surface · Drag Components Here"
           }
@@ -103,8 +90,8 @@ public component StudioWorkspace {
         display: flex
         flexDirection: row
         alignItems: stretch
-        padding: theme.space04
-        gap: theme.space04
+        padding: kt.space6
+        gap: kt.space6
         pointerEvents: none
       }
       style variant previewMode {
@@ -112,60 +99,73 @@ public component StudioWorkspace {
       }
 
       slot leftPanel {
-        ui.Panel(placement: "left") {
-          ui.SidebarSectionPanel {
-            insert title {
-              text "Pages"
-            }
-            sidebar.FileNavRow(kind: "file", active: true) {
-              text "desktop-window"
-            }
-            sidebar.FileNavRow(kind: "file") {
-              text "studio-workspace"
-            }
-            sidebar.FileNavRow(kind: "file") {
-              text "left-sidebar"
-            }
-            sidebar.FileNavRow(kind: "token") {
-              text "tokens"
-            }
-          }
-
-          ui.SidebarSectionPanel(fill: true) {
-            insert title {
-              text "Layers"
-            }
-            sidebar.LayerRow(kind: "canvas", depth: 0, activeCanvas: true) {
-              text "DesktopWindow"
-              insert badge {
-                ui.BadgePill(tone: "active") {
-                  text "Active"
-                }
+        kit.KitPanel(placement: "left") {
+          kit.KitPanelHeader {
+            insert left {
+              a.KitIconButton(size: "xs", tone: "ghost") {
+                i.IconHome(size: "xs")
+              }
+              a.KitText(role: "title", tone: "primary", weight: "semibold") {
+                text "Studio UI"
               }
             }
-            sidebar.LayerRow(kind: "instance", depth: 1, selected: true) {
-              text "StudioWorkspace"
-            }
-            sidebar.LayerRow(kind: "slot", depth: 2) {
-              text "leftPanel"
-            }
-            sidebar.LayerRow(kind: "slot", depth: 2) {
-              text "stage"
-            }
-            sidebar.LayerRow(kind: "slot", depth: 2) {
-              text "rightPanel"
+            insert right {
+              a.KitIconButton(size: "xs", tone: "ghost") {
+                i.IconPanelLeft(size: "xs")
+              }
             }
           }
 
-          ui.SidebarSectionPanel {
+          kit.KitTabBar(spread: "icons") {
+            kit.KitTab(iconOnly: true, active: true) {
+              insert icon { i.IconLayers(size: "sm") }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon { i.IconFolder(size: "sm") }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon { i.IconToken(size: "sm") }
+            }
+          }
+
+          inp.KitSection {
             insert title {
-              text "Components"
+              a.KitText(role: "micro", tone: "faint") { text "LAYERS" }
             }
-            sidebar.ComponentDefRow {
-              text "StudioWorkspace"
+            insert actions {
+              a.KitIconButton(size: "xs", tone: "ghost") {
+                i.IconPlus(size: "xs")
+              }
             }
-            sidebar.ComponentDefRow {
-              text "SidebarSectionPanel"
+            kit.KitTreeRow(indent: "d0", state: "idle") {
+              insert icon { i.IconFrame(size: "xs") }
+              insert label { text "DesktopWindow" }
+              insert meta { a.KitBadge(tone: "live") { text "Active" } }
+            }
+            kit.KitTreeRow(indent: "d1", state: "selected") {
+              insert icon { i.IconComponent(size: "xs") }
+              insert label { text "StudioWorkspace" }
+            }
+            kit.KitTreeRow(indent: "d2", state: "idle") {
+              insert icon { i.IconSlot(size: "xs") }
+              insert label { text "leftPanel" }
+            }
+            kit.KitTreeRow(indent: "d2", state: "idle") {
+              insert icon { i.IconSlot(size: "xs") }
+              insert label { text "stage" }
+            }
+            kit.KitTreeRow(indent: "d2", state: "idle") {
+              insert icon { i.IconSlot(size: "xs") }
+              insert label { text "rightPanel" }
+            }
+          }
+
+          kit.KitPanelFooter {
+            insert left {
+              a.KitText(role: "small", tone: "muted") { text "studio-workspace.pc" }
+            }
+            insert right {
+              a.KitBadge(tone: "neutral") { text "0 issues" }
             }
           }
         }
@@ -190,25 +190,12 @@ public component StudioWorkspace {
             display: flex
             flexDirection: column
             alignItems: center
-            gap: theme.space03
+            gap: kt.space3
             pointerEvents: none
           }
 
           slot topBar {
-            chrome.StageToolbarPill {
-              chrome.StageModeBtn(active: true) {
-                text "Design"
-              }
-              chrome.StageModeBtn {
-                text "Preview"
-              }
-              chrome.StageToolSep
-              chrome.StagePresenceGroup {
-                room.PresenceAvatar(self: true) {
-                  text "C"
-                }
-              }
-            }
+            kit.KitTopModeBar
           }
         }
 
@@ -218,86 +205,107 @@ public component StudioWorkspace {
             display: flex
             flexDirection: column
             alignItems: center
-            gap: theme.space03
+            gap: kt.space3
             pointerEvents: none
           }
 
           slot bottomDock {
-            chrome.StageToolbarPill {
-              chrome.StageToolBtn(active: true) {
-                text "↖"
-              }
-              chrome.StageToolBtn {
-                text "💬"
-              }
-              chrome.StageToolBtn {
-                text "✎"
-              }
-              chrome.StageToolBtn(compact: true) {
-                text "100%"
-              }
-            }
+            kit.KitBottomDock
           }
         }
       }
 
       slot rightPanel {
-        ui.Panel(placement: "right") {
-          rightPanel.PanelTabsHead {
-            insert tabs {
-              rightPanel.PanelUnderlineTab(active: true) {
-                text "Design"
-              }
-              rightPanel.PanelUnderlineTab {
-                text "Properties"
-              }
-              rightPanel.PanelUnderlineTab {
-                text "Chat"
+        kit.KitPanel(placement: "right") {
+          kit.KitTabBar(spread: "icons") {
+            kit.KitTab(iconOnly: true, active: true) {
+              insert icon { i.IconFrame(size: "sm") }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon { i.IconSliders(size: "sm") }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon { i.IconMotion(size: "sm") }
+            }
+            kit.KitTab(iconOnly: true) {
+              insert icon { i.IconSparkles(size: "sm") }
+            }
+            insert trailing {
+              a.KitIconButton(size: "xs", tone: "ghost") {
+                i.IconPanelRight(size: "xs")
               }
             }
           }
 
-          div inspectorPreview {
-            style {
-              display: flex
-              flexDirection: column
-              gap: theme.space03
-              padding: theme.space04
+          inp.KitSection {
+            insert title {
+              a.KitText(role: "micro", tone: "faint") { text "VARIANTS" }
             }
+            insert actions {
+              a.KitIconButton(size: "xs", tone: "ghost") {
+                i.IconPlus(size: "xs")
+              }
+            }
+            inp.KitInput {
+              insert leading { a.KitDot(tone: "accent") }
+              text "Base"
+              insert trailing { i.IconChevronDown(size: "xs") }
+            }
+          }
 
-            insp.InspectorSectionHeader {
-              insert title {
-                text "Layout & Frame"
+          inp.KitSection {
+            insert title {
+              a.KitText(role: "micro", tone: "faint") { text "LAYOUT" }
+            }
+            inp.KitFieldRow(provenance: "local") {
+              insert label { text "Width" }
+              inp.KitInput {
+                text "1440"
+                insert trailing { a.KitText(role: "small", tone: "muted") { text "px" } }
               }
             }
-            insp.InspectorControlRow {
-              insert label {
-                text "Width"
-              }
-              insert value {
-                text "1440px"
-              }
-            }
-            insp.InspectorControlRow {
-              insert label {
-                text "Height"
-              }
-              insert value {
-                text "900px"
+            inp.KitFieldRow(provenance: "local") {
+              insert label { text "Height" }
+              inp.KitInput {
+                text "900"
+                insert trailing { a.KitText(role: "small", tone: "muted") { text "px" } }
               }
             }
-            insp.InspectorSectionHeader {
-              insert title {
-                text "Style"
+            inp.KitFieldRow(provenance: "variable") {
+              insert label { text "Gap" }
+              inp.KitInput(pill: true) {
+                a.KitTokenPill {
+                  insert name { text "space6" }
+                }
+                insert trailing { a.KitText(role: "small", tone: "muted") { text "14" } }
               }
             }
-            insp.InspectorControlRow {
-              insert label {
-                text "Background"
+          }
+
+          inp.KitSection {
+            insert title {
+              a.KitText(role: "micro", tone: "faint") { text "FILL" }
+            }
+            inp.KitFieldRow(provenance: "variable") {
+              insert label { text "Surface" }
+              inp.KitInput(pill: true) {
+                a.KitTokenPill {
+                  insert leading { a.KitSwatch(tone: "panel") }
+                  insert name { text "bgPanel" }
+                }
               }
-              insert value {
-                text "theme.bg"
-              }
+            }
+          }
+
+          inp.KitCollapsedSection {
+            insert title {
+              a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Border" }
+            }
+          }
+
+          inp.KitCollapsedSection {
+            insert title {
+              a.KitText(role: "caption", tone: "secondary", weight: "medium") { text "Shadow" }
             }
           }
         }
@@ -320,22 +328,18 @@ public component StudioPreviewArtboard {
       div previewHudWrap {
         style {
           position: absolute
-          top: theme.space04
+          bottom: kt.space6
           left: 50%
           transform: translateX(-50%)
           zIndex: 40
         }
-        preview.PreviewHudBar {
-          preview.PreviewViewportGroup {
-            preview.PreviewViewportPill(active: true) {
-              text "Desktop"
-            }
-            preview.PreviewViewportPill {
-              text "Mobile"
-            }
+        kit.KitFloatingPill {
+          a.KitSegmentBar {
+            a.KitSegmentItem(active: true) { text "Web" }
+            a.KitSegmentItem { text "SwiftUI" }
+            a.KitSegmentItem { text "Compose" }
           }
-          preview.PreviewSep
-          preview.PreviewExitBtn {
+          a.KitButton(tone: "solid", size: "xs", shape: "pill") {
             text "Exit Preview"
           }
         }

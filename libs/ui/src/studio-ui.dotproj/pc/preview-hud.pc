@@ -20,21 +20,19 @@ public component PreviewHudBar {
       display: inline-flex
       alignItems: center
       gap: 6px
-      padding: { x: theme.space03, y: 5px }
+      height: theme.controlLg
+      padding: { x: theme.space03, y: 0 }
       radius: theme.radiusPill
-      border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: theme.glass
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgPill
       backdropFilter: blur(20px)
-      shadow: { x: 0, y: 12px, blur: 34px, color: rgba(0, 0, 0, 0.55) }
-      color: theme.ink
+      shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
+      color: theme.inkPrimary
       font: { size: theme.textXs }
       transition: opacity 240ms ease
     }
-    style variant theme.light {
-      shadow: { x: 0, y: 8px, blur: 24px, color: rgba(15, 23, 42, 0.12) }
-    }
     style variant dimmed {
-      opacity: 0.28
+      opacity: 0.34
     }
     style variant hovered {
       opacity: 1
@@ -44,18 +42,17 @@ public component PreviewHudBar {
       style {
         display: inline-flex
         alignItems: center
-        gap: 5px
-        padding: { right: theme.space02, left: 3px }
+        gap: 6px
+        padding: { right: theme.space02, left: 4px }
         font: { size: 11px, weight: 550 }
-        color: #a7f3d0
+        color: theme.inkPrimary
       }
       span dot {
         style {
           width: 6px
           height: 6px
           radius: theme.radiusPill
-          background: #34d399
-          shadow: { x: 0, y: 0, blur: 8px, color: rgba(52, 211, 153, 0.8) }
+          background: theme.live
         }
       }
       span liveText {
@@ -237,17 +234,17 @@ public component PreviewLaunchBtn {
       height: 24px
       padding: { x: 9px, y: 0 }
       radius: theme.radiusPill
-      border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.36) }
-      background: rgba(110, 231, 183, 0.12)
-      color: theme.canvasGreen
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      background: theme.accentSoft
+      color: theme.accent
       font: { family: inherit, size: 11px, weight: 540 }
       cursor: pointer
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease
     }
     style variant hovered {
-      background: rgba(110, 231, 183, 0.22)
-      border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.48) }
-      color: theme.canvasGreen
+      background: theme.accentSoftHover
+      border: { width: 1px, style: solid, color: theme.accentBorderStrong }
+      color: theme.accent
     }
     slot icon
     slot children {

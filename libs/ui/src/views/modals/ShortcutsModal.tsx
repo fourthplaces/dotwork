@@ -1,4 +1,5 @@
 import { Modal } from '../../primitives/Modal.tsx';
+import { KitText } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
 import { ShortcutRow } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
 
 export type ShortcutDisplayItem = {
@@ -31,7 +32,9 @@ export function ShortcutsModal(props: ShortcutsModalProps) {
       <div className="dw-shortcuts-grid" data-testid="shortcuts-modal-body">
         {Array.from(byCategory.entries()).map(([category, items]) => (
           <div key={category} className="dw-shortcuts-group">
-            <div className="dw-shortcuts-group-title">{category}</div>
+            <KitText role="micro" tone="faint" root={{ style: { textTransform: 'uppercase', letterSpacing: '0.06em' } }}>
+              {category}
+            </KitText>
             <div className="dw-shortcuts-list">
               {items.map((item) => (
                 <ShortcutRow

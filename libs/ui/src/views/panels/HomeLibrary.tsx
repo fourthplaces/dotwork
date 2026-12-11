@@ -6,7 +6,8 @@ import {
   HomeLibraryShell,
   ProjectCard,
 } from '../../studio-ui.dotproj/pc/board-home.pc.tsx';
-import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
+import { KitButton } from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import { IconPlus } from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 
 export type HomeProjectCard = {
   id: string;
@@ -84,9 +85,14 @@ export function HomeLibrary(props: {
       <HomeLibraryHead
         title="Dotwork"
         actions={
-          <PillButton tone="primary" root={{ onClick: props.onNewProject }}>
-            + New
-          </PillButton>
+          <KitButton
+            tone="solid"
+            size="md"
+            icon={<IconPlus size="xs" />}
+            root={{ onClick: props.onNewProject }}
+          >
+            New
+          </KitButton>
         }
       />
 

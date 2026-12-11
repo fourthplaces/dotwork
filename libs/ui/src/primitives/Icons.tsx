@@ -1,4 +1,13 @@
 /* Minimal 1.5px stroke monochrome SVG icons (no emojis or uneven Unicode glyphs) */
+import {
+  IconBox as KitIconBox,
+  IconFrame as KitIconFrame,
+  IconImage as KitIconImage,
+  IconMotion as KitIconMotion,
+  IconPointer as KitIconPointer,
+  IconSparkles as KitIconSparkles,
+  IconType as KitIconType,
+} from '../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 
 export function IconPlay() {
   return (
@@ -239,17 +248,9 @@ export function IconCanvasTool({ icon }: { icon?: string }) {
   switch (key) {
     case 'select':
     case 'pointer':
-      return (
-        <svg {...base}>
-          <path d="M3.5 2.4l8.8 5.2-3.9.9-1.9 3.6-3-9.7z" />
-        </svg>
-      );
+      return <KitIconPointer size="sm" root={{ 'data-icon': `tool-${key || 'generic'}` }} />;
     case 'frame':
-      return (
-        <svg {...base}>
-          <path d="M5 2v12M11 2v12M2 5h12M2 11h12" />
-        </svg>
-      );
+      return <KitIconFrame size="sm" root={{ 'data-icon': `tool-${key || 'generic'}` }} />;
     case 'card':
     case 'stack':
       return (
@@ -268,27 +269,13 @@ export function IconCanvasTool({ icon }: { icon?: string }) {
     case 'box':
     case 'rect':
     case 'rectangle':
-      return (
-        <svg {...base}>
-          <rect x="2.7" y="3.2" width="10.6" height="9.6" rx="1.8" />
-        </svg>
-      );
+      return <KitIconBox size="sm" root={{ 'data-icon': `tool-${key || 'generic'}` }} />;
     case 'text':
     case 'type':
-      return (
-        <svg {...base}>
-          <path d="M3.5 4.2V3h9v1.2M8 3v10M5.8 13h4.4" />
-        </svg>
-      );
+      return <KitIconType size="sm" root={{ 'data-icon': `tool-${key || 'generic'}` }} />;
     case 'image':
     case 'photo':
-      return (
-        <svg {...base}>
-          <rect x="2.4" y="2.8" width="11.2" height="10.4" rx="2" />
-          <circle cx="6" cy="6.2" r="1" fill="currentColor" stroke="none" />
-          <path d="M3.2 11.4l2.9-3 2.1 2 1.8-1.8 2.8 2.8" />
-        </svg>
-      );
+      return <KitIconImage size="sm" root={{ 'data-icon': `tool-${key || 'generic'}` }} />;
     case 'icon':
     case 'symbol':
       return (
@@ -370,39 +357,14 @@ export function IconCanvasTool({ icon }: { icon?: string }) {
 /** Semantic monochrome stroke icons for Studio's Unified Morphing Control Bar lenses. */
 export function IconDockLens({ icon }: { icon?: string }) {
   const key = (icon ?? '').trim().toLowerCase();
-  const base = {
-    width: 15,
-    height: 15,
-    viewBox: '0 0 16 16',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.45,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-    'aria-hidden': true,
-    'data-lens-icon': key || 'custom',
-  };
 
   switch (key) {
     case 'canvas':
-      return (
-        <svg {...base}>
-          <path d="M4.5 2.5v11M11.5 2.5v11M2.5 4.5h11M2.5 11.5h11" />
-        </svg>
-      );
+      return <KitIconFrame size="sm" root={{ 'data-lens-icon': 'canvas' }} />;
     case 'animate':
-      return (
-        <svg {...base}>
-          <path d="M2.2 8h2.6M11.2 8h2.6" />
-          <path d="M8 4.4L11.2 8 8 11.6 4.8 8 8 4.4z" />
-        </svg>
-      );
+      return <KitIconMotion size="sm" root={{ 'data-lens-icon': 'animate' }} />;
     case 'direct':
-      return (
-        <svg {...base}>
-          <path d="M8 2.2l1.35 4.05L13.4 7.6l-4.05 1.35L8 13l-1.35-4.05L2.6 7.6l4.05-1.35L8 2.2z" />
-        </svg>
-      );
+      return <KitIconSparkles size="sm" root={{ 'data-lens-icon': 'direct' }} />;
     default:
       return <IconCanvasTool icon={icon} />;
   }

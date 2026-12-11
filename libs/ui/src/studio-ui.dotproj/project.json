@@ -14,6 +14,41 @@
       "active": true
     },
     {
+      "id": "kit-atoms",
+      "path": "kit-atoms.pc",
+      "target": "html",
+      "label": "Kit · Atoms",
+      "active": false
+    },
+    {
+      "id": "kit-inputs",
+      "path": "kit-inputs.pc",
+      "target": "html",
+      "label": "Kit · Inputs & Sections",
+      "active": false
+    },
+    {
+      "id": "kit-chrome",
+      "path": "kit-chrome.pc",
+      "target": "html",
+      "label": "Kit · Shell, Panels & Overlays",
+      "active": false
+    },
+    {
+      "id": "kit-chat",
+      "path": "kit-chat.pc",
+      "target": "html",
+      "label": "Kit · AI Chat & Drafts",
+      "active": false
+    },
+    {
+      "id": "kit-icons",
+      "path": "kit-icons.pc",
+      "target": "html",
+      "label": "Kit · Icons (51 Lucide)",
+      "active": false
+    },
+    {
       "id": "studio-workspace",
       "path": "studio-workspace.pc",
       "target": "html",

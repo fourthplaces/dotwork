@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, DragEvent, ReactNode } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, DragEvent, MutableRefObject, ReactNode } from 'react';
+import { useTypingPresence } from '../../primitives/useTypingPresence.ts';
 import type {
   InspectorControlValue,
   InspectorSection,
@@ -14,16 +15,28 @@ import {
   IconCheck,
   IconClose,
   IconExpand,
-  IconPanelRight,
   IconPlus,
 } from '../../primitives/Icons.tsx';
 import { InspectorView } from './InspectorView.tsx';
 import type { SaveColorTokenRequest, SaveColorTokenResult } from './ColorPickerControl.tsx';
 import { InspectorEmptyState } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 import {
-  PanelTabsHead,
-  PanelUnderlineTab,
-} from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
+  KitIconButton,
+} from '../../studio-ui.dotproj/pc/kit-atoms.pc.tsx';
+import {
+  KitTab,
+  KitTabBar,
+} from '../../studio-ui.dotproj/pc/kit-chrome.pc.tsx';
+import {
+  KitAgentMessage,
+  KitUserMessage,
+} from '../../studio-ui.dotproj/pc/kit-chat.pc.tsx';
+import {
+  IconPalette,
+  IconPanelRight,
+  IconSliders,
+  IconSparkles,
+} from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import {
   QueuedMessageCard,
   QueuedMessageTray,
@@ -113,6 +126,44 @@ export type LiveChatOptionsProps = {
   onDismiss: () => void;
 };
 
+export type SwarmRunModeView =
+  | 'auto'
+  | 'divide_and_conquer'
+  | 'separate_versions'
+  | 'explore_variations';
+
+export type SwarmVariationAxisView = 'layout' | 'style' | 'creative';
+
+export type SwarmRunSettingsView = {
+  mode: SwarmRunModeView;
+  count: number;
+  variationAxis: SwarmVariationAxisView;
+  workerModels: string[];
+  experimentBold: boolean;
+};
+
+export type SwarmModelOptionView = {
+  id: string;
+  provider: string;
+  model: string;
+  label: string;
+  tier: string;
+};
+
+export type ActiveSwarmWorkerView = {
+  workerId: string;
+  name: string;
+  model?: string | null;
+  status: 'running' | 'committed' | 'cancelled' | 'failed';
+  elapsedMs?: number;
+};
+
+export type ActiveSwarmView = {
+  runId: string;
+  mode: string;
+  workers: ActiveSwarmWorkerView[];
+};
+
 export type RightPanelTab = 'design' | 'properties' | 'chat';
 
 export type RightDesignerPanelProps = {
@@ -136,6 +187,13 @@ export type RightDesignerPanelProps = {
   onRemoveQueuedMessage?: (queueId: string) => void;
   onSteerQueuedMessage?: (queueId: string) => void;
   onCancelTurn?: () => void;
+  /** Active parallel Shotgun/Swarm wave for per-worker status & Stop Current controls. */
+  activeSwarm?: ActiveSwarmView | null;
+  onCancelSwarmWorker?: (runId: string, workerId: string) => void;
+  /** Composer Run Settings (mode, worker count, variation axis, per-agent models, bold). */
+  runSettings?: SwarmRunSettingsView;
+  availableModels?: SwarmModelOptionView[];
+  onUpdateRunSettings?: (patch: Partial<SwarmRunSettingsView>) => void;
   /** Explicit composer responder mode (`auto | built-in | external-agent | room-only`). */
   responderMode?: 'auto' | 'built-in' | 'external-agent' | 'room-only';
   /** Honest transport status badge (e.g. "Claude · live-push" or "Built-in Fast" or "Room · queued"). */
@@ -314,19 +372,316 @@ const CHAT_STARTER_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
   },
 ];
 
-export function RightDesignerPanel(props: RightDesignerPanelProps) {
+type ChatComposerHandle = {
+  getDraft: () => string;
+  clear: () => void;
+  appendText: (text: string) => void;
+  focus: () => void;
+};
+
+/**
+ * Isolated Chat composer leaf so typing in the right-panel chat box never
+ * re-renders the 1,800-line `RightDesignerPanel`, past messages, or markdown parsing.
+ */
+const ChatDraftComposer = memo(function ChatDraftComposer(props: {
+  handleRef: MutableRefObject<ChatComposerHandle | null>;
+  feedbackMode: boolean;
+  isBusy: boolean;
+  hasProjectSources: boolean;
+  hasPendingAttachments: boolean;
+  onSubmitDraft: (rawDraft: string) => boolean;
+  onComposerTyping?: (typing: boolean) => void;
+  onAttachClick: () => void;
+  runSettings?: SwarmRunSettingsView;
+  availableModels?: SwarmModelOptionView[];
+  onUpdateRunSettings?: (patch: Partial<SwarmRunSettingsView>) => void;
+  runSettingsOpen: boolean;
+  onToggleRunSettings: () => void;
+  onCloseRunSettings: () => void;
+  hasFeedbackAction: boolean;
+  onToggleFeedbackMode: () => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const draftRef = useRef('');
+  draftRef.current = draft;
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const notifyTyping = useTypingPresence(props.onComposerTyping);
+
+  props.handleRef.current = {
+    getDraft: () => draftRef.current,
+    clear: () => {
+      draftRef.current = '';
+      setDraft('');
+      notifyTyping(false);
+    },
+    appendText: (text: string) => {
+      setDraft((prev) => {
+        const next = prev.trim() ? `${prev.trim()}\n${text}` : text;
+        draftRef.current = next;
+        return next;
+      });
+    },
+    focus: () => {
+      textareaRef.current?.focus();
+    },
+  };
+
+  const canSend = draft.trim().length > 0 || props.hasPendingAttachments;
+  const handleSubmit = () => {
+    if (!canSend) return;
+    if (props.onSubmitDraft(draftRef.current)) {
+      draftRef.current = '';
+      setDraft('');
+      notifyTyping(false);
+    }
+  };
+
+  return (
+    <div className={`dw-composer-card${props.feedbackMode ? ' dw-composer-card--feedback' : ''}`}>
+      <textarea
+        ref={textareaRef}
+        value={draft}
+        rows={2}
+        placeholder={
+          props.feedbackMode
+            ? 'Describe what to refine in Dotwork (sent to your dev agent)…'
+            : props.isBusy
+              ? 'Queue a follow-up while agent works… (Enter to queue)'
+              : props.hasProjectSources
+                ? 'Refine motion, paint an element, or re-render…'
+                : 'Ask Dotwork to edit, animate, or paint…'
+        }
+        onChange={(e) => {
+          const next = e.target.value;
+          draftRef.current = next;
+          setDraft(next);
+          notifyTyping(next.trim().length > 0);
+        }}
+        onBlur={() => notifyTyping(false)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            handleSubmit();
+          }
+        }}
+      />
+      {props.runSettingsOpen && props.runSettings && props.onUpdateRunSettings ? (
+        <div className="dw-run-settings-popover" data-testid="chat-run-settings-popover">
+          <div className="dw-run-settings-head">
+            <span>Run settings</span>
+            <button
+              type="button"
+              className="dw-run-settings-close"
+              onClick={props.onCloseRunSettings}
+              aria-label="Close run settings"
+            >
+              ×
+            </button>
+          </div>
+          <div className="dw-run-settings-seg" role="group" aria-label="Swarm mode">
+            {(
+              [
+                ['auto', 'Auto'],
+                ['divide_and_conquer', 'Divide'],
+                ['separate_versions', 'Versions'],
+                ['explore_variations', 'Variations'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                data-testid={`run-mode-${val}`}
+                className={`dw-run-settings-seg-btn${
+                  props.runSettings!.mode === val ? ' dw-run-settings-seg-btn--active' : ''
+                }`}
+                onClick={() => props.onUpdateRunSettings?.({ mode: val })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {props.runSettings.mode !== 'auto' ? (
+            <div className="dw-run-settings-row">
+              <span className="dw-run-settings-label">
+                {props.runSettings.mode === 'explore_variations' ? 'Frames' : 'Agents'}
+              </span>
+              <div className="dw-run-settings-counts">
+                {[2, 3, 4, 5, 6].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    data-testid={`run-count-${n}`}
+                    className={`dw-run-settings-count-btn${
+                      props.runSettings!.count === n
+                        ? ' dw-run-settings-count-btn--active'
+                        : ''
+                    }`}
+                    onClick={() => props.onUpdateRunSettings?.({ count: n })}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {props.runSettings.mode === 'explore_variations' ? (
+            <div className="dw-run-settings-row">
+              <span className="dw-run-settings-label">Axis</span>
+              <div className="dw-run-settings-seg" role="group" aria-label="Variation axis">
+                {(
+                  [
+                    ['layout', 'Layout'],
+                    ['style', 'Style'],
+                    ['creative', 'Creative'],
+                  ] as const
+                ).map(([axis, label]) => (
+                  <button
+                    key={axis}
+                    type="button"
+                    data-testid={`run-axis-${axis}`}
+                    className={`dw-run-settings-seg-btn${
+                      props.runSettings!.variationAxis === axis
+                        ? ' dw-run-settings-seg-btn--active'
+                        : ''
+                    }`}
+                    onClick={() => props.onUpdateRunSettings?.({ variationAxis: axis })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {props.runSettings.mode === 'separate_versions' &&
+          props.availableModels &&
+          props.availableModels.length > 0 ? (
+            <div className="dw-run-settings-models">
+              <div className="dw-run-settings-row">
+                <span className="dw-run-settings-label">Per-agent models</span>
+                {props.runSettings.workerModels.some((m) => m.length > 0) ? (
+                  <button
+                    type="button"
+                    className="dw-run-settings-reset"
+                    onClick={() => props.onUpdateRunSettings?.({ workerModels: [] })}
+                  >
+                    Reset
+                  </button>
+                ) : null}
+              </div>
+              {Array.from({ length: Math.min(6, Math.max(2, props.runSettings.count)) }).map(
+                (_, idx) => (
+                  <label key={idx} className="dw-run-settings-model-row">
+                    <span>Agent {idx + 1}</span>
+                    <select
+                      data-testid={`run-model-${idx}`}
+                      value={props.runSettings!.workerModels[idx] ?? ''}
+                      onChange={(e) => {
+                        const next = [...(props.runSettings!.workerModels ?? [])];
+                        next[idx] = e.target.value;
+                        props.onUpdateRunSettings?.({ workerModels: next });
+                      }}
+                    >
+                      <option value="">Default fast model</option>
+                      {props.availableModels!.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ),
+              )}
+            </div>
+          ) : null}
+          <label className="dw-run-settings-check">
+            <input
+              type="checkbox"
+              data-testid="run-experiment-bold"
+              checked={props.runSettings.experimentBold}
+              onChange={(e) =>
+                props.onUpdateRunSettings?.({ experimentBold: e.target.checked })
+              }
+            />
+            <span>Experiment &amp; surprise me</span>
+          </label>
+        </div>
+      ) : null}
+      <div className="dw-composer-foot">
+        <button
+          type="button"
+          className="dw-attach-btn"
+          title="Attach reference image or PDF"
+          data-testid="chat-attach-btn"
+          onClick={props.onAttachClick}
+        >
+          <IconPlus />
+        </button>
+        {props.runSettings && props.onUpdateRunSettings ? (
+          <button
+            type="button"
+            className={`dw-feedback-toggle-btn${
+              props.runSettingsOpen ||
+              props.runSettings.mode !== 'auto' ||
+              props.runSettings.experimentBold
+                ? ' dw-feedback-toggle-btn--active'
+                : ''
+            }`}
+            title="Parallel swarm & variation run settings"
+            data-testid="chat-run-settings-toggle"
+            onClick={props.onToggleRunSettings}
+          >
+            {props.runSettings.mode === 'divide_and_conquer'
+              ? `${props.runSettings.count}× Divide`
+              : props.runSettings.mode === 'separate_versions'
+                ? `${props.runSettings.count}× Versions`
+                : props.runSettings.mode === 'explore_variations'
+                  ? `${props.runSettings.count}× ${props.runSettings.variationAxis}`
+                  : props.runSettings.experimentBold
+                    ? 'Swarm · Bold'
+                    : 'Swarm'}
+          </button>
+        ) : null}
+        {props.hasFeedbackAction ? (
+          <button
+            type="button"
+            className={`dw-feedback-toggle-btn${props.feedbackMode ? ' dw-feedback-toggle-btn--active' : ''}`}
+            title="Send feedback to your sidecar dev agent or GitHub"
+            data-testid="chat-feedback-toggle"
+            onClick={props.onToggleFeedbackMode}
+          >
+            Feedback
+          </button>
+        ) : null}
+        <span className="dw-composer-hint">
+          ↵ {props.feedbackMode ? 'Send feedback' : props.isBusy ? 'Queue' : 'Send'}
+        </span>
+        <IconButton
+          title={props.feedbackMode ? 'Send feedback' : props.isBusy ? 'Queue draft message' : 'Send'}
+          variant="ivory"
+          size="sm"
+          disabled={!canSend}
+          onClick={handleSubmit}
+        >
+          <IconArrowUp />
+        </IconButton>
+      </div>
+    </div>
+  );
+});
+
+function RightDesignerPanelInner(props: RightDesignerPanelProps) {
   const activeTab: RightPanelTab =
     props.hideChat && props.activeTab === 'chat' ? 'design' : props.activeTab;
-  const [draft, setDraft] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const [feedbackMode, setFeedbackMode] = useState(false);
   const [feedbackGithub, setFeedbackGithub] = useState(false);
   const [feedbackContext, setFeedbackContext] = useState<string | null>(null);
   const [feedbackSentNote, setFeedbackSentNote] = useState<string | null>(null);
+  const [runSettingsOpen, setRunSettingsOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
-  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerHandleRef = useRef<ChatComposerHandle | null>(null);
 
   useEffect(() => {
     if (activeTab === 'chat') {
@@ -515,18 +870,16 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
   };
 
   const isBusy = Boolean(props.workingPhase || props.agentBusy);
-  const canSend = draft.trim().length > 0 || props.pendingAttachments.length > 0;
 
-  const submit = () => {
-    if (!canSend) return;
-    const raw = draft.trim();
+  const submitDraftText = (rawDraft: string): boolean => {
+    const raw = rawDraft.trim();
+    if (!raw && props.pendingAttachments.length === 0) return false;
     const isSlashFeedback = /^\/feedback\b/i.test(raw);
     if ((feedbackMode || isSlashFeedback) && props.onSendFeedback) {
       const msg = isSlashFeedback ? raw.replace(/^\/feedback\s*/i, '').trim() : raw;
-      if (!msg) return;
+      if (!msg) return false;
       const ctx = feedbackContext ?? undefined;
       const gh = feedbackGithub;
-      setDraft('');
       setFeedbackMode(false);
       setFeedbackContext(null);
       setFeedbackSentNote('Sending feedback…');
@@ -541,7 +894,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
         setFeedbackSentNote(`Feedback delivered to sidecar${ghLabel}`);
         setTimeout(() => setFeedbackSentNote(null), 3500);
       });
-      return;
+      return true;
     }
     const clean = raw || props.pendingAttachments.map((a) => a.name).join(', ');
     if (isBusy && props.onQueueMessage) {
@@ -549,7 +902,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
     } else {
       props.onSendMessage(clean);
     }
-    setDraft('');
+    return true;
   };
 
   const propertiesSections = props.propertiesSections ?? [];
@@ -559,58 +912,66 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
   return (
     <>
       <FloatingPanel side="right" ariaLabel={ariaLabel} width={props.width} onResize={props.onResize}>
-        <PanelTabsHead
-          tabs={
-            <>
-              <PanelUnderlineTab
-                active={activeTab === 'design'}
-                root={{
-                  role: 'tab',
-                  'aria-selected': activeTab === 'design',
-                  'data-testid': 'tab-design',
-                  onClick: () => props.onSelectTab('design'),
-                }}
-              >
-                Design
-              </PanelUnderlineTab>
-              <PanelUnderlineTab
-                active={activeTab === 'properties'}
-                root={{
-                  role: 'tab',
-                  'aria-selected': activeTab === 'properties',
-                  'data-testid': 'tab-properties',
-                  onClick: () => props.onSelectTab('properties'),
-                }}
-              >
-                Properties
-              </PanelUnderlineTab>
-              {props.hideChat ? null : (
-                <PanelUnderlineTab
-                  active={activeTab === 'chat'}
-                  root={{
-                    role: 'tab',
-                    'aria-selected': activeTab === 'chat',
-                    'data-testid': 'tab-chat',
-                    onClick: () => props.onSelectTab('chat'),
-                  }}
-                >
-                  Chat
-                </PanelUnderlineTab>
-              )}
-            </>
-          }
-          actions={
-            <button
-              type="button"
-              className="dw-panel-collapse"
-              title="Hide panel (⌘])"
-              data-testid="toggle-right-panel"
-              onClick={props.onToggleOpen}
+        <KitTabBar
+          spread="icons"
+          root={{ role: 'tablist', 'aria-label': 'Inspector tabs' }}
+          trailing={
+            <KitIconButton
+              size="xs"
+              tone="ghost"
+              root={{
+                title: 'Hide panel (⌘])',
+                'aria-label': 'Hide panel',
+                'data-testid': 'toggle-right-panel',
+                onClick: props.onToggleOpen,
+              }}
             >
               <IconPanelRight />
-            </button>
+            </KitIconButton>
           }
-        />
+        >
+          <KitTab
+            active={activeTab === 'design'}
+            iconOnly
+            icon={<IconPalette size="sm" />}
+            root={{
+              role: 'tab',
+              title: 'Design',
+              'aria-label': 'Design',
+              'aria-selected': activeTab === 'design',
+              'data-testid': 'tab-design',
+              onClick: () => props.onSelectTab('design'),
+            }}
+          />
+          <KitTab
+            active={activeTab === 'properties'}
+            iconOnly
+            icon={<IconSliders size="sm" />}
+            root={{
+              role: 'tab',
+              title: 'Properties',
+              'aria-label': 'Properties',
+              'aria-selected': activeTab === 'properties',
+              'data-testid': 'tab-properties',
+              onClick: () => props.onSelectTab('properties'),
+            }}
+          />
+          {props.hideChat ? null : (
+            <KitTab
+              active={activeTab === 'chat'}
+              iconOnly
+              icon={<IconSparkles size="sm" />}
+              root={{
+                role: 'tab',
+                title: 'Chat',
+                'aria-label': 'Chat',
+                'aria-selected': activeTab === 'chat',
+                'data-testid': 'tab-chat',
+                onClick: () => props.onSelectTab('chat'),
+              }}
+            />
+          )}
+        </KitTabBar>
 
         {activeTab !== 'chat' && props.diagnosticsBanner ? (
           <div style={{ padding: '8px 10px 0 10px', flexShrink: 0 }}>
@@ -620,8 +981,12 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
 
         {activeTab === 'design' ? (
           <div className="dw-design-body">
+            {props.statesSection ? (
+              <div style={{ flexShrink: 0, position: 'relative', zIndex: 12 }}>
+                {props.statesSection}
+              </div>
+            ) : null}
             <div className="dw-design-scroll">
-              {props.statesSection}
               {props.inspectorSections.length > 0 ? (
                 <InspectorView
                   sections={props.inspectorSections}
@@ -636,10 +1001,9 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                 />
               ) : !props.dialsFooter ? (
                 <InspectorEmptyState root={{ 'data-testid': 'design-tab-empty' }}>
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.48, marginBottom: 4 }} aria-hidden="true">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M12 8v4l2.5 2.5" />
-                  </svg>
+                  <span style={{ opacity: 0.5, marginBottom: 4, display: 'inline-flex' }}>
+                    <IconPalette size="md" />
+                  </span>
                   <span style={{ fontWeight: 560, color: 'var(--dw-ink, var(--dw-prose))' }}>
                     {propertiesSections.length > 0 ? 'Component properties available' : 'No visual styles'}
                   </span>
@@ -686,9 +1050,9 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
               propertiesSections.length === 0 &&
               !props.propertiesFooter ? (
                 <InspectorEmptyState root={{ 'data-testid': 'properties-tab-empty' }}>
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.48, marginBottom: 4 }} aria-hidden="true">
-                    <path d="M4 7h16M4 12h10M4 17h13" />
-                  </svg>
+                  <span style={{ opacity: 0.5, marginBottom: 4, display: 'inline-flex' }}>
+                    <IconSliders size="md" />
+                  </span>
                   <span style={{ fontWeight: 560, color: 'var(--dw-ink, var(--dw-prose))' }}>No properties</span>
                   <span style={{ fontSize: 11, opacity: 0.72, maxWidth: 210, lineHeight: 1.45 }}>
                     No component properties, inputs, or attributes on this selection.
@@ -793,12 +1157,12 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                       disabled={Boolean(props.workingPhase)}
                       title="Re-render from scratch using original sources"
                       onClick={() => {
-                        const clean = draft.trim();
+                        const clean = (composerHandleRef.current?.getDraft() ?? '').trim();
                         const prompt = clean
                           ? `Re-render from scratch: ${clean}`
                           : 'Re-render from scratch';
                         props.onResynthesizeFromSources?.(prompt);
-                        setDraft('');
+                        composerHandleRef.current?.clear();
                       }}
                     >
                       Re-render
@@ -842,47 +1206,51 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
 
           {props.messages.map((m, msgIdx) => (
             <div key={m.id} className="dw-turn">
-              <div className="dw-msg-user">
-                {m.attachments && m.attachments.length > 0 ? (
-                  <div className="dw-msg-attachments">
-                    {m.attachments.map((att) =>
-                      att.kind === 'pdf' ? (
-                        <div key={att.id} className="dw-msg-file">
-                          {att.name}
-                        </div>
-                      ) : (
-                        <div key={att.id} className="dw-media-wrap">
-                          <img
-                            src={att.url}
-                            alt={att.name}
-                            title="Expand"
-                            className="dw-msg-img dw-media-clickable"
-                            onClick={() =>
-                              setLightbox({
-                                items: [{ url: att.url, label: att.name, isSketch: true }],
-                                index: 0,
-                              })
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="dw-expand-btn"
-                            title="Expand"
-                            aria-label={`Expand ${att.name}`}
-                            onClick={() =>
-                              setLightbox({
-                                items: [{ url: att.url, label: att.name, isSketch: true }],
-                                index: 0,
-                              })
-                            }
-                          >
-                            <IconExpand />
-                          </button>
-                        </div>
-                      ),
-                    )}
-                  </div>
-                ) : null}
+              <KitUserMessage
+                root={{ className: 'dw-msg-user' }}
+                attachment={
+                  m.attachments && m.attachments.length > 0 ? (
+                    <div className="dw-msg-attachments">
+                      {m.attachments.map((att) =>
+                        att.kind === 'pdf' ? (
+                          <div key={att.id} className="dw-msg-file">
+                            {att.name}
+                          </div>
+                        ) : (
+                          <div key={att.id} className="dw-media-wrap">
+                            <img
+                              src={att.url}
+                              alt={att.name}
+                              title="Expand"
+                              className="dw-msg-img dw-media-clickable"
+                              onClick={() =>
+                                setLightbox({
+                                  items: [{ url: att.url, label: att.name, isSketch: true }],
+                                  index: 0,
+                                })
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="dw-expand-btn"
+                              title="Expand"
+                              aria-label={`Expand ${att.name}`}
+                              onClick={() =>
+                                setLightbox({
+                                  items: [{ url: att.url, label: att.name, isSketch: true }],
+                                  index: 0,
+                                })
+                              }
+                            >
+                              <IconExpand />
+                            </button>
+                          </div>
+                        ),
+                      )}
+                    </div>
+                  ) : null
+                }
+              >
                 {m.text ? <div className="dw-msg-user-text">{m.text}</div> : null}
                 <EntryRichBody
                   entryId={m.id}
@@ -904,38 +1272,43 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                     Flag
                   </button>
                 </div>
-              </div>
+              </KitUserMessage>
 
               {m.replies.map((r, replyIdx) => {
                 const isLatestReply =
                   msgIdx === props.messages.length - 1 && replyIdx === m.replies.length - 1;
                 return (
-                <div key={r.id} className="dw-msg-ai">
-                  {r.agentSteps && r.agentSteps.length > 0 ? (
-                    <details className="dw-activity-rail" data-testid="chat-agent-steps">
-                      <summary className="dw-activity-summary">
-                        <span className="dw-activity-spark" aria-hidden="true" />
-                        <span className="dw-activity-summary-text">
-                          {summarizeStepTrail(r.agentSteps)}
-                        </span>
-                        <span className="dw-activity-chevron" aria-hidden="true">›</span>
-                      </summary>
-                      <div className="dw-activity-timeline">
-                        {r.agentSteps.map((st) => (
-                          <div
-                            key={`${st.step}:${st.action}`}
-                            className={`dw-activity-item${st.ok ? '' : ' dw-activity-item--err'}`}
-                          >
-                            <span className="dw-activity-node" aria-hidden="true" />
-                            <span className="dw-activity-label">{st.label}</span>
-                            {st.detail ? (
-                              <span className="dw-activity-detail">{st.detail}</span>
-                            ) : null}
-                          </div>
-                        ))}
-                      </div>
-                    </details>
-                  ) : null}
+                <KitAgentMessage
+                  key={r.id}
+                  root={{ className: 'dw-msg-ai' }}
+                  sender={
+                    r.agentSteps && r.agentSteps.length > 0 ? (
+                      <details className="dw-activity-rail" data-testid="chat-agent-steps">
+                        <summary className="dw-activity-summary">
+                          <span className="dw-activity-spark" aria-hidden="true" />
+                          <span className="dw-activity-summary-text">
+                            {summarizeStepTrail(r.agentSteps)}
+                          </span>
+                          <span className="dw-activity-chevron" aria-hidden="true">›</span>
+                        </summary>
+                        <div className="dw-activity-timeline">
+                          {r.agentSteps.map((st) => (
+                            <div
+                              key={`${st.step}:${st.action}`}
+                              className={`dw-activity-item${st.ok ? '' : ' dw-activity-item--err'}`}
+                            >
+                              <span className="dw-activity-node" aria-hidden="true" />
+                              <span className="dw-activity-label">{st.label}</span>
+                              {st.detail ? (
+                                <span className="dw-activity-detail">{st.detail}</span>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    ) : null
+                  }
+                >
                   {r.text ? <div className="dw-msg-ai-text">{renderCleanProse(r.text)}</div> : null}
                   <EntryRichBody
                     entryId={r.id}
@@ -1087,7 +1460,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                       ))}
                     </div>
                   ) : null}
-                </div>
+                </KitAgentMessage>
                 );
               })}
             </div>
@@ -1161,28 +1534,65 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </div>
           ) : null}
 
-          {props.workingPhase ? (
+          {props.workingPhase || (props.activeSwarm && props.activeSwarm.workers.length > 0) ? (
             <div className="dw-live-working" data-testid="live-agent-steps">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <MotesSpinner
                   label={
-                    props.liveAgentSteps && props.liveAgentSteps.length > 0
-                      ? `${props.liveAgentSteps[props.liveAgentSteps.length - 1]!.label}…`
-                      : PHASE_COPY[props.workingPhase]
+                    props.activeSwarm && props.activeSwarm.workers.length > 0
+                      ? `${
+                          props.activeSwarm.workers.filter((w) => w.status === 'running').length
+                        }/${props.activeSwarm.workers.length} swarm agents active…`
+                      : props.liveAgentSteps && props.liveAgentSteps.length > 0
+                        ? `${props.liveAgentSteps[props.liveAgentSteps.length - 1]!.label}…`
+                        : PHASE_COPY[props.workingPhase ?? 'drafting']
                   }
                 />
                 {props.onCancelTurn ? (
                   <RoomActionBtn
                     root={{
-                      title: 'Stop current agent turn',
+                      title:
+                        props.activeSwarm && props.activeSwarm.workers.length > 1
+                          ? 'Stop all active swarm agents'
+                          : 'Stop current agent turn',
                       'data-testid': 'chat-stop-turn',
                       onClick: props.onCancelTurn,
                     }}
                   >
-                    Stop
+                    {props.activeSwarm && props.activeSwarm.workers.length > 1 ? 'Stop all' : 'Stop'}
                   </RoomActionBtn>
                 ) : null}
               </div>
+              {props.activeSwarm && props.activeSwarm.workers.length > 0 ? (
+                <div className="dw-swarm-workers" data-testid="live-swarm-workers">
+                  {props.activeSwarm.workers.map((w) => (
+                    <div
+                      key={w.workerId}
+                      className={`dw-swarm-worker-row dw-swarm-worker-row--${w.status}`}
+                      data-testid={`swarm-worker-${w.workerId}`}
+                    >
+                      <span className="dw-swarm-worker-dot" aria-hidden="true" />
+                      <span className="dw-swarm-worker-name">{w.name}</span>
+                      {w.model ? <span className="dw-swarm-worker-model">{w.model}</span> : null}
+                      {w.status === 'running' && props.onCancelSwarmWorker ? (
+                        <button
+                          type="button"
+                          className="dw-swarm-worker-stop"
+                          title={`Stop ${w.name}`}
+                          data-testid={`swarm-stop-worker-${w.workerId}`}
+                          onClick={() =>
+                            props.onCancelSwarmWorker?.(props.activeSwarm!.runId, w.workerId)
+                          }
+                        >
+                          ×
+                        </button>
+                      ) : (
+                        <span className="dw-swarm-worker-status">{w.status}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
               {props.liveAgentSteps && props.liveAgentSteps.length > 0 ? (
                 <div className="dw-activity-timeline dw-activity-timeline--live">
                   {props.liveAgentSteps.map((st) => (
@@ -1515,9 +1925,9 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                           root={{
                             title: 'Edit draft in composer',
                             onClick: () => {
-                              setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${qm.text}` : qm.text));
+                              composerHandleRef.current?.appendText(qm.text);
                               props.onRemoveQueuedMessage?.(qm.id);
-                              requestAnimationFrame(() => composerInputRef.current?.focus());
+                              requestAnimationFrame(() => composerHandleRef.current?.focus());
                             },
                           }}
                         >
@@ -1544,67 +1954,24 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </QueuedMessageTray>
           ) : null}
 
-          <div className={`dw-composer-card${feedbackMode ? ' dw-composer-card--feedback' : ''}`}>
-            <textarea
-              ref={composerInputRef}
-              value={draft}
-              rows={2}
-              placeholder={
-                feedbackMode
-                  ? 'Describe what to refine in Dotwork (sent to your dev agent)…'
-                  : isBusy
-                    ? 'Queue a follow-up while agent works… (Enter to queue)'
-                    : props.projectSources && props.projectSources.length > 0
-                      ? 'Refine motion, paint an element, or re-render…'
-                      : 'Ask Dotwork to edit, animate, or paint…'
-              }
-              onChange={(e) => {
-                const next = e.target.value;
-                setDraft(next);
-                props.onComposerTyping?.(next.trim().length > 0);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-            />
-            <div className="dw-composer-foot">
-              <button
-                type="button"
-                className="dw-attach-btn"
-                title="Attach reference image or PDF"
-                data-testid="chat-attach-btn"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <IconPlus />
-              </button>
-              {props.onSendFeedback ? (
-                <button
-                  type="button"
-                  className={`dw-feedback-toggle-btn${feedbackMode ? ' dw-feedback-toggle-btn--active' : ''}`}
-                  title="Send feedback to your sidecar dev agent or GitHub"
-                  data-testid="chat-feedback-toggle"
-                  onClick={() => setFeedbackMode((v) => !v)}
-                >
-                  Feedback
-                </button>
-              ) : null}
-              <span className="dw-composer-hint">
-                ↵ {feedbackMode ? 'Send feedback' : isBusy ? 'Queue' : 'Send'}
-              </span>
-              <IconButton
-                title={feedbackMode ? 'Send feedback' : isBusy ? 'Queue draft message' : 'Send'}
-                variant="ivory"
-                size="sm"
-                disabled={!canSend}
-                onClick={submit}
-              >
-                <IconArrowUp />
-              </IconButton>
-            </div>
-          </div>
+          <ChatDraftComposer
+            handleRef={composerHandleRef}
+            feedbackMode={feedbackMode}
+            isBusy={isBusy}
+            hasProjectSources={Boolean(props.projectSources && props.projectSources.length > 0)}
+            hasPendingAttachments={props.pendingAttachments.length > 0}
+            onSubmitDraft={submitDraftText}
+            onComposerTyping={props.onComposerTyping}
+            onAttachClick={() => fileInputRef.current?.click()}
+            runSettings={props.runSettings}
+            availableModels={props.availableModels}
+            onUpdateRunSettings={props.onUpdateRunSettings}
+            runSettingsOpen={runSettingsOpen}
+            onToggleRunSettings={() => setRunSettingsOpen((v) => !v)}
+            onCloseRunSettings={() => setRunSettingsOpen(false)}
+            hasFeedbackAction={Boolean(props.onSendFeedback)}
+            onToggleFeedbackMode={() => setFeedbackMode((v) => !v)}
+          />
         </div>
           </>
         )}
@@ -1614,3 +1981,5 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
     </>
   );
 }
+
+export const RightDesignerPanel = memo(RightDesignerPanelInner);

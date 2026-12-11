@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import type {
   CanvasToolSpec,
   ControlBarLensSpec,
@@ -9,12 +9,22 @@ import type {
 } from '@dotwork/stage-protocol';
 import {
   IconCanvasTool,
-  IconComment,
   IconDockLens,
-  IconMinus,
-  IconPencil,
-  IconPlus,
 } from '../../primitives/Icons.tsx';
+import {
+  IconCheck,
+  IconClose,
+  IconComment,
+  IconMinus,
+  IconPause,
+  IconPencil,
+  IconPlay,
+  IconPlus,
+  IconRepeat,
+  IconSend,
+  IconTrash,
+  IconUndo,
+} from '../../studio-ui.dotproj/pc/kit-icons.pc.tsx';
 import {
   StageToolBtn,
   StageToolSep,
@@ -125,14 +135,141 @@ export type StageChromeProps = {
   onTimelineEdit?: (command: TimelineEditCommand) => void;
   /** Switch between multiple named timelines on the active component/scope (e.g. parallel blends). */
   onSelectTimeline?: (timelineId: string) => void;
+  /** Optional pre-rendered zoom pill slot so high-frequency zoom readouts stay isolated from StageChrome. */
+  zoomControlsSlot?: ReactNode;
   /** Optional contextual tray (e.g. AI Variations or live synthesis progress) docked natively inside the bottom bar shell. */
   trayContent?: ReactNode;
 };
 
-export function StageChrome(props: StageChromeProps) {
+export function StageZoomGroup(props: {
+  zoomPercent: number;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+}) {
+  return (
+    <div className="dw-zoom-group" role="group" aria-label="Zoom">
+      <button
+        type="button"
+        className="dw-zoom-step"
+        title="Zoom out (⌘-)"
+        data-testid="zoom-out"
+        onClick={props.onZoomOut}
+      >
+        <IconMinus />
+      </button>
+      <button
+        type="button"
+        className="dw-zoom-pct"
+        title="Reset zoom (⌘0)"
+        data-testid="zoom-pct"
+        onClick={props.onZoomReset}
+      >
+        {`${props.zoomPercent}%`}
+      </button>
+      <button
+        type="button"
+        className="dw-zoom-step"
+        title="Zoom in (⌘+)"
+        data-testid="zoom-in"
+        onClick={props.onZoomIn}
+      >
+        <IconPlus />
+      </button>
+    </div>
+  );
+}
+
+const DirectPromptMainRow = memo(function DirectPromptMainRow(props: {
+  inputRef: MutableRefObject<HTMLInputElement | null>;
+  draftRef: MutableRefObject<string>;
+  clearDraftRef: MutableRefObject<(() => void) | null>;
+  busy?: boolean;
+  hasDoodleStrokes?: boolean;
+  doodleActive?: boolean;
+  doodleColor?: string;
+  targetLabel?: string | null;
+  onOpenDoodle: () => void;
+  onCollapseAndPin: () => void;
+  onEscapeClose: () => void;
+}) {
+  const [directDraft, setDirectDraft] = useState('');
+  props.draftRef.current = directDraft;
+  props.clearDraftRef.current = () => {
+    props.draftRef.current = '';
+    setDirectDraft('');
+  };
+
+  return (
+    <div className="dw-morph-island-main">
+      <input
+        ref={props.inputRef}
+        type="text"
+        className="dw-direct-input"
+        value={directDraft}
+        disabled={props.busy}
+        placeholder={
+          props.hasDoodleStrokes
+            ? props.targetLabel
+              ? `Annotate your doodle for "${props.targetLabel}"…`
+              : 'Annotate your doodle…'
+            : props.targetLabel
+              ? `Direct "${props.targetLabel}"…`
+              : 'Direct this canvas…'
+        }
+        aria-label="Direct selection with AI"
+        data-testid="stage-direct-input"
+        onChange={(e) => {
+          props.draftRef.current = e.target.value;
+          setDirectDraft(e.target.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            props.onEscapeClose();
+          }
+        }}
+      />
+      <button
+        type="button"
+        className={`dw-direct-pin-btn${props.doodleActive ? ' dw-direct-pin-btn--active' : ''}`}
+        style={props.doodleActive && props.doodleColor ? { color: props.doodleColor } : undefined}
+        title={props.doodleActive ? 'Stop sketching' : 'Sketch on canvas for AI'}
+        aria-label="Sketch on canvas"
+        aria-pressed={Boolean(props.doodleActive)}
+        data-testid="stage-direct-doodle-btn"
+        onClick={props.onOpenDoodle}
+      >
+        <IconPencil />
+      </button>
+      <button
+        type="button"
+        className="dw-direct-pin-btn"
+        title="Drop a spatial pin on canvas (C)"
+        aria-label="Drop comment pin"
+        data-testid="stage-direct-pin-btn"
+        onClick={props.onCollapseAndPin}
+      >
+        <IconComment />
+      </button>
+      <button
+        type="submit"
+        className="dw-direct-send"
+        disabled={props.busy || (!directDraft.trim() && !props.hasDoodleStrokes)}
+        title="Send to AI Designer (Enter)"
+        data-testid="stage-direct-submit"
+      >
+        {props.busy ? '…' : <IconSend size="xs" />}
+      </button>
+    </div>
+  );
+});
+
+function StageChromeInner(props: StageChromeProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [localDockLens, setLocalDockLens] = useState<string | null>(null);
-  const [directDraft, setDirectDraft] = useState('');
+  const directDraftRef = useRef('');
+  const clearDirectDraftRef = useRef<(() => void) | null>(null);
   const directInputRef = useRef<HTMLInputElement | null>(null);
   const lastFocusNonceRef = useRef(props.directPromptFocusNonce ?? 0);
   const prevDoodleCountRef = useRef(props.doodleStrokeCount ?? 0);
@@ -322,7 +459,7 @@ export function StageChrome(props: StageChromeProps) {
       if (e.key === 'Escape') {
         e.stopPropagation();
         e.stopImmediatePropagation?.();
-        if (props.doodleActive && directDraft.trim().length > 0) {
+        if (props.doodleActive && directDraftRef.current.trim().length > 0) {
           props.onOpenDoodle();
           return;
         }
@@ -339,7 +476,7 @@ export function StageChrome(props: StageChromeProps) {
         (e.metaKey || e.ctrlKey) &&
         !e.shiftKey &&
         e.key.toLowerCase() === 'z' &&
-        directDraft.length === 0
+        directDraftRef.current.length === 0
       ) {
         e.preventDefault();
         e.stopPropagation();
@@ -351,7 +488,6 @@ export function StageChrome(props: StageChromeProps) {
   }, [
     activeLens,
     directOpen,
-    directDraft,
     props.doodleActive,
     props.doodleStrokeCount,
     props.onOpenDoodle,
@@ -362,8 +498,8 @@ export function StageChrome(props: StageChromeProps) {
     props.onSelectTimelineItem,
   ]);
 
-  const submitDirect = () => {
-    const trimmed = directDraft.trim();
+  const submitDirect = (draftText: string): boolean => {
+    const trimmed = draftText.trim();
     const text =
       trimmed ||
       (props.hasDoodleStrokes
@@ -371,13 +507,13 @@ export function StageChrome(props: StageChromeProps) {
           ? 'Follow the motion arrows sketched on the canvas.'
           : 'Apply the sketch annotations drawn on the canvas.'
         : '');
-    if (!text || !props.onSubmitDirectPrompt || props.directPromptBusy) return;
+    if (!text || !props.onSubmitDirectPrompt || props.directPromptBusy) return false;
     props.onSubmitDirectPrompt(text);
-    setDirectDraft('');
     setDockLens(null);
     if (props.doodleActive) {
       props.onOpenDoodle();
     }
+    return true;
   };
 
   const isLoading = Boolean(props.loadingText);
@@ -567,7 +703,9 @@ export function StageChrome(props: StageChromeProps) {
                   data-testid="stage-direct-prompt"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    submitDirect();
+                    if (submitDirect(directDraftRef.current)) {
+                      clearDirectDraftRef.current?.();
+                    }
                   }}
                 >
                   <div className="dw-morph-island-top">
@@ -597,7 +735,7 @@ export function StageChrome(props: StageChromeProps) {
                                 props.onUndoDoodle?.();
                               }}
                             >
-                              ↩
+                              <IconUndo size="xs" />
                             </button>
                           ) : null}
                           {props.onClearDoodles ? (
@@ -612,7 +750,7 @@ export function StageChrome(props: StageChromeProps) {
                                 props.onClearDoodles?.();
                               }}
                             >
-                              ×
+                              <IconTrash size="xs" />
                             </button>
                           ) : null}
                         </span>
@@ -679,14 +817,14 @@ export function StageChrome(props: StageChromeProps) {
                           aria-label="Doodle ink colors"
                         >
                           {[
-                            { hex: '#6ee7b7', label: 'Emerald ink' },
-                            { hex: '#7dd3fc', label: 'Sky ink' },
-                            { hex: '#fcd34d', label: 'Amber ink' },
-                            { hex: '#f472b6', label: 'Rose ink' },
-                            { hex: '#f8fafc', label: 'Chalk ink' },
+                            { hex: '#85aed1', label: 'Slate blue ink' },
+                            { hex: '#c2ade0', label: 'Violet ink' },
+                            { hex: '#eef2f6', label: 'Chalk ink' },
+                            { hex: '#6ec49c', label: 'Mint ink' },
+                            { hex: '#d8b577', label: 'Ochre ink' },
                           ].map((sw) => {
                             const selected =
-                              (props.doodleColor || '#6ee7b7').toLowerCase() === sw.hex.toLowerCase();
+                              (props.doodleColor || '#85aed1').toLowerCase() === sw.hex.toLowerCase();
                             return (
                               <button
                                 key={sw.hex}
@@ -747,74 +885,31 @@ export function StageChrome(props: StageChromeProps) {
                           if (props.doodleActive) props.onOpenDoodle();
                         }}
                       >
-                        {props.doodleActive ? 'Done' : 'Esc'}
+                        {props.doodleActive ? <IconCheck size="xs" /> : <IconClose size="xs" />}
                       </button>
                     </div>
                   </div>
 
-                  <div className="dw-morph-island-main">
-                    <input
-                      ref={directInputRef}
-                      type="text"
-                      className="dw-direct-input"
-                      value={directDraft}
-                      disabled={props.directPromptBusy}
-                      placeholder={
-                        props.hasDoodleStrokes
-                          ? props.directPromptTargetLabel
-                            ? `Annotate your doodle for "${props.directPromptTargetLabel}"…`
-                            : 'Annotate your doodle…'
-                          : props.directPromptTargetLabel
-                            ? `Direct "${props.directPromptTargetLabel}"…`
-                            : 'Direct this canvas…'
-                      }
-                      aria-label="Direct selection with AI"
-                      data-testid="stage-direct-input"
-                      onChange={(e) => setDirectDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          e.stopPropagation();
-                          setDockLens(null);
-                          if (props.doodleActive) props.onOpenDoodle();
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className={`dw-direct-pin-btn${props.doodleActive ? ' dw-direct-pin-btn--active' : ''}`}
-                      style={props.doodleActive && props.doodleColor ? { color: props.doodleColor } : undefined}
-                      title={props.doodleActive ? 'Stop sketching' : 'Sketch on canvas for AI'}
-                      aria-label="Sketch on canvas"
-                      aria-pressed={Boolean(props.doodleActive)}
-                      data-testid="stage-direct-doodle-btn"
-                      onClick={props.onOpenDoodle}
-                    >
-                      <IconPencil />
-                    </button>
-                    <button
-                      type="button"
-                      className="dw-direct-pin-btn"
-                      title="Drop a spatial pin on canvas (C)"
-                      aria-label="Drop comment pin"
-                      data-testid="stage-direct-pin-btn"
-                      onClick={() => {
-                        setDockLens(null);
-                        if (props.doodleActive) props.onOpenDoodle();
-                        props.onToggleCommentMode();
-                      }}
-                    >
-                      <IconComment />
-                    </button>
-                    <button
-                      type="submit"
-                      className="dw-direct-send"
-                      disabled={props.directPromptBusy || (!directDraft.trim() && !props.hasDoodleStrokes)}
-                      title="Send to AI Designer (Enter)"
-                      data-testid="stage-direct-submit"
-                    >
-                      {props.directPromptBusy ? '…' : '↵'}
-                    </button>
-                  </div>
+                  <DirectPromptMainRow
+                    inputRef={directInputRef}
+                    draftRef={directDraftRef}
+                    clearDraftRef={clearDirectDraftRef}
+                    busy={props.directPromptBusy}
+                    hasDoodleStrokes={props.hasDoodleStrokes}
+                    doodleActive={props.doodleActive}
+                    doodleColor={props.doodleColor}
+                    targetLabel={props.directPromptTargetLabel}
+                    onOpenDoodle={props.onOpenDoodle}
+                    onCollapseAndPin={() => {
+                      setDockLens(null);
+                      if (props.doodleActive) props.onOpenDoodle();
+                      props.onToggleCommentMode();
+                    }}
+                    onEscapeClose={() => {
+                      setDockLens(null);
+                      if (props.doodleActive) props.onOpenDoodle();
+                    }}
+                  />
                 </form>
               );
             }
@@ -841,12 +936,6 @@ export function StageChrome(props: StageChromeProps) {
                   : currentLoopMode === 'pingpong'
                     ? 'once'
                     : 'loop';
-              const loopLabel =
-                currentLoopMode === 'pingpong'
-                  ? '⇄ Ping'
-                  : currentLoopMode === 'once'
-                    ? '→ Once'
-                    : '↻ Loop';
               const allKeyframes = props.timeline.keyframes ?? [];
               const activeSourceSet = new Set<string>([
                 ...(props.timelineCapability?.activeSourceIds ?? []),
@@ -1008,7 +1097,10 @@ export function StageChrome(props: StageChromeProps) {
                             })
                           }
                         >
-                          {loopLabel}
+                          <IconRepeat size="xs" />
+                          {currentLoopMode !== 'loop' ? (
+                            <span style={{ marginLeft: 3 }}>{currentLoopMode === 'pingpong' ? '⇄' : '1×'}</span>
+                          ) : null}
                         </button>
                       ) : null}
                       <span className="dw-timeline-readout" data-testid="timeline-readout">
@@ -1022,7 +1114,7 @@ export function StageChrome(props: StageChromeProps) {
                         data-testid="dock-collapse-btn"
                         onClick={() => selectLens(null)}
                       >
-                        Esc
+                        <IconClose size="xs" />
                       </button>
                     </div>
                   </div>
@@ -1038,14 +1130,9 @@ export function StageChrome(props: StageChromeProps) {
                       onClick={props.onToggleTimelinePlay}
                     >
                       {props.timelinePlaying ? (
-                        <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-                          <rect x="2.2" y="1.8" width="2.7" height="8.4" rx="0.9" />
-                          <rect x="7.1" y="1.8" width="2.7" height="8.4" rx="0.9" />
-                        </svg>
+                        <IconPause size="xs" />
                       ) : (
-                        <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-                          <path d="M3.2 2.1c0-.62.68-1 1.2-.67l5.8 3.9a.78.78 0 0 1 0 1.34l-5.8 3.9c-.52.34-1.2-.05-1.2-.67V2.1z" />
-                        </svg>
+                        <IconPlay size="xs" />
                       )}
                     </button>
 
@@ -1306,35 +1393,14 @@ export function StageChrome(props: StageChromeProps) {
                     <StageToolSep root={{ 'aria-hidden': true }} />
                   ) : null}
 
-                  <div className="dw-zoom-group" role="group" aria-label="Zoom">
-                    <button
-                      type="button"
-                      className="dw-zoom-step"
-                      title="Zoom out (⌘-)"
-                      data-testid="zoom-out"
-                      onClick={props.onZoomOut}
-                    >
-                      <IconMinus />
-                    </button>
-                    <button
-                      type="button"
-                      className="dw-zoom-pct"
-                      title="Reset zoom (⌘0)"
-                      data-testid="zoom-pct"
-                      onClick={props.onZoomReset}
-                    >
-                      {zoomPct}
-                    </button>
-                    <button
-                      type="button"
-                      className="dw-zoom-step"
-                      title="Zoom in (⌘+)"
-                      data-testid="zoom-in"
-                      onClick={props.onZoomIn}
-                    >
-                      <IconPlus />
-                    </button>
-                  </div>
+                  {props.zoomControlsSlot ?? (
+                    <StageZoomGroup
+                      zoomPercent={Math.round(props.zoom * 100)}
+                      onZoomIn={props.onZoomIn}
+                      onZoomOut={props.onZoomOut}
+                      onZoomReset={props.onZoomReset}
+                    />
+                  )}
 
                   {props.dotCount > 0 ? (
                     <>
@@ -1355,3 +1421,5 @@ export function StageChrome(props: StageChromeProps) {
     </>
   );
 }
+
+export const StageChrome = memo(StageChromeInner);
