@@ -118,40 +118,50 @@ async function startSsePush(baseUrl) {
   if (process.env.DOTWORK_AUTH_TOKEN) {
     headers.Authorization = `Bearer ${process.env.DOTWORK_AUTH_TOKEN}`;
   }
-  try {
-    const res = await fetch(endpoint, { headers, signal: abortController.signal });
-    if (!res.ok || !res.body) return;
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    while (!abortController.signal.aborted) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf('\n')) !== -1) {
-        const line = buf.slice(0, idx).trim();
-        buf = buf.slice(idx + 1);
-        if (!line.startsWith('data:')) continue;
-        try {
-          const notif = JSON.parse(line.slice(5).trim());
-          if (notif && notif.method === 'notifications/dotwork/inbox') {
-            const ev = notif.params || {};
-            emitFresh([
-              {
-                id: `${ev.sessionId || 'session'}:${ev.eventType || 'inbox'}:${ev.rev ?? Date.now()}`,
-                source: 'mcp-sse',
-                ...ev,
-              },
-            ]);
+  let backoffMs = 250;
+  while (!abortController.signal.aborted) {
+    try {
+      const res = await fetch(endpoint, { headers, signal: abortController.signal });
+      if (!res.ok || !res.body) {
+        if (res.status === 401 || res.status === 403 || res.status === 405) return;
+      } else {
+        backoffMs = 250;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        while (!abortController.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf('\n')) !== -1) {
+            const line = buf.slice(0, idx).trim();
+            buf = buf.slice(idx + 1);
+            if (!line.startsWith('data:')) continue;
+            try {
+              const notif = JSON.parse(line.slice(5).trim());
+              if (notif && notif.method === 'notifications/dotwork/inbox') {
+                const ev = notif.params || {};
+                emitFresh([
+                  {
+                    id: `${ev.sessionId || 'session'}:${ev.eventType || 'inbox'}:${ev.rev ?? Date.now()}`,
+                    source: 'mcp-sse',
+                    ...ev,
+                  },
+                ]);
+              }
+            } catch {
+              // ignore keepalive / non-JSON frame
+            }
           }
-        } catch {
-          // ignore keepalive / non-JSON frame
         }
       }
+    } catch {
+      // Server offline or restarting; reconnect with bounded backoff while fs.watch stays live.
     }
-  } catch {
-    // Server offline or closed; OS fs.watch continues cleanly.
+    if (abortController.signal.aborted) return;
+    await new Promise((r) => setTimeout(r, backoffMs));
+    backoffMs = Math.min(backoffMs * 2, 4000);
   }
 }
 

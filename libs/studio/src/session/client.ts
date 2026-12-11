@@ -870,19 +870,38 @@ export class DotworkSessionClient {
   }
 
   private variationPreviewTimer: ReturnType<typeof setTimeout> | null = null;
+  private variationPreviewWaiters: Array<{
+    resolve: (snap: StudioSessionSnapshot) => void;
+    reject: (err: unknown) => void;
+  }> = [];
 
   async previewVariation(variationId: string | null): Promise<StudioSessionSnapshot> {
     if (this.variationPreviewTimer) {
       clearTimeout(this.variationPreviewTimer);
       this.variationPreviewTimer = null;
     }
+    const flush = (id: string | null) => {
+      const waiters = this.variationPreviewWaiters;
+      this.variationPreviewWaiters = [];
+      return this.dispatch('variations.preview', { variationId: id }, 'designer').then(
+        (snap) => {
+          for (const w of waiters) w.resolve(snap);
+          return snap;
+        },
+        (err) => {
+          for (const w of waiters) w.reject(err);
+          throw err;
+        },
+      );
+    };
     if (variationId === null) {
-      return this.dispatch('variations.preview', { variationId: null }, 'designer');
+      return flush(null);
     }
     return new Promise((resolve, reject) => {
+      this.variationPreviewWaiters.push({ resolve, reject });
       this.variationPreviewTimer = setTimeout(() => {
         this.variationPreviewTimer = null;
-        this.dispatch('variations.preview', { variationId }, 'designer').then(resolve, reject);
+        void flush(variationId).catch(() => {});
       }, 60);
     });
   }
