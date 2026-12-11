@@ -1,0 +1,831 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+
+/**
+ * Clean-Room Modular Primitives & Expressive Input System.
+ * 100% bound to `tokens.pc` — zero hardcoded colors; automatically adapts across
+ * Obsidian Quiet (Base), Warm Atelier (`t.atelier`), Paper Daylight (`t.daylight`), and `t.compact`.
+ *
+ * Distilled from Paperclip's `ASTInput` into 4 calm, expressive input primitives:
+ *   1. Expressive Value Input  — scrubbable number + inline muted unit, OR Token/Prop Pill
+ *   2. Expressive Color Input  — swatch + Token Pill OR hex + inline opacity chip
+ *   3. Expressive Choice Pill  — compact selector with live Hover-Peek
+ *   4. Compact Compound Row    — clean visual Border / Shadow / Gradient summary (no raw syntax)
+ */
+
+// ============================================================================
+// 0. SHARED LAYOUT & SURFACE MIXINS
+// ============================================================================
+
+public style rowBetween {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  radius: t.radiusSm
+}
+
+public style inlineRow {
+  display: inline-flex
+  alignItems: center
+  gap: t.space2
+  minWidth: 0
+}
+
+public style flexControl {
+  display: flex
+  alignItems: center
+  gap: t.space2
+  flex: 1
+  minWidth: 0
+}
+
+public style popoverCard {
+  display: flex
+  flexDirection: column
+  gap: t.space3
+  width: 248px
+  padding: t.space4
+  radius: t.radiusLg
+  border: { width: 1px, style: solid, color: t.borderStrong }
+  background: t.bgOverlayGlass
+  backdropFilter: "blur(24px)"
+  shadow: { x: 0, y: 14px, blur: 34px, color: t.shadowColor }
+  color: t.inkPrimary
+}
+
+style popoverRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: { x: t.space3, y: t.space2 }
+  radius: t.radiusSm
+}
+
+style measureBar {
+  height: 6px
+  radius: t.radiusXs
+}
+
+// ============================================================================
+// 1. TYPOGRAPHY & CORE INTERACTIVE ATOMS
+// ============================================================================
+
+public component Text {
+  variant role = body | micro | caption | callout | title | headline | mono
+  variant tone = primary | secondary | muted | faint | accent | local | remote | component | success | danger
+  variant weight = regular | medium | semibold
+
+  render span root {
+    style {
+      font: { family: t.fontSans, size: t.textBody, weight: 400 }
+      lineHeight: 1.4
+      color: t.inkPrimary
+    }
+    style variant micro {
+      font: { size: t.textMicro, weight: 600, letterSpacing: 0.05em }
+      lineHeight: 1.3
+      textTransform: uppercase
+    }
+    style variant caption { font: { size: t.textCaption }; lineHeight: 1.35 }
+    style variant callout { font: { size: t.textCallout } }
+    style variant title { font: { size: t.textTitle, weight: 600, letterSpacing: -0.015em }; lineHeight: 1.3 }
+    style variant headline { font: { size: t.textHeadline, weight: 600, letterSpacing: -0.02em }; lineHeight: 1.2 }
+    style variant mono { font: { family: t.fontMono, size: t.textCaption }; lineHeight: 1.35 }
+
+    style variant secondary { color: t.inkSecondary }
+    style variant muted { color: t.inkMuted }
+    style variant faint { color: t.inkFaint }
+    style variant accent { color: t.accent }
+    style variant local { color: t.local }
+    style variant remote { color: t.remote }
+    style variant component { color: t.component }
+    style variant success { color: t.success }
+    style variant danger { color: t.danger }
+
+    style variant medium { font: { weight: 500 } }
+    style variant semibold { font: { weight: 600 } }
+
+    slot children { text "Label" }
+  }
+}
+
+public component Button {
+  variant tone = subtle | solid | accent | ghost | danger
+  variant size = sm | xs | md
+  variant shape = rounded | pill
+
+  render button root(type: "button") {
+    style extends inlineRow {
+      justifyContent: center
+      height: t.controlSm
+      padding: { x: t.space4, y: 0 }
+      radius: t.radiusSm
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgControl
+      color: t.inkPrimary
+      font: { family: t.fontSans, size: t.textCaption, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant solid {
+      background: t.solidFill
+      border: { width: 1px, style: solid, color: t.solidFill }
+      color: t.inkOnSolid
+      font: { weight: 600 }
+    }
+    style variant accent {
+      background: t.accentSoft
+      border: { width: 1px, style: solid, color: t.accentBorder }
+      color: t.accent
+      font: { weight: 600 }
+    }
+    style variant ghost {
+      background: transparent
+      border: { width: 1px, style: solid, color: transparent }
+      color: t.inkSecondary
+    }
+    style variant danger {
+      background: t.dangerSoft
+      border: { width: 1px, style: solid, color: transparent }
+      color: t.danger
+    }
+    style variant xs { height: t.controlXs; padding: { x: t.space3, y: 0 }; font: { size: t.textMicro } }
+    style variant md { height: t.controlMd; padding: { x: t.space5, y: 0 }; radius: t.radiusMd; font: { size: t.textBody } }
+    style variant pill { radius: t.radiusPill }
+
+    slot icon
+    slot children { text "Action" }
+  }
+}
+
+public component Badge {
+  variant tone = neutral | accent | local | remote | component | success | danger
+
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space1
+      padding: { x: t.space2, y: 1px }
+      radius: t.radiusXs
+      background: t.tintHover
+      color: t.inkMuted
+      font: { family: t.fontSans, size: t.textMicro, weight: 600 }
+      lineHeight: 1.35
+      whiteSpace: nowrap
+    }
+    style variant accent { background: t.accentSoft; color: t.accent }
+    style variant local { background: t.localSoft; color: t.local }
+    style variant remote { background: t.remoteSoft; color: t.remote }
+    style variant component { background: t.componentSoft; color: t.component }
+    style variant success { background: t.successSoft; color: t.success }
+    style variant danger { background: t.dangerSoft; color: t.danger }
+
+    slot children { text "Badge" }
+  }
+}
+
+public component ProvenanceDot {
+  variant tone = accent | local | remote | component | success | muted
+
+  render span root {
+    style {
+      display: inline-block
+      width: 6px
+      height: 6px
+      radius: t.radiusPill
+      background: t.accent
+      flexShrink: 0
+    }
+    style variant local { background: t.local }
+    style variant remote { background: t.remote }
+    style variant component { background: t.component }
+    style variant success { background: t.success }
+    style variant muted { background: t.inkFaint }
+  }
+}
+
+// ============================================================================
+// 2. EXPRESSIVE INPUT PRIMITIVES (Calm, Visual-First, Zero Raw Syntax)
+// ============================================================================
+
+/**
+ * Shared Expressive Input box shell. Holds either a clean editable value + inline unit,
+ * OR transforms cleanly to display a tactile TokenRefPill / PropRefPill.
+ */
+public component InputShell {
+  variant state = idle | focused | peeking
+
+  render div root {
+    style extends rowBetween {
+      gap: t.space2
+      height: 28px
+      padding: { x: t.space3, y: 0 }
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgControl
+      color: t.inkPrimary
+      font: { family: t.fontSans, size: t.textCaption }
+      flex: 1
+      minWidth: 0
+    }
+    style variant focused {
+      border: { width: 1px, style: solid, color: t.borderFocus }
+      background: t.bgControlHover
+    }
+    style variant peeking {
+      border: { width: 1px, style: dashed, color: t.accent }
+      background: t.accentSoft
+    }
+
+    div main {
+      style extends inlineRow { flex: 1 }
+      slot children
+    }
+    slot trailing
+  }
+}
+
+/**
+ * Unmistakable Token Reference Pill (`[ ◆ radiusLg · 12px ]`).
+ * Makes wired design tokens visually distinct from raw literals at a single glance.
+ */
+public component TokenRefPill {
+  variant active
+
+  render span root {
+    style extends inlineRow {
+      height: 20px
+      padding: { x: t.space2, y: 0 }
+      radius: t.radiusXs
+      background: t.accentSoft
+      border: { width: 1px, style: solid, color: t.accentBorder }
+      color: t.accent
+      font: { family: t.fontSans, size: t.textCaption, weight: 500 }
+      whiteSpace: nowrap
+    }
+    style variant active {
+      background: t.accent
+      color: t.inkOnSolid
+    }
+
+    slot leading { span d { style { font: { size: t.textMicro } } text "◆" } }
+    slot name { text "radiusLg" }
+    slot preview
+  }
+}
+
+/**
+ * Component Prop Binding Pill (`[ ◇ prop.href ]`) — distinguishes live prop bindings.
+ */
+public component PropRefPill {
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space1
+      height: 20px
+      padding: { x: t.space2, y: 0 }
+      radius: t.radiusXs
+      background: t.componentSoft
+      border: { width: 1px, style: solid, color: t.component }
+      color: t.component
+      font: { family: t.fontSans, size: t.textCaption, weight: 500 }
+      whiteSpace: nowrap
+    }
+    span diamond { style { font: { size: t.textMicro } } text "◇" }
+    slot children { text "prop.href" }
+  }
+}
+
+/**
+ * Scrubbable number with inline muted clickable unit (`14 px` -> click `px` to flip `px / % / rem / auto`).
+ */
+public component UnitValue {
+  variant unitActive
+
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: baseline
+      gap: t.space1
+      font: { family: t.fontMono, size: t.textCaption, weight: 500 }
+      color: t.inkPrimary
+      cursor: ew-resize
+    }
+
+    slot number { text "14" }
+    span unit {
+      style {
+        color: t.inkMuted
+        font: { family: t.fontSans, size: t.textMicro, weight: 500 }
+        padding: { x: t.space1, y: 0 }
+        radius: t.radiusXs
+      }
+      style variant unitActive {
+        background: t.accentSoft
+        color: t.accent
+      }
+      slot unit { text "px" }
+    }
+  }
+}
+
+/**
+ * Inline Color or Gradient Swatch Dot used inside Expressive Color Inputs & Token Pills.
+ */
+public component SwatchDot {
+  variant kind = accent | surface | component | success | remote | danger | gradient
+
+  render span root {
+    style {
+      display: inline-block
+      width: 12px
+      height: 12px
+      radius: t.radiusXs
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.accent
+      flexShrink: 0
+    }
+    style variant surface { background: t.bgSubtle }
+    style variant component { background: t.component }
+    style variant success { background: t.success }
+    style variant remote { background: t.remote }
+    style variant danger { background: t.danger }
+    style variant gradient { background: "linear-gradient(135deg, #818cf8, #d8b4fe)" }
+  }
+}
+
+/**
+ * Compact Range Slider with optional `@sweet` recommended range band highlight.
+ */
+public component SliderTrack {
+  variant fill = low | high
+  variant sweetBand
+
+  render div root {
+    style extends flexControl { gap: t.space3 }
+
+    div track {
+      style {
+        display: flex
+        alignItems: center
+        flex: 1
+        height: 4px
+        radius: t.radiusPill
+        background: t.tintHover
+      }
+      style variant sweetBand {
+        background: t.accentSoft
+      }
+      div bar {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: flex-end
+          width: 58%
+          height: 4px
+          radius: t.radiusPill
+          background: t.accent
+        }
+        style variant low { width: 30% }
+        style variant high { width: 82% }
+
+        div thumb {
+          style {
+            width: 12px
+            height: 12px
+            radius: t.radiusPill
+            background: t.solidFill
+            border: { width: 2px, style: solid, color: t.bgChrome }
+            shadow: { x: 0, y: 2px, blur: 6px, color: t.shadowColor }
+            flexShrink: 0
+          }
+        }
+      }
+    }
+
+    slot readout {
+      UnitValue {
+        insert number { text "0.58" }
+        insert unit { text "" }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// 3. MODULAR SHELL, SEGMENTED SWITCHER, TREE ROW, RAILS & POPOVERS
+// ============================================================================
+
+public component SegmentGroup {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space1
+      padding: t.space1
+      radius: t.radiusMd
+      background: t.bgSubtle
+      border: { width: 1px, style: solid, color: t.borderSubtle }
+    }
+    slot children
+  }
+}
+
+public component SegmentTab {
+  variant active
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      gap: t.space1
+      height: 22px
+      padding: { x: t.space3, y: 0 }
+      radius: t.radiusSm
+      border: { width: 0, style: solid, color: transparent }
+      background: transparent
+      color: t.inkMuted
+      font: { family: t.fontSans, size: t.textCaption, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant active {
+      background: t.bgControlActive
+      color: t.inkPrimary
+      font: { weight: 600 }
+    }
+    slot icon
+    slot children { text "Tab" }
+  }
+}
+
+/**
+ * Shared TreeRow used across Layers, 3D Entities, and SVG Sub-layers.
+ */
+public component TreeRow {
+  variant selected
+  variant indent = none | d1 | d2
+
+  render div root {
+    style extends rowBetween {
+      height: 26px
+      padding: { x: t.space3, y: 0 }
+      color: t.inkSecondary
+      font: { family: t.fontSans, size: t.textCaption, weight: 400 }
+    }
+    style variant d1 { padding: { top: 0, right: t.space3, bottom: 0, left: t.space6 } }
+    style variant d2 { padding: { top: 0, right: t.space3, bottom: 0, left: t.space8 } }
+    style variant selected {
+      background: t.accentSoft
+      color: t.inkPrimary
+      font: { weight: 500 }
+    }
+
+    div left {
+      style extends inlineRow {}
+      slot icon { i.IconBox(size: "xs") }
+      slot label { text "Layer" }
+    }
+    div right {
+      style extends inlineRow {}
+      slot meta
+    }
+  }
+}
+
+/**
+ * Provenance-aware inspector FieldRow (Webflow / Webstudio 6-state color grammar).
+ * Click colored label -> opens OriginPopover; Option-click -> instant reset.
+ */
+public component FieldRow {
+  variant provenance = default | token | local | remote | overwritten
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: t.space3
+      width: 100%
+    }
+
+    button label(type: "button") {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: t.space1
+        width: 74px
+        flexShrink: 0
+        padding: 0
+        border: { width: 0, style: solid, color: transparent }
+        background: transparent
+        textAlign: left
+        font: { family: t.fontSans, size: t.textCaption, weight: 500 }
+        color: t.inkMuted
+        cursor: pointer
+      }
+      style variant token { color: t.accent }
+      style variant local { color: t.local }
+      style variant remote { color: t.remote }
+      style variant overwritten { color: t.component }
+
+      slot label { text "Property" }
+    }
+
+    div controlSlot {
+      style extends flexControl {}
+      slot control
+    }
+  }
+}
+
+/**
+ * Shared RailShell used identically for BOTH Left Rail and Right Rail.
+ */
+public component RailShell {
+  render aside root {
+    style {
+      display: flex
+      flexDirection: column
+      radius: t.radiusXl
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgChromeGlass
+      backdropFilter: "blur(24px) saturate(1.3)"
+      shadow: { x: 0, y: 10px, blur: 30px, color: t.shadowSubtle }
+      color: t.inkPrimary
+      overflow: hidden
+    }
+    slot children
+  }
+}
+
+/**
+ * Unified Collapsible SectionCard with Webstudio collapsed provenance summary dots.
+ */
+public component SectionCard {
+  variant collapsed
+
+  render section root {
+    style {
+      display: flex
+      flexDirection: column
+      borderBottom: { width: 1px, style: solid, color: t.borderSubtle }
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        height: 34px
+        padding: { x: t.space5, y: 0 }
+      }
+      div left {
+        style extends inlineRow {}
+        slot chevron { i.IconChevronDown(size: "xs") }
+        slot title { Text(role: "micro", tone: "muted") { text "SECTION" } }
+      }
+      div right {
+        style extends inlineRow {}
+        slot dots
+        slot actions
+      }
+    }
+
+    div body {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space3
+        padding: { top: t.space1, right: t.space5, bottom: t.space4, left: t.space5 }
+      }
+      style variant collapsed { display: none }
+      slot children
+    }
+  }
+}
+
+/**
+ * Unified L2 Floating Toolbar shell obeying the Strict 2-Bar Law.
+ */
+public component FloatingBar {
+  variant tone = neutral | follow | paused | workshop | accent
+
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space3
+      height: 40px
+      padding: { x: t.space3, y: 0 }
+      radius: t.radiusLg
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgOverlayGlass
+      backdropFilter: "blur(24px) saturate(1.35)"
+      shadow: { x: 0, y: 12px, blur: 32px, color: t.shadowColor }
+      color: t.inkPrimary
+    }
+    style variant follow { border: { width: 1px, style: solid, color: t.success } }
+    style variant paused { border: { width: 1px, style: solid, color: t.remote } }
+    style variant workshop { border: { width: 1px, style: solid, color: t.component } }
+    style variant accent { border: { width: 1px, style: solid, color: t.accentBorder } }
+
+    slot children
+  }
+}
+
+/**
+ * Shared floating Popover Surface (used by Autocomplete, Origin Inspector, and Visual Sub-Editors).
+ */
+public component PopoverSurface {
+  variant density = standard | compact
+
+  render div root {
+    style extends popoverCard {}
+    style variant compact { gap: t.space1; padding: t.space2 }
+    slot children
+  }
+}
+
+/**
+ * Smart Value Autocomplete Popover (type "8px" -> ranks `◆ space4 · 8px` first + Hover-Peek + Save Token).
+ */
+public component SmartAutocompletePopover {
+  render PopoverSurface(density: "compact") {
+    div header {
+      style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: t.space3, y: t.space1 } }
+      Text(role: "micro", tone: "muted") { text "MATCHING \"8PX\"" }
+      Badge(tone: "accent") { text "Peek on hover" }
+    }
+
+    div exactRow {
+      style extends popoverRow { background: t.accentSoft }
+      div left {
+        style extends inlineRow {}
+        div bar { style extends measureBar { width: 8px; background: t.accent } }
+        Text(role: "caption", tone: "accent", weight: "semibold") { text "◆ space4" }
+      }
+      Text(role: "mono", tone: "accent") { text "8px  ↵" }
+    }
+
+    div nearRow {
+      style extends popoverRow {}
+      div left {
+        style extends inlineRow {}
+        div bar { style extends measureBar { width: 12px; background: t.inkMuted } }
+        Text(role: "caption", tone: "secondary") { text "◆ space5" }
+      }
+      Text(role: "mono", tone: "faint") { text "12px" }
+    }
+
+    div propRow {
+      style extends popoverRow {}
+      PropRefPill { text "prop.gap" }
+      Text(role: "micro", tone: "faint") { text "PROP" }
+    }
+
+    div sep { style { height: 1px; background: t.borderSubtle; margin: { x: 0, y: t.space1 } } }
+
+    div rawRow {
+      style extends popoverRow {}
+      Text(role: "caption", tone: "secondary") { text "Keep raw 8px" }
+      Text(role: "caption", tone: "accent", weight: "medium") { text "+ Save token" }
+    }
+  }
+}
+
+/**
+ * Clickable Label Origin Popover (cascade chain + live computed value + Option-click Reset).
+ */
+public component OriginPopover {
+  render PopoverSurface {
+    div head {
+      style { display: flex; alignItems: center; justifyContent: space-between }
+      div titleL {
+        style extends inlineRow {}
+        ProvenanceDot(tone: "local")
+        Text(role: "caption", weight: "semibold") { text "Corner Radius" }
+      }
+      Badge(tone: "local") { text "Local · Hover" }
+    }
+
+    div chain {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space2
+        padding: t.space3
+        radius: t.radiusSm
+        background: t.bgSubtle
+        border: { width: 1px, style: solid, color: t.borderSubtle }
+      }
+      div c1 {
+        style { display: flex; justifyContent: space-between }
+        Text(role: "caption", tone: "local", weight: "medium") { text "This node · Hover" }
+        Text(role: "mono", tone: "primary") { text "16px" }
+      }
+      div c2 {
+        style { display: flex; justifyContent: space-between }
+        Text(role: "caption", tone: "remote") { text "extends cardBase" }
+        Text(role: "mono", tone: "faint") { text "12px" }
+      }
+      div c3 {
+        style { display: flex; justifyContent: space-between }
+        Text(role: "caption", tone: "muted") { text "Computed" }
+        Text(role: "mono", tone: "muted") { text "16px" }
+      }
+    }
+
+    div actions {
+      style { display: flex; alignItems: center; justifyContent: space-between; gap: t.space2 }
+      Button(tone: "ghost", size: "xs") { text "⌥ Reset (→ 12px)" }
+      Button(tone: "accent", size: "xs") { text "Save Token" }
+    }
+  }
+}
+
+/**
+ * Inline Unit Switcher Popover summoned by clicking a muted unit (`px ↔ rem ↔ % ↔ auto`).
+ */
+public component UnitSwitcherPopover {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space1
+      padding: t.space2
+      radius: t.radiusMd
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgOverlayGlass
+      backdropFilter: "blur(20px)"
+      shadow: { x: 0, y: 10px, blur: 24px, color: t.shadowColor }
+    }
+    Badge(tone: "accent") { text "px" }
+    Badge { text "rem" }
+    Badge { text "%" }
+    Badge { text "vw" }
+    Badge { text "auto" }
+  }
+}
+
+/**
+ * Calm Visual Shadow Popover opened by clicking a compact Shadow summary chip.
+ */
+public component ShadowVisualPopover {
+  render PopoverSurface {
+    div head {
+      style { display: flex; alignItems: center; justifyContent: space-between }
+      Text(role: "caption", weight: "semibold") { text "Drop Shadow" }
+      Badge(tone: "accent") { text "Visual Editor" }
+    }
+
+    div grid {
+      style { display: grid; gridTemplateColumns: "1fr 1fr"; gap: t.space2 }
+      InputShell {
+        Text(role: "micro", tone: "faint") { text "X" }
+        UnitValue {
+          insert number { text "0" }
+          insert unit { text "px" }
+        }
+      }
+      InputShell {
+        Text(role: "micro", tone: "faint") { text "Y" }
+        UnitValue {
+          insert number { text "12" }
+          insert unit { text "px" }
+        }
+      }
+      InputShell {
+        Text(role: "micro", tone: "faint") { text "BLUR" }
+        UnitValue {
+          insert number { text "32" }
+          insert unit { text "px" }
+        }
+      }
+      InputShell {
+        Text(role: "micro", tone: "faint") { text "SPREAD" }
+        UnitValue {
+          insert number { text "0" }
+          insert unit { text "px" }
+        }
+      }
+    }
+
+    FieldRow(provenance: "token") {
+      insert label { text "Color" }
+      insert control {
+        InputShell {
+          TokenRefPill {
+            insert leading { SwatchDot(kind: "surface") }
+            insert name { text "shadowColor" }
+          }
+          insert trailing { Text(role: "mono", tone: "muted") { text "48%" } }
+        }
+      }
+    }
+  }
+}

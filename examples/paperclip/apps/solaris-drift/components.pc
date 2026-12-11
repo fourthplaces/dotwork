@@ -1,0 +1,137 @@
+target html
+
+import "./tokens.pc" as t
+import "./engines/hud-glass/scene.pc" as hg
+
+/**
+ * Tactile WebGL2 refractive-glass HUD action button wrapping a real semantic HTML button.
+ */
+public component GlassActionButton {
+  prop idAttr: string = "actionBtn"
+  prop label: string = "LAUNCH"
+  prop sublabel: string = ""
+  prop tint: color = #38bdf8
+  prop energy: number = 0.9
+
+  render hg.HudGlassSurface glassWrap(tint: tint, energy: energy, radius: 12) {
+    button btn(id: idAttr, type: "button") {
+      style {
+        appearance: none
+        border: 0
+        background: transparent
+        color: t.ink
+        cursor: pointer
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        gap: 8px
+        padding: 10px 18px
+        minHeight: 40px
+        fontFamily: t.fontSans
+        fontSize: 13px
+        fontWeight: 700
+        letterSpacing: 0.08em
+        textTransform: uppercase
+        whiteSpace: nowrap
+      }
+      span btnText {
+        text label
+      }
+      span btnSub {
+        style {
+          fontFamily: t.fontMono
+          fontSize: 11px
+          fontWeight: 600
+          color: t.inkMuted
+          letterSpacing: 0.04em
+        }
+        text sublabel
+      }
+    }
+  }
+}
+
+/**
+ * Tabular monospace HUD metric pill.
+ */
+public component HudStatPill {
+  prop valueId: string = "statVal"
+  prop label: string = "SCORE"
+  prop value: string = "000,000"
+  prop accent: color = #38bdf8
+
+  render div pill {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 2px
+      padding: 8px 14px
+      borderRadius: 12px
+      background: t.bgGlass
+      border: 1px solid t.borderSubtle
+      backdropFilter: blur(12px)
+      minWidth: 108px
+    }
+    span pillLabel {
+      style {
+        fontFamily: t.fontMono
+        fontSize: 10px
+        fontWeight: 600
+        letterSpacing: 0.14em
+        textTransform: uppercase
+        color: t.inkMuted
+      }
+      text label
+    }
+    span pillValue(id: valueId) {
+      style {
+        fontFamily: t.fontMono
+        fontSize: 18px
+        fontWeight: 700
+        letterSpacing: 0.02em
+        color: accent
+        fontVariantNumeric: tabular-nums
+      }
+      text value
+    }
+  }
+}
+
+/**
+ * Compact control hint pill for the title screen.
+ */
+public component ControlHintPill {
+  prop keyText: string = "MOUSE / WASD"
+  prop actionText: string = "Pilot & Auto-Aim"
+
+  render div chip {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 8px
+      padding: 6px 11px
+      borderRadius: 999px
+      background: rgba(15, 23, 42, 0.72)
+      border: 1px solid rgba(148, 163, 184, 0.2)
+    }
+    span keyBadge {
+      style {
+        fontFamily: t.fontMono
+        fontSize: 10px
+        fontWeight: 700
+        letterSpacing: 0.06em
+        color: t.plasma
+      }
+      text keyText
+    }
+    span actLabel {
+      style {
+        fontFamily: t.fontSans
+        fontSize: 11px
+        fontWeight: 500
+        color: t.inkMuted
+      }
+      text actionText
+    }
+  }
+}

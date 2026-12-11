@@ -149,7 +149,19 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
               </CanvasPinActivityPill>
             ) : null}
 
-            {pin.active ? (
+            {pin.active ? (() => {
+              const bottomSafe = 118;
+              const popMaxHeight = Math.min(420, Math.max(180, props.stageSize.height - bottomSafe - 24));
+              const estimatedHeight = Math.min(popMaxHeight, hasReplies || isWorking ? 340 : 240);
+              const maxTop = Math.max(12, props.stageSize.height - bottomSafe - estimatedHeight);
+              const preferredTop = py + 14;
+              const topPos =
+                preferredTop + estimatedHeight > props.stageSize.height - bottomSafe
+                  ? py - estimatedHeight - 14 >= 12
+                    ? py - estimatedHeight - 14
+                    : maxTop
+                  : Math.max(12, preferredTop);
+              return (
               <CanvasPinComposer
                 responded={hasReplies || isWorking}
                 className="dw-pin-popover"
@@ -160,14 +172,12 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                       ? Math.max(12, px - 330)
                       : Math.max(12, px + 14)
                   }px`,
-                  top: `${
-                    py + 14 + 240 > props.stageSize.height - 12
-                      ? Math.max(12, props.stageSize.height - 252)
-                      : Math.max(12, py + 14)
-                  }px`,
+                  top: `${topPos}px`,
                   width: 316,
+                  maxHeight: `${popMaxHeight}px`,
+                  overflowY: 'auto',
                   pointerEvents: 'auto',
-                  zIndex: 30,
+                  zIndex: 45,
                 }}
                 root={{
                   role: 'dialog',
@@ -235,7 +245,8 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                 }
                 footer={null}
               />
-            ) : null}
+              );
+            })() : null}
           </div>
         );
       })}
@@ -250,7 +261,7 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
             ? props.draftPin.worldY * props.transform.z + props.transform.y
             : props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y;
         const flipX = dx + 296 > props.stageSize.width - 12;
-        const flipY = dy + 190 > props.stageSize.height - 12;
+        const flipY = dy + 210 > props.stageSize.height - 118;
         const draftKey = `${props.draftPin.x}:${props.draftPin.y}:${props.draftPin.worldX ?? ''}:${props.draftPin.worldY ?? ''}`;
         return (
         <CanvasPinComposer
@@ -262,7 +273,7 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
             top: `${dy}px`,
             transform: `translate(${flipX ? 'calc(-100% - 10px)' : '10px'}, ${flipY ? 'calc(-100% - 10px)' : '10px'})`,
             pointerEvents: 'auto',
-            zIndex: 28,
+            zIndex: 44,
           }}
           root={{
             role: 'dialog',

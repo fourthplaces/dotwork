@@ -1229,4 +1229,113 @@ public component StatusBadge {
             StudioChatRoute::Shotgun
         );
     }
+
+    #[tokio::test]
+    async fn engine_catalog_and_provision_engine_enforce_policy_and_install_3d_atomically() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Catalog Provision Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+        store
+            .write_pc_file(
+                &sid,
+                "app.pc",
+                "target html\npublic component App {\n  render div root {\n    text \"Hello\"\n  }\n}\n",
+                "designer",
+            )
+            .expect("seed app.pc");
+
+        // 1. brief_session exposes engineCatalog including Brushwork craft card + off-the-shelf custom/scene-3d!
+        let (brief, _) = store.brief_session(&sid, None, None).expect("brief");
+        let catalog = brief["engineCatalog"].as_array().expect("engineCatalog array");
+        let brushwork = catalog
+            .iter()
+            .find(|e| e["targetId"] == "dotwork/brushwork")
+            .expect("brushwork in catalog");
+        assert!(
+            brushwork["clarifiers"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+            "brushwork craft card must expose clarifiers"
+        );
+        let scene3d_before = catalog
+            .iter()
+            .find(|e| e["targetId"] == "custom/scene-3d")
+            .expect("custom/scene-3d in catalog");
+        assert_eq!(scene3d_before["installed"], json!(false));
+
+        // 2. Commenter policy is strictly denied dotwork_provision_engine & dotwork_craft_medium!
+        let commenter_ctx = crate::room::CallContext::mcp_agent(
+            "reviewer",
+            "Reviewer",
+            "conn-reviewer",
+            crate::room::ToolPolicy::Commenter,
+        );
+        let denied = crate::mcp::dispatch_session_tool(
+            &store,
+            &commenter_ctx,
+            "dotwork_provision_engine",
+            json!({ "sessionId": sid, "catalogId": "custom/scene-3d" }),
+        )
+        .await;
+        assert!(denied.is_err(), "Commenter must be denied dotwork_provision_engine");
+        let denied_craft = crate::mcp::dispatch_session_tool(
+            &store,
+            &commenter_ctx,
+            "dotwork_craft_medium",
+            json!({ "sessionId": sid, "targetId": "dotwork/brushwork" }),
+        )
+        .await;
+        assert!(denied_craft.is_err(), "Commenter must be denied dotwork_craft_medium");
+
+        // 3. Editor policy installs custom/scene-3d atomically in 1 transaction with bundleOk=true!
+        let editor_ctx = crate::room::CallContext::mcp_agent(
+            "designer",
+            "Designer",
+            "conn-designer",
+            crate::room::ToolPolicy::Editor,
+        );
+        let installed = crate::mcp::dispatch_session_tool(
+            &store,
+            &editor_ctx,
+            "dotwork_provision_engine",
+            json!({ "sessionId": sid, "catalogId": "custom/scene-3d" }),
+        )
+        .await
+        .expect("provision custom/scene-3d");
+        let payload = installed.first_json();
+        assert_eq!(payload["ok"], json!(true));
+        assert_eq!(payload["targetId"], json!("custom/scene-3d"));
+        assert_eq!(payload["bundleOk"], json!(true));
+
+        // 4. Subsequent brief_session flips custom/scene-3d to installed: true!
+        let (brief_after, _) = store.brief_session(&sid, None, None).expect("brief after");
+        let scene3d_after = brief_after["engineCatalog"]
+            .as_array()
+            .expect("catalog after")
+            .iter()
+            .find(|e| e["targetId"] == "custom/scene-3d")
+            .expect("custom/scene-3d after");
+        assert_eq!(scene3d_after["installed"], json!(true));
+        assert_eq!(scene3d_after["source"], json!("installed"));
+
+        // 5. Broken custom TypeScript is rejected by oxc BEFORE touching workspace!
+        let bad_ts = crate::mcp::dispatch_session_tool(
+            &store,
+            &editor_ctx,
+            "dotwork_provision_engine",
+            json!({
+                "sessionId": sid,
+                "name": "broken-fx",
+                "schemaJson": r#"{"id":"custom/broken-fx","label":"Broken","elements":[{"tag":"Stage"}]}"#,
+                "engineTs": "export default {{{ not valid ts"
+            }),
+        )
+        .await;
+        assert!(bad_ts.is_err(), "invalid custom engineTs must be rejected");
+    }
 }

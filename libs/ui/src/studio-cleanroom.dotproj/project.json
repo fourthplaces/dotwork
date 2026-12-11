@@ -1,0 +1,111 @@
+{
+  "format": "dotwork.project",
+  "version": 1,
+  "id": "studio-cleanroom",
+  "title": "Dotwork Studio · Clean Room",
+  "engine": "html",
+  "designs": [],
+  "pcEntries": [
+    {
+      "id": "s02-inspector-inputs",
+      "path": "s02-inspector-inputs.pc",
+      "target": "html",
+      "label": "10 · Section 2: Expressive Inputs, Progressive Inspector & Sidecars",
+      "active": false
+    },
+    {
+      "id": "s01c-variant-sidecar",
+      "path": "s01c-variant-sidecar.pc",
+      "target": "html",
+      "label": "09 · Section 1C: Multi-Combo Select + Figma Flyout Sidecars",
+      "active": true
+    },
+    {
+      "id": "s01b-variants-triggers",
+      "path": "s01b-variants-triggers.pc",
+      "target": "html",
+      "label": "08 · Section 1B: Zero-Syntax Interactive Triggers & DNF",
+      "active": false
+    },
+    {
+      "id": "s01-variants",
+      "path": "s01-variants.pc",
+      "target": "html",
+      "label": "07 · Section 1: Variants & Workshop Matrix",
+      "active": false
+    },
+    {
+      "id": "canonical-shell",
+      "path": "canonical-shell.pc",
+      "target": "html",
+      "label": "06 · Canonical Shell (Locked 3-Zone Architecture)",
+      "active": false
+    },
+    {
+      "id": "left-rail-variations",
+      "path": "left-rail-variations.pc",
+      "target": "html",
+      "label": "05 · Left Chrome & Shell Variations (6 Cohesive Layouts)",
+      "active": false
+    },
+    {
+      "id": "spatial-quiet",
+      "path": "spatial-quiet.pc",
+      "target": "html",
+      "label": "04 · Spatial Quiet (Minimal & Top-Aligned)",
+      "active": false
+    },
+    {
+      "id": "spatial-mist",
+      "path": "spatial-mist.pc",
+      "target": "html",
+      "label": "03 · Spatial Mist (6 Hog-Wild Explorations)",
+      "active": false
+    },
+    {
+      "id": "editor-variations",
+      "path": "editor-variations.pc",
+      "target": "html",
+      "label": "02 · 10 Editor Variations (Pick a Direction)",
+      "active": false
+    },
+    {
+      "id": "moments",
+      "path": "moments.pc",
+      "target": "html",
+      "label": "01 · Expressive Inputs, AI/Doodle & Modular Engines",
+      "active": false
+    },
+    {
+      "id": "taste-explore",
+      "path": "taste-explore.pc",
+      "target": "html",
+      "label": "00 · Taste Exploration (3 Directions)",
+      "active": false
+    },
+    {
+      "id": "primitives",
+      "path": "primitives.pc",
+      "target": "html",
+      "label": "Primitives & Expressive Inputs",
+      "active": false
+    },
+    {
+      "id": "tokens",
+      "path": "tokens.pc",
+      "target": "any",
+      "label": "Tokens & Multi-Theme Modes",
+      "active": false
+    },
+    {
+      "id": "icons",
+      "path": "icons.pc",
+      "target": "html",
+      "label": "Icons (Lucide)",
+      "active": false
+    }
+  ],
+  "conversations": [
+    "main"
+  ]
+}

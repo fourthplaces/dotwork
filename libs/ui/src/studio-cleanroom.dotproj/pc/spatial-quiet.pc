@@ -1,0 +1,970 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+
+/**
+ * 04 · SPATIAL QUIET — Restrained, Zero-Glow, Strictly Top-Aligned & Centerline-Locked Studio.
+ *
+ * Key craft principles:
+ *   1. ZERO neon glow — flat serene slate (`#0f1216` dark / `#eef1f5` light) so stage artwork shines.
+ *   2. EXACT CENTERLINE ALIGNMENT — Top Bar & Bottom Bar both use symmetric `1fr auto 1fr` grids
+ *      so Top Mode Pill, Center Stage, and Bottom Tool Capsule lock onto the exact same x-center.
+ *   3. STRICT TOP-ALIGNMENT (`alignItems: flex-start`) — Left Spine, Left Drawer, and Right Inspector
+ *      tab bar stay anchored at the exact same `(x, y)` coordinate across every selection & tab.
+ *   4. ICON-BACKED PEER ACTIONS — Share & Export are clean peer `36px` floating pills with Lucide icons
+ *      (no awkward nested pill-inside-pill).
+ */
+
+token {
+  qCanvas: #0f1216
+  qSurface: rgba(22, 26, 32, 0.88)
+  qSurfaceSolid: #161a20
+  qWell: rgba(255, 255, 255, 0.04)
+  qWellHover: rgba(255, 255, 255, 0.07)
+  qHairline: rgba(255, 255, 255, 0.075)
+  qBorder: rgba(255, 255, 255, 0.1)
+  qShadow: rgba(0, 0, 0, 0.34)
+  qInk: #e9edf2
+  qInk2: #a9b3bf
+  qInkMuted: #707b88
+  qInkFaint: #505a66
+  qAccent: #7fa6c9
+  qAccentSoft: rgba(127, 166, 201, 0.13)
+  qAccentBorder: rgba(127, 166, 201, 0.28)
+  qLocal: #8fb8de
+  qSolid: #e9edf2
+  qOnSolid: #11151a
+}
+
+token variant daylight {
+  qCanvas: #eef1f5
+  qSurface: rgba(255, 255, 255, 0.92)
+  qSurfaceSolid: #ffffff
+  qWell: rgba(15, 23, 42, 0.04)
+  qWellHover: rgba(15, 23, 42, 0.07)
+  qHairline: rgba(15, 23, 42, 0.07)
+  qBorder: rgba(15, 23, 42, 0.1)
+  qShadow: rgba(15, 23, 42, 0.07)
+  qInk: #141920
+  qInk2: #4b5563
+  qInkMuted: #717c8c
+  qInkFaint: #98a2b0
+  qAccent: #3b6ea5
+  qAccentSoft: rgba(59, 110, 165, 0.1)
+  qAccentBorder: rgba(59, 110, 165, 0.26)
+  qLocal: #2563eb
+  qSolid: #141920
+  qOnSolid: #ffffff
+}
+
+style quietStage {
+  display: flex
+  flexDirection: column
+  width: 100%
+  height: 100%
+  padding: 16px
+  gap: 12px
+  background: qCanvas
+  color: qInk
+  font: { family: t.fontSans, size: 12px }
+  overflow: hidden
+}
+
+// Symmetric 3-track bar guarantees exact horizontal center alignment for Top AND Bottom bars!
+style symmetricBar {
+  display: grid
+  gridTemplateColumns: "1fr auto 1fr"
+  alignItems: center
+  width: 100%
+  flexShrink: 0
+}
+
+style cellStart {
+  display: flex
+  alignItems: center
+  justifyContent: flex-start
+  gap: 8px
+  minWidth: 0
+}
+
+style cellCenter {
+  display: flex
+  alignItems: center
+  justifyContent: center
+}
+
+style cellEnd {
+  display: flex
+  alignItems: center
+  justifyContent: flex-end
+  gap: 8px
+  minWidth: 0
+}
+
+style quietPill {
+  display: inline-flex
+  alignItems: center
+  gap: 8px
+  height: 36px
+  padding: { x: 13px, y: 0 }
+  radius: 999px
+  background: qSurface
+  backdropFilter: "blur(20px)"
+  border: { width: 1px, style: solid, color: qBorder }
+  shadow: { x: 0, y: 6px, blur: 18px, color: qShadow }
+  color: qInk
+  whiteSpace: nowrap
+}
+
+style quietSolidPill {
+  display: inline-flex
+  alignItems: center
+  gap: 6px
+  height: 36px
+  padding: { x: 14px, y: 0 }
+  radius: 999px
+  background: qSolid
+  border: { width: 1px, style: solid, color: qSolid }
+  shadow: { x: 0, y: 6px, blur: 18px, color: qShadow }
+  color: qOnSolid
+  font: { size: 11px, weight: 600 }
+  whiteSpace: nowrap
+}
+
+style quietCard {
+  display: flex
+  flexDirection: column
+  radius: 14px
+  background: qSurface
+  backdropFilter: "blur(20px)"
+  border: { width: 1px, style: solid, color: qBorder }
+  shadow: { x: 0, y: 8px, blur: 24px, color: qShadow }
+  color: qInk
+  overflow: hidden
+}
+
+style quietSpine {
+  display: flex
+  flexDirection: column
+  alignItems: center
+  gap: 6px
+  width: 42px
+  padding: { x: 0, y: 8px }
+  radius: 14px
+  background: qSurface
+  backdropFilter: "blur(20px)"
+  border: { width: 1px, style: solid, color: qBorder }
+  shadow: { x: 0, y: 8px, blur: 24px, color: qShadow }
+  color: qInk2
+}
+
+// 3-column workspace (Left rail slot | Center stage | Right rail slot) with strict top alignment
+style quietWorkspace {
+  display: grid
+  gridTemplateColumns: "1fr auto 1fr"
+  alignItems: flex-start
+  flex: 1
+  gap: 16px
+  minHeight: 0
+}
+
+style quietInput {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  flex: 1
+  height: 26px
+  padding: { x: 7px, y: 0 }
+  radius: 7px
+  background: qWell
+  border: { width: 1px, style: solid, color: qHairline }
+  font: { size: 11px }
+  color: qInk
+}
+
+style quietTokenPill {
+  display: inline-flex
+  alignItems: center
+  gap: 4px
+  height: 18px
+  padding: { x: 6px, y: 0 }
+  radius: 4px
+  background: qAccentSoft
+  border: { width: 1px, style: solid, color: qAccentBorder }
+  color: qAccent
+  font: { size: 10px, weight: 600 }
+}
+
+style quietTabRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  height: 36px
+  padding: { x: 14px, y: 0 }
+  borderBottom: { width: 1px, style: solid, color: qHairline }
+}
+
+style quietTabActive {
+  display: inline-flex
+  alignItems: center
+  gap: 5px
+  height: 36px
+  font: { size: 11px, weight: 600 }
+  color: qInk
+  borderBottom: { width: 1.5px, style: solid, color: qInk }
+}
+
+style quietTabIdle {
+  display: inline-flex
+  alignItems: center
+  gap: 5px
+  height: 36px
+  font: { size: 11px, weight: 500 }
+  color: qInkMuted
+}
+
+style quietRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: 8px
+}
+
+style quietLabel {
+  width: 56px
+  font: { size: 11px, weight: 500 }
+  color: qInkMuted
+  flexShrink: 0
+}
+
+style sendOrb {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 26px
+  height: 26px
+  radius: 999px
+  background: qSolid
+  color: qOnSolid
+}
+
+// ============================================================================
+// Q01 · QUIET TOP-PINNED SINGLE CARD (CENTERLINE-LOCKED · ZERO GLOW)
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 40, width: 1440, height: 900)
+ */
+public component Q01_QuietTopPinned {
+  render div root {
+    style extends quietStage {}
+
+    // Symmetric 3-column Top Bar
+    div top {
+      style extends symmetricBar {}
+
+      div leftCell {
+        style extends cellStart {}
+        div tLeft {
+          style extends quietPill {}
+          span dot { style { width: 7px; height: 7px; radius: 999px; background: qInkMuted } }
+          span nm { style { font: { size: 12px, weight: 600 } } text "Q01 · Top-Pinned Card" }
+          span sl { style { color: qInkFaint } text "/" }
+          span pg { style { font: { size: 11px }; color: qInk2 } text "PricingCard.pc" }
+          span k { style { padding: { x: 5px, y: 1px }; radius: 4px; background: qWell; font: { family: t.fontMono, size: 9px }; color: qInkMuted } text "⌘P" }
+        }
+      }
+
+      div centerCell {
+        style extends cellCenter {}
+        div tMid {
+          style extends quietPill { padding: { x: 18px, y: 0 }; gap: 18px }
+          span m1 { style extends quietTabActive {} text "Design" }
+          span m2 { style extends quietTabIdle {} i.IconPlay(size: "xs") text "Preview" }
+          span m3 { style extends quietTabIdle {} i.IconHistory(size: "xs") text "History" }
+        }
+      }
+
+      div rightCell {
+        style extends cellEnd {}
+        div shareBtn {
+          style extends quietPill { gap: 6px; font: { size: 11px, weight: 500 }; color: qInk2 }
+          i.IconShare(size: "xs")
+          span { text "Share" }
+        }
+        div exportBtn {
+          style extends quietSolidPill {}
+          i.IconExport(size: "xs")
+          span { text "Export" }
+        }
+      }
+    }
+
+    // Symmetric 3-column Workspace (Top-aligned Left & Right, Centered Stage!)
+    div mid {
+      style extends quietWorkspace {}
+
+      div leftCol {
+        style { display: flex; alignItems: flex-start; justifyContent: flex-start }
+        div spine {
+          style extends quietSpine {}
+          div s1 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconFolder(size: "sm") }
+          div s2 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; background: qWellHover; color: qInk } i.IconLayers(size: "sm") }
+          div s3 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconComponent(size: "sm") }
+          div s4 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconDiamond(size: "sm") }
+        }
+      }
+
+      div stage {
+        style { display: flex; flexDirection: column; alignItems: center; justifyContent: center; height: 100%; gap: 10px }
+        div artHead {
+          style { display: flex; justifyContent: space-between; width: 344px; padding: { x: 2px, y: 0 } }
+          span a { style { font: { size: 11px, weight: 500 }; color: qInkMuted } text "PricingCard" }
+          span b { style { font: { family: t.fontMono, size: 10px }; color: qInkFaint } text "344 × Hug" }
+        }
+        div heroCard {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 14px
+            width: 344px
+            padding: 24px
+            radius: 16px
+            background: #171b22
+            border: { width: 1.5px, style: solid, color: qAccent }
+            shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.36) }
+          }
+          div ch {
+            style { display: flex; justifyContent: space-between; alignItems: center }
+            span tag { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; color: qAccent } text "STUDIO PASS" }
+            span d { style { font: { family: t.fontMono, size: 10px }; color: qInkFaint } text "Base" }
+          }
+          span h { style { font: { size: 19px, weight: 600, letterSpacing: -0.02em }; lineHeight: 1.2 } text "Craft without distraction" }
+          span p { style { font: { size: 12px }; color: qInk2; lineHeight: 1.5 } text "Top pill, canvas, and bottom dock share the exact vertical centerline while panels stay pinned to the top edge." }
+          div cf {
+            style { display: flex; justifyContent: space-between; alignItems: center; padding: { top: 6px, right: 0, bottom: 0, left: 0 } }
+            span pr { style { font: { size: 15px, weight: 600 } } text "$24 / mo" }
+            span btn { style { padding: { x: 13px, y: 6px }; radius: 8px; background: qSolid; color: qOnSolid; font: { size: 11px, weight: 600 } } text "Start Crafting" }
+          }
+        }
+      }
+
+      div rightCol {
+        style { display: flex; alignItems: flex-start; justifyContent: flex-end }
+        div right {
+          style extends quietCard { width: 276px }
+
+          div tabs {
+            style extends quietTabRow {}
+            div grp {
+              style { display: inline-flex; gap: 16px }
+              span t1 { style extends quietTabActive {} text "Design" }
+              span t2 { style extends quietTabIdle {} text "Props" }
+              span t3 { style extends quietTabIdle {} text "Motion" }
+              span t4 { style extends quietTabIdle {} text "AI" }
+            }
+            i.IconLock(size: "xs")
+          }
+
+          div body {
+            style { display: flex; flexDirection: column; gap: 12px; padding: 14px }
+
+            div head {
+              style extends quietRow {}
+              div nl { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { style { font: { size: 12px, weight: 600 } } text "PricingCard" } }
+              span st { style { font: { size: 10px }; color: qInkMuted } text "Stack · Col" }
+            }
+
+            div states {
+              style { display: flex; gap: 4px }
+              span s1 { style { padding: { x: 8px, y: 3px }; radius: 6px; background: qWellHover; color: qInk; font: { size: 10px, weight: 600 } } text "Base" }
+              span s2 { style { padding: { x: 8px, y: 3px }; radius: 6px; color: qInkMuted; font: { size: 10px } } text "Hover" }
+              span s3 { style { padding: { x: 8px, y: 3px }; radius: 6px; color: qInkMuted; font: { size: 10px } } text "Mobile" }
+            }
+
+            div sec1 {
+              style { display: flex; flexDirection: column; gap: 8px; padding: { top: 10px, right: 0, bottom: 0, left: 0 }; borderTop: { width: 1px, style: solid, color: qHairline } }
+              span h1 { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase; color: qInkFaint } text "Layout" }
+              div r1 { style extends quietRow {} span l1 { style extends quietLabel { color: qAccent } text "Gap" } div f1 { style extends quietInput {} span p1 { style extends quietTokenPill {} text "◆ space4" } span v1 { style { font: { family: t.fontMono, size: 10px }; color: qInkMuted } text "14px" } } }
+              div r2 { style extends quietRow {} span l2 { style extends quietLabel { color: qLocal } text "Padding" } div f2 { style extends quietInput {} div uv { style { display: inline-flex; alignItems: baseline; gap: 2px } span n { style { font: { family: t.fontMono, size: 11px } } text "24" } span u { style { font: { size: 10px }; color: qInkMuted } text "px" } } span a { style { font: { size: 10px }; color: qInkFaint } text "All 4" } } }
+              div r3 {
+                style extends quietRow {}
+                span l3 { style extends quietLabel {} text "Size" }
+                div sz {
+                  style { display: grid; gridTemplateColumns: "1fr 1fr"; gap: 6px; flex: 1 }
+                  div w { style extends quietInput {} span a { style { font: { size: 9px }; color: qInkFaint } text "W" } span b { style { font: { family: t.fontMono, size: 10px } } text "344px" } }
+                  div h { style extends quietInput {} span a { style { font: { size: 9px }; color: qInkFaint } text "H" } span b { style { font: { size: 10px, weight: 500 }; color: qInk2 } text "Hug" } }
+                }
+              }
+            }
+
+            div sec2 {
+              style { display: flex; flexDirection: column; gap: 8px; padding: { top: 10px, right: 0, bottom: 0, left: 0 }; borderTop: { width: 1px, style: solid, color: qHairline } }
+              span h2 { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase; color: qInkFaint } text "Appearance" }
+              div r4 { style extends quietRow {} span l4 { style extends quietLabel { color: qAccent } text "Radius" } div f4 { style extends quietInput {} span p4 { style extends quietTokenPill {} text "◆ radiusLg" } span v4 { style { font: { family: t.fontMono, size: 10px }; color: qInkMuted } text "16px" } } }
+              div r5 { style extends quietRow {} span l5 { style extends quietLabel {} text "Border" } div f5 { style extends quietInput {} span b1 { style { font: { size: 10px } } text "◆ border · 1px" } span b2 { style { font: { size: 10px }; color: qInkMuted } text "Solid" } } }
+              div r6 { style extends quietRow {} span l6 { style extends quietLabel {} text "Shadow" } div f6 { style extends quietInput {} span s1 { style { font: { size: 10px } } text "Soft Lift" } span s2 { style { font: { family: t.fontMono, size: 10px }; color: qInkMuted } text "0·18·44" } } }
+            }
+
+            div sec3 {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 10px, right: 0, bottom: 0, left: 0 }; borderTop: { width: 1px, style: solid, color: qHairline } }
+              div cl { style { display: inline-flex; alignItems: center; gap: 5px; color: qInkMuted } i.IconChevronRight(size: "xs") span { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase } text "Effects" } }
+              span dot { style { width: 5px; height: 5px; radius: 999px; background: qAccent } }
+            }
+          }
+        }
+      }
+    }
+
+    // Symmetric 3-column Bottom Bar (exact pixel centerline match with Top Bar!)
+    div bottom {
+      style extends symmetricBar {}
+      div bl {
+        style extends cellStart {}
+        div hist {
+          style extends quietPill { height: 32px; padding: { x: 10px, y: 0 }; gap: 8px; color: qInkMuted }
+          i.IconUndo(size: "xs")
+          i.IconRedo(size: "xs")
+        }
+      }
+      div bc {
+        style extends cellCenter {}
+        div dock {
+          style extends quietPill { height: 40px; padding: { top: 0, right: 8px, bottom: 0, left: 10px }; gap: 4px }
+          div d1 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; background: qWellHover; color: qInk } i.IconPointer(size: "sm") }
+          div d2 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconFrame(size: "sm") }
+          div d3 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconType(size: "sm") }
+          div d4 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconPlus(size: "sm") }
+          div d5 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconPencil(size: "sm") }
+          span sep { style { width: 1px; height: 14px; background: qHairline; margin: { x: 4px, y: 0 } } }
+          span ph { style { font: { size: 11px }; color: qInkMuted; padding: { top: 0, right: 20px, bottom: 0, left: 4px } } text "Direct with AI…" }
+          div go { style extends sendOrb {} i.IconSend(size: "xs") }
+        }
+      }
+      div br {
+        style extends cellEnd {}
+        div zoom {
+          style extends quietPill { height: 32px; padding: { x: 10px, y: 0 }; gap: 6px; color: qInk2; font: { family: t.fontMono, size: 10px } }
+          i.IconMinus(size: "xs")
+          span { text "100%" }
+          i.IconPlus(size: "xs")
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Q02 · QUIET TOP-PINNED MODULAR STACKED SECTION CARDS (CENTERLINE-LOCKED)
+// ============================================================================
+
+/**
+ * @frame(x: 1560, y: 40, width: 1440, height: 900)
+ */
+public component Q02_QuietStackedCards {
+  render div root {
+    style extends quietStage {}
+
+    div top {
+      style extends symmetricBar {}
+      div leftCell {
+        style extends cellStart {}
+        div tLeft {
+          style extends quietPill {}
+          span dot { style { width: 7px; height: 7px; radius: 999px; background: qInkMuted } }
+          span nm { style { font: { size: 12px, weight: 600 } } text "Q02 · Top-Pinned Modular Cards" }
+          span sl { style { color: qInkFaint } text "/" }
+          span pg { style { font: { size: 11px }; color: qInk2 } text "PricingCard.pc" }
+        }
+      }
+      div centerCell {
+        style extends cellCenter {}
+        div tMid {
+          style extends quietPill { padding: { x: 18px, y: 0 }; gap: 18px }
+          span m1 { style extends quietTabActive {} text "Design" }
+          span m2 { style extends quietTabIdle {} i.IconPlay(size: "xs") text "Preview" }
+          span m3 { style extends quietTabIdle {} i.IconHistory(size: "xs") text "History" }
+        }
+      }
+      div rightCell {
+        style extends cellEnd {}
+        div shareBtn {
+          style extends quietPill { gap: 6px; font: { size: 11px, weight: 500 }; color: qInk2 }
+          i.IconShare(size: "xs")
+          span { text "Share" }
+        }
+        div exportBtn {
+          style extends quietSolidPill {}
+          i.IconExport(size: "xs")
+          span { text "Export" }
+        }
+      }
+    }
+
+    div mid {
+      style extends quietWorkspace {}
+
+      div leftCol {
+        style { display: flex; alignItems: flex-start; justifyContent: flex-start }
+        div spine {
+          style extends quietSpine {}
+          div s1 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconFolder(size: "sm") }
+          div s2 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; background: qWellHover; color: qInk } i.IconLayers(size: "sm") }
+          div s3 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconComponent(size: "sm") }
+          div s4 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconDiamond(size: "sm") }
+        }
+      }
+
+      div stage {
+        style { display: flex; flexDirection: column; alignItems: center; justifyContent: center; height: 100%; gap: 10px }
+        div heroCard {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 14px
+            width: 344px
+            padding: 24px
+            radius: 16px
+            background: #171b22
+            border: { width: 1.5px, style: solid, color: qAccent }
+            shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.36) }
+          }
+          span tag { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; color: qAccent } text "MODULAR SECTION CARDS" }
+          span h { style { font: { size: 19px, weight: 600, letterSpacing: -0.02em }; lineHeight: 1.2 } text "Separate cards, locked centerline" }
+          span p { style { font: { size: 12px }; color: qInk2; lineHeight: 1.5 } text "Top mode pill, stage, and bottom capsule align on the exact centerline; peer Export & Share pills carry crisp icons." }
+          div cf {
+            style { display: flex; justifyContent: space-between; alignItems: center; padding: { top: 6px, right: 0, bottom: 0, left: 0 } }
+            span pr { style { font: { size: 15px, weight: 600 } } text "$24 / mo" }
+            span btn { style { padding: { x: 13px, y: 6px }; radius: 8px; background: qSolid; color: qOnSolid; font: { size: 11px, weight: 600 } } text "Start Crafting" }
+          }
+        }
+      }
+
+      div rightCol {
+        style { display: flex; alignItems: flex-start; justifyContent: flex-end }
+        div rightStack {
+          style { display: flex; flexDirection: column; gap: 8px; width: 276px }
+
+          div cardTabs {
+            style extends quietCard {}
+            div tabs {
+              style extends quietTabRow {}
+              div grp {
+                style { display: inline-flex; gap: 16px }
+                span t1 { style extends quietTabActive {} text "Design" }
+                span t2 { style extends quietTabIdle {} text "Props" }
+                span t3 { style extends quietTabIdle {} text "Motion" }
+                span t4 { style extends quietTabIdle {} text "AI" }
+              }
+              i.IconLock(size: "xs")
+            }
+            div sub {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 14px, y: 10px } }
+              div nl { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { style { font: { size: 12px, weight: 600 } } text "PricingCard" } }
+              div st {
+                style { display: inline-flex; gap: 4px }
+                span s1 { style { padding: { x: 6px, y: 2px }; radius: 5px; background: qWellHover; color: qInk; font: { size: 10px, weight: 600 } } text "Base" }
+                span s2 { style { padding: { x: 6px, y: 2px }; color: qInkMuted; font: { size: 10px } } text "Hover" }
+              }
+            }
+          }
+
+          div cardLayout {
+            style extends quietCard { padding: 14px; gap: 9px }
+            div h { style extends quietRow {} span t { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase; color: qInkFaint } text "Layout" } span m { style { font: { size: 10px }; color: qInkMuted } text "Stack · Col" } }
+            div r1 { style extends quietRow {} span l { style extends quietLabel { color: qAccent } text "Gap" } div f { style extends quietInput {} span p { style extends quietTokenPill {} text "◆ space4" } span v { style { font: { family: t.fontMono, size: 10px }; color: qInkMuted } text "14px" } } }
+            div r2 { style extends quietRow {} span l { style extends quietLabel { color: qLocal } text "Padding" } div f { style extends quietInput {} div uv { style { display: inline-flex; alignItems: baseline; gap: 2px } span n { style { font: { family: t.fontMono, size: 11px } } text "24" } span u { style { font: { size: 10px }; color: qInkMuted } text "px" } } span a { style { font: { size: 10px }; color: qInkFaint } text "All 4" } } }
+            div r3 {
+              style extends quietRow {}
+              span l { style extends quietLabel {} text "Size" }
+              div sz {
+                style { display: grid; gridTemplateColumns: "1fr 1fr"; gap: 6px; flex: 1 }
+                div w { style extends quietInput {} span a { style { font: { size: 9px }; color: qInkFaint } text "W" } span b { style { font: { family: t.fontMono, size: 10px } } text "344px" } }
+                div h { style extends quietInput {} span a { style { font: { size: 9px }; color: qInkFaint } text "H" } span b { style { font: { size: 10px }; color: qInk2 } text "Hug" } }
+              }
+            }
+          }
+
+          div cardApp {
+            style extends quietCard { padding: 14px; gap: 9px }
+            span t { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase; color: qInkFaint } text "Appearance" }
+            div r4 { style extends quietRow {} span l { style extends quietLabel { color: qAccent } text "Radius" } div f { style extends quietInput {} span p { style extends quietTokenPill {} text "◆ radiusLg" } span v { style { font: { family: t.fontMono, size: 10px }; color: qInkMuted } text "16px" } } }
+            div r5 { style extends quietRow {} span l { style extends quietLabel {} text "Border" } div f { style extends quietInput {} span b1 { style { font: { size: 10px } } text "◆ border · 1px" } span b2 { style { font: { size: 10px }; color: qInkMuted } text "Solid" } } }
+            div r6 { style extends quietRow {} span l { style extends quietLabel {} text "Shadow" } div f { style extends quietInput {} span s1 { style { font: { size: 10px } } text "Soft Lift" } span s2 { style { font: { family: t.fontMono, size: 10px }; color: qInkMuted } text "0·18·44" } } }
+          }
+
+          div cardFx {
+            style extends quietCard { flexDirection: row; alignItems: center; justifyContent: space-between; padding: { x: 14px, y: 10px } }
+            div cl { style { display: inline-flex; alignItems: center; gap: 6px; color: qInkMuted } i.IconChevronRight(size: "xs") span { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase } text "Effects" } }
+            div dots { style { display: inline-flex; gap: 4px } span d1 { style { width: 5px; height: 5px; radius: 999px; background: qAccent } } span d2 { style { width: 5px; height: 5px; radius: 999px; background: qLocal } } }
+          }
+        }
+      }
+    }
+
+    div bottom {
+      style extends symmetricBar {}
+      div bl {
+        style extends cellStart {}
+        div hist {
+          style extends quietPill { height: 32px; padding: { x: 10px, y: 0 }; gap: 8px; color: qInkMuted }
+          i.IconUndo(size: "xs")
+          i.IconRedo(size: "xs")
+        }
+      }
+      div bc {
+        style extends cellCenter {}
+        div dock {
+          style extends quietPill { height: 40px; padding: { top: 0, right: 8px, bottom: 0, left: 10px }; gap: 4px }
+          div d1 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; background: qWellHover; color: qInk } i.IconPointer(size: "sm") }
+          div d2 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconFrame(size: "sm") }
+          div d3 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconType(size: "sm") }
+          div d4 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconPlus(size: "sm") }
+          div d5 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconPencil(size: "sm") }
+          span sep { style { width: 1px; height: 14px; background: qHairline; margin: { x: 4px, y: 0 } } }
+          span ph { style { font: { size: 11px }; color: qInkMuted; padding: { top: 0, right: 20px, bottom: 0, left: 4px } } text "Direct with AI…" }
+          div go { style extends sendOrb {} i.IconSend(size: "xs") }
+        }
+      }
+      div br {
+        style extends cellEnd {}
+        div zoom {
+          style extends quietPill { height: 32px; padding: { x: 10px, y: 0 }; gap: 6px; color: qInk2; font: { family: t.fontMono, size: 10px } }
+          i.IconMinus(size: "xs")
+          span { text "100%" }
+          i.IconPlus(size: "xs")
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Q03 · QUIET TOP-ALIGNED ZERO-AI WORKBENCH (FILES/LAYERS + CALM HANDLES)
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 1020, width: 1440, height: 900)
+ */
+public component Q03_QuietZeroAiWorkbench {
+  render div root {
+    style extends quietStage {}
+
+    div top {
+      style extends symmetricBar {}
+      div leftCell {
+        style extends cellStart {}
+        div tLeft {
+          style extends quietPill {}
+          span dot { style { width: 7px; height: 7px; radius: 999px; background: qInkMuted } }
+          span nm { style { font: { size: 12px, weight: 600 } } text "Q03 · Zero-AI Workbench" }
+          span sl { style { color: qInkFaint } text "/" }
+          span pg { style { font: { size: 11px }; color: qInk2 } text "components/Pricing.pc" }
+        }
+      }
+      div centerCell {
+        style extends cellCenter {}
+        div tMid {
+          style extends quietPill { padding: { x: 18px, y: 0 }; gap: 18px }
+          span m1 { style extends quietTabActive {} text "Design" }
+          span m2 { style extends quietTabIdle {} i.IconPlay(size: "xs") text "Preview" }
+          span m3 { style extends quietTabIdle {} i.IconHistory(size: "xs") text "History" }
+        }
+      }
+      div rightCell {
+        style extends cellEnd {}
+        div shareBtn {
+          style extends quietPill { gap: 6px; font: { size: 11px, weight: 500 }; color: qInk2 }
+          i.IconShare(size: "xs")
+          span { text "Share" }
+        }
+        div exportBtn {
+          style extends quietSolidPill {}
+          i.IconExport(size: "xs")
+          span { text "Export" }
+        }
+      }
+    }
+
+    div mid {
+      style extends quietWorkspace {}
+
+      div leftCluster {
+        style { display: flex; alignItems: flex-start; gap: 10px }
+        div spine {
+          style extends quietSpine {}
+          div s1 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; background: qWellHover; color: qInk } i.IconFolder(size: "sm") }
+          div s2 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconLayers(size: "sm") }
+          div s3 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconComponent(size: "sm") }
+          div s4 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconDiamond(size: "sm") }
+        }
+
+        div leftStack {
+          style { display: flex; flexDirection: column; gap: 8px; width: 236px }
+          div filesCard {
+            style extends quietCard {}
+            div tabs {
+              style extends quietTabRow {}
+              div grp { style { display: inline-flex; gap: 14px } span t1 { style extends quietTabActive {} text "Files" } span t2 { style extends quietTabIdle {} text "Tokens" } }
+              div acts { style { display: inline-flex; gap: 8px; color: qInkMuted } i.IconFilePlus(size: "xs") i.IconFolderPlus(size: "xs") i.IconSearch(size: "xs") }
+            }
+            div list {
+              style { display: flex; flexDirection: column; gap: 2px; padding: 10px; font: { size: 11px } }
+              div f1 { style { display: flex; alignItems: center; gap: 6px; padding: { x: 8px, y: 5px }; radius: 6px; color: qInk2 } i.IconFolderOpen(size: "xs") span { text "components/" } }
+              div f2 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 5px, right: 8px, bottom: 5px, left: 22px }; radius: 6px; background: qWellHover; color: qInk; font: { weight: 600 } } div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconFile(size: "xs") span { text "Pricing.pc" } } }
+              div f3 { style { display: flex; alignItems: center; gap: 6px; padding: { top: 5px, right: 8px, bottom: 5px, left: 22px }; radius: 6px; color: qInkMuted } i.IconFile(size: "xs") span { text "HeaderBar.pc" } }
+              div f4 { style { display: flex; alignItems: center; gap: 6px; padding: { x: 8px, y: 5px }; radius: 6px; color: qInkMuted } i.IconDiamond(size: "xs") span { text "tokens.pc" } }
+            }
+          }
+          div layersCard {
+            style extends quietCard { padding: 10px; gap: 3px }
+            div lh { style { display: flex; justifyContent: space-between; padding: { top: 2px, right: 6px, bottom: 6px, left: 6px } } span a { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase; color: qInkFaint } text "Layers" } span b { style { font: { size: 10px }; color: qInkMuted } text "Pricing.pc" } }
+            div l1 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 8px, y: 5px }; radius: 6px; color: qInk2; font: { size: 11px } } div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { text "PricingCard" } } span m { style { font: { size: 9px }; color: qInkFaint } text "Stack" } }
+            div l2 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 5px, right: 8px, bottom: 5px, left: 20px }; radius: 6px; background: qAccentSoft; color: qInk; font: { size: 11px, weight: 600 } } div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconType(size: "xs") span { text "Headline" } } }
+            div l3 { style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 5px, right: 8px, bottom: 5px, left: 20px }; radius: 6px; color: qInkMuted; font: { size: 11px } } div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconSlot(size: "xs") span { text "slot · cta" } } }
+          }
+        }
+      }
+
+      div stage {
+        style { display: flex; flexDirection: column; alignItems: center; justifyContent: center; height: 100%; gap: 12px }
+        div card {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 10px
+            width: 344px
+            padding: 22px
+            radius: 16px
+            background: #171b22
+            border: { width: 1.5px, style: solid, color: qAccent }
+            shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.36) }
+          }
+          div padBar { style { display: flex; alignItems: center; justifyContent: center; height: 16px; radius: 4px; background: qAccentSoft } span p { style { font: { family: t.fontMono, size: 9px }; color: qAccent } text "Padding 22px" } }
+          div c1 { style { padding: 10px; radius: 8px; background: qWell } span { style { font: { size: 17px, weight: 600 } } text "Craft without distraction" } }
+          div ins {
+            style { display: flex; alignItems: center; gap: 6px }
+            span l1 { style { flex: 1; height: 1.5px; background: qAccent } }
+            span lb { style { padding: { x: 7px, y: 2px }; radius: 999px; background: qAccent; color: #0f1216; font: { family: t.fontMono, size: 9px, weight: 600 } } text "Gap 14px · space4" }
+            span l2 { style { flex: 1; height: 1.5px; background: qAccent } }
+          }
+          div c2 { style { padding: 10px; radius: 8px; border: { width: 1px, style: solid, color: qAccentBorder }; background: qWell } span { style { font: { size: 11px }; color: qInk2 } text "Drag reorders flow via MoveNode" } }
+        }
+      }
+
+      div rightCol {
+        style { display: flex; alignItems: flex-start; justifyContent: flex-end }
+        div rightStack {
+          style { display: flex; flexDirection: column; gap: 8px; width: 276px }
+          div cardTabs {
+            style extends quietCard {}
+            div tabs {
+              style extends quietTabRow {}
+              div grp { style { display: inline-flex; gap: 16px } span t1 { style extends quietTabIdle {} text "Design" } span t2 { style extends quietTabActive {} text "Props" } span t3 { style extends quietTabIdle {} text "Motion" } }
+            }
+            div sub {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 14px, y: 10px } }
+              span a { style { font: { size: 12px, weight: 600 } } text "Headline" }
+              span b { style { font: { family: t.fontMono, size: 10px }; color: qInkMuted } text "text" }
+            }
+          }
+          div cardProps {
+            style extends quietCard { padding: 14px; gap: 9px }
+            span h { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase; color: qInkFaint } text "Content & Binding" }
+            div r1 { style extends quietRow {} span l { style extends quietLabel {} text "Text" } div f { style extends quietInput {} span { text "Craft without distraction" } } }
+            div r2 { style extends quietRow {} span l { style extends quietLabel { color: qAccent } text "Bind" } div f { style extends quietInput {} span p { style extends quietTokenPill {} text "◇ prop.title" } } }
+          }
+        }
+      }
+    }
+
+    div bottom {
+      style extends symmetricBar {}
+      div bl {
+        style extends cellStart {}
+        div hist {
+          style extends quietPill { height: 32px; padding: { x: 10px, y: 0 }; gap: 8px; color: qInkMuted }
+          i.IconUndo(size: "xs")
+          i.IconRedo(size: "xs")
+        }
+      }
+      div bc {
+        style extends cellCenter {}
+        div dock {
+          style extends quietPill { height: 40px; padding: { x: 10px, y: 0 }; gap: 4px }
+          div d1 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; background: qWellHover; color: qInk } i.IconPointer(size: "sm") }
+          div d2 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconFrame(size: "sm") }
+          div d3 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconType(size: "sm") }
+          div d4 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconPlus(size: "sm") }
+          div d5 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconComment(size: "sm") }
+        }
+      }
+      div br {
+        style extends cellEnd {}
+        div zoom {
+          style extends quietPill { height: 32px; padding: { x: 10px, y: 0 }; gap: 6px; color: qInk2; font: { family: t.fontMono, size: 10px } }
+          i.IconMinus(size: "xs")
+          span { text "100%" }
+          i.IconPlus(size: "xs")
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Q04 · QUIET DAYLIGHT — TOP-ALIGNED MODULAR STACKED CARDS (CENTERLINE-LOCKED)
+// ============================================================================
+
+/**
+ * @frame(x: 1560, y: 1020, width: 1440, height: 900)
+ */
+public component Q04_QuietDaylight {
+  render div root(mode: t.daylight) {
+    style extends quietStage {}
+
+    div top {
+      style extends symmetricBar {}
+      div leftCell {
+        style extends cellStart {}
+        div tLeft {
+          style extends quietPill {}
+          span dot { style { width: 7px; height: 7px; radius: 999px; background: qInkMuted } }
+          span nm { style { font: { size: 12px, weight: 600 } } text "Q04 · Quiet Daylight" }
+          span sl { style { color: qInkFaint } text "/" }
+          span pg { style { font: { size: 11px }; color: qInk2 } text "PricingCard.pc" }
+        }
+      }
+      div centerCell {
+        style extends cellCenter {}
+        div tMid {
+          style extends quietPill { padding: { x: 18px, y: 0 }; gap: 18px }
+          span m1 { style extends quietTabActive {} text "Design" }
+          span m2 { style extends quietTabIdle {} i.IconPlay(size: "xs") text "Preview" }
+          span m3 { style extends quietTabIdle {} i.IconHistory(size: "xs") text "History" }
+        }
+      }
+      div rightCell {
+        style extends cellEnd {}
+        div shareBtn {
+          style extends quietPill { gap: 6px; font: { size: 11px, weight: 500 }; color: qInk2 }
+          i.IconShare(size: "xs")
+          span { text "Share" }
+        }
+        div exportBtn {
+          style extends quietSolidPill {}
+          i.IconExport(size: "xs")
+          span { text "Export" }
+        }
+      }
+    }
+
+    div mid {
+      style extends quietWorkspace {}
+
+      div leftCol {
+        style { display: flex; alignItems: flex-start; justifyContent: flex-start }
+        div spine {
+          style extends quietSpine {}
+          div s1 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconFolder(size: "sm") }
+          div s2 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; background: qWellHover; color: qInk } i.IconLayers(size: "sm") }
+          div s3 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconComponent(size: "sm") }
+          div s4 { style { width: 28px; height: 28px; radius: 8px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconDiamond(size: "sm") }
+        }
+      }
+
+      div stage {
+        style { display: flex; flexDirection: column; alignItems: center; justifyContent: center; height: 100%; gap: 10px }
+        div heroCard {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 14px
+            width: 344px
+            padding: 24px
+            radius: 16px
+            background: #ffffff
+            border: { width: 1.5px, style: solid, color: qAccent }
+            shadow: { x: 0, y: 14px, blur: 36px, color: rgba(15, 23, 42, 0.09) }
+          }
+          span tag { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; color: qAccent } text "STUDIO PASS" }
+          span h { style { font: { size: 19px, weight: 600, letterSpacing: -0.02em }; lineHeight: 1.2 } text "Craft without distraction" }
+          span p { style { font: { size: 12px }; color: qInk2; lineHeight: 1.5 } text "Matte floating surfaces, crisp Carbon underline tabs, peer Export/Share pills, and exact centerline alignment." }
+          div cf {
+            style { display: flex; justifyContent: space-between; alignItems: center; padding: { top: 6px, right: 0, bottom: 0, left: 0 } }
+            span pr { style { font: { size: 15px, weight: 600 } } text "$24 / mo" }
+            span btn { style { padding: { x: 13px, y: 6px }; radius: 8px; background: qSolid; color: qOnSolid; font: { size: 11px, weight: 600 } } text "Start Crafting" }
+          }
+        }
+      }
+
+      div rightCol {
+        style { display: flex; alignItems: flex-start; justifyContent: flex-end }
+        div rightStack {
+          style { display: flex; flexDirection: column; gap: 8px; width: 276px }
+          div cardTabs {
+            style extends quietCard {}
+            div tabs {
+              style extends quietTabRow {}
+              div grp { style { display: inline-flex; gap: 16px } span t1 { style extends quietTabActive {} text "Design" } span t2 { style extends quietTabIdle {} text "Props" } span t3 { style extends quietTabIdle {} text "Motion" } span t4 { style extends quietTabIdle {} text "AI" } }
+              i.IconLock(size: "xs")
+            }
+            div sub {
+              style { display: flex; alignItems: center; justifyContent: space-between; padding: { x: 14px, y: 10px } }
+              div nl { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { style { font: { size: 12px, weight: 600 } } text "PricingCard" } }
+              span st { style { padding: { x: 6px, y: 2px }; radius: 5px; background: qWellHover; color: qInk; font: { size: 10px, weight: 600 } } text "Base" }
+            }
+          }
+          div cardLayout {
+            style extends quietCard { padding: 14px; gap: 9px }
+            span t { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase; color: qInkFaint } text "Layout" }
+            div r1 { style extends quietRow {} span l { style extends quietLabel { color: qAccent } text "Gap" } div f { style extends quietInput {} span p { style extends quietTokenPill {} text "◆ space4" } span v { style { font: { family: t.fontMono, size: 10px }; color: qInkMuted } text "14px" } } }
+            div r2 { style extends quietRow {} span l { style extends quietLabel { color: qLocal } text "Padding" } div f { style extends quietInput {} div uv { style { display: inline-flex; alignItems: baseline; gap: 2px } span n { style { font: { family: t.fontMono, size: 11px } } text "24" } span u { style { font: { size: 10px }; color: qInkMuted } text "px" } } span a { style { font: { size: 10px }; color: qInkFaint } text "All 4" } } }
+          }
+          div cardApp {
+            style extends quietCard { padding: 14px; gap: 9px }
+            span t { style { font: { size: 10px, weight: 600, letterSpacing: 0.05em }; textTransform: uppercase; color: qInkFaint } text "Appearance" }
+            div r4 { style extends quietRow {} span l { style extends quietLabel { color: qAccent } text "Radius" } div f { style extends quietInput {} span p { style extends quietTokenPill {} text "◆ radiusLg" } span v { style { font: { family: t.fontMono, size: 10px }; color: qInkMuted } text "16px" } } }
+            div r5 { style extends quietRow {} span l { style extends quietLabel {} text "Border" } div f { style extends quietInput {} span b1 { style { font: { size: 10px } } text "◆ border · 1px" } span b2 { style { font: { size: 10px }; color: qInkMuted } text "Solid" } } }
+          }
+        }
+      }
+    }
+
+    div bottom {
+      style extends symmetricBar {}
+      div bl {
+        style extends cellStart {}
+        div hist {
+          style extends quietPill { height: 32px; padding: { x: 10px, y: 0 }; gap: 8px; color: qInkMuted }
+          i.IconUndo(size: "xs")
+          i.IconRedo(size: "xs")
+        }
+      }
+      div bc {
+        style extends cellCenter {}
+        div dock {
+          style extends quietPill { height: 40px; padding: { top: 0, right: 8px, bottom: 0, left: 10px }; gap: 4px }
+          div d1 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; background: qWellHover; color: qInk } i.IconPointer(size: "sm") }
+          div d2 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconFrame(size: "sm") }
+          div d3 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconType(size: "sm") }
+          div d4 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconPlus(size: "sm") }
+          div d5 { style { width: 28px; height: 28px; radius: 999px; display: flex; alignItems: center; justifyContent: center; color: qInkMuted } i.IconPencil(size: "sm") }
+          span sep { style { width: 1px; height: 14px; background: qHairline; margin: { x: 4px, y: 0 } } }
+          span ph { style { font: { size: 11px }; color: qInkMuted; padding: { top: 0, right: 20px, bottom: 0, left: 4px } } text "Direct with AI…" }
+          div go { style extends sendOrb {} i.IconSend(size: "xs") }
+        }
+      }
+      div br {
+        style extends cellEnd {}
+        div zoom {
+          style extends quietPill { height: 32px; padding: { x: 10px, y: 0 }; gap: 6px; color: qInk2; font: { family: t.fontMono, size: 10px } }
+          i.IconMinus(size: "xs")
+          span { text "100%" }
+          i.IconPlus(size: "xs")
+        }
+      }
+    }
+  }
+}

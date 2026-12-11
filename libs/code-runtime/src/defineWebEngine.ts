@@ -641,7 +641,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           rectSpace: 'world-px' as const,
           interaction: {
             hitTest: true,
-            drillIn: false,
+            drillIn: true,
             geometryCadence: 'on-layout' as const,
             measurements: [],
             dropPlacements: [],

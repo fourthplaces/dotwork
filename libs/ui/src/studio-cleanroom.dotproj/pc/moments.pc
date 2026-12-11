@@ -1,0 +1,1290 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+import "./primitives.pc" as p
+
+/**
+ * Step 2 · Living Studio Moments & Expressive Inputs Showcase.
+ *
+ * Three vertically stacked artboards proving the clean-room modular system:
+ *   1. ExpressiveInputsShowcase — 4 calm expressive input primitives + popovers + live Daylight proof
+ *   2. VibeCodeAndDoodle        — Full 1440x900 Studio in AI Direct + Doodle Sketch<->Rendered flow
+ *   3. ModularEngines           — Zero dead controls across liquid-glass, solaris-arena, lottie vs svg-studio
+ */
+
+style boardCanvas {
+  display: flex
+  flexDirection: column
+  width: 100%
+  height: 100%
+  background: t.bgCanvas
+  color: t.inkPrimary
+  font: { family: t.fontSans, size: t.textBody }
+  overflow: hidden
+}
+
+style panelCard {
+  display: flex
+  flexDirection: column
+  gap: t.space4
+  padding: t.space6
+  radius: t.radiusXl
+  border: { width: 1px, style: solid, color: t.border }
+  background: t.bgChrome
+}
+
+style subtleCard {
+  display: flex
+  flexDirection: column
+  gap: t.space3
+  padding: t.space4
+  radius: t.radiusLg
+  border: { width: 1px, style: solid, color: t.borderSubtle }
+  background: t.bgSubtle
+}
+
+style rowGap2 {
+  display: flex
+  alignItems: center
+  gap: t.space2
+}
+
+style rowSpread {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: t.space3
+}
+
+style colGap2 {
+  display: flex
+  flexDirection: column
+  gap: t.space2
+}
+
+style colGap3 {
+  display: flex
+  flexDirection: column
+  gap: t.space3
+}
+
+style colGap4 {
+  display: flex
+  flexDirection: column
+  gap: t.space4
+}
+
+style stagePill {
+  display: inline-flex
+  alignItems: center
+  gap: t.space2
+  padding: { x: t.space3, y: t.space1 }
+  radius: t.radiusPill
+  background: t.bgOverlayGlass
+  border: { width: 1px, style: solid, color: t.border }
+}
+
+// ============================================================================
+// ARTBOARD 1 · EXPRESSIVE INPUTS & PROVENANCE SYSTEM (4 CALM PATTERNS)
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 40, width: 1280, height: 860)
+ */
+public component ExpressiveInputsShowcase {
+  render div board {
+    style extends boardCanvas {
+      padding: t.space8
+      gap: t.space6
+    }
+
+    // Header bar
+    div header {
+      style extends rowSpread {}
+      div titleCol {
+        style extends colGap2 {}
+        div eyebrowRow {
+          style extends rowGap2 {}
+          p.Badge(tone: "accent") { text "STEP 2 · EXPRESSIVE INPUTS" }
+          p.Badge { text "4 Calm Primitives · Zero Raw Syntax" }
+        }
+        p.Text(role: "headline") { text "Expressive Inputs: Reference Pills, Inline Units & Provenance" }
+      }
+      div legendRow {
+        style extends rowGap2 {}
+        p.Badge(tone: "accent") { text "◆ Token Ref" }
+        p.Badge(tone: "component") { text "◇ Prop Binding" }
+        p.Badge(tone: "local") { text "● Local Override" }
+        p.Badge(tone: "remote") { text "● Inherited" }
+      }
+    }
+
+    // 3-Column Showcase Grid
+    div columns {
+      style {
+        display: grid
+        gridTemplateColumns: "1.15fr 1fr 0.95fr"
+        gap: t.space6
+        flex: 1
+        minHeight: 0
+      }
+
+      // COLUMN 1: THE 4 EXPRESSIVE INPUT PATTERNS
+      div col1 {
+        style extends panelCard {}
+
+        div col1Head {
+          style extends rowSpread {}
+          p.Text(role: "title") { text "4 Expressive Input Primitives" }
+          p.Badge { text "Obsidian Quiet" }
+        }
+
+        // 1. Expressive Value Input
+        div group1 {
+          style extends subtleCard {}
+          p.Text(role: "micro", tone: "muted") { text "1 · EXPRESSIVE VALUE INPUT" }
+
+          p.FieldRow(provenance: "token") {
+            insert label { text "Radius" }
+            insert control {
+              p.InputShell {
+                p.TokenRefPill {
+                  insert name { text "radiusLg" }
+                  insert preview { p.Text(role: "mono", tone: "muted") { text "12px" } }
+                }
+                insert trailing { p.Text(role: "caption", tone: "faint") { text "×" } }
+              }
+            }
+          }
+
+          p.FieldRow(provenance: "local") {
+            insert label { text "Padding" }
+            insert control {
+              p.InputShell(state: "focused") {
+                p.UnitValue(unitActive: true) {
+                  insert number { text "14" }
+                  insert unit { text "px" }
+                }
+                insert trailing { p.Text(role: "micro", tone: "accent") { text "SCRUB" } }
+              }
+            }
+          }
+
+          div unitRow {
+            style { display: flex; justifyContent: flex-end }
+            p.UnitSwitcherPopover
+          }
+
+          p.FieldRow(provenance: "overwritten") {
+            insert label { text "Gap" }
+            insert control {
+              p.InputShell {
+                p.PropRefPill { text "prop.gap" }
+                insert trailing { p.Text(role: "mono", tone: "faint") { text "8px" } }
+              }
+            }
+          }
+        }
+
+        // 2. Expressive Color Input
+        div group2 {
+          style extends subtleCard {}
+          p.Text(role: "micro", tone: "muted") { text "2 · EXPRESSIVE COLOR INPUT" }
+
+          p.FieldRow(provenance: "token") {
+            insert label { text "Accent" }
+            insert control {
+              p.InputShell {
+                p.TokenRefPill {
+                  insert leading { p.SwatchDot(kind: "accent") }
+                  insert name { text "accent" }
+                }
+                insert trailing { p.Text(role: "mono", tone: "muted") { text "100%" } }
+              }
+            }
+          }
+
+          p.FieldRow(provenance: "token") {
+            insert label { text "Tint Fill" }
+            insert control {
+              p.InputShell {
+                p.TokenRefPill {
+                  insert leading { p.SwatchDot(kind: "accent") }
+                  insert name { text "accent" }
+                }
+                insert trailing { p.Badge(tone: "accent") { text "14%" } }
+              }
+            }
+          }
+
+          p.FieldRow(provenance: "local") {
+            insert label { text "Custom" }
+            insert control {
+              p.InputShell {
+                p.SwatchDot(kind: "component")
+                p.Text(role: "mono") { text "#D8B4FE" }
+                insert trailing { p.Text(role: "mono", tone: "muted") { text "94%" } }
+              }
+            }
+          }
+        }
+
+        // 3 & 4. Expressive Choice + Compact Compound Rows
+        div group3 {
+          style extends subtleCard {}
+          p.Text(role: "micro", tone: "muted") { text "3 & 4 · HOVER-PEEK CHOICE & COMPACT COMPOUND ROWS" }
+
+          p.FieldRow(provenance: "remote") {
+            insert label { text "Type Style" }
+            insert control {
+              p.InputShell(state: "peeking") {
+                p.Text(role: "caption", weight: "medium") { text "Editorial Serif" }
+                insert trailing { p.Badge(tone: "accent") { text "Peeking" } }
+              }
+            }
+          }
+
+          p.FieldRow(provenance: "token") {
+            insert label { text "Border" }
+            insert control {
+              p.InputShell {
+                p.TokenRefPill {
+                  insert leading { p.SwatchDot(kind: "surface") }
+                  insert name { text "border" }
+                }
+                p.UnitValue {
+                  insert number { text "1" }
+                  insert unit { text "px" }
+                }
+                insert trailing { p.Text(role: "caption", tone: "muted") { text "Solid" } }
+              }
+            }
+          }
+
+          p.FieldRow(provenance: "token") {
+            insert label { text "Shadow" }
+            insert control {
+              p.InputShell {
+                p.TokenRefPill {
+                  insert leading { p.SwatchDot(kind: "surface") }
+                  insert name { text "Soft Lift" }
+                  insert preview { p.Text(role: "mono", tone: "muted") { text "0·12·32" } }
+                }
+                insert trailing { i.IconChevronRight(size: "xs") }
+              }
+            }
+          }
+
+          p.FieldRow(provenance: "default") {
+            insert label { text "Surface" }
+            insert control {
+              p.InputShell {
+                p.SwatchDot(kind: "gradient")
+                p.Text(role: "caption") { text "Linear · 135°" }
+                insert trailing { p.Text(role: "micro", tone: "muted") { text "2 stops" } }
+              }
+            }
+          }
+        }
+      }
+
+      // COLUMN 2: CONTEXTUAL POPOVERS (SMART AUTOCOMPLETE, ORIGIN, SHADOW)
+      div col2 {
+        style extends panelCard {}
+
+        div col2Head {
+          style extends rowSpread {}
+          p.Text(role: "title") { text "Contextual Popovers" }
+          p.Badge(tone: "accent") { text "On Demand" }
+        }
+
+        div popStack {
+          style extends colGap4 {}
+
+          div popA {
+            style extends colGap2 {}
+            p.Text(role: "micro", tone: "muted") { text "TYPE \"8PX\" -> AUTO-SUGGESTS TOKEN" }
+            p.SmartAutocompletePopover
+          }
+
+          div popB {
+            style extends colGap2 {}
+            p.Text(role: "micro", tone: "muted") { text "CLICK COLORED LABEL -> PROVENANCE & RESET" }
+            p.OriginPopover
+          }
+
+          div popC {
+            style extends colGap2 {}
+            p.Text(role: "micro", tone: "muted") { text "CLICK SHADOW CHIP -> CALM VISUAL EDITOR" }
+            p.ShadowVisualPopover
+          }
+        }
+      }
+
+      // COLUMN 3: SAME COMPONENTS IN PAPER DAYLIGHT (`mode: t.daylight`)
+      div col3(mode: t.daylight) {
+        style extends panelCard {
+          background: t.bgCanvas
+        }
+
+        div col3Head {
+          style extends rowSpread {}
+          p.Text(role: "title") { text "Live Multi-Theme Proof" }
+          p.Badge(tone: "accent") { text "mode: t.daylight" }
+        }
+
+        p.RailShell {
+          p.SectionCard {
+            insert title { p.Text(role: "micro", tone: "muted") { text "APPEARANCE" } }
+            insert actions { p.ProvenanceDot(tone: "accent") }
+
+            p.FieldRow(provenance: "token") {
+              insert label { text "Radius" }
+              insert control {
+                p.InputShell {
+                  p.TokenRefPill {
+                    insert name { text "radiusLg" }
+                    insert preview { p.Text(role: "mono", tone: "muted") { text "12px" } }
+                  }
+                }
+              }
+            }
+
+            p.FieldRow(provenance: "local") {
+              insert label { text "Padding" }
+              insert control {
+                p.InputShell(state: "focused") {
+                  p.UnitValue(unitActive: true) {
+                    insert number { text "16" }
+                    insert unit { text "px" }
+                  }
+                }
+              }
+            }
+
+            p.FieldRow(provenance: "token") {
+              insert label { text "Fill" }
+              insert control {
+                p.InputShell {
+                  p.TokenRefPill {
+                    insert leading { p.SwatchDot(kind: "accent") }
+                    insert name { text "accent" }
+                  }
+                  insert trailing { p.Badge(tone: "accent") { text "14%" } }
+                }
+              }
+            }
+
+            p.FieldRow(provenance: "token") {
+              insert label { text "Border" }
+              insert control {
+                p.InputShell {
+                  p.TokenRefPill {
+                    insert leading { p.SwatchDot(kind: "surface") }
+                    insert name { text "border" }
+                  }
+                  p.UnitValue {
+                    insert number { text "1" }
+                    insert unit { text "px" }
+                  }
+                }
+              }
+            }
+          }
+
+          p.SectionCard(collapsed: true) {
+            insert chevron { i.IconChevronRight(size: "xs") }
+            insert title { p.Text(role: "micro", tone: "muted") { text "EFFECTS (COLLAPSED)" } }
+            insert dots {
+              p.ProvenanceDot(tone: "accent")
+              p.ProvenanceDot(tone: "local")
+            }
+          }
+
+          div noteBox {
+            style { padding: t.space5; display: flex; flexDirection: column; gap: t.space3 }
+            p.Text(role: "caption", tone: "secondary") {
+              text "Zero extra CSS or theme flags: every pill, provenance color, and popover flips natively via Paperclip token variants."
+            }
+            p.SmartAutocompletePopover
+          }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ARTBOARD 2 · LIVING MOMENT 2 — VIBE CODING, DIRECT DOODLE & SCOPED IMPACT
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 980, width: 1440, height: 900)
+ */
+public component VibeCodeAndDoodle {
+  render div frame {
+    style extends boardCanvas {}
+
+    // L1 TOP BAR (44px)
+    header topBar {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        height: 44px
+        padding: { x: t.space5, y: 0 }
+        borderBottom: { width: 1px, style: solid, color: t.borderSubtle }
+        background: t.bgChrome
+        flexShrink: 0
+      }
+
+      div left {
+        style extends rowGap2 {}
+        p.Button(tone: "ghost", size: "xs") {
+          insert icon { i.IconPanelLeft(size: "xs") }
+          text "Finding Light"
+        }
+        p.Text(role: "caption", tone: "faint") { text "/" }
+        p.Text(role: "caption", weight: "medium") { text "Chapter 1 · Hero" }
+      }
+
+      p.SegmentGroup {
+        p.SegmentTab(active: true) { text "Design" }
+        p.SegmentTab {
+          insert icon { i.IconPlay(size: "xs") }
+          text "Preview"
+        }
+        p.SegmentTab {
+          insert icon { i.IconHistory(size: "xs") }
+          text "History"
+        }
+      }
+
+      div right {
+        style extends rowGap2 {}
+        p.Badge(tone: "success") { text "● Live · Maya" }
+        p.Button(tone: "subtle", size: "xs") { text "Share" }
+        p.Button(tone: "solid", size: "xs") { text "Export" }
+      }
+    }
+
+    // MAIN WORKSPACE BODY
+    div body {
+      style {
+        display: flex
+        flex: 1
+        minHeight: 0
+        padding: t.space4
+        gap: t.space4
+      }
+
+      // LEFT RAIL: LAYERS WITH AI-PROTECT LOCK & MOUNTED BADGE
+      p.RailShell {
+        style { width: 244px; flexShrink: 0 }
+
+        div leftTabs {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            padding: t.space3
+            borderBottom: { width: 1px, style: solid, color: t.borderSubtle }
+          }
+          p.SegmentGroup {
+            p.SegmentTab(active: true) { text "Layers" }
+            p.SegmentTab { text "Components" }
+            p.SegmentTab { text "Tokens" }
+          }
+        }
+
+        div tree {
+          style { display: flex; flexDirection: column; gap: t.space1; padding: t.space3; flex: 1 }
+
+          p.TreeRow {
+            insert icon { i.IconFrame(size: "xs") }
+            insert label { text "ChapterHero" }
+            insert meta { p.Badge { text "1440" } }
+          }
+          p.TreeRow(indent: "d1") {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "HeaderBar" }
+            insert meta {
+              p.Badge(tone: "remote") { text "AI Lock" }
+              i.IconLock(size: "xs")
+            }
+          }
+          p.TreeRow(indent: "d1", selected: true) {
+            insert icon { i.IconComponent(size: "xs") }
+            insert label { text "PricingCard" }
+            insert meta { p.ProvenanceDot(tone: "accent") }
+          }
+          p.TreeRow(indent: "d2") {
+            insert icon { i.IconSparkles(size: "xs") }
+            insert label { text "liquid-glass" }
+            insert meta { p.Badge(tone: "accent") { text "Mounted" } }
+          }
+          p.TreeRow(indent: "d2") {
+            insert icon { i.IconSlot(size: "xs") }
+            insert label { text "slot · cta" }
+            insert meta { p.Badge(tone: "component") { text "Slot" } }
+          }
+          p.TreeRow(indent: "d2") {
+            insert icon { i.IconType(size: "xs") }
+            insert label { text "Headline" }
+          }
+        }
+
+        div leftFooter {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            padding: t.space4
+            borderTop: { width: 1px, style: solid, color: t.borderSubtle }
+            background: t.bgSubtle
+          }
+          p.Text(role: "caption", tone: "muted") { text "Protected from AI" }
+          p.Badge(tone: "remote") { text "1 Layer" }
+        }
+      }
+
+      // CENTER STAGE: DOODLE OVERLAY + SHOTGUN GHOST VARIATIONS + SCOPED IMPACT
+      div stage {
+        style {
+          display: flex
+          flexDirection: column
+          alignItems: center
+          justifyContent: space-between
+          flex: 1
+          minWidth: 0
+          padding: t.space5
+          radius: t.radiusXl
+          border: { width: 1px, style: solid, color: t.borderSubtle }
+          background: t.bgSubtle
+        }
+
+        // Top subtle stage status pill (Sketch <-> Rendered + Shotgun status)
+        div stageTop {
+          style extends rowSpread { width: 100% }
+          div hintPill {
+            style extends stagePill {}
+            p.ProvenanceDot(tone: "accent")
+            p.Text(role: "caption", tone: "secondary") { text "Doodle active · Circle = Focus · Arrow = Motion" }
+          }
+          div genPill {
+            style extends stagePill { border: { width: 1px, style: solid, color: t.accentBorder } }
+            p.Text(role: "caption", tone: "accent", weight: "medium") { text "✦ Exploring 2 variations…" }
+            p.Button(tone: "danger", size: "xs", shape: "pill") { text "Stop" }
+          }
+        }
+
+        // Center Canvas Composition: Primary Card with Doodle + Ghost Variations
+        div canvasRow {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: center
+            gap: t.space6
+            width: 100%
+            flex: 1
+          }
+
+          // Primary Active Artboard Card with Doodle Ink
+          div primaryCol {
+            style extends colGap3 { alignItems: center }
+
+            div artboardCard {
+              style {
+                display: flex
+                flexDirection: column
+                gap: t.space4
+                width: 340px
+                padding: t.space6
+                radius: t.radiusXl
+                border: { width: 2px, style: solid, color: t.accent }
+                background: t.bgChrome
+                shadow: { x: 0, y: 20px, blur: 48px, color: t.shadowColor }
+              }
+
+              div cardHead {
+                style extends rowSpread {}
+                p.Badge(tone: "accent") { text "PricingCard · Selected" }
+                p.Badge(tone: "component") { text "◆ radiusLg" }
+              }
+
+              p.Text(role: "headline") { text "Studio Membership" }
+              p.Text(role: "body", tone: "secondary") {
+                text "Design visually, sketch intent directly on stage, and let AI refine every breakpoint."
+              }
+
+              // Inline Doodle Sketch Annotation Visual
+              div doodleBox {
+                style {
+                  display: flex
+                  alignItems: center
+                  justifyContent: space-between
+                  padding: t.space4
+                  radius: t.radiusMd
+                  border: { width: 1px, style: dashed, color: t.accentBorder }
+                  background: t.accentSoft
+                }
+                svg sketchSvg(viewBox: "0 0 180 44", fill: "none") {
+                  style { width: 180px; height: 44px; color: t.accent }
+                  path loop(stroke: "currentColor", stroke-width: "2", stroke-linecap: "round", d: "M12 24 C 14 8, 58 6, 62 22 C 64 36, 18 38, 12 24")
+                  path arrow(stroke: "currentColor", stroke-width: "2", stroke-linecap: "round", stroke-linejoin: "round", d: "M74 24 C 102 12, 134 12, 162 22 M 152 14 L 164 22 L 152 29")
+                }
+                p.Badge(tone: "accent") { text "Float gently ->" }
+              }
+
+              div ctaRow {
+                style extends rowSpread {}
+                p.Text(role: "title") { text "$24 / mo" }
+                p.Button(tone: "solid", size: "sm") { text "Start Crafting" }
+              }
+            }
+
+            // Calm Inline Cascading Impact Scope Card
+            div scopeCard {
+              style {
+                display: flex
+                alignItems: center
+                justifyContent: space-between
+                gap: t.space4
+                width: 340px
+                padding: { x: t.space4, y: t.space3 }
+                radius: t.radiusLg
+                border: { width: 1px, style: solid, color: t.borderStrong }
+                background: t.bgOverlayGlass
+                shadow: { x: 0, y: 10px, blur: 24px, color: t.shadowColor }
+              }
+              div scopeText {
+                style extends colGap2 { gap: t.space1 }
+                p.Text(role: "caption", weight: "semibold") { text "Apply radius change to:" }
+                p.Text(role: "micro", tone: "muted") { text "USED IN 8 SCREENS" }
+              }
+              div scopeBtns {
+                style extends rowGap2 {}
+                p.Button(tone: "subtle", size: "xs") { text "This copy" }
+                p.Button(tone: "accent", size: "xs") { text "All 8 screens" }
+              }
+            }
+          }
+
+          // Shotgun Ghost Variation Cards
+          div ghostCol {
+            style extends colGap4 {}
+
+            div ghost1 {
+              style {
+                display: flex
+                flexDirection: column
+                gap: t.space2
+                width: 224px
+                padding: t.space4
+                radius: t.radiusLg
+                border: { width: 1px, style: dashed, color: t.borderStrong }
+                background: t.bgChrome
+              }
+              div g1Head {
+                style extends rowSpread {}
+                p.Badge(tone: "accent") { text "Option B · Editorial" }
+                p.Button(tone: "accent", size: "xs") { text "Keep" }
+              }
+              p.Text(role: "caption", tone: "secondary") { text "Wider serif display + softer glass edge lift." }
+              div g1Bar { style { height: 48px; radius: t.radiusMd; background: t.bgControl; border: { width: 1px, style: solid, color: t.borderSubtle } } }
+            }
+
+            div ghost2 {
+              style {
+                display: flex
+                flexDirection: column
+                gap: t.space2
+                width: 224px
+                padding: t.space4
+                radius: t.radiusLg
+                border: { width: 1px, style: dashed, color: t.border }
+                background: t.bgChrome
+              }
+              div g2Head {
+                style extends rowSpread {}
+                p.Badge { text "Option C · Compact" }
+                p.Button(tone: "ghost", size: "xs") { text "Keep" }
+              }
+              p.Text(role: "caption", tone: "muted") { text "Dense split card with inline feature badges." }
+              div g2Bar { style { height: 48px; radius: t.radiusMd; background: t.bgSubtle; border: { width: 1px, style: solid, color: t.borderSubtle } } }
+            }
+          }
+        }
+
+        // L2 BOTTOM DOCK: EXPANDED AI DIRECT + DOODLE TOOLBAR (SKETCH <-> RENDERED)
+        div dockStack {
+          style extends colGap2 { alignItems: center }
+
+          // Doodle Lens & Stroke Sub-Bar
+          p.FloatingBar(tone: "accent") {
+            p.SegmentGroup {
+              p.SegmentTab(active: true) {
+                insert icon { i.IconPencil(size: "xs") }
+                text "Sketch"
+              }
+              p.SegmentTab {
+                insert icon { i.IconEye(size: "xs") }
+                text "Rendered"
+              }
+            }
+            p.Button(tone: "accent", size: "xs") { text "Freehand" }
+            p.Button(tone: "ghost", size: "xs") { text "Arrow" }
+            p.Button(tone: "ghost", size: "xs") { text "Clear" }
+            p.Button(tone: "solid", size: "xs", shape: "pill") {
+              insert icon { i.IconSparkles(size: "xs") }
+              text "Send Doodle to AI"
+            }
+          }
+
+          // Primary Bottom Tool Bar
+          p.FloatingBar {
+            p.Button(tone: "ghost", size: "xs") {
+              insert icon { i.IconPointer(size: "sm") }
+              text "Select"
+            }
+            p.Button(tone: "ghost", size: "xs") {
+              insert icon { i.IconFrame(size: "sm") }
+              text "Frame"
+            }
+            p.Button(tone: "accent", size: "xs") {
+              insert icon { i.IconPencil(size: "sm") }
+              text "Doodle"
+            }
+            p.Button(tone: "ghost", size: "xs") {
+              insert icon { i.IconComment(size: "sm") }
+              text "Pin"
+            }
+            p.Button(tone: "solid", size: "xs", shape: "pill") {
+              insert icon { i.IconSparkles(size: "xs") }
+              text "Direct with AI"
+            }
+          }
+        }
+      }
+
+      // RIGHT RAIL: AI DIALOGUE PANE WITH INLINE KNOBS & DOODLE PREVIEW CARD
+      p.RailShell {
+        style { width: 300px; flexShrink: 0 }
+
+        div chatHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            padding: { x: t.space5, y: t.space3 }
+            borderBottom: { width: 1px, style: solid, color: t.borderSubtle }
+          }
+          p.SegmentGroup {
+            p.SegmentTab { text "Design" }
+            p.SegmentTab { text "Props" }
+            p.SegmentTab(active: true) {
+              insert icon { i.IconSparkles(size: "xs") }
+              text "AI"
+            }
+          }
+          p.Badge(tone: "success") { text "Synced" }
+        }
+
+        div chatBody {
+          style {
+            display: flex
+            flexDirection: column
+            gap: t.space4
+            padding: t.space4
+            flex: 1
+          }
+
+          // User Message with Doodle Attachment Preview
+          div userBubble {
+            style {
+              display: flex
+              flexDirection: column
+              gap: t.space2
+              padding: t.space4
+              radius: t.radiusLg
+              background: t.bgControl
+              border: { width: 1px, style: solid, color: t.border }
+            }
+            div uHead {
+              style extends rowSpread {}
+              p.Text(role: "micro", tone: "muted") { text "YOU · DOODLE ATTACHED" }
+              p.Badge(tone: "accent") { text "2 strokes" }
+            }
+            p.Text(role: "body") { text "Make this card drift gently to the right on scroll and keep HeaderBar untouched." }
+          }
+
+          // AI Response Card with Inline Interactive Knob
+          div aiBubble {
+            style {
+              display: flex
+              flexDirection: column
+              gap: t.space3
+              padding: t.space4
+              radius: t.radiusLg
+              background: t.bgSubtle
+              border: { width: 1px, style: solid, color: t.accentBorder }
+            }
+            div aHead {
+              style extends rowSpread {}
+              p.Text(role: "micro", tone: "accent") { text "✦ DOTWORK AI" }
+              p.Badge(tone: "success") { text "Rev #14" }
+            }
+            p.Text(role: "caption", tone: "secondary") {
+              text "Added a subtle scroll-driven drift on PricingCard and kept HeaderBar locked. Tune the motion feel right here:"
+            }
+
+            // Inline Interactive Choice Knob Card
+            div knobBox {
+              style {
+                display: flex
+                flexDirection: column
+                gap: t.space2
+                padding: t.space3
+                radius: t.radiusMd
+                background: t.bgChrome
+                border: { width: 1px, style: solid, color: t.borderSubtle }
+              }
+              div knobHead {
+                style extends rowSpread {}
+                p.Text(role: "caption", weight: "medium") { text "Float Intensity" }
+                p.Text(role: "mono", tone: "accent") { text "0.62" }
+              }
+              p.SliderTrack(sweetBand: true) {
+                insert readout {
+                  p.UnitValue {
+                    insert number { text "62" }
+                    insert unit { text "%" }
+                  }
+                }
+              }
+            }
+
+            div quickReplies {
+              style extends rowGap2 {}
+              p.Button(tone: "accent", size: "xs", shape: "pill") { text "Apply" }
+              p.Button(tone: "subtle", size: "xs", shape: "pill") { text "Softer" }
+              p.Button(tone: "ghost", size: "xs", shape: "pill") { text "Undo" }
+            }
+          }
+        }
+
+        // Bottom Prompt Composer
+        div composer {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: t.space2
+            margin: t.space4
+            padding: { x: t.space4, y: t.space3 }
+            radius: t.radiusLg
+            border: { width: 1px, style: solid, color: t.borderStrong }
+            background: t.bgControl
+          }
+          p.Text(role: "caption", tone: "muted") { text "Ask AI to tweak or remix…" }
+          p.Button(tone: "solid", size: "xs", shape: "pill") { text "Send" }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ARTBOARD 3 · LIVING MOMENT 3 — MODULAR ENGINES (ZERO DEAD CONTROLS)
+// ============================================================================
+
+/**
+ * @frame(x: 40, y: 1960, width: 1440, height: 900)
+ */
+public component ModularEngines {
+  render div board {
+    style extends boardCanvas {
+      padding: t.space8
+      gap: t.space6
+    }
+
+    div header {
+      style extends rowSpread {}
+      div titleCol {
+        style extends colGap2 {}
+        div badges {
+          style extends rowGap2 {}
+          p.Badge(tone: "accent") { text "STEP 2 · MODULAR ENGINES" }
+          p.Badge { text "Capability-Gated Rails · 3 Clock Models" }
+        }
+        p.Text(role: "headline") { text "One Composable Rail, Zero Dead Controls Across Every Engine" }
+      }
+      p.Text(role: "caption", tone: "secondary") {
+        text "Every control below is generated from engine capabilities & schema.json — no engine dropdowns, no greyed-out chrome."
+      }
+    }
+
+    // 3 Engine Slices Side-by-Side
+    div grid {
+      style {
+        display: grid
+        gridTemplateColumns: "1fr 1fr 1fr"
+        gap: t.space6
+        flex: 1
+        minHeight: 0
+      }
+
+      // SLICE A: MOUNTED LIQUID-GLASS ON UI
+      div sliceA {
+        style extends colGap3 {}
+        div headA {
+          style extends rowSpread {}
+          p.Text(role: "title") { text "A · Mounted liquid-glass on UI" }
+          p.Badge(tone: "accent") { text "Mixed Media" }
+        }
+
+        p.RailShell {
+          style { flex: 1 }
+
+          div switcherA {
+            style {
+              display: flex
+              flexDirection: column
+              gap: t.space3
+              padding: t.space5
+              borderBottom: { width: 1px, style: solid, color: t.borderSubtle }
+            }
+            p.SegmentGroup {
+              p.SegmentTab { text "UI Layer" }
+              p.SegmentTab(active: true) {
+                insert icon { i.IconSparkles(size: "xs") }
+                text "Mounted Material"
+              }
+            }
+            div platformBadges {
+              style extends rowGap2 {}
+              p.Badge(tone: "success") { text "Web ✓" }
+              p.Badge(tone: "success") { text "iOS Metal ✓" }
+              p.Badge(tone: "remote") { text "Android fallback" }
+            }
+          }
+
+          p.SectionCard {
+            insert title { p.Text(role: "micro", tone: "muted") { text "MOUNT & BLEED" } }
+            insert actions { p.ProvenanceDot(tone: "local") }
+
+            p.FieldRow(provenance: "local") {
+              insert label { text "Placement" }
+              insert control {
+                p.SegmentGroup {
+                  p.SegmentTab(active: true) { text "Underlay" }
+                  p.SegmentTab { text "Overlay" }
+                  p.SegmentTab { text "Both" }
+                }
+              }
+            }
+
+            p.FieldRow(provenance: "local") {
+              insert label { text "Bleed" }
+              insert control {
+                p.InputShell {
+                  p.UnitValue {
+                    insert number { text "14" }
+                    insert unit { text "px" }
+                  }
+                }
+              }
+            }
+          }
+
+          p.SectionCard {
+            insert title { p.Text(role: "micro", tone: "muted") { text "OPTICS (SCHEMA.JSON)" } }
+            insert actions { p.Badge(tone: "accent") { text "@sweet" } }
+
+            p.FieldRow(provenance: "local") {
+              insert label { text "Refraction" }
+              insert control {
+                p.SliderTrack(sweetBand: true) {
+                  insert readout {
+                    p.UnitValue {
+                      insert number { text "0.62" }
+                      insert unit { text "" }
+                    }
+                  }
+                }
+              }
+            }
+
+            p.FieldRow(provenance: "local") {
+              insert label { text "Frost Blur" }
+              insert control {
+                p.SliderTrack(fill: "low", sweetBand: true) {
+                  insert readout {
+                    p.UnitValue {
+                      insert number { text "18" }
+                      insert unit { text "px" }
+                    }
+                  }
+                }
+              }
+            }
+
+            p.FieldRow(provenance: "local") {
+              insert label { text "Specular" }
+              insert control {
+                p.SliderTrack(fill: "high") {
+                  insert readout {
+                    p.UnitValue {
+                      insert number { text "0.84" }
+                      insert unit { text "" }
+                    }
+                  }
+                }
+              }
+            }
+
+            p.FieldRow(provenance: "token") {
+              insert label { text "Glass Tint" }
+              insert control {
+                p.InputShell {
+                  p.TokenRefPill {
+                    insert leading { p.SwatchDot(kind: "accent") }
+                    insert name { text "accent" }
+                  }
+                  insert trailing { p.Badge(tone: "accent") { text "14%" } }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // SLICE B: 3D / SOLARIS-ARENA SIMULATION ENGINE
+      div sliceB {
+        style extends colGap3 {}
+        div headB {
+          style extends rowSpread {}
+          p.Text(role: "title") { text "B · solaris-arena (3D / Game)" }
+          p.Badge(tone: "remote") { text "Simulation Clock" }
+        }
+
+        p.RailShell {
+          style { flex: 1 }
+
+          p.SectionCard {
+            insert title { p.Text(role: "micro", tone: "muted") { text "SCENE ENTITIES" } }
+            insert actions {
+              p.Button(tone: "ghost", size: "xs") {
+                insert icon { i.IconPlus(size: "xs") }
+                text "Entity"
+              }
+            }
+
+            div entityTree {
+              style extends colGap2 { gap: t.space1 }
+              p.TreeRow(selected: true) {
+                insert icon { i.IconDiamond(size: "xs") }
+                insert label { text "PlayerShip" }
+                insert meta { p.Badge(tone: "accent") { text "Hero" } }
+              }
+              p.TreeRow(indent: "d1") {
+                insert icon { i.IconBox(size: "xs") }
+                insert label { text "EnemyDrone · 3" }
+              }
+              p.TreeRow(indent: "d1") {
+                insert icon { i.IconBox(size: "xs") }
+                insert label { text "SolarShard" }
+              }
+            }
+          }
+
+          p.SectionCard {
+            insert title { p.Text(role: "micro", tone: "muted") { text "TRANSFORM & LIGHTING" } }
+
+            p.FieldRow(provenance: "local") {
+              insert label { text "Position" }
+              insert control {
+                div vec3 {
+                  style { display: grid; gridTemplateColumns: "1fr 1fr 1fr"; gap: t.space1; flex: 1 }
+                  p.InputShell {
+                    p.Text(role: "micro", tone: "faint") { text "X" }
+                    p.Text(role: "mono") { text "0.0" }
+                  }
+                  p.InputShell {
+                    p.Text(role: "micro", tone: "faint") { text "Y" }
+                    p.Text(role: "mono") { text "1.4" }
+                  }
+                  p.InputShell {
+                    p.Text(role: "micro", tone: "faint") { text "Z" }
+                    p.Text(role: "mono") { text "-3.2" }
+                  }
+                }
+              }
+            }
+
+            p.FieldRow(provenance: "remote") {
+              insert label { text "Lighting" }
+              insert control {
+                p.InputShell(state: "peeking") {
+                  p.Text(role: "caption", weight: "medium") { text "Solar Flare" }
+                  insert trailing { p.Badge(tone: "accent") { text "Peeking" } }
+                }
+              }
+            }
+
+            p.FieldRow(provenance: "local") {
+              insert label { text "Thrust" }
+              insert control {
+                p.SliderTrack(fill: "high", sweetBand: true) {
+                  insert readout {
+                    p.UnitValue {
+                      insert number { text "18.5" }
+                      insert unit { text "m/s" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Simulation Playable Preview HUD Strip
+          div simHud {
+            style {
+              display: flex
+              flexDirection: column
+              gap: t.space3
+              padding: t.space5
+              marginTop: auto
+              background: t.bgSubtle
+              borderTop: { width: 1px, style: solid, color: t.borderSubtle }
+            }
+            div hudTop {
+              style extends rowSpread {}
+              p.Text(role: "caption", tone: "remote", weight: "medium") { text "Paused in Design Mode" }
+              p.Badge { text "WASD · Space · Esc" }
+            }
+            div hudBtns {
+              style extends rowGap2 {}
+              p.Button(tone: "solid", size: "xs", shape: "pill") {
+                insert icon { i.IconPlay(size: "xs") }
+                text "Playtest 60fps"
+              }
+              p.Button(tone: "subtle", size: "xs", shape: "pill") { text "Restart" }
+            }
+          }
+        }
+      }
+
+      // SLICE C: CLOCK CONTRAST — LOTTIE (SCRUBBABLE) VS SVG-STUDIO (STATIC)
+      div sliceC {
+        style extends colGap4 {}
+
+        // Top: Lottie (Scrubbable Clock -> Timeline + Named Markers)
+        div lottieBlock {
+          style extends colGap2 {}
+          div headL {
+            style extends rowSpread {}
+            p.Text(role: "title") { text "C1 · lottie" }
+            p.Badge(tone: "accent") { text "Scrubbable Clock" }
+          }
+
+          p.RailShell {
+            p.SectionCard {
+              insert title { p.Text(role: "micro", tone: "muted") { text "TIMELINE & MARKERS" } }
+              insert actions { p.Text(role: "mono", tone: "accent") { text "0.48s / 2.40s" } }
+
+              div markerRow {
+                style extends rowGap2 {}
+                p.Badge(tone: "accent") { text "▸ intro" }
+                p.Badge { text "hover" }
+                p.Badge { text "loop" }
+                p.Badge { text "outro" }
+              }
+
+              p.SliderTrack(fill: "low") {
+                insert readout {
+                  p.UnitValue {
+                    insert number { text "20" }
+                    insert unit { text "%" }
+                  }
+                }
+              }
+
+              div playRow {
+                style extends rowSpread {}
+                div playLeft {
+                  style extends rowGap2 {}
+                  p.Button(tone: "solid", size: "xs", shape: "pill") {
+                    insert icon { i.IconPlay(size: "xs") }
+                    text "Play"
+                  }
+                  p.Button(tone: "subtle", size: "xs") { text "Loop" }
+                }
+                p.Text(role: "mono", tone: "muted") { text "1.0×" }
+              }
+            }
+          }
+        }
+
+        // Bottom: svg-studio (Static Clock -> ZERO Timeline Chrome!)
+        div svgBlock {
+          style extends colGap2 { flex: 1 }
+          div headS {
+            style extends rowSpread {}
+            p.Text(role: "title") { text "C2 · svg-studio" }
+            p.Badge(tone: "success") { text "Static · Zero Timeline" }
+          }
+
+          p.RailShell {
+            style { flex: 1 }
+            p.SectionCard {
+              insert title { p.Text(role: "micro", tone: "muted") { text "VECTOR SUB-LAYERS" } }
+              insert actions { p.Badge { text "Virtual" } }
+
+              div svgTree {
+                style extends colGap2 { gap: t.space1 }
+                p.TreeRow(selected: true) {
+                  insert icon { i.IconLayers(size: "xs") }
+                  insert label { text "BadgeRing" }
+                  insert meta { p.ProvenanceDot(tone: "accent") }
+                }
+                p.TreeRow(indent: "d1") {
+                  insert icon { i.IconEye(size: "xs") }
+                  insert label { text "StarPath" }
+                  insert meta { p.Badge(tone: "remote") { text "Hidden" } }
+                }
+              }
+            }
+
+            p.SectionCard {
+              insert title { p.Text(role: "micro", tone: "muted") { text "STROKE & FILL" } }
+              p.FieldRow(provenance: "token") {
+                insert label { text "Fill" }
+                insert control {
+                  p.InputShell {
+                    p.TokenRefPill {
+                      insert leading { p.SwatchDot(kind: "accent") }
+                      insert name { text "accent" }
+                    }
+                  }
+                }
+              }
+              p.FieldRow(provenance: "local") {
+                insert label { text "Stroke" }
+                insert control {
+                  p.InputShell {
+                    p.UnitValue {
+                      insert number { text "1.65" }
+                      insert unit { text "px" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

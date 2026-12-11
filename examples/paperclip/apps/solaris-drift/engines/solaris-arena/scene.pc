@@ -1,0 +1,20 @@
+target custom/solaris-arena
+
+/**
+ * Editable SOLARIS DRIFT Arena & Entity Blueprints.
+ * Every entity below (PlayerShip, EnemyDrones, BossShip, SolarShards) can be selected,
+ * dragged, resized, recolored, duplicated, or AI-commented directly in Dotwork Studio!
+ * @frame(x: 0, y: 0, width: 1280, height: 800)
+ */
+public component SolarisArenaStage {
+  render SolarisArena arena(arenaTheme: "nebula", difficulty: "arcade", bloom: 1.05, accentColor: #38bdf8, dangerColor: #fb7185) {
+    PlayerShip hero(x: 640, y: 420, shape: "nova-wing", hullColor: #38bdf8, coreColor: #ffffff, scale: 1, speed: 1, fireRate: 1, shields: 4)
+    EnemyDrone swarmerLeft(kind: "swarmer", x: 290, y: 240, color: #fb7185, scale: 1, hp: 2, speed: 1)
+    EnemyDrone swarmerRight(kind: "swarmer", x: 990, y: 240, color: #fb7185, scale: 1, hp: 2, speed: 1)
+    EnemyDrone lancerEast(kind: "lancer", x: 1010, y: 540, color: #f472b6, scale: 1, hp: 3, speed: 1)
+    EnemyDrone pulsarWest(kind: "pulsar", x: 270, y: 540, color: #c084fc, scale: 1, hp: 5, speed: 1)
+    BossShip dreadnought(x: 640, y: 175, color: #fb7185, coreColor: #fcd34d, scale: 1, hp: 42, spreadCount: 7)
+    SolarShard shardA(x: 470, y: 530, color: #fcd34d, scale: 1, value: 10)
+    SolarShard shardB(x: 810, y: 530, color: #fcd34d, scale: 1, value: 10)
+  }
+}

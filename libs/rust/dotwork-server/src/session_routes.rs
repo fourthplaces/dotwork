@@ -1245,9 +1245,13 @@ async fn designer_turn(
         .unwrap_or_default();
     let mode = val.get("mode").and_then(Value::as_str);
     let style_id = val.get("styleId").and_then(Value::as_str);
+    let thread_id = val
+        .get("threadId")
+        .or_else(|| val.get("pinId"))
+        .and_then(Value::as_str);
 
     match store
-        .designer_turn_with_options(&id, prompt.to_string(), frames, mode, style_id)
+        .designer_turn_with_options(&id, prompt.to_string(), frames, mode, style_id, thread_id)
         .await
     {
         Ok((out, snapshot)) => ok_json(json!({

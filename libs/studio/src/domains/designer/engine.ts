@@ -21,7 +21,7 @@ export type DesignerEngineDeps = {
   /** Optional host-injected status probe (e.g. embedded dotwork-server session capabilities). */
   sessionStatus?: () => Promise<{ ready: boolean; provider: string | null; model: string | null }>;
   /** Optional host-injected LLM turn adapter (e.g. embedded dotwork-server session designer/turn). */
-  sessionTurn?: (prompt: string, framesBase64: string[]) => Promise<{
+  sessionTurn?: (prompt: string, framesBase64: string[], threadId?: string) => Promise<{
     reply: string;
     provider?: string;
     model?: string;
@@ -403,7 +403,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
             ? `[Pinned comment target — ${contextParts.join(', ')}]\n\n${event.text}`
             : event.text;
 
-        const res = await deps.sessionTurn(promptForAi, preFrames);
+        const res = await deps.sessionTurn(promptForAi, preFrames, event.pinId ?? undefined);
         if (cancelledCallIds.has(callId)) return;
         const host = deps.getStageHost();
         if (host && res.patch) {

@@ -46,6 +46,8 @@ export type StageChromeProps = {
   playing: boolean;
   placingComment: boolean;
   doodleActive?: boolean;
+  doodleMode?: 'off' | 'stroke' | 'arrow';
+  onDoodleModeChange?: (mode: 'off' | 'stroke' | 'arrow') => void;
   doodleColor?: string;
   doodleTokenSwatches?: InspectorTokenSwatch[];
   hasDoodleStrokes?: boolean;
@@ -258,7 +260,13 @@ export function StageChrome(props: StageChromeProps) {
     const isTypingTarget = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false;
       const tag = target.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+      if (tag === 'INPUT') {
+        const inputType = ((target as HTMLInputElement).type || 'text').toLowerCase();
+        return !['range', 'checkbox', 'radio', 'color', 'button', 'submit', 'reset', 'file'].includes(
+          inputType,
+        );
+      }
+      return tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (activeLens === 'canvas') {
@@ -355,7 +363,14 @@ export function StageChrome(props: StageChromeProps) {
   ]);
 
   const submitDirect = () => {
-    const text = directDraft.trim();
+    const trimmed = directDraft.trim();
+    const text =
+      trimmed ||
+      (props.hasDoodleStrokes
+        ? props.hasGesturePath
+          ? 'Follow the motion arrows sketched on the canvas.'
+          : 'Apply the sketch annotations drawn on the canvas.'
+        : '');
     if (!text || !props.onSubmitDirectPrompt || props.directPromptBusy) return;
     props.onSubmitDirectPrompt(text);
     setDirectDraft('');
@@ -605,6 +620,57 @@ export function StageChrome(props: StageChromeProps) {
                     </div>
 
                     <div className="dw-morph-island-right">
+                      {props.doodleActive && props.onDoodleModeChange ? (
+                        <div
+                          className="dw-morph-inks"
+                          data-testid="doodle-mode-toggle"
+                          role="group"
+                          aria-label="Doodle stroke mode"
+                          style={{ gap: 3, marginRight: 6 }}
+                        >
+                          <button
+                            type="button"
+                            className="dw-morph-close"
+                            data-testid="doodle-mode-stroke"
+                            aria-pressed={(props.doodleMode ?? 'stroke') !== 'arrow'}
+                            title="Freehand region sketch"
+                            style={{
+                              padding: '2px 7px',
+                              fontSize: 11,
+                              opacity: (props.doodleMode ?? 'stroke') !== 'arrow' ? 1 : 0.62,
+                              borderColor:
+                                (props.doodleMode ?? 'stroke') !== 'arrow'
+                                  ? 'var(--dw-accent, #38bdf8)'
+                                  : undefined,
+                            }}
+                            onClick={() => props.onDoodleModeChange?.('stroke')}
+                          >
+                            Sketch
+                          </button>
+                          <button
+                            type="button"
+                            className="dw-morph-close"
+                            data-testid="doodle-mode-arrow"
+                            aria-pressed={props.doodleMode === 'arrow' || Boolean(props.sketchingPath)}
+                            title="Motion or direction arrow"
+                            style={{
+                              padding: '2px 7px',
+                              fontSize: 11,
+                              opacity:
+                                props.doodleMode === 'arrow' || Boolean(props.sketchingPath)
+                                  ? 1
+                                  : 0.62,
+                              borderColor:
+                                props.doodleMode === 'arrow' || Boolean(props.sketchingPath)
+                                  ? 'var(--dw-accent, #38bdf8)'
+                                  : undefined,
+                            }}
+                            onClick={() => props.onDoodleModeChange?.('arrow')}
+                          >
+                            Arrow ↗
+                          </button>
+                        </div>
+                      ) : null}
                       {props.doodleActive && props.onDoodleColorChange ? (
                         <div
                           className="dw-morph-inks"
@@ -742,7 +808,7 @@ export function StageChrome(props: StageChromeProps) {
                     <button
                       type="submit"
                       className="dw-direct-send"
-                      disabled={props.directPromptBusy || !directDraft.trim()}
+                      disabled={props.directPromptBusy || (!directDraft.trim() && !props.hasDoodleStrokes)}
                       title="Send to AI Designer (Enter)"
                       data-testid="stage-direct-submit"
                     >

@@ -1,0 +1,447 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+
+/**
+ * 02 · 10 Distinct Dotwork Studio Editor Variations (Apples-to-Apples Visual & Structural Exploration).
+ *
+ * Arranged in a clean 2 × 5 gallery grid (each 1200 × 760) so you can pan across all 10
+ * or click any single artboard to inspect its layout topology, right-panel tab style,
+ * surface physics, typography, and vibe at 1:1.
+ *
+ *   V01 · Obsidian Floating Glass     — Floating translucent rails, pill tabs, centered bottom dock
+ *   V02 · Full-Bleed Carbon           — Edge-to-edge Linear/Framer flush rails, crisp underline tabs
+ *   V03 · Warm Swiss Atelier          — Warm charcoal + terracotta craft, tactile inset wells
+ *   V04 · Paper Daylight              — Luminous gallery white, soft floating cards, ink-black pills
+ *   V05 · Spatial Minimal HUD         — Maximum open canvas, no top bar, floating corner islands
+ *   V06 · Pro Dual-Rail Instrument    — Far-right vertical icon tab strip + dense 2-col inspector
+ *   V07 · Tactile Hardware (Rams/TE)  — Matte graphite, signal orange accents, boxed hardware tabs
+ *   V08 · Nordic Mist Calm            — Dusty blue-slate + sage mint focus, generous 16px radii
+ *   V09 · Unified Left Workbench      — Arc/Zed left activity bar + bottom-right docked AI shelf
+ *   V10 · Swiss Monochrome Cobalt     — Crisp white docked rails, hairline grid, electric cobalt tabs
+ */
+
+// ============================================================================
+// SHARED STAGE CONTENT PREVIEW (IDENTICAL ARTBOARD SO VARIATIONS COMPARE FAIRLY)
+// ============================================================================
+
+public component SampleStageCard {
+  variant theme = dark | warm | light | mist
+
+  render div card {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 14px
+      width: 312px
+      padding: 22px
+      radius: 14px
+      border: { width: 1.5px, style: solid, color: #818cf8 }
+      background: #131317
+      color: #f3f2ee
+      shadow: { x: 0, y: 20px, blur: 48px, color: rgba(0, 0, 0, 0.45) }
+      font: { family: t.fontSans, size: 12px }
+    }
+    style variant warm {
+      background: #1c1915
+      border: { width: 1.5px, style: solid, color: #e8945a }
+      color: #f5f0e6
+    }
+    style variant light {
+      background: #ffffff
+      border: { width: 1.5px, style: solid, color: #2563eb }
+      color: #111318
+      shadow: { x: 0, y: 18px, blur: 42px, color: rgba(15, 23, 42, 0.12) }
+    }
+    style variant mist {
+      background: #181e26
+      border: { width: 1.5px, style: solid, color: #6ee7b7 }
+      color: #ecf3f1
+    }
+
+    div top {
+      style { display: flex; alignItems: center; justifyContent: space-between }
+      span tag {
+        style {
+          font: { size: 10px, weight: 600, letterSpacing: 0.05em }
+          textTransform: uppercase
+          padding: { x: 7px, y: 2px }
+          radius: 999px
+          background: rgba(129, 140, 248, 0.16)
+          color: #a5b4fc
+        }
+        style variant warm { background: rgba(232, 148, 90, 0.18); color: #f0ab78 }
+        style variant light { background: rgba(37, 99, 235, 0.1); color: #2563eb }
+        style variant mist { background: rgba(110, 231, 183, 0.15); color: #6ee7b7 }
+        text "PricingCard"
+      }
+      span dim {
+        style { font: { family: t.fontMono, size: 10px }; opacity: 0.55 }
+        text "312 × 228"
+      }
+    }
+
+    div title {
+      style { font: { size: 18px, weight: 600, letterSpacing: -0.02em }; lineHeight: 1.2 }
+      text "Studio Membership"
+    }
+
+    div desc {
+      style { font: { size: 12px }; lineHeight: 1.45; opacity: 0.72 }
+      text "Visual craft meets AI velocity. Edit tokens, layouts, and custom shaders in one canvas."
+    }
+
+    div foot {
+      style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 6px, right: 0, bottom: 0, left: 0 } }
+      span price {
+        style { font: { size: 15px, weight: 600 } }
+        text "$24 / mo"
+      }
+      span cta {
+        style {
+          padding: { x: 12px, y: 6px }
+          radius: 7px
+          background: #f3f2ee
+          color: #0e0e11
+          font: { size: 11px, weight: 600 }
+        }
+        style variant light { background: #111318; color: #ffffff }
+        style variant warm { background: #e8945a; color: #16130f }
+        style variant mist { background: #6ee7b7; color: #0f151a }
+        text "Start Crafting"
+      }
+    }
+  }
+}
+
+// Reusable compact expressive inspector body used across variations (adapts via variant)
+public component InspectorFields {
+  variant surface = dark | warm | light | mist | hardware | cobalt
+
+  render div stack {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 12px
+      padding: 14px
+      font: { family: t.fontSans, size: 11px }
+      color: #f3f2ee
+    }
+    style variant light { color: #111318 }
+    style variant cobalt { color: #111318 }
+
+    // State strip
+    div stateRow {
+      style { display: flex; alignItems: center; gap: 4px }
+      span s1 {
+        style { padding: { x: 7px, y: 3px }; radius: 5px; background: rgba(129, 140, 248, 0.16); color: #a5b4fc; font: { size: 10px, weight: 600 } }
+        style variant warm { background: rgba(232, 148, 90, 0.18); color: #e8945a }
+        style variant light { background: #111318; color: #ffffff }
+        style variant cobalt { background: rgba(37, 99, 235, 0.12); color: #2563eb }
+        style variant mist { background: rgba(110, 231, 183, 0.16); color: #6ee7b7 }
+        style variant hardware { background: #ff5722; color: #111111; radius: 2px }
+        text "Base"
+      }
+      span s2 {
+        style { padding: { x: 7px, y: 3px }; radius: 5px; opacity: 0.55; font: { size: 10px, weight: 500 } }
+        text "Hover"
+      }
+      span s3 {
+        style { padding: { x: 7px, y: 3px }; radius: 5px; opacity: 0.55; font: { size: 10px, weight: 500 } }
+        text "Mobile"
+      }
+    }
+
+    // Section 1: Layout
+    div sec1 {
+      style { display: flex; flexDirection: column; gap: 8px; padding: { top: 8px, right: 0, bottom: 0, left: 0 }; borderTop: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.07) } }
+      style variant light { borderTop: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.08) } }
+      style variant cobalt { borderTop: { width: 1px, style: solid, color: #e5e7eb } }
+
+      span h1 {
+        style { font: { size: 10px, weight: 600, letterSpacing: 0.06em }; textTransform: uppercase; opacity: 0.52 }
+        text "Layout"
+      }
+
+      // Row: Direction + Gap
+      div r1 {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: 8px }
+        span l1 {
+          style { width: 58px; color: #818cf8; font: { weight: 500 } }
+          style variant warm { color: #e8945a }
+          style variant light { color: #4338ca }
+          style variant cobalt { color: #2563eb }
+          style variant mist { color: #6ee7b7 }
+          style variant hardware { color: #ff6e40 }
+          text "Gap"
+        }
+        div v1 {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            flex: 1
+            height: 26px
+            padding: { x: 6px, y: 0 }
+            radius: 6px
+            background: rgba(255, 255, 255, 0.05)
+            border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.09) }
+          }
+          style variant light { background: #f3f4f6; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) } }
+          style variant cobalt { background: #f8fafc; border: { width: 1px, style: solid, color: #d8dee9 }; radius: 4px }
+          style variant hardware { background: #141414; border: { width: 1px, style: solid, color: #363636 }; radius: 3px }
+
+          span pill {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: 4px
+              padding: { x: 6px, y: 1px }
+              radius: 4px
+              background: rgba(129, 140, 248, 0.16)
+              color: #a5b4fc
+              font: { size: 10px, weight: 600 }
+            }
+            style variant warm { background: rgba(232, 148, 90, 0.18); color: #f0ab78 }
+            style variant light { background: rgba(67, 56, 202, 0.1); color: #4338ca }
+            style variant cobalt { background: rgba(37, 99, 235, 0.1); color: #2563eb }
+            style variant mist { background: rgba(110, 231, 183, 0.16); color: #6ee7b7 }
+            style variant hardware { background: rgba(255, 87, 34, 0.2); color: #ff8a65; radius: 2px }
+            text "◆ space4"
+          }
+          span val {
+            style { font: { family: t.fontMono, size: 10px }; opacity: 0.55 }
+            text "14px"
+          }
+        }
+      }
+
+      // Row: Padding (inline scrubbable unit)
+      div r2 {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: 8px }
+        span l2 {
+          style { width: 58px; color: #60a5fa; font: { weight: 500 } }
+          style variant cobalt { color: #2563eb }
+          style variant light { color: #2563eb }
+          text "Padding"
+        }
+        div v2 {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            flex: 1
+            height: 26px
+            padding: { x: 8px, y: 0 }
+            radius: 6px
+            background: rgba(255, 255, 255, 0.05)
+            border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.09) }
+          }
+          style variant light { background: #f3f4f6; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) } }
+          style variant cobalt { background: #f8fafc; border: { width: 1px, style: solid, color: #d8dee9 }; radius: 4px }
+          style variant hardware { background: #141414; border: { width: 1px, style: solid, color: #363636 }; radius: 3px }
+
+          span num { style { font: { family: t.fontMono, size: 11px, weight: 500 } } text "22" }
+          span unit { style { font: { size: 10px }; opacity: 0.5 } text "px" }
+        }
+      }
+    }
+
+    // Section 2: Appearance
+    div sec2 {
+      style { display: flex; flexDirection: column; gap: 8px; padding: { top: 8px, right: 0, bottom: 0, left: 0 }; borderTop: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.07) } }
+      style variant light { borderTop: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.08) } }
+      style variant cobalt { borderTop: { width: 1px, style: solid, color: #e5e7eb } }
+
+      span h2 {
+        style { font: { size: 10px, weight: 600, letterSpacing: 0.06em }; textTransform: uppercase; opacity: 0.52 }
+        text "Appearance"
+      }
+
+      // Radius token pill
+      div r3 {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: 8px }
+        span l3 {
+          style { width: 58px; color: #818cf8; font: { weight: 500 } }
+          style variant warm { color: #e8945a }
+          style variant light { color: #4338ca }
+          style variant cobalt { color: #2563eb }
+          style variant mist { color: #6ee7b7 }
+          style variant hardware { color: #ff6e40 }
+          text "Radius"
+        }
+        div v3 {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            flex: 1
+            height: 26px
+            padding: { x: 6px, y: 0 }
+            radius: 6px
+            background: rgba(255, 255, 255, 0.05)
+            border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.09) }
+          }
+          style variant light { background: #f3f4f6; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) } }
+          style variant cobalt { background: #f8fafc; border: { width: 1px, style: solid, color: #d8dee9 }; radius: 4px }
+          style variant hardware { background: #141414; border: { width: 1px, style: solid, color: #363636 }; radius: 3px }
+
+          span pill2 {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: 4px
+              padding: { x: 6px, y: 1px }
+              radius: 4px
+              background: rgba(129, 140, 248, 0.16)
+              color: #a5b4fc
+              font: { size: 10px, weight: 600 }
+            }
+            style variant warm { background: rgba(232, 148, 90, 0.18); color: #f0ab78 }
+            style variant light { background: rgba(67, 56, 202, 0.1); color: #4338ca }
+            style variant cobalt { background: rgba(37, 99, 235, 0.1); color: #2563eb }
+            style variant mist { background: rgba(110, 231, 183, 0.16); color: #6ee7b7 }
+            style variant hardware { background: rgba(255, 87, 34, 0.2); color: #ff8a65; radius: 2px }
+            text "◆ radiusLg"
+          }
+          span val2 {
+            style { font: { family: t.fontMono, size: 10px }; opacity: 0.55 }
+            text "14px"
+          }
+        }
+      }
+
+      // Fill swatch + token
+      div r4 {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: 8px }
+        span l4 { style { width: 58px; opacity: 0.62 } text "Fill" }
+        div v4 {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            flex: 1
+            height: 26px
+            padding: { x: 7px, y: 0 }
+            radius: 6px
+            background: rgba(255, 255, 255, 0.05)
+            border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.09) }
+          }
+          style variant light { background: #f3f4f6; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) } }
+          style variant cobalt { background: #f8fafc; border: { width: 1px, style: solid, color: #d8dee9 }; radius: 4px }
+          style variant hardware { background: #141414; border: { width: 1px, style: solid, color: #363636 }; radius: 3px }
+
+          div swRow {
+            style { display: inline-flex; alignItems: center; gap: 6px }
+            span sw {
+              style { width: 11px; height: 11px; radius: 3px; background: #818cf8; border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.25) } }
+              style variant warm { background: #e8945a }
+              style variant cobalt { background: #2563eb }
+              style variant mist { background: #6ee7b7 }
+              style variant hardware { background: #ff5722 }
+            }
+            span nm { style { font: { size: 11px, weight: 500 } } text "surface" }
+          }
+          span pct { style { font: { family: t.fontMono, size: 10px }; opacity: 0.55 } text "100%" }
+        }
+      }
+
+      // Border compact compound row
+      div r5 {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: 8px }
+        span l5 { style { width: 58px; opacity: 0.62 } text "Border" }
+        div v5 {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            flex: 1
+            height: 26px
+            padding: { x: 7px, y: 0 }
+            radius: 6px
+            background: rgba(255, 255, 255, 0.05)
+            border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.09) }
+          }
+          style variant light { background: #f3f4f6; border: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.1) } }
+          style variant cobalt { background: #f8fafc; border: { width: 1px, style: solid, color: #d8dee9 }; radius: 4px }
+          style variant hardware { background: #141414; border: { width: 1px, style: solid, color: #363636 }; radius: 3px }
+
+          span b1 { style { font: { size: 10px, weight: 500 } } text "◆ border · 1px" }
+          span b2 { style { font: { size: 10px }; opacity: 0.55 } text "Solid" }
+        }
+      }
+    }
+
+    // Section 3: Shadow collapsed with dots
+    div sec3 {
+      style { display: flex; alignItems: center; justifyContent: space-between; padding: { top: 8px, right: 0, bottom: 0, left: 0 }; borderTop: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.07) } }
+      style variant light { borderTop: { width: 1px, style: solid, color: rgba(15, 23, 42, 0.08) } }
+      style variant cobalt { borderTop: { width: 1px, style: solid, color: #e5e7eb } }
+
+      span h3 { style { font: { size: 10px, weight: 600, letterSpacing: 0.06em }; textTransform: uppercase; opacity: 0.52 } text "Effects · Soft Lift" }
+      div dots {
+        style { display: inline-flex; gap: 4px }
+        span d1 { style { width: 6px; height: 6px; radius: 999px; background: #818cf8 } style variant warm { background: #e8945a } style variant cobalt { background: #2563eb } style variant mist { background: #6ee7b7 } style variant hardware { background: #ff5722 } }
+        span d2 { style { width: 6px; height: 6px; radius: 999px; background: #60a5fa } }
+      }
+    }
+  }
+}
+
+public component SampleLayersList {
+  variant surface = dark | warm | light | mist | hardware | cobalt
+
+  render div list {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 3px
+      padding: 10px
+      font: { family: t.fontSans, size: 11px }
+      color: #c4c3be
+    }
+    style variant light { color: #3d4350 }
+    style variant cobalt { color: #374151 }
+
+    div r0 {
+      style { display: flex; alignItems: center; justifyContent: space-between; height: 26px; padding: { x: 8px, y: 0 }; radius: 6px }
+      div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconFrame(size: "xs") span { text "HeroScreen" } }
+      span { style { font: { family: t.fontMono, size: 10px }; opacity: 0.45 } text "1440" }
+    }
+    div r1 {
+      style { display: flex; alignItems: center; justifyContent: space-between; height: 26px; padding: { top: 0, right: 8px, bottom: 0, left: 20px }; radius: 6px }
+      div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { text "HeaderBar" } }
+      i.IconLock(size: "xs")
+    }
+    div r2 {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        height: 26px
+        padding: { top: 0, right: 8px, bottom: 0, left: 20px }
+        radius: 6px
+        background: rgba(129, 140, 248, 0.16)
+        color: #f3f2ee
+        font: { weight: 600 }
+      }
+      style variant warm { background: rgba(232, 148, 90, 0.18); color: #f5f0e6 }
+      style variant light { background: rgba(67, 56, 202, 0.1); color: #111318 }
+      style variant cobalt { background: rgba(37, 99, 235, 0.1); color: #2563eb; radius: 4px }
+      style variant mist { background: rgba(110, 231, 183, 0.16); color: #ecf3f1 }
+      style variant hardware { background: rgba(255, 87, 34, 0.2); color: #ffffff; radius: 2px }
+      div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconComponent(size: "xs") span { text "PricingCard" } }
+      span { style { font: { size: 9px }; opacity: 0.75 } text "◆" }
+    }
+    div r3 {
+      style { display: flex; alignItems: center; justifyContent: space-between; height: 26px; padding: { top: 0, right: 8px, bottom: 0, left: 32px }; radius: 6px; opacity: 0.8 }
+      div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconType(size: "xs") span { text "Headline" } }
+    }
+    div r4 {
+      style { display: flex; alignItems: center; justifyContent: space-between; height: 26px; padding: { top: 0, right: 8px, bottom: 0, left: 32px }; radius: 6px; opacity: 0.8 }
+      div l { style { display: inline-flex; alignItems: center; gap: 6px } i.IconSlot(size: "xs") span { text "slot · cta" } }
+    }
+  }
+}
+

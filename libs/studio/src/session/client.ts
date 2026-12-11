@@ -245,7 +245,11 @@ export class DotworkSessionClient {
   async designerTurn(
     prompt: string,
     framesBase64: string[] = [],
-    options?: { mode?: 'auto' | 'resynthesize' | 'refine' | 'agent' | 'patch'; styleId?: string },
+    options?: {
+      mode?: 'auto' | 'resynthesize' | 'refine' | 'agent' | 'patch';
+      styleId?: string;
+      threadId?: string;
+    },
   ): Promise<DesignerTurnResult> {
     const res = await this.http(`${this.endpoint}/designer/turn`, {
       method: 'POST',
@@ -255,6 +259,7 @@ export class DotworkSessionClient {
         framesBase64,
         ...(options?.mode ? { mode: options.mode } : {}),
         ...(options?.styleId ? { styleId: options.styleId } : {}),
+        ...(options?.threadId ? { threadId: options.threadId } : {}),
       }),
     });
     const body = (await res.json()) as {

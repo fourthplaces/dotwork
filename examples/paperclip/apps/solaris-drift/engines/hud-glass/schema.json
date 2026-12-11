@@ -1,0 +1,49 @@
+{
+  "id": "custom/hud-glass",
+  "label": "Solaris HUD Glass",
+  "description": "Refractive WebGL2 optical glass shader wrapper for live arcade HUD controls and ability buttons.",
+  "runtime": "web-dom",
+  "surface": "webgl2",
+  "layer": "underlay",
+  "mountable": true,
+  "embedModes": ["layer", "wrapper"],
+  "acceptsChildrenFrom": ["html"],
+  "platforms": ["web"],
+  "intentTags": ["glass", "hud", "button", "arcade-ui", "shader-wrapper"],
+  "elements": [
+    {
+      "tag": "HudGlass",
+      "description": "Optical glass backing surface wrapping HTML HUD controls.",
+      "children": "any",
+      "args": [
+        {
+          "name": "tint",
+          "label": "Glass Tint",
+          "type": "color",
+          "default": "#38bdf8",
+          "group": "Optics"
+        },
+        {
+          "name": "energy",
+          "label": "Energy",
+          "type": "number",
+          "min": 0,
+          "max": 1.5,
+          "step": 0.05,
+          "default": 0.85,
+          "group": "Optics"
+        },
+        {
+          "name": "radius",
+          "label": "Corner Radius",
+          "type": "number",
+          "min": 0,
+          "max": 28,
+          "step": 1,
+          "default": 12,
+          "group": "Shape"
+        }
+      ]
+    }
+  ]
+}

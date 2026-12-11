@@ -842,6 +842,36 @@ pub fn tools_list() -> Value {
             }
         }),
         json!({
+            "name": "dotwork_provision_engine",
+            "description": "Install a vetted off-the-shelf rendering engine from Dotwork's built-in catalog (e.g. `catalogId: \"custom/scene-3d\"` or `\"custom/liquid-glass\"`) OR write a validated custom rendering engine (`schemaJson` + `engineTs` + optional `scenePc`) into `engines/<slug>/` in one atomic, undoable workspace transaction.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "catalogId": { "type": "string", "description": "Vetted catalog engine ID or slug (e.g. \"custom/scene-3d\", \"custom/liquid-glass\")." },
+                    "name": { "type": "string", "description": "Kebab-case slug when creating a brand-new custom engine (e.g. \"kinetic-ribbons\")." },
+                    "schemaJson": { "type": "string", "description": "Valid JSON string for `engines/<name>/schema.json` when authoring a custom engine." },
+                    "engineTs": { "type": "string", "description": "TypeScript source for `engines/<name>/engine.ts` (validated via oxc before committing)." },
+                    "scenePc": { "type": "string", "description": "Optional starter `.pc` scene file written to `pc/<slug>.pc`." }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "dotwork_craft_medium",
+            "description": "Invoke a built-in multi-stage creative medium pipeline (`dotwork/brushwork` illustration -> CoreML/Qwen layer slicing -> living brushwork, `dotwork/skin` portable WGSL/Metal shader, or `html` card) with live progress updates and atomic undoable commit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "targetId": { "type": "string", "description": "Target medium ID (e.g. \"dotwork/brushwork\", \"dotwork/skin\", \"html\")." },
+                    "styleId": { "type": "string", "description": "Optional explicit synthesizer style ID (e.g. \"brushwork-abstract\", \"skin-currents\", \"html-card\")." },
+                    "artDirection": { "type": "string", "description": "Concise creative direction (style, mood, motion, palette)." }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
             "name": "dotwork_history_beats",
             "description": "Read the workspace Merkle DAG history: all beats, named Takes (`refs`), `liveBeatId`, `liveTreeSha256`, and undo cursor.",
             "inputSchema": {
@@ -3181,6 +3211,198 @@ export default plugin;
                 "codeDiagnostics": report.code_diagnostics,
                 "snapshot": snap,
             })))
+        }
+        "dotwork_provision_engine" => {
+            let sid = str_arg("sessionId")?;
+            let catalog_id = args
+                .get("catalogId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let (slug, target_id, label, schema_json, engine_ts, scene_pc) = if let Some(cid) =
+                catalog_id
+            {
+                let Some(bundle) = crate::engine_catalog::resolve_catalog_bundle(cid) else {
+                    let available: Vec<String> = crate::engine_catalog::builtin_catalog_bundles()
+                        .into_iter()
+                        .map(|b| b.target_id)
+                        .collect();
+                    return Err(format!(
+                        "Unknown catalog engine \"{cid}\". Available catalog engines: {}",
+                        available.join(", ")
+                    ));
+                };
+                (
+                    bundle.slug,
+                    bundle.target_id,
+                    bundle.label,
+                    bundle.schema_json,
+                    bundle.engine_ts,
+                    bundle.scene_pc,
+                )
+            } else {
+                let raw_name = str_arg("name")?;
+                let slug: String = raw_name
+                    .trim()
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect::<String>()
+                    .trim_matches('-')
+                    .to_string();
+                if slug.is_empty() {
+                    return Err(
+                        "Engine `name` must contain at least one ASCII letter or digit."
+                            .to_string(),
+                    );
+                }
+                let schema_json = str_arg("schemaJson")?;
+                let engine_ts = str_arg("engineTs")?;
+                let parsed_schema: Value = serde_json::from_str(&schema_json)
+                    .map_err(|e| format!("Invalid schemaJson: {e}"))?;
+                let spec = crate::synthesis::parse_custom_engine_pipeline(&schema_json)
+                    .ok_or_else(|| "schemaJson must include a non-empty \"id\" field.".to_string())?;
+                // Validate custom TypeScript syntax in-process via oxc before touching the workspace!
+                let mut virtual_files = std::collections::BTreeMap::new();
+                virtual_files.insert(format!("{slug}/schema.json"), schema_json.clone());
+                virtual_files.insert(format!("{slug}/engine.ts"), engine_ts.clone());
+                let check_res = crate::code_bundler::bundle_code_entry(
+                    &virtual_files,
+                    &format!("{slug}/engine.ts"),
+                    crate::code_bundler::BundleTarget::WebEsm,
+                );
+                if !check_res.ok {
+                    let msg = check_res
+                        .diagnostics
+                        .iter()
+                        .map(|d| d.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    return Err(format!("Custom engine TypeScript validation failed: {msg}"));
+                }
+                let first_tag = parsed_schema
+                    .get("elements")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(|el| el.get("tag").or_else(|| el.get("name")))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Stage");
+                let comp_name: String = slug
+                    .split('-')
+                    .filter(|p| !p.is_empty())
+                    .map(|p| {
+                        let mut chars = p.chars();
+                        match chars.next() {
+                            Some(first) => {
+                                format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+                            }
+                            None => String::new(),
+                        }
+                    })
+                    .collect();
+                let scene_pc = args
+                    .get("scenePc")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "target {}\n\npublic component {}Scene {{\n  render {first_tag} root\n}}\n",
+                            spec.target_id, comp_name
+                        )
+                    });
+                (slug, spec.target_id, spec.label, schema_json, engine_ts, scene_pc)
+            };
+
+            let tx_json = json!({
+                "label": format!("Install {label}"),
+                "ops": [
+                    { "op": "put_text", "path": format!("engines/{slug}/schema.json"), "content": schema_json },
+                    { "op": "put_text", "path": format!("engines/{slug}/engine.ts"), "content": engine_ts },
+                    { "op": "put_text", "path": format!("pc/{slug}.pc"), "content": scene_pc }
+                ]
+            });
+            let tx = crate::workspace_store::parse_workspace_tx_from_json(
+                &tx_json,
+                &mcp_client_name,
+                "ai",
+            )?;
+            let (commit, report, snap) = store.apply_workspace_transaction(&sid, tx)?;
+            let alias = slug.replace('-', "_");
+            let scene_comp = extract_last_component_name(&scene_pc).unwrap_or_else(|| "Scene".to_string());
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "targetId": target_id,
+                "slug": slug,
+                "label": label,
+                "files": [
+                    format!("engines/{slug}/schema.json"),
+                    format!("engines/{slug}/engine.ts"),
+                    format!("pc/{slug}.pc"),
+                ],
+                "mountHint": {
+                    "importLine": format!("import \"./{slug}.pc\" as {alias}"),
+                    "component": format!("{alias}.{scene_comp}"),
+                },
+                "rev": commit.rev,
+                "bundleOk": report.bundle_ok,
+                "pcDiagnostics": report.pc_diagnostics,
+                "codeDiagnostics": report.code_diagnostics,
+                "snapshot": snap,
+            })))
+        }
+        "dotwork_craft_medium" => {
+            let sid = str_arg("sessionId")?;
+            let explicit_style = args
+                .get("styleId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let target_id = args
+                .get("targetId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let style_id = match (explicit_style, target_id) {
+                (Some(s), _) => s.to_string(),
+                (None, Some("dotwork/brushwork")) | (None, Some("brushwork")) => {
+                    "brushwork-abstract".to_string()
+                }
+                (None, Some("dotwork/skin")) | (None, Some("skin")) => "skin-currents".to_string(),
+                (None, Some("html")) => "html-card".to_string(),
+                (None, Some(other)) => {
+                    return Err(format!(
+                        "No built-in synthesizer owns target \"{other}\". For custom engines use dotwork_provision_engine + project_write_pc."
+                    ));
+                }
+                (None, None) => {
+                    return Err("dotwork_craft_medium requires either \"styleId\" or \"targetId\".".to_string());
+                }
+            };
+            let art_direction = args
+                .get("artDirection")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let (synth, snap) = store
+                .synthesize_style_with_options(&sid, &style_id, &mcp_client_name, art_direction)
+                .await?;
+            let mut reply = ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "styleId": synth.style_id,
+                "engine": synth.engine,
+                "renderModuleId": synth.render_module_id,
+                "summary": synth.summary,
+                "quickReplies": synth.quick_replies,
+                "pcEntries": synth.pc_entries,
+                "snapshot": snap,
+            }));
+            if let Some(ref png) = synth.preview_png {
+                reply = reply.with_png(png);
+            }
+            Ok(reply)
         }
         "dotwork_history_beats" => {
             let sid = str_arg("sessionId")?;

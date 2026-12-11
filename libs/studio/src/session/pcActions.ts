@@ -504,7 +504,7 @@ export function createPcActions(deps: PcActionsDeps) {
     const st = deps.getState();
     const targetEntry = st.session.pcPages.find((e) => e.path === clean);
     const activeProj = selectActiveProject(st) ?? deps.getProject();
-    const currentTarget = activeProj.targetId ?? deps.getActiveEngineId() ?? null;
+    const currentTarget = deps.getActiveEngineId() ?? activeProj.targetId ?? null;
 
     void sessionClient
       .selectPcEntry(clean)

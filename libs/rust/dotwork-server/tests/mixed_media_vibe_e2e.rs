@@ -334,6 +334,7 @@ Added a gentle hover bounce animation to the selected heroIcon.
             vec![],
             None,
             None,
+            None,
         )
         .await
         .expect("Flow 1 designer_turn");
@@ -444,6 +445,7 @@ Swapped heroIcon for your existing PulseOrb Lottie component from fx.pc.
             vec![],
             None,
             None,
+            None,
         )
         .await
         .expect("Flow 2 designer_turn");
@@ -551,6 +553,7 @@ Created a new Lottie animation component (`icon_lottie.pc`) and mounted it in pl
             vec![],
             None,
             None,
+            None,
         )
         .await
         .expect("Flow 3 designer_turn");
@@ -635,6 +638,7 @@ async fn flow_4_multi_card_mixed_media_shotgun_wave_receives_installed_engines_w
             &sid,
             "Build a 3-card showcase dashboard with a marker callout and lottie hero".into(),
             vec![],
+            None,
             None,
             None,
         )

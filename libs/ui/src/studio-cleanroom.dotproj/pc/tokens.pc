@@ -1,0 +1,240 @@
+target any
+
+/**
+ * Clean-Room Dotwork Studio — Foundations, Provenance & 3-Direction Multi-Theme Tokens.
+ *
+ * Theme Modes (switchable globally OR per-frame via `mode: t.<variant>`):
+ *   - Base       : Direction A · Obsidian Quiet (deep carbon-zinc dark, crisp indigo focus)
+ *   - atelier    : Direction B · Warm Atelier (Finding Light-inspired warm charcoal & amber craft)
+ *   - daylight   : Direction C · Paper Daylight (crisp editorial light, luminous white rails)
+ *   - compact    : Pro-tool tight density
+ */
+public font Geist {
+  url: "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap"
+}
+
+public font "Geist Mono" {
+  url: "https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&display=swap"
+}
+
+public variant atelier
+public variant daylight
+public variant compact
+
+// Global reusable triggers shared across tokens, variants, and breakpoint artboards
+public trigger mobile { viewport.width < 640px }
+public trigger tablet { viewport.width >= 640px + viewport.width < 1024px }
+public trigger desktop { viewport.width >= 1024px }
+
+// ============================================================================
+// BASE · DIRECTION A — OBSIDIAN QUIET (Default Dark)
+// ============================================================================
+public token {
+  // 4-Level Surface Elevation Ladder
+  bgCanvas: #08080a
+  bgChrome: #101013
+  bgChromeGlass: rgba(16, 16, 19, 0.86)
+  bgSubtle: #141418
+  bgOverlay: #17171c
+  bgOverlayGlass: rgba(23, 23, 28, 0.94)
+  bgControl: #1c1c22
+  bgControlHover: #24242c
+  bgControlActive: #2c2c36
+
+  // Translucent Neutral Tints
+  tintSubtle: rgba(255, 255, 255, 0.035)
+  tintHover: rgba(255, 255, 255, 0.07)
+  tintActive: rgba(255, 255, 255, 0.13)
+
+  // Hairline Borders & Shadows
+  borderSubtle: rgba(255, 255, 255, 0.055)
+  border: rgba(255, 255, 255, 0.095)
+  borderStrong: rgba(255, 255, 255, 0.16)
+  borderFocus: rgba(129, 140, 248, 0.65)
+  shadowColor: rgba(0, 0, 0, 0.48)
+  shadowSubtle: rgba(0, 0, 0, 0.28)
+
+  // Ink Hierarchy
+  inkPrimary: #f3f2ee
+  inkSecondary: #c4c3be
+  inkMuted: #878683
+  inkFaint: #5c5b59
+  solidFill: #f2f1ec
+  inkOnSolid: #0e0e11
+
+  // Semantic & 6-State Provenance Accents
+  //   default     -> inkMuted
+  //   token/prop  -> accent (indigo)
+  //   local/set   -> local (blue)
+  //   remote/inh  -> remote (amber)
+  //   overwritten -> component (violet)
+  //   live/follow -> success (emerald)
+  accent: #818cf8
+  accentSoft: rgba(129, 140, 248, 0.14)
+  accentBorder: rgba(129, 140, 248, 0.42)
+
+  local: #60a5fa
+  localSoft: rgba(96, 165, 250, 0.14)
+
+  remote: #fbbf24
+  remoteSoft: rgba(251, 191, 36, 0.14)
+
+  component: #d8b4fe
+  componentSoft: rgba(192, 132, 252, 0.14)
+
+  success: #6ee7b7
+  successSoft: rgba(110, 231, 183, 0.14)
+
+  danger: #f87171
+  dangerSoft: rgba(248, 113, 113, 0.14)
+
+  // Typography, Spacing & Radii
+  fontSans: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif
+  fontMono: "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, monospace
+
+  textMicro: 10px
+  textCaption: 11px
+  textBody: 12px
+  textCallout: 13px
+  textTitle: 15px
+  textHeadline: 19px
+
+  space1: 2px
+  space2: 4px
+  space3: 6px
+  space4: 8px
+  space5: 12px
+  space6: 16px
+  space7: 20px
+  space8: 24px
+  space9: 32px
+  space10: 40px
+
+  radiusXs: 4px
+  radiusSm: 6px
+  radiusMd: 8px
+  radiusLg: 12px
+  radiusXl: 14px
+  radiusPill: 999px
+
+  controlXs: 22px
+  controlSm: 26px
+  controlMd: 32px
+}
+
+// ============================================================================
+// DIRECTION B — WARM ATELIER (Tactile Warm Charcoal + Amber Craft)
+// ============================================================================
+token variant atelier {
+  bgCanvas: #11100e
+  bgChrome: #181613
+  bgChromeGlass: rgba(24, 22, 19, 0.9)
+  bgSubtle: #1d1a16
+  bgOverlay: #211e19
+  bgOverlayGlass: rgba(33, 30, 25, 0.96)
+  bgControl: #27231d
+  bgControlHover: #302b24
+  bgControlActive: #3a342b
+
+  tintSubtle: rgba(255, 244, 226, 0.04)
+  tintHover: rgba(255, 244, 226, 0.08)
+  tintActive: rgba(255, 244, 226, 0.14)
+
+  borderSubtle: rgba(255, 242, 222, 0.065)
+  border: rgba(255, 242, 222, 0.11)
+  borderStrong: rgba(255, 242, 222, 0.19)
+  borderFocus: rgba(232, 148, 90, 0.65)
+  shadowColor: rgba(8, 6, 4, 0.56)
+  shadowSubtle: rgba(8, 6, 4, 0.34)
+
+  inkPrimary: #f5f0e6
+  inkSecondary: #cbc3b6
+  inkMuted: #91887a
+  inkFaint: #665f54
+  solidFill: #f5efe4
+  inkOnSolid: #171410
+
+  accent: #e8945a
+  accentSoft: rgba(232, 148, 90, 0.16)
+  accentBorder: rgba(232, 148, 90, 0.45)
+
+  local: #7cb6f7
+  localSoft: rgba(124, 182, 247, 0.15)
+
+  remote: #e6be6c
+  remoteSoft: rgba(230, 190, 108, 0.15)
+
+  component: #cfa7f7
+  componentSoft: rgba(207, 167, 247, 0.15)
+
+  success: #7dd3a8
+  successSoft: rgba(125, 211, 168, 0.15)
+
+  danger: #f0827a
+  dangerSoft: rgba(240, 130, 122, 0.16)
+
+  radiusLg: 14px
+  radiusXl: 16px
+}
+
+// ============================================================================
+// DIRECTION C — PAPER DAYLIGHT (Crisp Editorial Light + Luminous White Rails)
+// ============================================================================
+token variant daylight {
+  bgCanvas: #eaecf0
+  bgChrome: #ffffff
+  bgChromeGlass: rgba(255, 255, 255, 0.92)
+  bgSubtle: #f5f6f8
+  bgOverlay: #ffffff
+  bgOverlayGlass: rgba(255, 255, 255, 0.97)
+  bgControl: #f0f2f5
+  bgControlHover: #e6e9ef
+  bgControlActive: #dce0e8
+
+  tintSubtle: rgba(15, 23, 42, 0.035)
+  tintHover: rgba(15, 23, 42, 0.065)
+  tintActive: rgba(15, 23, 42, 0.11)
+
+  borderSubtle: rgba(15, 23, 42, 0.06)
+  border: rgba(15, 23, 42, 0.1)
+  borderStrong: rgba(15, 23, 42, 0.17)
+  borderFocus: rgba(67, 56, 202, 0.5)
+  shadowColor: rgba(15, 23, 42, 0.12)
+  shadowSubtle: rgba(15, 23, 42, 0.06)
+
+  inkPrimary: #111318
+  inkSecondary: #3d4350
+  inkMuted: #697080
+  inkFaint: #98a0b0
+  solidFill: #111318
+  inkOnSolid: #ffffff
+
+  accent: #4338ca
+  accentSoft: rgba(67, 56, 202, 0.1)
+  accentBorder: rgba(67, 56, 202, 0.35)
+
+  local: #2563eb
+  localSoft: rgba(37, 99, 235, 0.11)
+
+  remote: #b45309
+  remoteSoft: rgba(180, 83, 9, 0.11)
+
+  component: #7c3aed
+  componentSoft: rgba(124, 58, 237, 0.11)
+
+  success: #059669
+  successSoft: rgba(5, 150, 105, 0.11)
+
+  danger: #dc2626
+  dangerSoft: rgba(220, 38, 38, 0.11)
+}
+
+token variant compact {
+  space3: 4px
+  space4: 6px
+  space5: 10px
+  space6: 12px
+  controlXs: 20px
+  controlSm: 24px
+  controlMd: 28px
+}

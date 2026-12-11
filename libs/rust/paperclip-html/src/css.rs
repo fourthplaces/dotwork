@@ -1944,13 +1944,24 @@ impl<'a> CssLowerCtx<'a> {
                                     .unwrap_or(Value::Null)
                             };
                             params.insert(k.clone(), fallback.clone());
-                            bindings.insert(
-                                k.clone(),
-                                BindingSource::HostProp {
-                                    prop: prop_name,
-                                    fallback,
-                                },
-                            );
+                            // Only emit `HostProp` when lowering the root component itself. Inside
+                            // an expanded child instance (`!instance_stack.is_empty()`), the child's
+                            // prop is already bound to a concrete value — emitting `HostProp` would
+                            // reference a non-existent `props.<childProp>` on the enclosing parent!
+                            if self.instance_stack.is_empty() {
+                                bindings.insert(
+                                    k.clone(),
+                                    BindingSource::HostProp {
+                                        prop: prop_name,
+                                        fallback,
+                                    },
+                                );
+                            } else {
+                                bindings.insert(
+                                    k.clone(),
+                                    BindingSource::Literal { value: fallback },
+                                );
+                            }
                             continue;
                         }
 
@@ -9720,5 +9731,43 @@ public component Card {
         assert!(kf.contains("animation-timing-function: ease-out;"), "missing 0%->35% ease-out:\n{kf}");
         assert!(kf.contains("animation-timing-function: linear("), "missing 35%->70% spring:\n{kf}");
         assert!(kf.contains("animation-timing-function: ease-in;"), "missing 70%->100% ease-in:\n{kf}");
+    }
+
+    #[test]
+    fn expanded_child_component_prop_defaults_do_not_leak_host_props_into_parent_react_tsx() {
+        let src = r#"
+target html
+
+public component MetricTile {
+  prop label: string = "Latency"
+  prop tint: color = #38bdf8
+  render div tile {
+    span badge {
+      style { color: tint }
+      text label
+    }
+  }
+}
+
+public component DashboardApp {
+  render main shell {
+    MetricTile tileA(label: "Uptime", tint: #22c55e)
+    MetricTile tileB
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("app.pc", src);
+        let graph = PcGraph::load("app.pc", &loader).expect("load app.pc");
+        let out = lower_html_css(&graph).expect("lower app.pc");
+        let tsx = super::emit_react_tsx(&out, "./app.css");
+        // Find DashboardApp's function body and verify it NEVER references `props.tint` or `props.label`
+        let app_start = tsx
+            .find("export const DashboardApp")
+            .expect("DashboardApp export");
+        let app_slice = &tsx[app_start..];
+        assert!(
+            !app_slice.contains("props.tint") && !app_slice.contains("props.label"),
+            "expanded child prop defaults leaked onto enclosing DashboardApp props:\n{app_slice}"
+        );
     }
 }

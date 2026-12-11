@@ -1125,12 +1125,24 @@ export function ToolsLayer(props: ToolsLayerProps) {
     return (
       <div
         ref={toolsRef}
-        className={`dw-tools-layer${props.placingComment ? ' dw-tools-layer--interactive dw-tools-layer--comment' : ''}`}
+        className={`dw-tools-layer${props.placingComment || isDoodleActive ? ' dw-tools-layer--interactive' : ''}${props.placingComment ? ' dw-tools-layer--comment' : ''}`}
         data-testid="tools-layer"
-        onMouseMove={props.placingComment ? handlePointerMove : undefined}
-        onMouseLeave={props.placingComment ? handlePointerLeave : undefined}
-        onClick={props.placingComment ? handleClick : undefined}
+        style={isDoodleActive ? { cursor: 'crosshair', zIndex: 25, pointerEvents: 'auto' } : undefined}
+        onPointerDown={isDoodleActive ? handleDoodlePointerDown : undefined}
+        onPointerMove={isDoodleActive ? handleDoodlePointerMove : undefined}
+        onPointerUp={isDoodleActive ? handleDoodlePointerUp : undefined}
+        onPointerCancel={isDoodleActive ? handleDoodlePointerCancel : undefined}
+        onLostPointerCapture={isDoodleActive ? handleDoodlePointerCancel : undefined}
+        onMouseMove={props.placingComment && !isDoodleActive ? handlePointerMove : undefined}
+        onMouseLeave={props.placingComment && !isDoodleActive ? handlePointerLeave : undefined}
+        onClick={isDoodleActive ? (e) => e.stopPropagation() : props.placingComment ? handleClick : undefined}
       >
+        <DoodleLayer
+          strokes={allDoodleStrokes}
+          transform={activeTransform}
+          visible={allDoodleStrokes.length > 0}
+          dimmed={Boolean(props.doodlesDimmed)}
+        />
         <OverlayRenderer
           overlays={combinedOverlays}
           transform={activeTransform}
@@ -1170,7 +1182,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
       data-testid="tools-layer"
       style={
         isDoodleActive
-          ? { cursor: 'crosshair' }
+          ? { cursor: 'crosshair', zIndex: 25, pointerEvents: 'auto' }
           : isActiveDrawTool
             ? { cursor: props.activeCanvasToolCursor ?? 'crosshair' }
             : undefined

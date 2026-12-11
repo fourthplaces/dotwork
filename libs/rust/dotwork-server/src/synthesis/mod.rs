@@ -76,14 +76,28 @@ pub struct PipelineStyleSpec {
     pub badge: Option<String>,
 }
 
+/// Optional creative clarifier declared by an engine when a user's request is ambiguous.
+/// Shown as a natural, jargon-free question with one-tap choices inside the comment thread.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineClarifierSpec {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+}
+
 fn default_pipeline_kind() -> String {
     "custom".to_string()
 }
 
-/// Engine-agnostic pipeline descriptor shared by BOTH compiled built-in synthesizers (`kind: "builtin"`)
-/// and custom engines discovered purely from `engines/<name>/schema.json` (`kind: "custom"`).
-/// Allows any connected participant (in-app, Claude, Codex, external SDK) to discover and drive
-/// a completely custom engine's own multi-stage pipeline with zero Rust or Studio changes.
+/// Engine-agnostic craft card & pipeline descriptor shared by BOTH compiled built-in synthesizers
+/// (`kind: "builtin"`) and custom engines discovered purely from `engines/<name>/schema.json`
+/// (`kind: "custom"`). Allows any connected participant (in-app, Claude, Codex, external SDK) to
+/// match the right visual medium, interpret doodles, ask at most one natural creative clarifier,
+/// and drive a custom engine's multi-stage pipeline with zero Rust or Studio changes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct EnginePipelineSpec {
@@ -94,6 +108,18 @@ pub struct EnginePipelineSpec {
     /// `"builtin"` if backed by a compiled `EngineSynthesizer`; `"custom"` if declared via `engines/<name>/schema.json`.
     #[serde(default = "default_pipeline_kind")]
     pub kind: String,
+    /// Platforms this engine natively renders on (e.g. `["web"]`, `["web", "ios", "android", "macos"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
+    /// Semantic intent tags for invisible medium matching (e.g. `["3d", "turntable", "pbr", "product"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intent_tags: Vec<String>,
+    /// Plain-English explanation of what freehand doodles and motion arrows mean in this engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doodle_semantics: Option<String>,
+    /// Optional 1-turn creative clarifiers to ask only when the user's request is genuinely open-ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clarifiers: Vec<PipelineClarifierSpec>,
     #[serde(default)]
     pub supports_doodle_input: bool,
     #[serde(default)]
@@ -172,6 +198,37 @@ pub fn parse_custom_engine_pipeline(schema_json: &str) -> Option<EnginePipelineS
         ]
     };
 
+    let parse_str_list = |node: Option<&Value>| -> Vec<String> {
+        node.and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let inferred_platforms = || -> Vec<String> {
+        let rt = val
+            .get("runtime")
+            .or_else(|| val.get("runtimeKind"))
+            .and_then(Value::as_str)
+            .unwrap_or("web-dom");
+        match rt {
+            "portable-gpu" => vec![
+                "web".to_string(),
+                "ios".to_string(),
+                "android".to_string(),
+                "macos".to_string(),
+            ],
+            "native-ui" => vec!["ios".to_string(), "android".to_string()],
+            _ => vec!["web".to_string()],
+        }
+    };
+
     if let Some(p) = val.get("pipeline").filter(|v| v.is_object()) {
         let styles: Vec<PipelineStyleSpec> = p
             .get("styles")
@@ -184,6 +241,23 @@ pub fn parse_custom_engine_pipeline(schema_json: &str) -> Option<EnginePipelineS
         if stages.is_empty() {
             stages = default_stages();
         }
+        let mut platforms = parse_str_list(p.get("platforms").or_else(|| val.get("platforms")));
+        if platforms.is_empty() {
+            platforms = inferred_platforms();
+        }
+        let intent_tags = parse_str_list(p.get("intentTags").or_else(|| val.get("intentTags")));
+        let doodle_semantics = p
+            .get("doodleSemantics")
+            .or_else(|| val.get("doodleSemantics"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let clarifiers: Vec<PipelineClarifierSpec> = p
+            .get("clarifiers")
+            .or_else(|| val.get("clarifiers"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
         return Some(EnginePipelineSpec {
             target_id,
             label: p
@@ -201,6 +275,10 @@ pub fn parse_custom_engine_pipeline(schema_json: &str) -> Option<EnginePipelineS
                 .map(str::to_string)
                 .or(description),
             kind: "custom".to_string(),
+            platforms,
+            intent_tags,
+            doodle_semantics,
+            clarifiers,
             supports_doodle_input: p
                 .get("supportsDoodleInput")
                 .and_then(Value::as_bool)
@@ -228,11 +306,31 @@ pub fn parse_custom_engine_pipeline(schema_json: &str) -> Option<EnginePipelineS
         });
     }
 
+    let mut platforms = parse_str_list(val.get("platforms"));
+    if platforms.is_empty() {
+        platforms = inferred_platforms();
+    }
+    let intent_tags = parse_str_list(val.get("intentTags"));
+    let doodle_semantics = val
+        .get("doodleSemantics")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clarifiers: Vec<PipelineClarifierSpec> = val
+        .get("clarifiers")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
     Some(EnginePipelineSpec {
         target_id: target_id.clone(),
         label: label.clone(),
         description,
         kind: "custom".to_string(),
+        platforms,
+        intent_tags,
+        doodle_semantics,
+        clarifiers,
         supports_doodle_input: true,
         supports_motion_arrows: true,
         supports_layer_slicing: false,
@@ -333,6 +431,10 @@ pub trait EngineSynthesizer: Send + Sync {
             label: self.target_id().to_string(),
             description: None,
             kind: "builtin".to_string(),
+            platforms: vec!["web".to_string()],
+            intent_tags: Vec::new(),
+            doodle_semantics: None,
+            clarifiers: Vec::new(),
             supports_doodle_input: true,
             supports_motion_arrows: true,
             supports_layer_slicing: false,

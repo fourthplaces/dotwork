@@ -637,11 +637,28 @@ export function bindStudioKeymap(
 ): () => void {
   const activeHolds = new Map<string, StudioCommand>();
 
+  const NON_TEXT_INPUT_TYPES = new Set([
+    'range',
+    'checkbox',
+    'radio',
+    'color',
+    'button',
+    'submit',
+    'reset',
+    'file',
+    'image',
+    'hidden',
+  ]);
+
   const isTypingTarget = (el: EventTarget | null): boolean => {
     const node = el as HTMLElement | null;
     if (!node) return false;
     const tag = node.tagName ?? '';
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(node.isContentEditable);
+    if (tag === 'INPUT') {
+      const inputType = ((node as HTMLInputElement).type || 'text').toLowerCase();
+      return !NON_TEXT_INPUT_TYPES.has(inputType);
+    }
+    return tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(node.isContentEditable);
   };
 
   const onKeyDown = (ev: Event) => {

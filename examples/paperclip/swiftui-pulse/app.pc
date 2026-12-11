@@ -360,7 +360,7 @@ public component PulseSettingsScreen {
 }
 
 /**
- * @frame(x: 0, y: 0, width: 393, height: 852)
+ * @frame(x: 185, y: 130, width: 393, height: 852)
  */
 public component PulseDashboardScreen {
   prop brand = "PULSE iOS"

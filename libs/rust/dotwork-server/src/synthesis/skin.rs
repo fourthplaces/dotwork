@@ -35,6 +35,37 @@ impl EngineSynthesizer for SkinSynthesizer {
             label: "Portable GPU Shader / Skin".to_string(),
             description: Some("Cross-platform WGSL / Metal / GLSL shader synthesis and interactive sweet-spot tuning.".to_string()),
             kind: "builtin".to_string(),
+            platforms: vec![
+                "web".to_string(),
+                "ios".to_string(),
+                "android".to_string(),
+                "macos".to_string(),
+            ],
+            intent_tags: vec![
+                "shader".to_string(),
+                "gpu".to_string(),
+                "wgsl".to_string(),
+                "metal".to_string(),
+                "fluid".to_string(),
+                "aurora".to_string(),
+                "glow".to_string(),
+                "ambient".to_string(),
+                "portable-gpu".to_string(),
+            ],
+            doodle_semantics: Some(
+                "Freehand strokes mark focal energy zones or glow regions; motion arrows set flow field vectors, turbulence direction, and animation tempo."
+                    .to_string(),
+            ),
+            clarifiers: vec![super::PipelineClarifierSpec {
+                id: "shader-feel".to_string(),
+                when: Some("when visual mood or motion feel is unspecified".to_string()),
+                question: "What visual energy fits best here?".to_string(),
+                options: vec![
+                    "Calm ambient aurora".to_string(),
+                    "Tactile liquid currents".to_string(),
+                    "Crisp reactive energy field".to_string(),
+                ],
+            }],
             supports_doodle_input: true,
             supports_motion_arrows: true,
             supports_layer_slicing: false,
