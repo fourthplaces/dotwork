@@ -1,9 +1,11 @@
 //! Common Rust trait and registry for Paperclip rendering engines.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::{
     ast::{expr_to_json_value, ChildNode, ElementNode, VariantKind},
+    provenance::{StyleModelRegistry, TargetStyleModel},
     AssetResolver, FontConfig, PcGraph, TargetSchema, TargetSchemaRegistry,
 };
 use serde_json::Value;
@@ -48,6 +50,12 @@ pub trait PaperclipTargetEngine: Send + Sync {
         component: &str,
     ) -> Result<MountInterface, String> {
         default_mount_interface(graph, component)
+    }
+
+    /// Optional target-owned [`TargetStyleModel`] providing platform baseline defaults,
+    /// inheritance propagation rules, and shorthand maps for computed property inspection.
+    fn style_model(&self) -> Option<Arc<dyn TargetStyleModel>> {
+        None
     }
 }
 
@@ -301,6 +309,16 @@ impl EngineRegistry {
         }
         for schema in self.json_schemas.values() {
             reg.register(schema.clone());
+        }
+        reg
+    }
+
+    pub fn style_model_registry(&self) -> StyleModelRegistry {
+        let mut reg = StyleModelRegistry::new();
+        for engine in self.engines.values() {
+            if let Some(model) = engine.style_model() {
+                reg.register(model);
+            }
         }
         reg
     }

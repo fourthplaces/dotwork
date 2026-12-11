@@ -1,5 +1,9 @@
 import { useReducer } from 'react';
-import type { InspectorControlDiagnostic, PcAvailableModeOption } from '@dotwork/stage-protocol';
+import type {
+  InspectorControlDiagnostic,
+  InspectorControlProvenance,
+  PcAvailableModeOption,
+} from '@dotwork/stage-protocol';
 import { IconChevron, IconPlus } from '../../primitives/Icons.tsx';
 import { InspectorInlineDiagnostic } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 import { RowIconAction } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
@@ -12,6 +16,10 @@ import {
   PseudoStateHeader,
   UsedByRow,
 } from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
+import {
+  ProvenanceIndicators,
+  ProvenanceStackBody,
+} from './inspector/ProvenancePopover.tsx';
 
 export type PcInspectorStyleItem = {
   property: string;
@@ -20,6 +28,8 @@ export type PcInspectorStyleItem = {
   originSummary: string;
   removable: boolean;
   diagnostic?: InspectorControlDiagnostic | null;
+  /** Full multi-hop override & dormant-state provenance stack rendered when expanded. */
+  provenanceDetail?: InspectorControlProvenance | null;
 };
 
 export type PcInspectorAttrItem = {
@@ -103,6 +113,8 @@ export type PcPropertiesPanelProps = {
   availableModes?: PcAvailableModeOption[];
   frameBounds?: PcInspectorFrameBounds | null;
   styles: PcInspectorStyleItem[];
+  /** Non-local inherited, platform-baseline, or dormant-only (`variant`/`select(...)`) stacks. */
+  inheritedAndInactiveStyles?: PcInspectorStyleItem[];
   pseudoStyles?: PcInspectorPseudoStyleGroup[];
   globalStyles?: PcInspectorGlobalStyleGroup[];
   globalTargetSuggestions?: string[];
@@ -135,6 +147,8 @@ export type PcPropertiesPanelProps = {
   onOverrideSlot?: (instanceId: string, slotName: string) => void;
   onResetSlot?: (insertId: string, slotName: string) => void;
   onJumpToUsage?: (file: string, component?: string | null, nodeId?: string | null) => void;
+  onActivateVariant?: (variantNames: string[]) => void;
+  onJumpToSource?: (file: string, component?: string | null) => void;
 };
 
 const INPUT_STYLE: React.CSSProperties = {
@@ -353,6 +367,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     availableModes = [],
     frameBounds,
     styles,
+    inheritedAndInactiveStyles = [],
     pseudoStyles = [],
     globalStyles = [],
     globalTargetSuggestions = [],
@@ -384,7 +399,11 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     onOverrideSlot,
     onResetSlot,
     onJumpToUsage,
+    onActivateVariant,
+    onJumpToSource,
   } = props;
+  const resolvedJumpToSource =
+    onJumpToSource ?? (onJumpToUsage ? (file: string, comp?: string | null) => onJumpToUsage(file, comp) : undefined);
 
   // Enforce strict read-only boundary on fallback preview / shadow descendants (Copy-on-Write only)
   const onRenameNode = isReadOnly ? undefined : rawOnRenameNode;
@@ -948,6 +967,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                     }}
                   >
                     {item.property}
+                    <ProvenanceIndicators provenance={item.provenanceDetail} />
                   </DeclProvenancePill>
 
                   {onSetStyleDecl ? (
@@ -999,10 +1019,35 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                 ) : null}
 
                 {isExpanded ? (
-                  <DeclOriginCard root={{ 'data-testid': `pc-decl-origin-${item.property}` }}>
-                    <span>{item.originSummary}</span>
-                    <BadgePill>{item.originKind}</BadgePill>
-                  </DeclOriginCard>
+                  item.provenanceDetail ? (
+                    <div
+                      data-testid={`pc-decl-origin-${item.property}`}
+                      style={{
+                        padding: '7px 8px',
+                        borderRadius: 7,
+                        background: 'var(--dw-surface-2, rgba(255, 255, 255, 0.035))',
+                        border: '1px solid var(--dw-border, rgba(255, 255, 255, 0.08))',
+                      }}
+                    >
+                      <ProvenanceStackBody
+                        label={item.property}
+                        provenance={item.provenanceDetail}
+                        compact
+                        onReset={
+                          item.removable && onRemoveStyleDecl
+                            ? () => onRemoveStyleDecl(nodeId, item.property)
+                            : undefined
+                        }
+                        onActivateVariant={onActivateVariant}
+                        onJumpToSource={resolvedJumpToSource}
+                      />
+                    </div>
+                  ) : (
+                    <DeclOriginCard root={{ 'data-testid': `pc-decl-origin-${item.property}` }}>
+                      <span>{item.originSummary}</span>
+                      <BadgePill>{item.originKind}</BadgePill>
+                    </DeclOriginCard>
+                  )
                 ) : null}
               </div>
             );
@@ -1062,6 +1107,105 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
           {styles.length === 0 && !addingStyle ? (
             <div style={{ fontSize: 11, opacity: 0.5 }}>No authored styles on this node</div>
           ) : null}
+
+          {inheritedAndInactiveStyles.length > 0 ? (() => {
+            const isInheritedCollapsed = collapsedSections.inheritedStyles ?? true;
+            return (
+              <div
+                data-testid="pc-inherited-inactive-section"
+                style={{
+                  marginTop: 6,
+                  paddingTop: 6,
+                  borderTop: '1px solid var(--dw-border, rgba(255,255,255,0.08))',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}
+              >
+                <button
+                  type="button"
+                  data-testid="pc-inherited-inactive-toggle"
+                  onClick={() => toggleSection('inheritedStyles', isInheritedCollapsed)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '2px 0',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--dw-muted, rgba(255,255,255,0.58))',
+                    fontSize: 10.5,
+                    fontWeight: 550,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <IconChevron open={!isInheritedCollapsed} />
+                  <span>Inherited &amp; Inactive ({inheritedAndInactiveStyles.length})</span>
+                </button>
+                {!isInheritedCollapsed
+                  ? inheritedAndInactiveStyles.map((item) => {
+                      const rowKey = `inherited:${item.property}`;
+                      const isExpanded = expandedDecl === rowKey;
+                      return (
+                        <div
+                          key={rowKey}
+                          data-testid={`pc-inherited-row-${item.property}`}
+                          style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <DeclProvenancePill
+                              origin={item.originKind}
+                              root={{
+                                title: `${item.property} · ${item.originSummary} (click for provenance)`,
+                                'data-testid': `pc-inherited-pill-${item.property}`,
+                                onClick: () =>
+                                  dispatch({ type: 'toggleDecl', nodeId, property: rowKey }),
+                              }}
+                            >
+                              {item.property}
+                              <ProvenanceIndicators provenance={item.provenanceDetail} />
+                            </DeclProvenancePill>
+                            <span
+                              style={{
+                                flex: 1,
+                                fontSize: 11,
+                                fontFamily: 'ui-monospace, monospace',
+                                opacity: 0.72,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {item.displayValue}
+                            </span>
+                          </div>
+                          {isExpanded && item.provenanceDetail ? (
+                            <div
+                              data-testid={`pc-inherited-origin-${item.property}`}
+                              style={{
+                                padding: '7px 8px',
+                                borderRadius: 7,
+                                background: 'var(--dw-surface-2, rgba(255, 255, 255, 0.035))',
+                                border: '1px solid var(--dw-border, rgba(255, 255, 255, 0.08))',
+                              }}
+                            >
+                              <ProvenanceStackBody
+                                label={item.property}
+                                provenance={item.provenanceDetail}
+                                compact
+                                onActivateVariant={onActivateVariant}
+                                onJumpToSource={resolvedJumpToSource}
+                              />
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })
+                  : null}
+              </div>
+            );
+          })() : null}
         </SidebarSectionPanel>
       ) : null}
 

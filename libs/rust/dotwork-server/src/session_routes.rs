@@ -2909,6 +2909,16 @@ struct PcInspectQuery {
     entry: Option<String>,
     virt_id: String,
     variants: Option<String>,
+    appearance: Option<String>,
+    text_scale: Option<String>,
+    contrast: Option<String>,
+    reduced_motion: Option<bool>,
+    reduced_transparency: Option<bool>,
+    layout_direction: Option<String>,
+    device_class: Option<String>,
+    viewport_width: Option<f64>,
+    viewport_height: Option<f64>,
+    theme_seed: Option<String>,
 }
 
 async fn inspect_pc_node(
@@ -2927,7 +2937,40 @@ async fn inspect_pc_node(
                 .collect()
         })
         .unwrap_or_default();
-    match store.pc_inspect_node(&id, q.entry.as_deref(), &q.virt_id, &active_variants) {
+    let env = paperclip::EnvironmentContext {
+        appearance: match q.appearance.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("dark") => paperclip::Appearance::Dark,
+            _ => paperclip::Appearance::Light,
+        },
+        text_scale: q
+            .text_scale
+            .as_deref()
+            .map(paperclip::TextScale::parse_loose)
+            .unwrap_or_default(),
+        contrast: match q.contrast.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("increased" | "high") => paperclip::ContrastLevel::Increased,
+            _ => paperclip::ContrastLevel::Standard,
+        },
+        reduced_motion: q.reduced_motion.unwrap_or(false),
+        reduced_transparency: q.reduced_transparency.unwrap_or(false),
+        layout_direction: match q
+            .layout_direction
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("rtl") => paperclip::LayoutDir::Rtl,
+            _ => paperclip::LayoutDir::Ltr,
+        },
+        device_class: q.device_class.clone(),
+        viewport_size: match (q.viewport_width, q.viewport_height) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some((w, h)),
+            _ => None,
+        },
+        theme_seed: q.theme_seed.clone(),
+    };
+    match store.pc_inspect_node_with_env(&id, q.entry.as_deref(), &q.virt_id, &active_variants, env)
+    {
         Ok(inspected) => ok_json(json!({
             "ok": true,
             "sessionId": id,

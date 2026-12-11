@@ -1,5 +1,6 @@
-import { useReducer } from 'react';
+import { useReducer, useState } from 'react';
 import type {
+  InspectorControlProvenance,
   InspectorControlSpec,
   InspectorControlValue,
 } from '@dotwork/stage-protocol';
@@ -33,6 +34,12 @@ import {
   Vec2ControlRow,
 } from './inspector/compoundControls.tsx';
 import {
+  ProvenanceInspectContext,
+  ProvenancePopover,
+  hasInspectableProvenance,
+  type ProvenanceOpenRequest,
+} from './inspector/ProvenancePopover.tsx';
+import {
   clusterControlsByRowGroup,
   slugifyTestId,
   type InspectorViewProps,
@@ -59,6 +66,56 @@ export function InspectorView(props: InspectorViewProps) {
     }),
     {},
   );
+  const [activePopover, setActivePopover] = useState<ProvenanceOpenRequest | null>(null);
+
+  // Live-resolve the currently inspected control's provenance from `props.sections` so
+  // clicking a variant chip or Reset inside the popover updates the stack immediately.
+  const livePopover: {
+    anchorEl: HTMLElement;
+    targetId: string | null;
+    controlId: string;
+    label: string;
+    provenance: InspectorControlProvenance;
+  } | null = (() => {
+    if (!activePopover) return null;
+    for (const sec of props.sections) {
+      const secTarget = sec.targetId ?? null;
+      if (secTarget !== activePopover.targetId) continue;
+      for (const ctl of sec.controls) {
+        if (ctl.id === activePopover.controlId) {
+          const prov = 'provenance' in ctl ? ctl.provenance : undefined;
+          if (prov && hasInspectableProvenance(prov)) {
+            return {
+              anchorEl: activePopover.anchorEl,
+              targetId: activePopover.targetId,
+              controlId: activePopover.controlId,
+              label: ctl.label,
+              provenance: prov,
+            };
+          }
+          return null;
+        }
+      }
+    }
+    return null;
+  })();
+
+  const activePopoverKey = livePopover
+    ? `${livePopover.targetId ?? 'scene'}:${livePopover.controlId}`
+    : null;
+
+  const provenanceCtxValue = {
+    activeKey: activePopoverKey,
+    openProvenance: (req: ProvenanceOpenRequest) => {
+      const nextKey = `${req.targetId ?? 'scene'}:${req.controlId}`;
+      setActivePopover((prev) => {
+        if (prev && `${prev.targetId ?? 'scene'}:${prev.controlId}` === nextKey) {
+          return null;
+        }
+        return req;
+      });
+    },
+  };
 
   if (props.sections.length === 0) {
     return (
@@ -316,12 +373,13 @@ export function InspectorView(props: InspectorViewProps) {
   };
 
   return (
-    <InspectorPanelRoot
-      root={{
-        className: 'dw-insp',
-        'data-testid': 'design-inspector',
-      }}
-    >
+    <ProvenanceInspectContext.Provider value={provenanceCtxValue}>
+      <InspectorPanelRoot
+        root={{
+          className: 'dw-insp',
+          'data-testid': 'design-inspector',
+        }}
+      >
       {props.sections.map((section) => {
         const targetId = section.targetId ?? null;
 
@@ -545,6 +603,23 @@ export function InspectorView(props: InspectorViewProps) {
           </InspectorSection>
         );
       })}
-    </InspectorPanelRoot>
+      </InspectorPanelRoot>
+      <ProvenancePopover
+        open={Boolean(livePopover)}
+        anchorEl={livePopover?.anchorEl ?? null}
+        label={livePopover?.label ?? ''}
+        provenance={livePopover?.provenance ?? null}
+        onClose={() => setActivePopover(null)}
+        onReset={
+          livePopover && props.onReset
+            ? () => {
+                props.onReset?.(livePopover.targetId, livePopover.controlId);
+              }
+            : undefined
+        }
+        onActivateVariant={props.onActivateVariant}
+        onJumpToSource={props.onJumpToSource}
+      />
+    </ProvenanceInspectContext.Provider>
   );
 }

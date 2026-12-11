@@ -353,8 +353,11 @@ export function createHtmlStageHost(
       for (const s of surfaces.values()) {
         const { computed, sections } = s.inspectNode(id);
         if (computed) {
-          const tagged: ComputedNodeState =
-            selectionRev !== undefined ? { ...computed, selectionRev } : computed;
+          const tagged: ComputedNodeState = {
+            ...computed,
+            revision: documentRevision,
+            ...(selectionRev !== undefined ? { selectionRev } : {}),
+          };
           byNodeId[id] = tagged;
           if (!firstComputed) firstComputed = tagged;
           if (emitLegacySections && ids.length === 1 && sections.length > 0) {

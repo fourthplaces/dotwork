@@ -14,6 +14,7 @@ pub mod compose;
 pub mod engine;
 pub mod lint;
 pub mod schema;
+pub mod style_model;
 pub mod swift;
 mod typography;
 
@@ -26,6 +27,10 @@ pub use engine::{
 };
 pub use lint::{ComposeLinter, SwiftUiLinter};
 pub use schema::{compose_schema, swiftui_schema};
+pub use style_model::{
+    ComposeStyleModel, SwiftUiStyleModel, COMPOSE_INHERITABLE_PROPS, NATIVE_SHORTHAND_MAP,
+    SWIFTUI_INHERITABLE_PROPS,
+};
 pub use swift::{
     compile_swiftui, compile_swiftui_app, compile_swiftui_with_options,
     swift_paperclip_provenance_runtime, swift_paperclip_runtime, SwiftUiAppFile, SwiftUiAppOutput,

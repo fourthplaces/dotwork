@@ -36,6 +36,7 @@ import {
   resolveActiveBranch,
   resolveBranchStateAtCursor,
 } from '../domains/stage/projectBook.ts';
+import { enrichSectionsWithPropertyStacks } from '../domains/stage/propResolution.ts';
 import type { VariationBranch } from '../domains/stage/state.ts';
 import type { NoteItem } from '../domains/notes/state.ts';
 
@@ -718,10 +719,16 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     seenSectionIds.add(sec.id);
     return true;
   });
-  const enriched = enrichSectionsWithTokenSwatches(
+  const enrichedSwatches = enrichSectionsWithTokenSwatches(
     merged,
     tokenSwatches,
     s.stage.pcInterface?.tokens,
+  );
+  const enriched = enrichSectionsWithPropertyStacks(
+    enrichedSwatches,
+    activePcNode,
+    inspectedComputed,
+    { expectedSelectionRev: s.stage.computedSelectionRev },
   );
   const liveOverrides = s.stage.liveControlOverrides;
   if (!liveOverrides || Object.keys(liveOverrides).length === 0) {

@@ -29,6 +29,10 @@ import { resolveEditableBatchPcTargets } from '../session/pcActions.ts';
 import { extractColorTokenSwatches } from '../session/pcExpr.ts';
 import { bareComponentName, resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import {
+  buildControlProvenanceFromReconciled,
+  reconcileProperty,
+} from '../domains/stage/propResolution.ts';
+import {
   filterDoodleStrokesForDoc,
   type PcEvaluatedValue,
   type PcExpr,
@@ -37,17 +41,65 @@ import {
 } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 
-function formatPcValue(val: PcEvaluatedValue): string {
-  if (val.tokenRef) return val.tokenRef;
-  if (val.propRef) return val.propRef;
-  const v = val.value;
+const COMMA_JOINED_STYLE_PROPS = new Set([
+  'font-family',
+  'fontFamily',
+  'transition',
+  'box-shadow',
+  'boxShadow',
+  'text-shadow',
+  'textShadow',
+  'background-image',
+  'backgroundImage',
+]);
+
+function formatPcRawValue(v: unknown, propName?: string): string {
   if (v === null || v === undefined) return '';
   if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v);
+  if (Array.isArray(v)) {
+    const sep = propName && COMMA_JOINED_STYLE_PROPS.has(propName) ? ', ' : ' ';
+    return v
+      .map((item) => formatPcRawValue(item, propName))
+      .filter((s) => s.length > 0)
+      .join(sep);
+  }
+  if (typeof v === 'object') {
+    const obj = v as Record<string, unknown>;
+    if (typeof obj.kind === 'string' && obj.kind.length > 0) {
+      const positional: Array<[number, unknown]> = [];
+      const named: Array<[string, unknown]> = [];
+      for (const [k, val] of Object.entries(obj)) {
+        if (k === 'kind') continue;
+        const m = /^arg(\d+)$/.exec(k);
+        if (m) {
+          positional.push([Number(m[1]), val]);
+        } else {
+          named.push([k, val]);
+        }
+      }
+      positional.sort((a, b) => a[0] - b[0]);
+      const parts = [
+        ...positional.map(([, val]) => formatPcRawValue(val)),
+        ...named.map(([k, val]) => `${k}: ${formatPcRawValue(val)}`),
+      ];
+      return `${obj.kind}(${parts.join(', ')})`;
+    }
+    const entries = Object.entries(obj);
+    if (entries.length > 0) {
+      return entries.map(([k, val]) => `${k}: ${formatPcRawValue(val)}`).join(', ');
+    }
+  }
   try {
     return JSON.stringify(v);
   } catch {
     return String(v);
   }
+}
+
+function formatPcValue(val: PcEvaluatedValue, propName?: string): string {
+  if (val.tokenRef) return val.tokenRef;
+  if (val.propRef) return val.propRef;
+  return formatPcRawValue(val.value, propName);
 }
 
 function classifyPcOrigin(val: PcEvaluatedValue): {
@@ -184,6 +236,8 @@ export function RightPanel(props: {
   const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
   const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
   const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
+  const computedByVirtId = useDotwork((s) => s.stage.computedByVirtId);
+  const computedSelectionRev = useDotwork((s) => s.stage.computedSelectionRev);
   const selectedStyleMixin = useDotwork((s) => s.stage.selectedStyleMixin);
   const pcInspectedStyleMixin = useDotwork((s) => s.stage.pcInspectedStyleMixin);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
@@ -745,12 +799,74 @@ export function RightPanel(props: {
       ? formatPcValue(pcInspectedNode.text)
       : null;
 
+  const inspectedComputed = activePcNode
+    ? (computedByVirtId[activePcNode.virtId] ??
+        (activePcNode.sourceId ? computedByVirtId[activePcNode.sourceId] : undefined) ??
+        null)
+    : null;
+
+  const lookupPropertyStack = (prop: string) => {
+    const stacks = activePcNode?.propertyStacks;
+    if (!stacks) return null;
+    if (stacks[prop]) return stacks[prop];
+    const kebab = prop.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+    return stacks[kebab] ?? null;
+  };
+
+  const handleActivateVariant = (variantNames: string[]) => {
+    for (const rawName of variantNames) {
+      const name = rawName.includes('.') ? rawName.split('.').pop()! : rawName;
+      if (!name) continue;
+      const isCompVariant = Boolean(
+        selectedComponentInterface?.variants?.some(
+          (v) => v.name === name || (v.states ?? []).includes(name),
+        ),
+      );
+      if (isCompVariant) {
+        if (!activeCompVariants.includes(name)) {
+          send({
+            type: 'ui/componentVariantToggled',
+            name,
+            stack: variantNames.length > 1,
+          });
+        }
+      } else if (docVariants.some((dv) => dv.name === name) || !selectedComponentInterface) {
+        if (!activeDocVariants.includes(name)) {
+          send({ type: 'ui/docVariantToggled', name });
+        }
+      } else if (!activeCompVariants.includes(name)) {
+        send({
+          type: 'ui/componentVariantToggled',
+          name,
+          stack: variantNames.length > 1,
+        });
+      }
+    }
+  };
+
   // Compiler & lint warnings/errors flow straight to AI (`session_brief` / `designer_turn`)
   // instead of surfacing IDE diagnostic chrome in the Designer UI.
   const pcStyles: PcInspectorStyleItem[] = activePcNode
     ? Object.entries(activePcNode.styles ?? {}).map(([property, val]) => {
         const cls = classifyPcOrigin(val);
-        const displayValue = formatPcValue(val);
+        const displayValue = formatPcValue(val, property);
+        const stack = lookupPropertyStack(property);
+        const provenanceDetail = stack
+          ? buildControlProvenanceFromReconciled(
+              reconcileProperty({
+                propKey: property,
+                tag: activePcNode.tag,
+                stack,
+                allStacks: activePcNode.propertyStacks,
+                authored: val,
+                computed: inspectedComputed,
+                expectedNodeId: activePcNode.virtId,
+                expectedRevision: activePcNode.revision,
+                expectedSelectionRev: computedSelectionRev > 0 ? computedSelectionRev : undefined,
+                editable: !pcStyleIsReadOnly,
+              }),
+            )
+          : null;
         return {
           property,
           displayValue,
@@ -761,27 +877,95 @@ export function RightPanel(props: {
             (val.origin.kind === 'baseStyle' ||
               val.origin.kind === 'variantStyle' ||
               (val.origin.kind === 'override' && Boolean(activePcNode.ownerInstanceSourceId))),
+          provenanceDetail,
         };
       })
     : [];
 
-  const pcPseudoStyles: PcInspectorPseudoStyleGroup[] = activePcNode?.pseudoStyles
-    ? Object.entries(activePcNode.pseudoStyles).map(([pseudo, decls]) => ({
-        pseudo,
-        styles: Object.entries(decls).map(([property, val]) => {
-          const cls = classifyPcOrigin(val);
-          const displayValue = formatPcValue(val);
+  const authoredStyleKeySet = new Set(
+    pcStyles.flatMap((s) => [s.property, s.property.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()]),
+  );
+
+  const pcInheritedAndInactiveStyles: PcInspectorStyleItem[] = activePcNode?.propertyStacks
+    ? Object.entries(activePcNode.propertyStacks)
+        .filter(([propKey, stack]) => {
+          if (authoredStyleKeySet.has(propKey)) return false;
+          const hasInactive = Boolean(stack.inactive && stack.inactive.length > 0);
+          const hasNonLocalLayer = (stack.layers ?? []).some(
+            (l) =>
+              l.origin.kind === 'ancestorInherited' ||
+              l.origin.kind === 'slotAmbient' ||
+              l.origin.kind === 'platformDefault' ||
+              l.origin.kind === 'mixin' ||
+              l.origin.kind === 'inheritedComponentStyle',
+          );
+          return hasInactive || hasNonLocalLayer;
+        })
+        .map(([propKey, stack]) => {
+          const reconciled = reconcileProperty({
+            propKey,
+            tag: activePcNode.tag,
+            stack,
+            allStacks: activePcNode.propertyStacks,
+            authored: null,
+            computed: inspectedComputed,
+            expectedNodeId: activePcNode.virtId,
+            expectedRevision: activePcNode.revision,
+            expectedSelectionRev: computedSelectionRev > 0 ? computedSelectionRev : undefined,
+            editable: !pcStyleIsReadOnly,
+          });
+          const provenanceDetail = buildControlProvenanceFromReconciled(reconciled);
+          const displayValue =
+            reconciled.effectiveValue ??
+            (reconciled.inactive.length > 0
+              ? `inactive (${reconciled.inactive.length})`
+              : '—');
           return {
-            property,
+            property: propKey,
             displayValue,
-            originKind: cls.kind,
-            originSummary: cls.summary,
-            removable:
-              !pcIsReadOnly &&
-              (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
+            originKind: 'inherited' as const,
+            originSummary: provenanceDetail.label,
+            removable: false,
+            provenanceDetail,
           };
-        }),
-      }))
+        })
+    : [];
+
+  const pcPseudoStyles: PcInspectorPseudoStyleGroup[] = activePcNode?.pseudoStyles
+    ? Object.entries(activePcNode.pseudoStyles).map(([pseudo, decls]) => {
+        const pseudoStacks = activePcNode.pseudoPropertyStacks?.[pseudo];
+        return {
+          pseudo,
+          styles: Object.entries(decls).map(([property, val]) => {
+            const cls = classifyPcOrigin(val);
+            const displayValue = formatPcValue(val, property);
+            const kebab = property.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+            const stack = pseudoStacks?.[property] ?? pseudoStacks?.[kebab] ?? null;
+            const provenanceDetail = stack
+              ? buildControlProvenanceFromReconciled(
+                  reconcileProperty({
+                    propKey: property,
+                    tag: activePcNode.tag,
+                    stack,
+                    authored: val,
+                    computed: null,
+                    editable: !pcIsReadOnly,
+                  }),
+                )
+              : null;
+            return {
+              property,
+              displayValue,
+              originKind: cls.kind,
+              originSummary: cls.summary,
+              removable:
+                !pcIsReadOnly &&
+                (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
+              provenanceDetail,
+            };
+          }),
+        };
+      })
     : [];
 
   const pcGlobalStyles: PcInspectorGlobalStyleGroup[] = activePcNode?.globalStyles
@@ -789,7 +973,7 @@ export function RightPanel(props: {
         target,
         styles: Object.entries(decls).map(([property, val]) => {
           const cls = classifyPcOrigin(val);
-          const displayValue = formatPcValue(val);
+          const displayValue = formatPcValue(val, property);
           return {
             property,
             displayValue,
@@ -892,6 +1076,7 @@ export function RightPanel(props: {
     availableModes: pcInspectedNode?.availableModes ?? [],
     frameBounds: isRootFrameSelection ? selectedFrameRect : null,
     styles: pcStyles,
+    inheritedAndInactiveStyles: pcInheritedAndInactiveStyles,
     pseudoStyles: pcPseudoStyles,
     globalStyles: pcGlobalStyles,
     globalTargetSuggestions: pcGlobalTargetSuggestions,
@@ -1140,6 +1325,10 @@ export function RightPanel(props: {
     onJumpToUsage: props.onSelectPcPage
       ? (file: string, comp?: string | null, nodeId?: string | null) =>
           props.onSelectPcPage!(file, comp ?? undefined, nodeId ?? undefined)
+      : undefined,
+    onActivateVariant: handleActivateVariant,
+    onJumpToSource: props.onSelectPcPage
+      ? (file: string, comp?: string | null) => props.onSelectPcPage!(file, comp ?? undefined)
       : undefined,
   };
 
@@ -1761,6 +1950,12 @@ export function RightPanel(props: {
           controlId,
           locked,
         })
+      }
+      onActivateVariant={handleActivateVariant}
+      onJumpToSource={
+        props.onSelectPcPage
+          ? (file, comp) => props.onSelectPcPage!(file, comp ?? undefined)
+          : undefined
       }
       onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'right' })}
       onControlDragStateChange={props.onControlDragStateChange}
