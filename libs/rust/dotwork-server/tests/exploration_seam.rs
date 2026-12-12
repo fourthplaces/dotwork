@@ -346,10 +346,59 @@ impl dotwork_server::designer::DesignerProvider for OfflineDesignerProvider {
     }
 }
 
+struct FastTestVisionProvider;
+
+impl dotwork_server::vision::VisionProvider for FastTestVisionProvider {
+    fn capabilities(&self) -> dotwork_server::vision::VisionCapabilities {
+        dotwork_server::vision::VisionCapabilities {
+            ready: true,
+            provider: "test-layered-vision".to_string(),
+            coreml_available: true,
+            qwen_available: true,
+            ops: vec!["cutout".to_string(), "decompose".to_string()],
+        }
+    }
+
+    fn run<'a>(
+        &'a self,
+        _op: dotwork_server::vision::VisionOp,
+        image_bytes: &'a [u8],
+    ) -> dotwork_server::vision::VisionFuture<'a> {
+        let bytes = image_bytes.to_vec();
+        Box::pin(async move {
+            Ok(dotwork_server::vision::VisionResult {
+                provider: "test-layered-vision".to_string(),
+                mask_png: None,
+                cutout_png: Some(bytes.clone()),
+                layers: vec![
+                    dotwork_server::vision::VisionLayerOutput {
+                        id: "layer-1".to_string(),
+                        label: "Sky & Horizon".to_string(),
+                        mime_type: "image/png".to_string(),
+                        bytes: bytes.clone(),
+                    },
+                    dotwork_server::vision::VisionLayerOutput {
+                        id: "layer-2".to_string(),
+                        label: "Midground Landscape".to_string(),
+                        mime_type: "image/png".to_string(),
+                        bytes: bytes.clone(),
+                    },
+                    dotwork_server::vision::VisionLayerOutput {
+                        id: "layer-3".to_string(),
+                        label: "Foreground Subject".to_string(),
+                        mime_type: "image/png".to_string(),
+                        bytes,
+                    },
+                ],
+            })
+        })
+    }
+}
+
 fn new_test_store() -> Arc<SessionStore> {
     SessionStore::new(
         Arc::new(OfflineDesignerProvider),
-        AutoVisionProvider::from_env(),
+        Arc::new(FastTestVisionProvider),
         false,
     )
 }
@@ -2737,7 +2786,73 @@ async fn demo_doodle_brushwork_pipeline_live() {
         dotwork_server::designer::LlmDesignerProvider::from_env()
     };
 
-    let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+    struct CachedDirVisionProvider {
+        dir: std::path::PathBuf,
+    }
+    impl dotwork_server::vision::VisionProvider for CachedDirVisionProvider {
+        fn capabilities(&self) -> dotwork_server::vision::VisionCapabilities {
+            dotwork_server::vision::VisionCapabilities {
+                ready: true,
+                provider: "macos-mlx-qwen-image-layered".to_string(),
+                coreml_available: true,
+                qwen_available: true,
+                ops: vec!["cutout".to_string(), "decompose".to_string()],
+            }
+        }
+        fn run<'a>(
+            &'a self,
+            _op: dotwork_server::vision::VisionOp,
+            _image_bytes: &'a [u8],
+        ) -> dotwork_server::vision::VisionFuture<'a> {
+            let dir = self.dir.clone();
+            Box::pin(async move {
+                let mut entries: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&dir)
+                    .map_err(|e| format!("read cached Qwen layers dir: {e}"))?
+                    .filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        if name.to_ascii_lowercase().ends_with(".png") {
+                            Some((name, e.path()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut layers = Vec::new();
+                for (i, (_name, path)) in entries.into_iter().enumerate() {
+                    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    layers.push(dotwork_server::vision::VisionLayerOutput {
+                        id: format!("layer-{}", i + 1),
+                        label: format!("Qwen Layer {}", i + 1),
+                        mime_type: "image/png".to_string(),
+                        bytes,
+                    });
+                }
+                let cutout_png = layers.last().map(|l| l.bytes.clone());
+                Ok(dotwork_server::vision::VisionResult {
+                    provider: "macos-mlx-qwen-image-layered".to_string(),
+                    mask_png: None,
+                    cutout_png,
+                    layers,
+                })
+            })
+        }
+    }
+
+    let vision_provider: Arc<dyn dotwork_server::vision::VisionProvider> =
+        if let Ok(qdir) = std::env::var("DEMO_QWEN_LAYERS_DIR") {
+            let p = std::path::PathBuf::from(qdir);
+            if p.is_dir() {
+                Arc::new(CachedDirVisionProvider { dir: p })
+            } else {
+                AutoVisionProvider::from_env()
+            }
+        } else {
+            AutoVisionProvider::from_env()
+        };
+
+    let store = SessionStore::new(designer, vision_provider, false);
     let opened = store
         .open_session(OpenSessionInput {
             title: Some("Coastal Lighthouse Doodle".to_string()),
@@ -2900,10 +3015,37 @@ async fn demo_doodle_brushwork_pipeline_live() {
     let proj_dir = out_dir.join("coastal-lighthouse.dotproj");
     let _ = std::fs::remove_dir_all(&proj_dir);
     std::fs::create_dir_all(proj_dir.join("pc")).unwrap();
-    std::fs::create_dir_all(proj_dir.join("assets")).unwrap();
+    std::fs::create_dir_all(proj_dir.join("assets/layers")).unwrap();
     let (_entries, files) = store.list_pc_files(&ws).unwrap();
     for (name, text) in &files {
         std::fs::write(proj_dir.join("pc").join(name), text).unwrap();
+    }
+    // Persist every semantically sliced Qwen/Vision PNG layer into `assets/layers/`!
+    if let Some(ckpt_digest) = sliced.continuation.strip_prefix("ckpt:bw:") {
+        if let Ok((_, ckpt_bytes)) = store.exploration_get_artifact(&ws, ckpt_digest) {
+            if let Ok(ckpt_val) = serde_json::from_slice::<serde_json::Value>(&ckpt_bytes) {
+                if let Some(layers) = ckpt_val.get("layers").and_then(|v| v.as_array()) {
+                    for layer in layers {
+                        if let (Some(lid), Some(d)) = (
+                            layer.get("id").and_then(|v| v.as_str()),
+                            layer.get("digest").and_then(|v| v.as_str()),
+                        ) {
+                            if let Ok((_, png)) = store.exploration_get_artifact(&ws, d) {
+                                let clean_id: String = lid
+                                    .chars()
+                                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                                    .collect();
+                                std::fs::write(
+                                    proj_dir.join("assets/layers").join(format!("{clean_id}.png")),
+                                    &png,
+                                )
+                                .unwrap();
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     std::fs::write(
         proj_dir.join("assets/book.json"),
@@ -3036,7 +3178,8 @@ async fn audit3_interaction_mode_and_brushwork_look_filter_parity() {
     assert!(
         matches!(
             look_preset,
-            "watercolour"
+            "gouache studio"
+                | "watercolour"
                 | "oil on linen"
                 | "oil framed"
                 | "oil painting"

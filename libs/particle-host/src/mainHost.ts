@@ -500,6 +500,51 @@ export function createMainStageHost(
   let book: BookDocument | null = null;
   let compiled: CompiledBook | null = null;
   let gpuBackplates: PainterBackplate[] = [];
+  const decodedBackplateCache = new Map<
+    string,
+    { pixels: Uint8Array; width: number; height: number }
+  >();
+
+  async function decodeBackplateUrl(
+    url: string,
+  ): Promise<{ pixels: Uint8Array; width: number; height: number } | null> {
+    const cached = decodedBackplateCache.get(url);
+    if (cached) return cached;
+    if (typeof fetch !== 'function' || typeof document === 'undefined') return null;
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      let width = 0;
+      let height = 0;
+      let pixels: Uint8Array | null = null;
+      if (typeof createImageBitmap === 'function') {
+        const bmp = await createImageBitmap(blob);
+        width = bmp.width;
+        height = bmp.height;
+        const c = document.createElement('canvas');
+        c.width = width;
+        c.height = height;
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(bmp, 0, 0);
+          const imgData = ctx.getImageData(0, 0, width, height);
+          pixels = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
+        }
+        bmp.close?.();
+      }
+      if (!pixels || width <= 0 || height <= 0) return null;
+      const entry = { pixels, width, height };
+      if (decodedBackplateCache.size >= 48) {
+        const firstKey = decodedBackplateCache.keys().next().value;
+        if (firstKey !== undefined) decodedBackplateCache.delete(firstKey);
+      }
+      decodedBackplateCache.set(url, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
   let playing = true;
   let calm = false;
   let driverValues: Record<string, number> = { scroll: 0 };
@@ -1506,7 +1551,29 @@ export function createMainStageHost(
       return;
     }
 
-    gpuBackplates = rawBackplates
+    // Decode any Paperclip `Backplate(imageUrl: ...)` planes whose RGBA8 pixels aren't in memory yet
+    const hydratedBackplates = await Promise.all(
+      rawBackplates.map(async (bp) => {
+        if (!bp) return bp;
+        if (bp.pixels && (bp.width ?? 0) > 0 && (bp.height ?? 0) > 0) return bp;
+        const url = typeof bp.imageUrl === 'string' && bp.imageUrl.trim() ? bp.imageUrl.trim() : null;
+        if (!url) return bp;
+        const decoded = await decodeBackplateUrl(url);
+        if (!decoded) return bp;
+        return {
+          ...bp,
+          pixels: decoded.pixels,
+          width: decoded.width,
+          height: decoded.height,
+        };
+      }),
+    );
+    if (seq !== compileSeq || disposed) return;
+    if (book && hydratedBackplates.length > 0) {
+      book = { ...book, backplates: hydratedBackplates };
+    }
+
+    gpuBackplates = hydratedBackplates
       .filter((bp) => bp && bp.pixels && (bp.width ?? 0) > 0 && (bp.height ?? 0) > 0)
       .map((bp) => ({
         id: bp.id,

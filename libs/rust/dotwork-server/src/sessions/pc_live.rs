@@ -1370,13 +1370,15 @@ public component {comp_name} {{\n\
             &compiled.target_id,
             &live_view,
         );
-        // Hydrate session dot-paintings (`assets/book.json` + `assets/paintings/*.json`)
-        // and calibrated `look` / `changes` filter defaults into Brushwork payloads so
-        // AI-painted & explored assets render live with full painterly filters!
+        // Hydrate session dot-paintings (`assets/book.json` + `assets/paintings/*.json`),
+        // multiplane `backplates`, `layeredManifest`, and calibrated `look` / `changes` defaults
+        // into Brushwork payloads, resolving workspace `assets/...` URLs to immutable blob routes!
         {
             let mut session_paintings = serde_json::Map::new();
             let mut session_book_look: Option<Value> = None;
             let mut session_book_changes: Option<Value> = None;
+            let mut session_book_backplates: Option<Value> = None;
+            let mut session_layered_manifest: Option<Value> = None;
             if let Some(book_bytes) = s.workspace.read_bytes("assets/book.json") {
                 if let Ok(book_val) = serde_json::from_slice::<Value>(&book_bytes) {
                     if let Some(map) = book_val.get("paintings").and_then(Value::as_object) {
@@ -1394,6 +1396,16 @@ public component {comp_name} {{\n\
                             session_book_changes = Some(changes_val.clone());
                         }
                     }
+                    if let Some(bp_val) = book_val.get("backplates") {
+                        if bp_val.as_array().is_some_and(|a| !a.is_empty()) {
+                            session_book_backplates = Some(bp_val.clone());
+                        }
+                    }
+                    if let Some(lm_val) = book_val.get("layeredManifest") {
+                        if lm_val.is_object() {
+                            session_layered_manifest = Some(lm_val.clone());
+                        }
+                    }
                 }
             }
             for (rel, bytes) in s.workspace.bytes_map_under("assets/paintings/") {
@@ -1406,46 +1418,105 @@ public component {comp_name} {{\n\
                     session_paintings.insert(key, val);
                 }
             }
-            if !session_paintings.is_empty()
-                || session_book_look.is_some()
-                || session_book_changes.is_some()
-            {
-                let hydrate_payload = |payload: &mut Value| {
-                    if let Some(obj) = payload.as_object_mut() {
-                        if !session_paintings.is_empty() {
-                            let entry = obj
-                                .entry("paintings".to_string())
-                                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-                            if let Some(target_map) = entry.as_object_mut() {
-                                for (k, v) in &session_paintings {
-                                    target_map.entry(k.clone()).or_insert_with(|| v.clone());
-                                }
-                            }
-                        }
-                        if let Some(ref look_val) = session_book_look {
-                            let should_apply = match obj.get("look") {
-                                None | Some(Value::Null) => true,
-                                Some(Value::String(_)) if look_val.is_object() => true,
-                                _ => false,
-                            };
-                            if should_apply {
-                                obj.insert("look".to_string(), look_val.clone());
-                            }
-                        }
-                        if let Some(ref changes_val) = session_book_changes {
-                            if !obj.contains_key("changes") {
-                                obj.insert("changes".to_string(), changes_val.clone());
-                            }
-                        }
-                    }
-                };
-                if compiled.target_id == "dotwork/brushwork" {
-                    hydrate_payload(&mut compiled.payload);
+            let resolve_asset_url = |raw_url: &str| -> Option<String> {
+                let trimmed = raw_url.trim();
+                if trimmed.is_empty()
+                    || trimmed.starts_with("http://")
+                    || trimmed.starts_with("https://")
+                    || trimmed.starts_with("data:")
+                    || trimmed.starts_with("/api/")
+                {
+                    return None;
                 }
-                for art in compiled.mounted_artifacts.values_mut() {
-                    if art.target_id == "dotwork/brushwork" {
-                        hydrate_payload(&mut art.payload);
+                let ws_path = trimmed.trim_start_matches("./").trim_start_matches('/');
+                let candidate = if ws_path.starts_with("assets/") {
+                    ws_path.to_string()
+                } else {
+                    format!("assets/{ws_path}")
+                };
+                let doc = live_view.get(&candidate)?;
+                let fname = candidate.rsplit('/').next().unwrap_or("layer.png");
+                Some(format!(
+                    "/api/dotwork/sessions/{session_id}/history/blobs/{}?name={fname}",
+                    doc.sha256
+                ))
+            };
+            let hydrate_payload = |payload: &mut Value| {
+                if let Some(obj) = payload.as_object_mut() {
+                    if !session_paintings.is_empty() {
+                        let entry = obj
+                            .entry("paintings".to_string())
+                            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                        if let Some(target_map) = entry.as_object_mut() {
+                            for (k, v) in &session_paintings {
+                                target_map.entry(k.clone()).or_insert_with(|| v.clone());
+                            }
+                        }
                     }
+                    if let Some(ref look_val) = session_book_look {
+                        let should_apply = match obj.get("look") {
+                            None | Some(Value::Null) => true,
+                            Some(Value::String(_)) if look_val.is_object() => true,
+                            _ => false,
+                        };
+                        if should_apply {
+                            obj.insert("look".to_string(), look_val.clone());
+                        }
+                    }
+                    if let Some(ref changes_val) = session_book_changes {
+                        if !obj.contains_key("changes") {
+                            obj.insert("changes".to_string(), changes_val.clone());
+                        }
+                    }
+                    if let Some(ref bp_val) = session_book_backplates {
+                        let missing = obj
+                            .get("backplates")
+                            .and_then(Value::as_array)
+                            .is_none_or(|a| a.is_empty());
+                        if missing {
+                            obj.insert("backplates".to_string(), bp_val.clone());
+                        }
+                    }
+                    if let Some(ref lm_val) = session_layered_manifest {
+                        if !obj.contains_key("layeredManifest") {
+                            obj.insert("layeredManifest".to_string(), lm_val.clone());
+                        }
+                    }
+                    // Resolve workspace `assets/...` URLs on native Paperclip Backplate(...) and layeredManifest!
+                    if let Some(bps) = obj.get_mut("backplates").and_then(Value::as_array_mut) {
+                        for bp in bps.iter_mut() {
+                            if let Some(url) = bp
+                                .get("imageUrl")
+                                .and_then(Value::as_str)
+                                .and_then(&resolve_asset_url)
+                            {
+                                bp["imageUrl"] = Value::String(url);
+                            }
+                        }
+                    }
+                    if let Some(layers) = obj
+                        .get_mut("layeredManifest")
+                        .and_then(|m| m.get_mut("layers"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        for layer in layers.iter_mut() {
+                            if let Some(url) = layer
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .and_then(&resolve_asset_url)
+                            {
+                                layer["url"] = Value::String(url);
+                            }
+                        }
+                    }
+                }
+            };
+            if compiled.target_id == "dotwork/brushwork" {
+                hydrate_payload(&mut compiled.payload);
+            }
+            for art in compiled.mounted_artifacts.values_mut() {
+                if art.target_id == "dotwork/brushwork" {
+                    hydrate_payload(&mut art.payload);
                 }
             }
         }

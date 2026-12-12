@@ -189,6 +189,15 @@ const STYLES = {
     ...{ painterly: 1.0, brushScale: 1.3, relief: 0.72, paper: 0.16, bend: 0.34, framed: 1 },
     ...{ accumulate: 1, depthBrush: 0.72, flowOrient: 0.35, pigmentMix: 1.0, lightX: 1.2, lightY: 1.2, lightHeight: 0.5, outlines: 0 }
   },
+  // Warm studio gouache & watercolor multi-pass painterly pipeline on bright cold-press cotton paper:
+  // full G-Buffer depth-adaptive brushwork, Kubelka-Munk pigment mixing, soft relief, zero dark mat.
+  'gouache studio': {
+    ...{ mark: 'brush', ground: [242, 236, 224], wideBy: 1.65, vary: 0.3, strength: 1.0 },
+    ...{ fat: 2.0, bristles: 6, dry: 0.36, grain: 0.32, dab: 0.5, big: 1.32, longest: 6.5 },
+    ...{ vivid: 1.12, glow: 0.08, glowWide: 2.4 },
+    ...{ painterly: 1.0, brushScale: 0.92, relief: 0.38, paper: 0.24, bend: 0.24, framed: 0 },
+    ...{ accumulate: 1, depthBrush: 0.65, flowOrient: 0.42, pigmentMix: 0.92, lightX: 1.2, lightY: 1.2, lightHeight: 0.55, outlines: 0 }
+  },
   // Hybrid matted paint blend: thick layered oil strokes underneath with crisp luminous particle highlights.
   'matted blend': {
     ...{ mark: 'brush', ground: [12, 14, 19], wideBy: 1.55, vary: 0.32, strength: 0.98 },

@@ -92,20 +92,20 @@ const CRAFT_RECIPES: &[CraftRecipe] = &[
     CraftRecipe {
         name: "Luminous Watercolor",
         medium: "watercolor",
-        look_preset: "watercolour",
+        look_preset: "gouache studio",
         bg_hex: "#f7f4ec",
         dot_budget: 10500,
         dot_scale: 1.05,
-        wind_speed: 0.75,
-        depth_scale: 1.0,
+        wind_speed: 0.85,
+        depth_scale: 1.05,
         tint_rgb: [0.96, 0.99, 1.04],
         prompt_clause: "delicate misty Japanese watercolor and gouache washes on cold-press cotton paper, airy twilight atmosphere, luminous pigment blooms, Studio Ghibli background painting sensibility",
     },
     CraftRecipe {
         name: "Studio Ghibli Gouache",
         medium: "gouache",
-        look_preset: "oil on linen",
-        bg_hex: "#ece6da",
+        look_preset: "gouache studio",
+        bg_hex: "#f2ece0",
         dot_budget: 11200,
         dot_scale: 1.02,
         wind_speed: 1.0,
@@ -116,20 +116,20 @@ const CRAFT_RECIPES: &[CraftRecipe] = &[
     CraftRecipe {
         name: "Shin-Hanga Woodblock",
         medium: "woodblock",
-        look_preset: "oil framed",
+        look_preset: "gouache studio",
         bg_hex: "#f3ead8",
         dot_budget: 11500,
         dot_scale: 0.98,
-        wind_speed: 0.65,
-        depth_scale: 1.45,
+        wind_speed: 0.75,
+        depth_scale: 1.4,
         tint_rgb: [0.82, 0.86, 1.12],
         prompt_clause: "crisp Japanese shin-hanga ukiyo-e woodblock print, indigo dusk sky, luminous warm coral and gold highlights, clean layered silhouettes on mulberry paper",
     },
     CraftRecipe {
         name: "Rich Impasto Oil",
         medium: "impasto",
-        look_preset: "gallery oil",
-        bg_hex: "#121620",
+        look_preset: "oil painting",
+        bg_hex: "#ece6da",
         dot_budget: 11800,
         dot_scale: 1.05,
         wind_speed: 1.15,
@@ -217,11 +217,12 @@ impl BrushworkCreativeEngine {
                 step: None,
                 options: vec![
                     ControlOption { value: "auto".into(), label: "Matched to Style".into() },
+                    ControlOption { value: "gouache studio".into(), label: "Gouache Studio (Painterly)".into() },
                     ControlOption { value: "watercolour".into(), label: "Watercolour".into() },
                     ControlOption { value: "fine gouache".into(), label: "Fine Gouache".into() },
                     ControlOption { value: "impasto".into(), label: "Impasto".into() },
                     ControlOption { value: "oil on linen".into(), label: "Oil on Linen".into() },
-                    ControlOption { value: "oil painting".into(), label: "Oil Painting".into() },
+                    ControlOption { value: "oil painting".into(), label: "Oil Painting (Painterly)".into() },
                     ControlOption { value: "oil framed".into(), label: "Oil Framed".into() },
                     ControlOption { value: "gallery oil".into(), label: "Gallery Oil".into() },
                     ControlOption { value: "sumi-e".into(), label: "Sumi-e".into() },
@@ -490,16 +491,70 @@ fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
+/// Build an ambient atmospheric wind-mote / drifting-pollen particle painting so the air
+/// across a multiplane landscape visibly shimmers and flows in the breeze.
+fn build_ambient_breeze_painting(palette: &[String]) -> Value {
+    let warm_palette: Vec<String> = if palette.len() >= 3 {
+        vec![
+            "#fff8e2".to_string(),
+            palette[1].clone(),
+            palette[2].clone(),
+            "#f5e2a8".to_string(),
+        ]
+    } else {
+        vec![
+            "#fff8e2".to_string(),
+            "#f5e2a8".to_string(),
+            "#e8d29c".to_string(),
+            "#ffffff".to_string(),
+        ]
+    };
+    let count = 110usize;
+    let mut xs = Vec::with_capacity(count);
+    let mut ys = Vec::with_capacity(count);
+    let mut cs = Vec::with_capacity(count);
+    let mut angles = Vec::with_capacity(count);
+    let mut widths = Vec::with_capacity(count);
+    let mut lengths = Vec::with_capacity(count);
+    let mut state: u32 = 0x51a7_3c91;
+    let mut next_u32 = || -> u32 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state
+    };
+    for i in 0..count {
+        let rx = (next_u32() % 600) + 20;
+        let ry = (next_u32() % 430) + 25;
+        xs.push(rx);
+        ys.push(ry);
+        cs.push(i % warm_palette.len());
+        angles.push(14 + (i % 16) as i32);
+        widths.push(5 + (i % 4) as u32);
+        lengths.push(7 + (i % 5) as u32);
+    }
+    json!({
+        "picture": "ambient_breeze_paint",
+        "width": 640,
+        "height": 480,
+        "painted": 0.25,
+        "palette": warm_palette,
+        "x": xs,
+        "y": ys,
+        "c": cs,
+        "a": angles,
+        "w": widths,
+        "rl": lengths,
+    })
+}
+
 /// Build a canonical [`BookDocument`] + `.pc` files + **compiled `dotwork.brushwork.gpu.v1` Metal/Web bundle**
-/// from either:
-/// - a single illustration (quick preview, or heuristic foreground-vs-atmosphere split), OR
-/// - multi-layer semantically sliced artwork (Qwen `qwen-image-layered` or macOS Vision/CoreML
-///   `vision-decompose-v3` background plate + per-instance objects), OR
-/// - a single Vision cutout (`image_to_brushwork_layers_with_cutout`, with Sobel stroke orientation & wing rigging).
-///
-/// Emits calibrated `@dotwork/particle-shapes` `book.look` filter presets (`watercolour`, `fine gouache`,
-/// `impasto`, `sumi-e`, `ink`, `chalk`, `pointillist`) + `changes.wind` + valid `brushwork.pc` so the
-/// promoted `.dotproj` renders immediately with full Brushwork filters inside Dotwork Designer!
+/// using Dotwork's native **Hybrid Multiplane + 4-Pass Painterly** architecture:
+/// - Sliced environmental planes (`0..N-2`) are emitted as first-class Paperclip `Backplate(...)`
+///   elements rendered full-res into the GPU G-Buffer with staggered `depth`, cosine `parallax`,
+///   and continuous sky `drift`.
+/// - Living foreground subjects (`N-1`) are rigged as responsive painted `Entity` elements with
+///   real GPU wind `Flow(kind: "curl" | "wave")`, `swing`, and synchronized `Effect(move, returns: true)`
+///   parallax breathing — plus an `ambient_breeze` sunlit-mote stream.
+/// - `layeredManifest` is emitted onto `book.json` so Studio's PipelineStrip exposes every sliced layer.
 #[allow(clippy::too_many_arguments)]
 fn build_brushwork_book_and_bundle(
     title: &str,
@@ -520,8 +575,11 @@ fn build_brushwork_book_and_bundle(
     let mut entities_map = Map::new();
     let mut living_holds = Map::new();
     let mut calm_holds = Map::new();
+    let mut backplates_vec: Vec<Value> = Vec::new();
+    let mut manifest_layers: Vec<Value> = Vec::new();
     let mut palette: Vec<String> = vec![recipe.bg_hex.to_string()];
     let mut pc_component_defs = String::new();
+    let mut pc_backplate_lines = String::new();
     let mut pc_living_holds = String::new();
     let mut pc_calm_holds = String::new();
 
@@ -535,115 +593,278 @@ fn build_brushwork_book_and_bundle(
         }
     };
 
+    let wind_scale = (recipe.wind_speed * wind_override).clamp(0.25, 2.5);
+    let parallax_dur = (10.5 / wind_scale.max(0.45)).clamp(5.0, 18.0);
+    let depth_mul = (recipe.depth_scale * depth_override).clamp(0.3, 2.2);
+
     if !layers.is_empty() {
-        // Multi-layer semantic decomposition (Qwen qwen-image-layered OR macOS CoreML vision-decompose-v3)
-        // Allocate ~45% of strokes to the clean backdrop plate, and the rest richly across lifted instances!
+        // Hybrid multiplane choreography for Qwen-Image-Layered (4-6 RGBA layers) or CoreML slices:
+        // - Environmental / depth planes (0..N-2) -> native GPU `Backplate(...)` with staggered
+        //   depth, cosine multiplane parallax, and subtle sky drift (rendered full-res into G-Buffer!)
+        // - Closest living hero layer (N-1) -> high-density rigged `Entity` with visible curl/wave
+        //   wind motion + synchronized parallax sway, plus full `Backplate` fallback for Plane mode.
         let n_layers = layers.len();
-        for (idx, (layer_id, layer_label, layer_bytes, depth_z, sway)) in layers.iter().enumerate()
+        for (idx, (layer_id, layer_label, layer_bytes, _depth_z, _sway)) in layers.iter().enumerate()
         {
             let clean_id = sanitize_pc_ident(layer_id);
             let paint_key = format!("{clean_id}_paint");
-            let layer_budget = if n_layers == 1 {
-                dot_budget
-            } else if idx == 0 {
-                (dot_budget * 48 / 100).max(2400)
+            let asset_rel = format!("assets/layers/{clean_id}.png");
+            let is_sky = idx == 0;
+            let is_hero = n_layers >= 2 && idx == n_layers - 1;
+            let role = if is_sky {
+                "sky"
+            } else if is_hero {
+                "subject"
+            } else if idx == 1 && n_layers >= 4 {
+                "far"
+            } else if idx + 2 == n_layers && n_layers >= 4 {
+                "foliage"
             } else {
-                ((dot_budget * 52 / 100) / (n_layers - 1).max(1)).max(1600)
+                "mid"
             };
-            let Ok(painted_val) = image_to_brushwork_painting(layer_bytes, &paint_key, layer_budget)
-            else {
-                continue;
+            let t = if n_layers <= 1 {
+                0.5
+            } else {
+                idx as f32 / (n_layers - 1) as f32
             };
-            push_palette(&painted_val);
-            paintings_map.insert(paint_key.clone(), painted_val);
-
-            let painter_depth = (0.52 - (*depth_z) * 0.85 * recipe.depth_scale * depth_override)
-                .clamp(0.08, 0.92);
-            let sway_angle = if idx == 0 {
+            // Back-to-front depth progression: 0.85 (sky) -> 0.52 (far) -> 0.25 (mid) -> -0.05 (hero)
+            let bp_depth = (0.85 - t * 0.90).clamp(-0.12, 0.92);
+            // Progressive multiplane parallax: distant layers move gently, closer planes glide more!
+            let px = ((0.015 + t * 0.068) * depth_mul).clamp(0.008, 0.14);
+            let py = ((0.003 + t * 0.011) * depth_mul).clamp(0.002, 0.028);
+            let drift_x = if is_sky && n_layers >= 3 {
+                (0.0024 * wind_scale).clamp(0.0, 0.008)
+            } else {
                 0.0
-            } else {
-                (*sway * 0.055 * recipe.wind_speed * wind_override).clamp(0.0, 0.16)
             };
-            let layer_size = 1.05;
-            let flow_far = if idx == 0 {
-                (0.008 * recipe.wind_speed * wind_override).clamp(0.002, 0.022)
-            } else {
-                (0.004 * recipe.wind_speed * wind_override).clamp(0.001, 0.014)
-            };
-            let flow_dur = (8.5 / recipe.wind_speed.max(0.35)).clamp(3.0, 14.0);
 
-            let mut main_form = Map::new();
-            main_form.insert("painting".to_string(), Value::String(paint_key.clone()));
-            main_form.insert(
-                "flows".to_string(),
-                json!([{
-                    "kind": if idx == 0 { "wave" } else { "wander" },
-                    "duration": flow_dur,
-                    "far": flow_far,
-                }]),
-            );
-            if sway_angle > 0.004 {
-                main_form.insert(
-                    "swing".to_string(),
-                    json!([{
-                        "about": [0.0, 0.35],
-                        "angle": sway_angle,
-                        "duration": (3.8 + idx as f32 * 0.7) / recipe.wind_speed.max(0.35),
-                        "phase": idx as f32 * 0.8,
-                        "lag": 0.16 + idx as f32 * 0.04
-                    }]),
-                );
+            let layer_budget = if is_hero {
+                (dot_budget * 52 / 100).max(3200)
+            } else if is_sky {
+                (dot_budget * 26 / 100).max(1600)
+            } else {
+                ((dot_budget * 22 / 100) / (n_layers.saturating_sub(2)).max(1)).max(1200)
+            };
+            let painted_opt = image_to_brushwork_painting(layer_bytes, &paint_key, layer_budget).ok();
+            if let Some(ref painted_val) = painted_opt {
+                push_palette(painted_val);
+                paintings_map.insert(paint_key.clone(), painted_val.clone());
             }
 
-            entities_map.insert(
-                clean_id.clone(),
-                json!({
+            let safe_label = layer_label.replace('"', "'");
+            if !is_hero {
+                // Native Paperclip multiplane GPU Backplate!
+                let bp_size = if is_sky { 1.18 } else { 1.12 };
+                backplates_vec.push(json!({
                     "id": clean_id,
-                    "label": layer_label,
-                    "brush": (0.62 * recipe.dot_scale).clamp(0.32, 1.05),
-                    "forms": {
-                        "main": Value::Object(main_form),
-                        "still": {
-                            "painting": paint_key
-                        }
-                    }
-                }),
-            );
-            living_holds.insert(
-                clean_id.clone(),
-                json!({
-                    "as": "main",
-                    "at": [0.0, 0.0],
-                    "depth": painter_depth,
-                    "order": idx as i32,
-                    "size": layer_size,
-                    "alpha": 1.0,
-                }),
-            );
-            calm_holds.insert(
-                clean_id.clone(),
-                json!({
-                    "as": "still",
-                    "at": [0.0, 0.0],
-                    "depth": painter_depth,
-                    "order": idx as i32,
-                    "size": layer_size,
-                    "alpha": 1.0,
-                }),
-            );
+                    "label": safe_label,
+                    "role": role,
+                    "imageUrl": asset_rel,
+                    "depth": bp_depth,
+                    "size": bp_size,
+                    "parallax": [px, py],
+                    "parallaxDuration": parallax_dur,
+                    "drift": [drift_x, 0.0],
+                    "wrap": is_sky && drift_x > 0.0,
+                    "opacity": 1.0,
+                    "visible": true,
+                }));
+                let drift_clause = if drift_x > 0.0 {
+                    format!(", drift: [{drift_x:.4}, 0], wrap: true")
+                } else {
+                    String::new()
+                };
+                pc_backplate_lines.push_str(&format!(
+                    "    Backplate {clean_id}(id: \"{clean_id}\", label: \"{safe_label}\", role: \"{role}\", imageUrl: \"{asset_rel}\", depth: {bp_depth:.3}, size: {bp_size:.2}, parallax: [{px:.4}, {py:.4}], parallaxDuration: {parallax_dur:.2}{drift_clause})\n"
+                ));
+                manifest_layers.push(json!({
+                    "id": clean_id,
+                    "label": safe_label,
+                    "role": role,
+                    "depth": bp_depth,
+                    "renderMode": "plane",
+                    "url": asset_rel,
+                }));
 
-            let comp_name = to_pascal_case(&clean_id);
-            let flow_kind = if idx == 0 { "wave" } else { "wander" };
-            pc_component_defs.push_str(&format!(
-                "public component {comp_name} {{\n  render Entity(kind: \"painting\", painting: \"{paint_key}\") {{\n    Flow(kind: \"{flow_kind}\", duration: {flow_dur:.1}, far: {flow_far:.4})\n  }}\n}}\n\n"
-            ));
-            pc_living_holds.push_str(&format!(
-                "      {comp_name} {clean_id}(at: [0, 0], size: {layer_size:.2}, depth: {painter_depth:.3})\n"
-            ));
-            pc_calm_holds.push_str(&format!(
-                "      {comp_name} {clean_id}(at: [0, 0], size: {layer_size:.2}, depth: {painter_depth:.3})\n"
-            ));
+                // For foliage / midground tree canopy planes (when N >= 4), also add a subtle swaying
+                // brushstroke accent overlay so leaves visibly rustle in the wind!
+                if role == "foliage" && painted_opt.is_some() {
+                    let foliage_id = format!("{clean_id}_rustle");
+                    let rustle_dur = (4.2 / wind_scale).clamp(2.2, 8.0);
+                    let rustle_far = (0.022 * wind_scale).clamp(0.010, 0.048);
+                    let comp_name = to_pascal_case(&foliage_id);
+                    entities_map.insert(
+                        foliage_id.clone(),
+                        json!({
+                            "id": foliage_id,
+                            "label": format!("{safe_label} Wind Rustle"),
+                            "brush": (0.64 * recipe.dot_scale).clamp(0.36, 1.05),
+                            "forms": {
+                                "main": {
+                                    "painting": paint_key,
+                                    "flows": [
+                                        { "kind": "curl", "duration": rustle_dur, "far": rustle_far, "grain": 2.2, "gust": 0.65 },
+                                        { "kind": "wave", "duration": rustle_dur * 1.25, "far": rustle_far * 0.65, "waves": 1.6 }
+                                    ]
+                                },
+                                "still": { "painting": paint_key }
+                            }
+                        }),
+                    );
+                    living_holds.insert(
+                        foliage_id.clone(),
+                        json!({
+                            "as": "main",
+                            "at": [0.0, 0.0],
+                            "depth": bp_depth - 0.01,
+                            "order": idx as i32,
+                            "size": 1.12,
+                            "alpha": 0.85,
+                            "effects": [{ "duration": parallax_dur, "move": [px, py], "returns": true }],
+                        }),
+                    );
+                    calm_holds.insert(
+                        foliage_id.clone(),
+                        json!({ "as": "still", "at": [0.0, 0.0], "depth": bp_depth - 0.01, "order": idx as i32, "size": 1.12, "alpha": 0.85 }),
+                    );
+                    pc_component_defs.push_str(&format!(
+                        "public component {comp_name} {{\n  render Entity(kind: \"painting\", painting: \"{paint_key}\") {{\n    Flow(kind: \"curl\", duration: {rustle_dur:.2}, far: {rustle_far:.4}, grain: 2.2, gust: 0.65)\n    Flow(kind: \"wave\", duration: {:.2}, far: {:.4}, waves: 1.6)\n  }}\n}}\n\n",
+                        rustle_dur * 1.25,
+                        rustle_far * 0.65
+                    ));
+                    pc_living_holds.push_str(&format!(
+                        "      {comp_name} {foliage_id}(at: [0, 0], size: 1.12, depth: {:.3}) {{\n        Effect(duration: {parallax_dur:.2}, move: [{px:.4}, {py:.4}], returns: true)\n      }}\n",
+                        bp_depth - 0.01
+                    ));
+                    pc_calm_holds.push_str(&format!(
+                        "      {comp_name} {foliage_id}(at: [0, 0], size: 1.12, depth: {:.3})\n",
+                        bp_depth - 0.01
+                    ));
+                }
+            } else {
+                // Closest living foreground subject (traveler, boat, hero character):
+                // Rich painted brushstrokes with genuine living wind flutter + synchronized 2.5D parallax!
+                let hero_dur = (3.4 / wind_scale).clamp(1.8, 6.5);
+                let hero_curl = (0.024 * wind_scale).clamp(0.012, 0.052);
+                let hero_wave = (0.015 * wind_scale).clamp(0.008, 0.032);
+                let sway_angle = (0.045 * wind_scale).clamp(0.018, 0.11);
+                let comp_name = to_pascal_case(&clean_id);
+
+                // Also expose the crisp hero RGBA plane in backplates (hidden by default when in
+                // particle-hero mode, or toggleable in Studio's PipelineStrip!) AND keep hero entity active!
+                manifest_layers.push(json!({
+                    "id": clean_id,
+                    "label": safe_label,
+                    "role": role,
+                    "depth": bp_depth,
+                    "renderMode": "particles",
+                    "url": asset_rel,
+                }));
+
+                if painted_opt.is_some() {
+                    entities_map.insert(
+                        clean_id.clone(),
+                        json!({
+                            "id": clean_id,
+                            "label": safe_label,
+                            "brush": (0.62 * recipe.dot_scale).clamp(0.35, 1.02),
+                            "forms": {
+                                "main": {
+                                    "painting": paint_key,
+                                    "flows": [
+                                        { "kind": "curl", "duration": hero_dur, "far": hero_curl, "grain": 2.0, "gust": 0.68 },
+                                        { "kind": "wave", "duration": hero_dur * 1.35, "far": hero_wave, "waves": 1.4 }
+                                    ],
+                                    "swing": [{
+                                        "about": [0.0, 0.40],
+                                        "angle": sway_angle,
+                                        "duration": hero_dur * 1.4,
+                                        "phase": 0.3,
+                                        "lag": 0.18
+                                    }]
+                                },
+                                "still": {
+                                    "painting": paint_key
+                                }
+                            }
+                        }),
+                    );
+                    living_holds.insert(
+                        clean_id.clone(),
+                        json!({
+                            "as": "main",
+                            "at": [0.0, 0.0],
+                            "depth": bp_depth,
+                            "order": idx as i32 + 10,
+                            "size": 1.12,
+                            "alpha": 1.0,
+                            "effects": [{ "duration": parallax_dur, "move": [px, py], "returns": true }],
+                        }),
+                    );
+                    calm_holds.insert(
+                        clean_id.clone(),
+                        json!({
+                            "as": "still",
+                            "at": [0.0, 0.0],
+                            "depth": bp_depth,
+                            "order": idx as i32 + 10,
+                            "size": 1.12,
+                            "alpha": 1.0,
+                        }),
+                    );
+                    pc_component_defs.push_str(&format!(
+                        "public component {comp_name} {{\n  render Entity(kind: \"painting\", painting: \"{paint_key}\") {{\n    Flow(kind: \"curl\", duration: {hero_dur:.2}, far: {hero_curl:.4}, grain: 2.0, gust: 0.68)\n    Flow(kind: \"wave\", duration: {:.2}, far: {hero_wave:.4}, waves: 1.4)\n  }}\n}}\n\n",
+                        hero_dur * 1.35
+                    ));
+                    pc_living_holds.push_str(&format!(
+                        "      {comp_name} {clean_id}(at: [0, 0], size: 1.12, depth: {bp_depth:.3}) {{\n        Effect(duration: {parallax_dur:.2}, move: [{px:.4}, {py:.4}], returns: true)\n      }}\n"
+                    ));
+                    pc_calm_holds.push_str(&format!(
+                        "      {comp_name} {clean_id}(at: [0, 0], size: 1.12, depth: {bp_depth:.3})\n"
+                    ));
+                }
+            }
         }
+
+        // Ambient living atmosphere: drifting sunlit breeze motes / petals across the foreground
+        // so the air itself feels unmistakably alive!
+        let breeze_paint = build_ambient_breeze_painting(&palette);
+        paintings_map.insert("ambient_breeze_paint".to_string(), breeze_paint);
+        let breeze_dur = (4.8 / wind_scale).clamp(2.4, 9.0);
+        let breeze_far = (0.075 * wind_scale).clamp(0.035, 0.14);
+        entities_map.insert(
+            "ambient_breeze".to_string(),
+            json!({
+                "id": "ambient_breeze",
+                "label": "Sunlit Breeze Motes",
+                "brush": 0.45,
+                "forms": {
+                    "main": {
+                        "painting": "ambient_breeze_paint",
+                        "flows": [
+                            { "kind": "curl", "duration": breeze_dur, "far": breeze_far, "grain": 1.6, "gust": 0.72 },
+                            { "kind": "wave", "duration": breeze_dur * 1.4, "far": breeze_far * 0.55, "waves": 1.2 }
+                        ]
+                    },
+                    "still": { "painting": "ambient_breeze_paint" }
+                }
+            }),
+        );
+        living_holds.insert(
+            "ambient_breeze".to_string(),
+            json!({ "as": "main", "at": [0.0, 0.0], "depth": -0.14, "order": 99, "size": 1.15, "alpha": 0.85 }),
+        );
+        calm_holds.insert(
+            "ambient_breeze".to_string(),
+            json!({ "as": "still", "at": [0.0, 0.0], "depth": -0.14, "order": 99, "size": 1.15, "alpha": 0.4 }),
+        );
+        pc_component_defs.push_str(&format!(
+            "public component AmbientBreeze {{\n  render Entity(kind: \"painting\", painting: \"ambient_breeze_paint\") {{\n    Flow(kind: \"curl\", duration: {breeze_dur:.2}, far: {breeze_far:.4}, grain: 1.6, gust: 0.72)\n    Flow(kind: \"wave\", duration: {:.2}, far: {:.4}, waves: 1.2)\n  }}\n}}\n\n",
+            breeze_dur * 1.4,
+            breeze_far * 0.55
+        ));
+        pc_living_holds.push_str("      AmbientBreeze ambient_breeze(at: [0, 0], size: 1.15, depth: -0.14)\n");
+        pc_calm_holds.push_str("      AmbientBreeze ambient_breeze(at: [0, 0], size: 1.15, depth: -0.14)\n");
     } else if single_cutout_png.is_some() || use_semantic_fallback {
         // Real semantic foreground/backdrop decomposition (`decompose_from_coreml_cutout` with Sobel
         // stroke orientation & automatic bilateral wing rigging, or `decompose_heuristic` saliency split —
@@ -833,7 +1054,7 @@ fn build_brushwork_book_and_bundle(
         .and_then(Value::as_str)
         .unwrap_or(recipe.look_preset);
 
-    let book_val = json!({
+    let mut book_val = json!({
         "title": title,
         "name": title,
         "width": 640,
@@ -865,6 +1086,15 @@ fn build_brushwork_book_and_bundle(
             }
         ]
     });
+    if !backplates_vec.is_empty() {
+        book_val["backplates"] = Value::Array(backplates_vec);
+    }
+    if !manifest_layers.is_empty() {
+        book_val["layeredManifest"] = json!({
+            "version": 1,
+            "layers": manifest_layers,
+        });
+    }
     let book: BookDocument =
         serde_json::from_value(book_val).map_err(|e| format!("decode BookDocument: {e}"))?;
 
@@ -899,7 +1129,7 @@ fn build_brushwork_book_and_bundle(
     pc_files.insert(
         "brushwork.pc".to_string(),
         format!(
-            "target dotwork/brushwork\n\n{pc_component_defs}public component LivingStudy {{\n  render Book(name: \"{safe_title}\") {{\n    Scene living(name: \"Living\") {{\n{pc_living_holds}    }}\n    Scene calm(name: \"Calm\") {{\n{pc_calm_holds}    }}\n  }}\n}}\n"
+            "target dotwork/brushwork\n\n{pc_component_defs}public component LivingStudy {{\n  render Book(name: \"{safe_title}\") {{\n{pc_backplate_lines}    Scene living(name: \"Living\") {{\n{pc_living_holds}    }}\n    Scene calm(name: \"Calm\") {{\n{pc_calm_holds}    }}\n  }}\n}}\n"
         ),
     );
 
@@ -1231,6 +1461,10 @@ impl CreativeEngine for BrushworkCreativeEngine {
                 asset_digests.insert("book.json".to_string(), book_ref.digest.clone());
                 asset_digests.insert("brushwork.dotwork".to_string(), bundle_ref.digest.clone());
                 asset_digests.insert("study.png".to_string(), study_ref.digest.clone());
+                for lr in &stored_layer_refs {
+                    let clean_id = sanitize_pc_ident(&lr.id);
+                    asset_digests.insert(format!("layers/{clean_id}.png"), lr.digest.clone());
+                }
 
                 host.emit(EngineEvent::Reflection {
                     summary: format!(
@@ -1475,6 +1709,10 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         asset_digests.insert("book.json".to_string(), book_ref.digest.clone());
                         asset_digests
                             .insert("brushwork.dotwork".to_string(), bundle_ref.digest.clone());
+                        for lr in &locked.layers {
+                            let clean_id = sanitize_pc_ident(&lr.id);
+                            asset_digests.insert(format!("layers/{clean_id}.png"), lr.digest.clone());
+                        }
 
                         let cand_id = format!("bw-{nonce}-c{slot}");
                         host.emit(EngineEvent::Candidate {

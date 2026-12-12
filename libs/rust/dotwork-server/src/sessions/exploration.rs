@@ -35,15 +35,14 @@ pub const EXPLORATION_TAKE_PREFIX: &str = "explore/";
 
 fn vision_guarantees_from_caps(caps: &crate::vision::VisionCapabilities) -> VisionGuarantees {
     let provider_lower = caps.provider.to_ascii_lowercase();
-    let supports_independent_layers =
-        caps.qwen_available || caps.coreml_available || provider_lower.contains("qwen");
+    let supports_independent_layers = caps.qwen_available || provider_lower.contains("qwen");
     let has_decompose = caps.ops.iter().any(|op| op == "decompose");
     let has_cutout = caps.ops.iter().any(|op| op == "cutout") || caps.coreml_available;
     VisionGuarantees {
         subject_cutout: caps.ready && (has_cutout || has_decompose),
         layer_decomposition: caps.ready && has_decompose,
         max_layers: if supports_independent_layers {
-            7
+            6
         } else if caps.ready && has_cutout {
             2
         } else {

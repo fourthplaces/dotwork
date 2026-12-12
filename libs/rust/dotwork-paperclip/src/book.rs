@@ -1748,7 +1748,10 @@ fn lower_backplate(graph: &PcGraph, file: &str, el: &ElementNode) -> BookBackpla
             }
             "label" => bp.label = resolved.as_str_like().map(str::to_string),
             "role" => bp.role = resolved.as_str_like().map(str::to_string),
-            "imageUrl" | "image_url" => bp.image_url = resolved.as_str_like().map(str::to_string),
+            "imageUrl" | "image_url" | "image" => {
+                bp.image_url = resolved.as_str_like().map(str::to_string)
+            }
+            "parallaxDuration" | "parallax_duration" => bp.parallax_duration = resolved.as_f64(),
             "color" => bp.color = resolved.as_str_like().map(str::to_string),
             "width" => bp.width = resolved.as_f64(),
             "height" => bp.height = resolved.as_f64(),

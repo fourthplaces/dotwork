@@ -77,12 +77,14 @@ pub struct AutoVisionProvider {
     replicate_token: Option<String>,
     custom_url: Option<String>,
     vision_bin: Option<PathBuf>,
+    local_qwen_bin: Option<PathBuf>,
 }
 
 impl AutoVisionProvider {
     pub fn from_env() -> Arc<Self> {
         let env_non_empty = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         let vision_bin = detect_macos_vision_helper();
+        let local_qwen_bin = detect_macos_local_qwen_bin();
         Arc::new(Self {
             http: reqwest::Client::new(),
             override_provider: env_non_empty("DOTWORK_VISION_PROVIDER"),
@@ -90,11 +92,24 @@ impl AutoVisionProvider {
             replicate_token: env_non_empty("REPLICATE_API_TOKEN"),
             custom_url: env_non_empty("DOTWORK_VISION_URL"),
             vision_bin,
+            local_qwen_bin,
         })
     }
 
-    fn qwen_ready(&self) -> bool {
+    fn local_qwen_ready(&self) -> bool {
+        cfg!(target_os = "macos")
+            && self
+                .local_qwen_bin
+                .as_ref()
+                .is_some_and(|p| p.is_file())
+    }
+
+    fn cloud_qwen_ready(&self) -> bool {
         self.fal_key.is_some() || self.replicate_token.is_some() || self.custom_url.is_some()
+    }
+
+    fn qwen_ready(&self) -> bool {
+        self.local_qwen_ready() || self.cloud_qwen_ready()
     }
 
     fn coreml_ready(&self) -> bool {
@@ -111,17 +126,22 @@ impl AutoVisionProvider {
                 return "macos-coreml-vision".to_string();
             }
         }
+        if self.local_qwen_ready() {
+            return "macos-mlx-qwen-image-layered".to_string();
+        }
         if self.coreml_ready() {
             return "macos-coreml-vision".to_string();
         }
-        if self.qwen_ready() {
+        if self.cloud_qwen_ready() {
             return self.qwen_label();
         }
         "none".to_string()
     }
 
     fn qwen_label(&self) -> String {
-        if self.custom_url.is_some() {
+        if self.local_qwen_ready() {
+            "macos-mlx-qwen-image-layered".to_string()
+        } else if self.custom_url.is_some() {
             "qwen-remote-http".to_string()
         } else if self.fal_key.is_some() {
             "fal-qwen-image-layered".to_string()
@@ -156,26 +176,161 @@ impl VisionProvider for AutoVisionProvider {
 
     fn run<'a>(&'a self, op: VisionOp, image_bytes: &'a [u8]) -> VisionFuture<'a> {
         Box::pin(async move {
-            let force_qwen = self
+            let forced = self
                 .override_provider
                 .as_deref()
-                .is_some_and(|p| p.to_ascii_lowercase().contains("qwen"));
+                .map(|p| p.to_ascii_lowercase());
+            let force_coreml = forced.as_deref().is_some_and(|p| p.contains("coreml"));
+            let force_qwen = forced.as_deref().is_some_and(|p| p.contains("qwen"));
 
-            if (op == VisionOp::Decompose || force_qwen) && self.qwen_ready() {
-                return self.run_qwen(op, image_bytes).await;
+            if op == VisionOp::Decompose && !force_coreml {
+                if self.local_qwen_ready() {
+                    return self.run_local_macos_qwen(op, image_bytes).await;
+                }
+                if self.cloud_qwen_ready() {
+                    return self.run_qwen(op, image_bytes).await;
+                }
+            }
+            if force_qwen {
+                if self.local_qwen_ready() {
+                    return self.run_local_macos_qwen(op, image_bytes).await;
+                }
+                if self.cloud_qwen_ready() {
+                    return self.run_qwen(op, image_bytes).await;
+                }
             }
             if self.coreml_ready() {
                 return self.run_macos_coreml(op, image_bytes).await;
             }
-            if self.qwen_ready() {
+            if self.cloud_qwen_ready() {
                 return self.run_qwen(op, image_bytes).await;
             }
-            Err("No Vision provider is configured. On macOS, ensure Swift/CoreML Vision is available; on Linux/cloud servers, set FAL_KEY, REPLICATE_API_TOKEN, or DOTWORK_VISION_URL for Qwen.".to_string())
+            Err("No Vision provider is configured. On macOS, install QwenImageCLI (MLX) or CoreML Vision; on Linux/cloud servers, set FAL_KEY, REPLICATE_API_TOKEN, or DOTWORK_VISION_URL for Qwen.".to_string())
         })
     }
 }
 
 impl AutoVisionProvider {
+    async fn run_local_macos_qwen(
+        &self,
+        op: VisionOp,
+        image_bytes: &[u8],
+    ) -> Result<VisionResult, String> {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (op, image_bytes);
+            Err("Local macOS MLX Qwen-Image-Layered is only available on macOS.".to_string())
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let bin = self
+                .local_qwen_bin
+                .clone()
+                .filter(|p| p.is_file())
+                .ok_or_else(|| "Local macOS QwenImageCLI binary not found.".to_string())?;
+            let bin_dir = bin
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let td = std::env::temp_dir().join(format!(
+                "dotwork-qwen-mlx-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let out_dir = td.join("layers");
+            tokio::fs::create_dir_all(&out_dir)
+                .await
+                .map_err(|e| format!("create temp dir: {e}"))?;
+            let in_path = td.join("input.png");
+            tokio::fs::write(&in_path, image_bytes)
+                .await
+                .map_err(|e| format!("write input image: {e}"))?;
+
+            let num_layers = if op == VisionOp::Cutout { "2" } else { "5" };
+            let out_base = out_dir.join("layer.png");
+            let output = tokio::process::Command::new(&bin)
+                .current_dir(&bin_dir)
+                .args([
+                    "--model",
+                    "Qwen/Qwen-Image-Layered",
+                    "--layered",
+                    "--layered-image",
+                ])
+                .arg(&in_path)
+                .args([
+                    "--layered-layers",
+                    num_layers,
+                    "--layered-resolution",
+                    "640",
+                    "--steps",
+                    "20",
+                    "--quant-bits",
+                    "8",
+                    "--gpu-cache-limit",
+                    "24gb",
+                    "--clear-cache-between-stages",
+                    "--seed",
+                    "42",
+                    "-o",
+                ])
+                .arg(&out_base)
+                .output()
+                .await
+                .map_err(|e| format!("run local macOS QwenImageCLI: {e}"))?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let _ = tokio::fs::remove_dir_all(&td).await;
+                return Err(format!(
+                    "Local macOS Qwen-Image-Layered failed: {} {}",
+                    stderr.trim(),
+                    stdout.trim()
+                ));
+            }
+
+            let mut files: Vec<(String, PathBuf)> = Vec::new();
+            if let Ok(mut rd) = tokio::fs::read_dir(&out_dir).await {
+                while let Ok(Some(entry)) = rd.next_entry().await {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.to_ascii_lowercase().ends_with(".png") {
+                        files.push((name, entry.path()));
+                    }
+                }
+            }
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+
+            let mut layers = Vec::new();
+            for (idx, (_name, path)) in files.into_iter().enumerate() {
+                if let Ok(bytes) = tokio::fs::read(&path).await {
+                    if !bytes.is_empty() {
+                        layers.push(VisionLayerOutput {
+                            id: format!("layer-{}", idx + 1),
+                            label: format!("Layer {}", idx + 1),
+                            mime_type: "image/png".to_string(),
+                            bytes,
+                        });
+                    }
+                }
+            }
+            let _ = tokio::fs::remove_dir_all(&td).await;
+
+            if layers.is_empty() {
+                return Err("Local macOS Qwen-Image-Layered produced no PNG layers.".to_string());
+            }
+            let cutout_png = layers.last().map(|l| l.bytes.clone());
+            Ok(VisionResult {
+                provider: "macos-mlx-qwen-image-layered".to_string(),
+                mask_png: None,
+                cutout_png,
+                layers,
+            })
+        }
+    }
+
     async fn run_macos_coreml(
         &self,
         op: VisionOp,
@@ -419,6 +574,25 @@ impl AutoVisionProvider {
 
         Err("No Qwen provider credentials found (set FAL_KEY, REPLICATE_API_TOKEN, or DOTWORK_VISION_URL).".to_string())
     }
+}
+
+fn detect_macos_local_qwen_bin() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    if let Ok(path) = std::env::var("DOTWORK_QWEN_LOCAL_BIN") {
+        let p = PathBuf::from(path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let cached = PathBuf::from(home).join("Library/Caches/Dotwork/qwen-image-cli/QwenImageCLI");
+        if cached.is_file() {
+            return Some(cached);
+        }
+    }
+    None
 }
 
 fn detect_macos_vision_helper() -> Option<PathBuf> {
