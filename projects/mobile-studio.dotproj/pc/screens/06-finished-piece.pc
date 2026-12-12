@@ -1,0 +1,6 @@
+target html
+import "../screens.pc" as s
+
+public component FinishedPiece {
+  render s.Screen06_FinishedPiece root()
+}

@@ -1,0 +1,49 @@
+target dotwork/brushwork
+
+/**
+ * Real Dotwork Brushwork engine synthesized directly from the user's rough coastal doodle
+ * (`coastal-doodle.png` -> 7,560 environment strokes + 10,440 subject strokes + breeze drift).
+ *
+ * Exposes live Brushwork filter/look props (`style.look`, `style.ground`, `style.painterly`,
+ * `style.brushScale`, `style.fat`, `style.paper`, `style.relief`) so any mounted mobile screen
+ * renders the exact synthesized doodle through any real Brushwork look/filter combination.
+ */
+
+public component DoodleEnv {
+  render Entity(label: "Coastal horizon & water") {
+    style {
+      density: 1.05
+      painting: asset("paintings/doodle-env.json")
+    }
+    Flow(kind: "wave", duration: 10.5, far: 0.011)
+  }
+}
+
+public component DoodleSubject {
+  render Entity(label: "Pines, sun & seagull") {
+    style {
+      density: 1.15
+      painting: asset("paintings/doodle-subject.json")
+    }
+    Flow(kind: "wander", duration: 7.5, far: 0.003)
+    Flow(kind: "wave", along: "across", duration: 8.0, far: 0.004)
+  }
+}
+
+public component DoodleBrushwork {
+  prop scene: string = "doodle" { bind: "scene" }
+  prop look: string = "watercolour" { bind: "style.look" }
+  prop ground: color = #f4efe6 { bind: "style.ground" }
+  prop painterly: number = 0.78 { bind: "style.painterly", range: 0..1 }
+  prop brushScale: number = 1.9 { bind: "style.brushScale", range: 0.5..3.5 }
+  prop fat: number = 2.4 { bind: "style.fat", range: 0.5..5 }
+  prop paper: number = 0.42 { bind: "style.paper", range: 0..1 }
+  prop relief: number = 0.15 { bind: "style.relief", range: 0..1 }
+
+  render Book(title: "Coastal Doodle · Brushwork") {
+    Scene doodle(name: "doodle") {
+      DoodleEnv env(at: [0, 0], size: 1.08)
+      DoodleSubject subject(at: [0, 0], size: 1.04)
+    }
+  }
+}

@@ -1,0 +1,1725 @@
+target html
+
+import "./tokens.pc" as t
+
+// Base 393x852 iPhone viewport frame
+style iosViewport {
+  position: relative
+  width: 393px
+  height: 852px
+  borderRadius: 44px
+  overflow: hidden
+  display: flex
+  flexDirection: column
+  fontFamily: t.fontSans
+  boxSizing: border-box
+}
+
+style statusDark {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: 16px 28px 8px 28px
+  fontSize: 13px
+  fontWeight: 600
+  letterSpacing: -0.01em
+  color: #f8f6f2
+  flexShrink: 0
+}
+
+style statusLight {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: 16px 28px 8px 28px
+  fontSize: 13px
+  fontWeight: 600
+  letterSpacing: -0.01em
+  color: #1c1917
+  flexShrink: 0
+}
+
+style pillBtn {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  gap: 6px
+  minHeight: 44px
+  borderRadius: t.radiusPill
+  borderStyle: none
+  cursor: pointer
+  fontFamily: t.fontSans
+  boxSizing: border-box
+  style variant focus {
+    outline: 2px solid #ef6648
+    outlineOffset: 2px
+  }
+}
+
+style homeBarLight {
+  width: 134px
+  height: 5px
+  borderRadius: t.radiusPill
+  backgroundColor: rgba(28, 25, 23, 0.22)
+  margin: 10px auto 8px auto
+  flexShrink: 0
+}
+
+style homeBarDark {
+  width: 134px
+  height: 5px
+  borderRadius: t.radiusPill
+  backgroundColor: rgba(255, 255, 255, 0.32)
+  margin: 10px auto 8px auto
+  flexShrink: 0
+}
+
+/**
+ * 01 · Atelier Paper (Warm Gallery Light — Kinfolk × Paper by FiftyThree).
+ * Archival linen canvas, matted fine-art print with zero UI covering the art, calm serif caption.
+ * @frame(x: 60, y: 60, width: 393, height: 852)
+ */
+public component D01_AtelierPaper {
+  render div screen {
+    style extends iosViewport {
+      backgroundColor: #f4efe6
+      color: #1c1917
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: rgba(28, 25, 23, 0.1)
+    }
+
+    div status {
+      style extends statusLight
+      span tm { text "9:41" }
+      span sig { style { fontSize: 12px; opacity: 0.65 } text "5G · 94%" }
+    }
+
+    // Minimal editorial breadcrumb
+    div topNav {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: 4px 22px 12px 22px
+      }
+      div crumbLine {
+        style {
+          display: flex
+          alignItems: center
+          gap: 7px
+          fontSize: 12px
+          color: #78716c
+          letterSpacing: 0.01em
+        }
+        span c1 { text "Sketch" }
+        span s1 { style { opacity: 0.45 } text "/" }
+        span c2 { text "Watercolor" }
+        span s2 { style { opacity: 0.45 } text "/" }
+        span c3 { style { color: #1c1917; fontWeight: 600 } text "Dusk" }
+      }
+      button favBtn(type: "button", aria-label: "Save study") {
+        style extends pillBtn {
+          minWidth: 44px
+          backgroundColor: rgba(28, 25, 23, 0.05)
+          color: #c2410c
+          fontSize: 15px
+        }
+        text "♥"
+      }
+    }
+
+    // Matted museum fine-art print (zero buttons touching the art!)
+    div matContainer {
+      style {
+        padding: 0px 22px
+        flexShrink: 0
+      }
+      div galleryMat {
+        style {
+          backgroundColor: #ffffff
+          padding: 12px
+          borderRadius: 6px
+          boxShadow: "0 20px 44px rgba(40, 32, 22, 0.14), 0 2px 6px rgba(40, 32, 22, 0.06)"
+        }
+        div printWindow {
+          style {
+            width: 100%
+            height: 416px
+            overflow: hidden
+            borderRadius: 2px
+          }
+          img artPrint(src: "../assets/watercolor-dusk.jpg", alt: "Watercolor Dusk") {
+            style { width: 100%; height: 100%; objectFit: cover; display: block }
+          }
+        }
+      }
+    }
+
+    // Quiet editorial title row
+    div captionRow {
+      style {
+        display: flex
+        alignItems: baseline
+        justifyContent: space-between
+        padding: 18px 24px 12px 24px
+      }
+      div leftCap {
+        style { display: flex; flexDirection: column; gap: 2px }
+        span title {
+          style {
+            fontFamily: t.fontDisplay
+            fontSize: 28px
+            lineHeight: 1.05
+            color: #1c1917
+          }
+          text "Golden Dusk"
+        }
+        span sub {
+          style { fontSize: 12px; color: #78716c }
+          text "Watercolor · Study 01 of 04"
+        }
+      }
+      span liveDot {
+        style { fontSize: 11px; color: #4d7c5b; fontWeight: 600; letterSpacing: 0.03em }
+        text "● LIVING"
+      }
+    }
+
+    // Tactile paper-framed study strip
+    div studyStrip {
+      style {
+        display: flex
+        gap: 10px
+        padding: 2px 22px 14px 22px
+      }
+      div t1 {
+        style {
+          flex: 1
+          height: 68px
+          padding: 3px
+          backgroundColor: #ffffff
+          borderRadius: 6px
+          borderStyle: solid
+          borderWidth: 2px
+          borderColor: #1c1917
+          overflow: hidden
+        }
+        img im1(src: "../assets/watercolor-dusk.jpg", alt: "Dusk") {
+          style { width: 100%; height: 100%; objectFit: cover; borderRadius: 3px; display: block }
+        }
+      }
+      div t2 {
+        style {
+          flex: 1
+          height: 68px
+          padding: 3px
+          backgroundColor: #ffffff
+          borderRadius: 6px
+          boxShadow: "0 2px 6px rgba(28, 25, 23, 0.08)"
+          overflow: hidden
+        }
+        img im2(src: "../assets/misty-morning.jpg", alt: "Morning") {
+          style { width: 100%; height: 100%; objectFit: cover; borderRadius: 3px; display: block }
+        }
+      }
+      div t3 {
+        style {
+          flex: 1
+          height: 68px
+          padding: 3px
+          backgroundColor: #ffffff
+          borderRadius: 6px
+          boxShadow: "0 2px 6px rgba(28, 25, 23, 0.08)"
+          overflow: hidden
+        }
+        img im3(src: "../assets/brushwork-sea.jpg", alt: "Brushwork") {
+          style { width: 100%; height: 100%; objectFit: cover; borderRadius: 3px; display: block }
+        }
+      }
+      div t4 {
+        style {
+          flex: 1
+          height: 68px
+          padding: 3px
+          backgroundColor: #ffffff
+          borderRadius: 6px
+          boxShadow: "0 2px 6px rgba(28, 25, 23, 0.08)"
+          overflow: hidden
+        }
+        img im4(src: "../assets/risograph-coast.jpg", alt: "Risograph") {
+          style { width: 100%; height: 100%; objectFit: cover; borderRadius: 3px; display: block }
+        }
+      }
+    }
+
+    div sp { style { flex: 1 } }
+
+    // Understated ink-and-paper action row
+    div foot {
+      style {
+        display: flex
+        alignItems: center
+        gap: 10px
+        padding: 0px 22px 2px 22px
+      }
+      button varyBtn(type: "button") {
+        style extends pillBtn {
+          flex: 1
+          minHeight: 48px
+          backgroundColor: #eae2d5
+          color: #1c1917
+          fontSize: 14px
+          fontWeight: 600
+        }
+        text "✦ More like this"
+      }
+      button polishBtn(type: "button") {
+        style extends pillBtn {
+          padding: 0px 24px
+          minHeight: 48px
+          backgroundColor: #1c1917
+          color: #f4efe6
+          fontSize: 14px
+          fontWeight: 600
+        }
+        text "Direct →"
+      }
+    }
+    div hb { style extends homeBarLight }
+  }
+}
+
+/**
+ * 02 · Liquid Glass Lens (iOS 26 Full-Bleed Glass — Apple Photos × Halide).
+ * 100% edge-to-edge living art; weightless floating Liquid Glass capsules dissolve into the scene.
+ * @frame(x: 580, y: 60, width: 393, height: 852)
+ */
+public component D02_LiquidGlassLens {
+  render div screen {
+    style extends iosViewport {
+      backgroundColor: #0d0e11
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: t.borderGlass
+    }
+
+    // 100% full-bleed art
+    img fullArt(src: "../assets/watercolor-dusk.jpg", alt: "Full bleed watercolor") {
+      style { position: absolute; inset: 0px; width: 100%; height: 100%; objectFit: cover }
+    }
+
+    // Subtle edge readability veil
+    div scrim {
+      style {
+        position: absolute
+        inset: 0px
+        background: linear-gradient(180deg, rgba(16, 14, 18, 0.42) 0%, rgba(16, 14, 18, 0) 20%, rgba(16, 14, 18, 0) 64%, rgba(16, 14, 18, 0.72) 100%)
+      }
+    }
+
+    div ui {
+      style {
+        position: relative
+        zIndex: 2
+        display: flex
+        flexDirection: column
+        height: 100%
+      }
+      div status {
+        style extends statusDark
+        span tm { text "9:41" }
+        span sig { style { fontSize: 12px; opacity: 0.85 } text "5G · 94%" }
+      }
+
+      // Floating Liquid Glass Breadcrumb Capsule
+      div topBar {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          padding: 4px 16px
+          gap: 8px
+        }
+        div glassCrumb {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: 7px
+            minHeight: 44px
+            padding: 0px 16px
+            borderRadius: t.radiusPill
+            backgroundColor: rgba(255, 255, 255, 0.18)
+            backdropFilter: blur(24px) saturate(180%)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.34)
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.18)"
+            fontSize: 12px
+            fontWeight: 600
+            color: #ffffff
+          }
+          span a { style { opacity: 0.72 } text "Doodle" }
+          span s1 { style { opacity: 0.5 } text "›" }
+          span b { style { opacity: 0.82 } text "Watercolor" }
+          span s2 { style { opacity: 0.5 } text "›" }
+          span c { text "Dusk" }
+        }
+        button glassFav(type: "button", aria-label: "Favorite") {
+          style extends pillBtn {
+            minWidth: 44px
+            backgroundColor: rgba(255, 255, 255, 0.18)
+            backdropFilter: blur(24px) saturate(180%)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.34)
+            color: #ffffff
+            fontSize: 16px
+          }
+          text "♥"
+        }
+      }
+
+      div sp { style { flex: 1 } }
+
+      // Floating Liquid Glass Control Pod
+      div bottomZone {
+        style {
+          padding: 0px 16px 4px 16px
+          display: flex
+          flexDirection: column
+          gap: 12px
+        }
+        // Floating circular sibling orbs
+        div orbRow {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: center
+            gap: 14px
+          }
+          div orb1 {
+            style {
+              width: 48px
+              height: 48px
+              borderRadius: t.radiusPill
+              overflow: hidden
+              borderStyle: solid
+              borderWidth: 2.5px
+              borderColor: #ffffff
+              boxShadow: "0 6px 20px rgba(0,0,0,0.35)"
+            }
+            img i1(src: "../assets/watercolor-dusk.jpg", alt: "Dusk") {
+              style { width: 100%; height: 100%; objectFit: cover }
+            }
+          }
+          div orb2 {
+            style {
+              width: 40px
+              height: 40px
+              borderRadius: t.radiusPill
+              overflow: hidden
+              borderStyle: solid
+              borderWidth: 1.5px
+              borderColor: rgba(255, 255, 255, 0.45)
+            }
+            img i2(src: "../assets/misty-morning.jpg", alt: "Misty") {
+              style { width: 100%; height: 100%; objectFit: cover }
+            }
+          }
+          div orb3 {
+            style {
+              width: 40px
+              height: 40px
+              borderRadius: t.radiusPill
+              overflow: hidden
+              borderStyle: solid
+              borderWidth: 1.5px
+              borderColor: rgba(255, 255, 255, 0.45)
+            }
+            img i3(src: "../assets/brushwork-sea.jpg", alt: "Brush") {
+              style { width: 100%; height: 100%; objectFit: cover }
+            }
+          }
+          div orb4 {
+            style {
+              width: 40px
+              height: 40px
+              borderRadius: t.radiusPill
+              overflow: hidden
+              borderStyle: solid
+              borderWidth: 1.5px
+              borderColor: rgba(255, 255, 255, 0.45)
+            }
+            img i4(src: "../assets/risograph-coast.jpg", alt: "Riso") {
+              style { width: 100%; height: 100%; objectFit: cover }
+            }
+          }
+        }
+
+        // Single weightless Liquid Glass capsule toolbar
+        div glassBar {
+          style {
+            display: flex
+            alignItems: center
+            gap: 8px
+            padding: 6px
+            borderRadius: t.radiusPill
+            backgroundColor: rgba(22, 20, 24, 0.42)
+            backdropFilter: blur(28px) saturate(180%)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.28)
+            boxShadow: "0 14px 36px rgba(0, 0, 0, 0.32)"
+          }
+          button subBtn(type: "button") {
+            style extends pillBtn {
+              flex: 1
+              backgroundColor: rgba(255, 255, 255, 0.14)
+              color: #ffffff
+              fontSize: 13px
+              fontWeight: 600
+            }
+            text "Subtle"
+          }
+          button strBtn(type: "button") {
+            style extends pillBtn {
+              flex: 1
+              backgroundColor: rgba(255, 255, 255, 0.14)
+              color: #ffffff
+              fontSize: 13px
+              fontWeight: 600
+            }
+            text "Strong"
+          }
+          button micBtn(type: "button") {
+            style extends pillBtn {
+              padding: 0px 20px
+              backgroundColor: #ffffff
+              color: #141216
+              fontSize: 13px
+              fontWeight: 700
+            }
+            text "🎙 Speak"
+          }
+        }
+        div hb { style extends homeBarDark }
+      }
+    }
+  }
+}
+
+/**
+ * 03 · Darkroom Contact Sheet (Archival Photography — VSCO × Leica × Darkroom).
+ * Razor-sharp corners, 1px archival hairlines, monospace film indices, zero bubbly pills.
+ * @frame(x: 1100, y: 60, width: 393, height: 852)
+ */
+public component D03_DarkroomContactSheet {
+  render div screen {
+    style extends iosViewport {
+      backgroundColor: #0a0a0b
+      color: #ecebe7
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: #242428
+    }
+
+    div status {
+      style extends statusDark
+      span tm { text "9:41" }
+      span sig { style { fontSize: 12px; opacity: 0.55 } text "5G · 94%" }
+    }
+
+    // Precision archival header
+    div metaBar {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: 6px 18px 12px 18px
+        borderBottomStyle: solid
+        borderBottomWidth: 1px
+        borderBottomColor: #1f1f23
+        fontFamily: t.fontMono
+        fontSize: 10px
+        letterSpacing: 0.08em
+        color: #8b8a84
+      }
+      span roll { text "DOODLE › WC › 02A" }
+      span exp { style { color: t.accentGold } text "LIVE · 60FPS" }
+    }
+
+    // Selected Loupe Print (sharp archival border)
+    div loupeWrap {
+      style { padding: 14px 18px 10px 18px }
+      div loupeFrame {
+        style {
+          position: relative
+          width: 100%
+          height: 416px
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: #323238
+          overflow: hidden
+        }
+        img hero(src: "../assets/brushwork-sea.jpg", alt: "Brushwork loupe") {
+          style { width: 100%; height: 100%; objectFit: cover; display: block }
+        }
+        div frameIndex {
+          style {
+            position: absolute
+            bottom: 10px
+            left: 10px
+            padding: 4px 8px
+            backgroundColor: rgba(10, 10, 11, 0.78)
+            fontFamily: t.fontMono
+            fontSize: 10px
+            letterSpacing: 0.08em
+            color: #ecebe7
+          }
+          text "02A · IMPASTO OIL · SELECTED"
+        }
+      }
+    }
+
+    // 3-up Contact Sheet Film Strip with frame numbers
+    div stripLabel {
+      style {
+        display: flex
+        justifyContent: space-between
+        padding: 4px 18px 6px 18px
+        fontFamily: t.fontMono
+        fontSize: 9px
+        letterSpacing: 0.1em
+        color: #6b6a65
+      }
+      span l1 { text "BRANCH CONTACT SHEET" }
+      span l2 { text "4 / 12" }
+    }
+
+    div filmStrip {
+      style {
+        display: grid
+        gridTemplateColumns: 1fr 1fr 1fr 1fr
+        gap: 8px
+        padding: 0px 18px
+      }
+      div f1 {
+        style { display: flex; flexDirection: column; gap: 4px }
+        div b {
+          style { height: 84px; borderStyle: solid; borderWidth: 1.5px; borderColor: t.accentGold; overflow: hidden }
+          img im(src: "../assets/brushwork-sea.jpg", alt: "02A") {
+            style { width: 100%; height: 100%; objectFit: cover }
+          }
+        }
+        span id { style { fontFamily: t.fontMono; fontSize: 9px; color: t.accentGold } text "02A · OIL" }
+      }
+      div f2 {
+        style { display: flex; flexDirection: column; gap: 4px }
+        div b {
+          style { height: 84px; borderStyle: solid; borderWidth: 1px; borderColor: #26262b; overflow: hidden }
+          img im(src: "../assets/watercolor-dusk.jpg", alt: "02B") {
+            style { width: 100%; height: 100%; objectFit: cover }
+          }
+        }
+        span id { style { fontFamily: t.fontMono; fontSize: 9px; color: #7a7974 } text "02B · DUSK" }
+      }
+      div f3 {
+        style { display: flex; flexDirection: column; gap: 4px }
+        div b {
+          style { height: 84px; borderStyle: solid; borderWidth: 1px; borderColor: #26262b; overflow: hidden }
+          img im(src: "../assets/risograph-coast.jpg", alt: "02C") {
+            style { width: 100%; height: 100%; objectFit: cover }
+          }
+        }
+        span id { style { fontFamily: t.fontMono; fontSize: 9px; color: #7a7974 } text "02C · RISO" }
+      }
+      div f4 {
+        style { display: flex; flexDirection: column; gap: 4px }
+        div b {
+          style { height: 84px; borderStyle: solid; borderWidth: 1px; borderColor: #26262b; overflow: hidden }
+          img im(src: "../assets/misty-morning.jpg", alt: "02D") {
+            style { width: 100%; height: 100%; objectFit: cover }
+          }
+        }
+        span id { style { fontFamily: t.fontMono; fontSize: 9px; color: #7a7974 } text "02D · MIST" }
+      }
+    }
+
+    div sp { style { flex: 1 } }
+
+    // Precision architectural detent bar
+    div cmdBar {
+      style {
+        display: grid
+        gridTemplateColumns: 1fr 1fr 1.2fr
+        gap: 6px
+        padding: 12px 18px 4px 18px
+        borderTopStyle: solid
+        borderTopWidth: 1px
+        borderTopColor: #1f1f23
+      }
+      button bSub(type: "button") {
+        style {
+          minHeight: 46px
+          backgroundColor: #141417
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: #2a2a30
+          color: #ecebe7
+          fontFamily: t.fontMono
+          fontSize: 10px
+          letterSpacing: 0.08em
+          cursor: pointer
+        }
+        text "VARY SUBTLE"
+      }
+      button bStr(type: "button") {
+        style {
+          minHeight: 46px
+          backgroundColor: #141417
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: #2a2a30
+          color: #ecebe7
+          fontFamily: t.fontMono
+          fontSize: 10px
+          letterSpacing: 0.08em
+          cursor: pointer
+        }
+        text "VARY STRONG"
+      }
+      button bPol(type: "button") {
+        style {
+          minHeight: 46px
+          backgroundColor: #ecebe7
+          borderStyle: none
+          color: #0a0a0b
+          fontFamily: t.fontMono
+          fontSize: 10px
+          fontWeight: 700
+          letterSpacing: 0.08em
+          cursor: pointer
+        }
+        text "DIRECT · MIC →"
+      }
+    }
+    div hb { style extends homeBarDark }
+  }
+}
+
+/**
+ * 04 · Pocket Art Instrument (Teenage Engineering OP-1 × Braun Hardware Feel).
+ * Matte anodized stone chassis, recessed OLED art display, tactile 2D Mood XY Pad, vermilion mic key.
+ * @frame(x: 1620, y: 60, width: 393, height: 852)
+ */
+public component D04_PocketInstrument {
+  render div screen {
+    style extends iosViewport {
+      backgroundColor: #e6e3dc
+      color: #1a1917
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: #cfcbc2
+    }
+
+    div status {
+      style extends statusLight
+      span tm { text "9:41" }
+      span sig { style { fontSize: 11px; fontFamily: t.fontMono; opacity: 0.6 } text "DW-01" }
+    }
+
+    // Hardware breadcrumb engraved strip
+    div chassisTop {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: 4px 20px 10px 20px
+        fontFamily: t.fontMono
+        fontSize: 10px
+        letterSpacing: 0.08em
+        color: #6b675f
+      }
+      span path { text "SKETCH › RISO › B2" }
+      span led { style { color: #e04826; fontWeight: 700 } text "● LIVE" }
+    }
+
+    // Recessed glossy OLED art screen
+    div bezelWrap {
+      style { padding: 0px 16px }
+      div oledBezel {
+        style {
+          backgroundColor: #141416
+          padding: 8px
+          borderRadius: 20px
+          boxShadow: "inset 0 2px 8px rgba(0,0,0,0.6), 0 1px 0 rgba(255,255,255,0.8)"
+        }
+        div oledWindow {
+          style { width: 100%; height: 344px; borderRadius: 13px; overflow: hidden }
+          img artOled(src: "../assets/risograph-coast.jpg", alt: "Riso OLED") {
+            style { width: 100%; height: 100%; objectFit: cover; display: block }
+          }
+        }
+      }
+    }
+
+    // Recessed physical engine selector keys
+    div engineKeys {
+      style {
+        display: grid
+        gridTemplateColumns: 1fr 1fr 1fr 1fr
+        gap: 8px
+        padding: 14px 18px 12px 18px
+      }
+      button k1(type: "button") {
+        style {
+          minHeight: 44px
+          borderRadius: 10px
+          backgroundColor: #d9d5cc
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: #c7c2b8
+          fontFamily: t.fontMono
+          fontSize: 10px
+          fontWeight: 700
+          color: #57534e
+          cursor: pointer
+        }
+        text "WC"
+      }
+      button k2(type: "button") {
+        style {
+          minHeight: 44px
+          borderRadius: 10px
+          backgroundColor: #d9d5cc
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: #c7c2b8
+          fontFamily: t.fontMono
+          fontSize: 10px
+          fontWeight: 700
+          color: #57534e
+          cursor: pointer
+        }
+        text "OIL"
+      }
+      button k3(type: "button") {
+        style {
+          minHeight: 44px
+          borderRadius: 10px
+          backgroundColor: #1a1917
+          borderStyle: none
+          fontFamily: t.fontMono
+          fontSize: 10px
+          fontWeight: 700
+          color: #f4efe6
+          boxShadow: "0 3px 10px rgba(0,0,0,0.2)"
+          cursor: pointer
+        }
+        text "RISO ●"
+      }
+      button k4(type: "button") {
+        style {
+          minHeight: 44px
+          borderRadius: 10px
+          backgroundColor: #d9d5cc
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: #c7c2b8
+          fontFamily: t.fontMono
+          fontSize: 10px
+          fontWeight: 700
+          color: #57534e
+          cursor: pointer
+        }
+        text "MIST"
+      }
+    }
+
+    // Tactile 2D XY Mood Pad (recessed graphite field with crosshair)
+    div padWrap {
+      style { padding: 0px 18px }
+      div xyPad {
+        style {
+          position: relative
+          height: 176px
+          borderRadius: 16px
+          backgroundColor: #1c1c1f
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: #2e2e33
+          boxShadow: "inset 0 4px 14px rgba(0,0,0,0.45)"
+          padding: 12px 14px
+          display: flex
+          flexDirection: column
+          justifyContent: space-between
+        }
+        div topReadout {
+          style {
+            display: flex
+            justifyContent: space-between
+            fontFamily: t.fontMono
+            fontSize: 9px
+            letterSpacing: 0.08em
+            color: #8a8880
+          }
+          span a { text "MOOD XY · DRAG TO MORPH" }
+          span b { style { color: #f05a28 } text "X:68 Y:32" }
+        }
+        // Crosshair puck inside pad
+        div puckZone {
+          style {
+            position: relative
+            flex: 1
+            display: flex
+            alignItems: center
+            justifyContent: center
+          }
+          div hLine {
+            style { position: absolute; left: 0px; right: 0px; top: 50%; height: 1px; backgroundColor: rgba(255,255,255,0.08) }
+          }
+          div vLine {
+            style { position: absolute; top: 0px; bottom: 0px; left: 64%; width: 1px; backgroundColor: rgba(255,255,255,0.08) }
+          }
+          div puck {
+            style {
+              marginLeft: 96px
+              width: 34px
+              height: 34px
+              borderRadius: t.radiusPill
+              backgroundColor: rgba(240, 90, 40, 0.24)
+              borderStyle: solid
+              borderWidth: 2px
+              borderColor: #f05a28
+              display: flex
+              alignItems: center
+              justifyContent: center
+            }
+            div dot { style { width: 10px; height: 10px; borderRadius: t.radiusPill; backgroundColor: #f05a28 } }
+          }
+        }
+        div botReadout {
+          style {
+            display: flex
+            justifyContent: space-between
+            fontFamily: t.fontMono
+            fontSize: 9px
+            letterSpacing: 0.08em
+            color: #6b6962
+          }
+          span l { text "CALM / PAPER" }
+          span r { text "BOLD / INK" }
+        }
+      }
+    }
+
+    div sp { style { flex: 1 } }
+
+    // Hardware tactile buttons: SHUFFLE · BRANCH · Vermilion SPEAK
+    div hwDeck {
+      style {
+        display: flex
+        alignItems: center
+        gap: 10px
+        padding: 12px 18px 2px 18px
+      }
+      button hwShuf(type: "button") {
+        style {
+          minHeight: 52px
+          width: 52px
+          borderRadius: t.radiusPill
+          backgroundColor: #d9d5cc
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: #bfb9ad
+          color: #1a1917
+          fontSize: 16px
+          cursor: pointer
+        }
+        text "↻"
+      }
+      button hwBranch(type: "button") {
+        style {
+          flex: 1
+          minHeight: 52px
+          borderRadius: t.radiusPill
+          backgroundColor: #f4f1ea
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: #c5bfb3
+          color: #1a1917
+          fontFamily: t.fontMono
+          fontSize: 11px
+          fontWeight: 700
+          letterSpacing: 0.06em
+          cursor: pointer
+        }
+        text "+ BRANCH"
+      }
+      button hwMic(type: "button") {
+        style {
+          minHeight: 52px
+          padding: 0px 22px
+          borderRadius: t.radiusPill
+          backgroundColor: #e04826
+          borderStyle: none
+          color: #ffffff
+          fontFamily: t.fontMono
+          fontSize: 11px
+          fontWeight: 700
+          letterSpacing: 0.06em
+          boxShadow: "0 6px 16px rgba(224, 72, 38, 0.35)"
+          cursor: pointer
+        }
+        text "● SPEAK"
+      }
+    }
+    div hb { style extends homeBarLight }
+  }
+}
+
+/**
+ * 05 · Visual Branch Tree (Tangible Lineage Map — Cosmos × MindNode).
+ * Makes the branching tree genuinely visual and tappable: art preview above + luminous node graph below.
+ * @frame(x: 60, y: 1040, width: 393, height: 852)
+ */
+public component D05_LivingBranchTree {
+  render div screen {
+    style extends iosViewport {
+      backgroundColor: #0d0f14
+      color: #f4f2ec
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: rgba(255, 255, 255, 0.12)
+    }
+
+    // Upper 50%: Selected node artwork bleeding softly into the dark tree space
+    div topArt {
+      style { position: relative; height: 424px; overflow: hidden; flexShrink: 0 }
+      img hero(src: "../assets/risograph-coast.jpg", alt: "Active tree node") {
+        style { width: 100%; height: 100%; objectFit: cover; display: block }
+      }
+      div fade {
+        style {
+          position: absolute
+          inset: 0px
+          background: linear-gradient(180deg, rgba(13, 15, 20, 0.45) 0%, rgba(13, 15, 20, 0) 22%, rgba(13, 15, 20, 0) 62%, rgba(13, 15, 20, 1) 100%)
+        }
+      }
+      div status {
+        style extends statusDark { position: relative; zIndex: 2 }
+        span tm { text "9:41" }
+        span sig { style { fontSize: 12px; opacity: 0.85 } text "5G · 94%" }
+      }
+      div topCaption {
+        style {
+          position: absolute
+          bottom: 14px
+          left: 20px
+          right: 20px
+          zIndex: 2
+          display: flex
+          alignItems: flex-end
+          justifyContent: space-between
+        }
+        div tLeft {
+          style { display: flex; flexDirection: column; gap: 2px }
+          span k { style { fontSize: 10px; fontFamily: t.fontMono; letterSpacing: 0.1em; color: #f08a6c } text "ACTIVE BRANCH · DEPTH 3" }
+          span n { style { fontFamily: t.fontDisplay; fontSize: 28px; color: #ffffff } text "Coral Sun Riso" }
+        }
+        button polBtn(type: "button") {
+          style extends pillBtn {
+            padding: 0px 18px
+            backgroundColor: #ffffff
+            color: #0d0f14
+            fontSize: 13px
+            fontWeight: 700
+          }
+          text "🎙 Polish"
+        }
+      }
+    }
+
+    // Lower 50%: Interactive Visual Tree with glowing connecting stems & circular art orbs
+    div treeStage {
+      style {
+        flex: 1
+        padding: 10px 20px 6px 20px
+        display: flex
+        flexDirection: column
+        alignItems: center
+        justifyContent: space-between
+      }
+
+      // Level 1: Root Doodle Orb
+      div lvl1 {
+        style { display: flex; flexDirection: column; alignItems: center; gap: 4px }
+        div rootOrb {
+          style {
+            width: 44px
+            height: 44px
+            borderRadius: t.radiusPill
+            backgroundColor: t.bgPaper
+            borderStyle: solid
+            borderWidth: 1.5px
+            borderColor: rgba(255, 255, 255, 0.35)
+            display: flex
+            alignItems: center
+            justifyContent: center
+            color: #1c1917
+            fontSize: 11px
+            fontWeight: 700
+          }
+          text "✎"
+        }
+        span l1Txt { style { fontSize: 10px; color: #8c909c } text "Your Doodle" }
+      }
+
+      // Branching connector line
+      div stem1 {
+        style { width: 180px; height: 18px; borderTopStyle: solid; borderTopWidth: 1px; borderTopColor: rgba(255,255,255,0.2); borderLeftStyle: solid; borderLeftWidth: 1px; borderLeftColor: rgba(255,255,255,0.2); borderRightStyle: solid; borderRightWidth: 1px; borderRightColor: rgba(255,255,255,0.2); borderRadius: 8px 8px 0px 0px }
+      }
+
+      // Level 2: Mediums Row (Watercolor | Risograph Active | Brushwork)
+      div lvl2 {
+        style { width: 100%; display: flex; justifyContent: space-around; alignItems: center }
+        div nWc {
+          style { display: flex; flexDirection: column; alignItems: center; gap: 5px; opacity: 0.65 }
+          div o {
+            style { width: 48px; height: 48px; borderRadius: t.radiusPill; overflow: hidden; borderStyle: solid; borderWidth: 1.5px; borderColor: rgba(255,255,255,0.25) }
+            img im(src: "../assets/watercolor-dusk.jpg", alt: "WC") { style { width: 100%; height: 100%; objectFit: cover } }
+          }
+          span tx { style { fontSize: 10px; color: #9ca1ae } text "Watercolor" }
+        }
+        div nRiso {
+          style { display: flex; flexDirection: column; alignItems: center; gap: 5px }
+          div o {
+            style { width: 58px; height: 58px; borderRadius: t.radiusPill; overflow: hidden; borderStyle: solid; borderWidth: 2.5px; borderColor: #f08a6c; boxShadow: "0 0 22px rgba(240, 138, 108, 0.45)" }
+            img im(src: "../assets/risograph-coast.jpg", alt: "Riso") { style { width: 100%; height: 100%; objectFit: cover } }
+          }
+          span tx { style { fontSize: 11px; color: #f08a6c; fontWeight: 600 } text "Risograph" }
+        }
+        div nOil {
+          style { display: flex; flexDirection: column; alignItems: center; gap: 5px; opacity: 0.65 }
+          div o {
+            style { width: 48px; height: 48px; borderRadius: t.radiusPill; overflow: hidden; borderStyle: solid; borderWidth: 1.5px; borderColor: rgba(255,255,255,0.25) }
+            img im(src: "../assets/brushwork-sea.jpg", alt: "Oil") { style { width: 100%; height: 100%; objectFit: cover } }
+          }
+          span tx { style { fontSize: 10px; color: #9ca1ae } text "Brushwork" }
+        }
+      }
+
+      // Active stem down to Level 3 children
+      div stem2 {
+        style { width: 150px; height: 16px; borderTopStyle: solid; borderTopWidth: 1.5px; borderTopColor: #f08a6c; borderLeftStyle: solid; borderLeftWidth: 1.5px; borderLeftColor: #f08a6c; borderRightStyle: solid; borderRightWidth: 1.5px; borderRightColor: rgba(240, 138, 108, 0.4); borderRadius: 8px 8px 0px 0px }
+      }
+
+      // Level 3: Child variations + "+ Branch" node
+      div lvl3 {
+        style { width: 100%; display: flex; justify-content: center; gap: 22px; alignItems: center }
+        div ch1 {
+          style { display: flex; flexDirection: column; alignItems: center; gap: 5px }
+          div o {
+            style { width: 52px; height: 52px; borderRadius: t.radiusPill; overflow: hidden; borderStyle: solid; borderWidth: 2px; borderColor: #ffffff }
+            img im(src: "../assets/risograph-coast.jpg", alt: "Coral") { style { width: 100%; height: 100%; objectFit: cover } }
+          }
+          span tx { style { fontSize: 10px; color: #ffffff; fontWeight: 600 } text "Coral Sun" }
+        }
+        div ch2 {
+          style { display: flex; flexDirection: column; alignItems: center; gap: 5px }
+          div o {
+            style { width: 52px; height: 52px; borderRadius: t.radiusPill; overflow: hidden; borderStyle: solid; borderWidth: 1.5px; borderColor: rgba(255,255,255,0.28) }
+            img im(src: "../assets/misty-morning.jpg", alt: "Mist") { style { width: 100%; height: 100%; objectFit: cover } }
+          }
+          span tx { style { fontSize: 10px; color: #9ca1ae } text "Mist Wash" }
+        }
+        button addBranch(type: "button", aria-label: "Spawn new branch") {
+          style {
+            display: flex
+            flexDirection: column
+            alignItems: center
+            gap: 5px
+            background: transparent
+            borderStyle: none
+            cursor: pointer
+            padding: 0px
+            minHeight: 44px
+          }
+          div o {
+            style {
+              width: 52px
+              height: 52px
+              borderRadius: t.radiusPill
+              borderStyle: dashed
+              borderWidth: 1.5px
+              borderColor: #f08a6c
+              backgroundColor: rgba(240, 138, 108, 0.1)
+              display: flex
+              alignItems: center
+              justifyContent: center
+              color: #f08a6c
+              fontSize: 20px
+            }
+            text "+"
+          }
+          span tx { style { fontSize: 10px; color: #f08a6c; fontWeight: 600 } text "More" }
+        }
+      }
+    }
+
+    div hb { style extends homeBarDark }
+  }
+}
+
+/**
+ * 06 · Print Table Stack (Tactile Physical Prints — Polaroid × Apple Wallet).
+ * Variations feel like thick fine-art prints fanned on a warm linen tabletop; swipe right to branch, left to pass.
+ * @frame(x: 580, y: 1040, width: 393, height: 852)
+ */
+public component D06_PrintTableStack {
+  render div screen {
+    style extends iosViewport {
+      backgroundColor: #e9e2d6
+      color: #1c1917
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: rgba(28, 25, 23, 0.12)
+    }
+
+    div status {
+      style extends statusLight
+      span tm { text "9:41" }
+      span sig { style { fontSize: 12px; opacity: 0.6 } text "5G · 94%" }
+    }
+
+    div topBar {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: 4px 20px 10px 20px
+      }
+      div crumb {
+        style {
+          padding: 8px 14px
+          borderRadius: t.radiusPill
+          backgroundColor: rgba(28, 25, 23, 0.06)
+          fontSize: 12px
+          fontWeight: 600
+          color: #1c1917
+        }
+        text "Sketch › Watercolor"
+      }
+      div savedBadge {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 6px
+          padding: 8px 14px
+          borderRadius: t.radiusPill
+          backgroundColor: #ffffff
+          boxShadow: "0 2px 8px rgba(28,25,23,0.08)"
+          fontSize: 12px
+          fontWeight: 600
+        }
+        span h { style { color: #d94e34 } text "♥" }
+        span n { text "3 Kept" }
+      }
+    }
+
+    // Physical stacked prints with subtle organic depth behind top card
+    div stackStage {
+      style {
+        position: relative
+        flex: 1
+        display: flex
+        alignItems: center
+        justifyContent: center
+        padding: 8px 24px
+      }
+      // Back print 2 (tilted left)
+      div backCardLeft {
+        style {
+          position: absolute
+          width: 314px
+          height: 468px
+          backgroundColor: #faf7f2
+          borderRadius: t.radiusSm
+          padding: 10px 10px 44px 10px
+          transform: rotate(-5deg) translateX(-14px) translateY(8px)
+          boxShadow: "0 14px 32px rgba(28, 25, 23, 0.12)"
+          overflow: hidden
+        }
+        img imL(src: "../assets/brushwork-sea.jpg", alt: "Back left") {
+          style { width: 100%; height: 100%; objectFit: cover; borderRadius: 6px; opacity: 0.82 }
+        }
+      }
+      // Back print 1 (tilted right)
+      div backCardRight {
+        style {
+          position: absolute
+          width: 314px
+          height: 468px
+          backgroundColor: #fcfaf6
+          borderRadius: t.radiusSm
+          padding: 10px 10px 44px 10px
+          transform: rotate(4deg) translateX(12px) translateY(4px)
+          boxShadow: "0 16px 36px rgba(28, 25, 23, 0.14)"
+          overflow: hidden
+        }
+        img imR(src: "../assets/misty-morning.jpg", alt: "Back right") {
+          style { width: 100%; height: 100%; objectFit: cover; borderRadius: 6px; opacity: 0.9 }
+        }
+      }
+      // Front active thick physical art print
+      div frontPrint {
+        style {
+          position: relative
+          zIndex: 3
+          width: 324px
+          height: 486px
+          backgroundColor: #ffffff
+          borderRadius: 14px
+          padding: 12px 12px 16px 12px
+          boxShadow: "0 26px 56px rgba(28, 25, 23, 0.22), 0 2px 6px rgba(28, 25, 23, 0.08)"
+          display: flex
+          flexDirection: column
+          gap: 12px
+        }
+        div imgBox {
+          style { flex: 1; borderRadius: 8px; overflow: hidden }
+          img mainIm(src: "../assets/watercolor-dusk.jpg", alt: "Front print") {
+            style { width: 100%; height: 100%; objectFit: cover; display: block }
+          }
+        }
+        div printMargin {
+          style {
+            display: flex
+            alignItems: baseline
+            justifyContent: space-between
+            padding: 0px 4px
+          }
+          span title { style { fontFamily: t.fontDisplay; fontSize: 24px; color: #1c1917 } text "Golden Dusk" }
+          span meta { style { fontSize: 11px; color: #78716c; fontFamily: t.fontMono } text "WC · 01" }
+        }
+      }
+    }
+
+    // Gesture whispers + Tactile deck controls
+    div gestureHints {
+      style {
+        display: flex
+        justifyContent: space-between
+        padding: 4px 32px 10px 32px
+        fontSize: 11px
+        color: #78716c
+        fontWeight: 500
+      }
+      span l { text "← Pass" }
+      span m { text "↑ Tap & Speak" }
+      span r { style { color: #b45309; fontWeight: 600 } text "More like this →" }
+    }
+
+    div deckActions {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: center
+        gap: 14px
+        padding: 0px 24px 4px 24px
+      }
+      button passBtn(type: "button", aria-label: "Pass") {
+        style extends pillBtn {
+          minWidth: 54px
+          minHeight: 54px
+          backgroundColor: #ffffff
+          color: #57534e
+          fontSize: 18px
+          boxShadow: "0 6px 18px rgba(28,25,23,0.1)"
+        }
+        text "✕"
+      }
+      button branchOrb(type: "button") {
+        style extends pillBtn {
+          padding: 0px 22px
+          minHeight: 54px
+          backgroundColor: #1c1917
+          color: #f4efe6
+          fontSize: 14px
+          fontWeight: 600
+          boxShadow: "0 10px 24px rgba(28,25,23,0.22)"
+        }
+        text "✦ Branch deeper"
+      }
+      button speakBtn(type: "button", aria-label: "Speak polish") {
+        style extends pillBtn {
+          minWidth: 54px
+          minHeight: 54px
+          backgroundColor: #e05336
+          color: #ffffff
+          fontSize: 18px
+          boxShadow: "0 8px 20px rgba(224, 83, 54, 0.34)"
+        }
+        text "🎙"
+      }
+    }
+    div hb { style extends homeBarLight }
+  }
+}
+
+/**
+ * 07 · Zero-Chrome 2-Up Editorial Split (Midjourney Personalize × Magazine Spread).
+ * Edge-to-edge 50/50 split with zero card boxes; tap whichever half pulls you in.
+ * @frame(x: 1100, y: 1040, width: 393, height: 852)
+ */
+public component D07_TwoUpEditorialSplit {
+  render div screen {
+    style extends iosViewport {
+      backgroundColor: #0d0d0f
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: rgba(255, 255, 255, 0.14)
+    }
+
+    // Top 50% full-bleed choice
+    div topHalf {
+      style { position: relative; flex: 1; overflow: hidden }
+      img imTop(src: "../assets/watercolor-dusk.jpg", alt: "Top choice") {
+        style { width: 100%; height: 100%; objectFit: cover; display: block }
+      }
+      div topVeil {
+        style {
+          position: absolute
+          inset: 0px
+          background: linear-gradient(180deg, rgba(14,14,16,0.48) 0%, rgba(14,14,16,0) 30%, rgba(14,14,16,0.34) 100%)
+        }
+      }
+      div status {
+        style extends statusDark { position: relative; zIndex: 2 }
+        span tm { text "9:41" }
+        span sig { style { fontSize: 12px; opacity: 0.85 } text "5G · 94%" }
+      }
+      // Whisper-thin floating breadcrumb at top
+      div topCrumb {
+        style {
+          position: relative
+          zIndex: 2
+          display: flex
+          justifyContent: center
+          paddingTop: 2px
+        }
+        div pill {
+          style {
+            padding: 6px 14px
+            borderRadius: t.radiusPill
+            backgroundColor: rgba(16, 16, 20, 0.52)
+            backdropFilter: blur(18px)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.22)
+            color: #ffffff
+            fontSize: 11px
+            fontWeight: 600
+          }
+          text "Doodle › Pick 2 of 3 · Tap your pull"
+        }
+      }
+      div labelA {
+        style {
+          position: absolute
+          bottom: 18px
+          left: 18px
+          zIndex: 2
+          color: #ffffff
+        }
+        span t { style { fontFamily: t.fontDisplay; fontSize: 24px; textShadow: "0 2px 12px rgba(0,0,0,0.45)" } text "Golden Dusk" }
+      }
+    }
+
+    // Crisp hairline divider
+    div seamLine {
+      style { height: 2px; backgroundColor: rgba(255, 255, 255, 0.65); flexShrink: 0 }
+    }
+
+    // Floating centered OR glass medallion straddling the split
+    div orMedallion {
+      style {
+        position: absolute
+        top: 404px
+        left: 174px
+        zIndex: 5
+        width: 44px
+        height: 44px
+        borderRadius: t.radiusPill
+        backgroundColor: rgba(18, 18, 22, 0.72)
+        backdropFilter: blur(20px)
+        borderStyle: solid
+        borderWidth: 1.5px
+        borderColor: rgba(255, 255, 255, 0.6)
+        display: flex
+        alignItems: center
+        justifyContent: center
+        color: #ffffff
+        fontSize: 11px
+        fontWeight: 700
+        letterSpacing: 0.08em
+      }
+      text "OR"
+    }
+
+    // Bottom 50% full-bleed choice
+    div botHalf {
+      style { position: relative; flex: 1; overflow: hidden }
+      img imBot(src: "../assets/misty-morning.jpg", alt: "Bottom choice") {
+        style { width: 100%; height: 100%; objectFit: cover; display: block }
+      }
+      div botVeil {
+        style {
+          position: absolute
+          inset: 0px
+          background: linear-gradient(180deg, rgba(14,14,16,0.22) 0%, rgba(14,14,16,0) 26%, rgba(14,14,16,0.62) 100%)
+        }
+      }
+      div labelB {
+        style {
+          position: absolute
+          top: 22px
+          left: 18px
+          zIndex: 2
+          color: #1c2426
+        }
+        span t { style { fontFamily: t.fontDisplay; fontSize: 24px } text "Misty Morning" }
+      }
+      div botDock {
+        style {
+          position: absolute
+          bottom: 4px
+          left: 0px
+          right: 0px
+          zIndex: 3
+          display: flex
+          flexDirection: column
+          alignItems: center
+        }
+        div pills {
+          style { display: flex; gap: 8px; paddingBottom: 4px }
+          button skipBtn(type: "button") {
+            style extends pillBtn {
+              padding: 0px 18px
+              backgroundColor: rgba(18, 18, 22, 0.62)
+              backdropFilter: blur(20px)
+              borderStyle: solid
+              borderWidth: 1px
+              borderColor: rgba(255, 255, 255, 0.25)
+              color: #ffffff
+              fontSize: 12px
+              fontWeight: 600
+            }
+            text "↻ New pair"
+          }
+          button gridBtn(type: "button") {
+            style extends pillBtn {
+              padding: 0px 18px
+              backgroundColor: rgba(255, 255, 255, 0.9)
+              color: #141416
+              fontSize: 12px
+              fontWeight: 700
+            }
+            text "Open Lightbox"
+          }
+        }
+        div hb { style extends homeBarDark }
+      }
+    }
+  }
+}
+
+/**
+ * 08 · Whisper Voice Canvas (Ultra-Minimal Point & Speak — Spatial Future).
+ * 95% of UI disappears: full-bleed art, luminous spatial pinpoint on Seagull, single sculptural voice orb.
+ * @frame(x: 1620, y: 1040, width: 393, height: 852)
+ */
+public component D08_WhisperVoiceCanvas {
+  render div screen {
+    style extends iosViewport {
+      backgroundColor: #0d0e11
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: t.borderGlass
+    }
+
+    img fullArt(src: "../assets/watercolor-dusk.jpg", alt: "Voice canvas") {
+      style { position: absolute; inset: 0px; width: 100%; height: 100%; objectFit: cover }
+    }
+
+    div scrim {
+      style {
+        position: absolute
+        inset: 0px
+        background: linear-gradient(180deg, rgba(16,14,18,0.36) 0%, rgba(16,14,18,0) 18%, rgba(16,14,18,0) 62%, rgba(14,12,16,0.78) 100%)
+      }
+    }
+
+    // Delicate luminous spatial pinpoint right on the real painted seagull!
+    div gullPin {
+      style {
+        position: absolute
+        top: 158px
+        left: 256px
+        zIndex: 3
+        display: flex
+        flexDirection: column
+        alignItems: center
+        gap: 8px
+      }
+      div halo {
+        style {
+          width: 78px
+          height: 78px
+          borderRadius: t.radiusPill
+          borderStyle: solid
+          borderWidth: 1.5px
+          borderColor: rgba(255, 255, 255, 0.92)
+          backgroundColor: rgba(255, 232, 180, 0.14)
+          boxShadow: "0 0 28px rgba(255, 224, 150, 0.55), inset 0 0 14px rgba(255, 255, 255, 0.25)"
+        }
+      }
+      div tag {
+        style {
+          padding: 4px 11px
+          borderRadius: t.radiusPill
+          backgroundColor: rgba(18, 16, 20, 0.62)
+          backdropFilter: blur(16px)
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: rgba(255, 255, 255, 0.28)
+          color: #ffffff
+          fontSize: 11px
+          fontWeight: 600
+        }
+        text "Seagull ×"
+      }
+    }
+
+    div ui {
+      style {
+        position: relative
+        zIndex: 2
+        display: flex
+        flexDirection: column
+        height: 100%
+      }
+      div status {
+        style extends statusDark
+        span tm { text "9:41" }
+        span sig { style { fontSize: 12px; opacity: 0.85 } text "5G · 94%" }
+      }
+
+      // Single floating whisper breadcrumb
+      div topWhisper {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          padding: 4px 20px
+        }
+        span crumb {
+          style {
+            fontSize: 12px
+            fontWeight: 500
+            color: rgba(255, 255, 255, 0.88)
+            textShadow: "0 1px 8px rgba(0,0,0,0.35)"
+          }
+          text "‹  Doodle · Watercolor · Dusk"
+        }
+        button donePill(type: "button") {
+          style extends pillBtn {
+            padding: 0px 16px
+            backgroundColor: rgba(255, 255, 255, 0.2)
+            backdropFilter: blur(20px)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.32)
+            color: #ffffff
+            fontSize: 12px
+            fontWeight: 600
+          }
+          text "Done"
+        }
+      }
+
+      div sp { style { flex: 1 } }
+
+      // Bottom: Live voice caption + Sculptural luminous voice orb
+      div voiceZone {
+        style {
+          padding: 0px 24px 6px 24px
+          display: flex
+          flexDirection: column
+          alignItems: center
+          gap: 16px
+        }
+        p transcript {
+          style {
+            margin: 0px
+            textAlign: center
+            fontFamily: t.fontDisplay
+            fontSize: 26px
+            lineHeight: 1.2
+            color: #ffffff
+            textShadow: "0 4px 24px rgba(0, 0, 0, 0.55)"
+          }
+          text "“Make the seagull bigger and glide slower…”"
+        }
+        div orbRow {
+          style {
+            width: 100%
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            padding: 0px 14px
+          }
+          button undoGhost(type: "button") {
+            style extends pillBtn {
+              minWidth: 44px
+              backgroundColor: rgba(255, 255, 255, 0.14)
+              backdropFilter: blur(18px)
+              color: #ffffff
+              fontSize: 14px
+            }
+            text "↶"
+          }
+          button sculpturalOrb(type: "button", aria-label: "Hold to speak") {
+            style {
+              width: 76px
+              height: 76px
+              borderRadius: t.radiusPill
+              borderStyle: solid
+              borderWidth: 2px
+              borderColor: rgba(255, 255, 255, 0.72)
+              background: radial-gradient(circle at 35% 30%, #ffe0a3 0%, #f06e48 52%, #b83428 100%)
+              boxShadow: "0 0 42px rgba(240, 110, 72, 0.7), 0 10px 28px rgba(0, 0, 0, 0.4)"
+              cursor: pointer
+            }
+          }
+          button typeGhost(type: "button") {
+            style extends pillBtn {
+              minWidth: 44px
+              backgroundColor: rgba(255, 255, 255, 0.14)
+              backdropFilter: blur(18px)
+              color: #ffffff
+              fontSize: 14px
+            }
+            text "⌨"
+          }
+        }
+        span swipeCue {
+          style { fontSize: 11px; color: rgba(255, 255, 255, 0.65); letterSpacing: 0.02em }
+          text "‹ Swipe moods ›  ·  Tap art to aim"
+        }
+        div hb { style extends homeBarDark }
+      }
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "format": "dotwork.project",
+  "version": 1,
+  "id": "mobile-studio",
+  "title": "Dotwork Mini Studio — Mobile",
+  "engine": "html",
+  "designs": [],
+  "pcEntries": [
+    {
+      "id": "brushwork-studio",
+      "path": "brushwork-studio.pc",
+      "target": "html",
+      "label": "Live Brushwork Mini Studio (5 Screens)",
+      "active": true
+    },
+    {
+      "id": "doodle-brushwork",
+      "path": "doodle-brushwork.pc",
+      "target": "dotwork/brushwork",
+      "label": "Brushwork Engine Looks (6)",
+      "active": false
+    },
+    {
+      "id": "explore-directions",
+      "path": "explore-directions.pc",
+      "target": "html",
+      "label": "8 UI Directions",
+      "active": false
+    },
+    {
+      "id": "tokens",
+      "path": "tokens.pc",
+      "target": "any",
+      "label": "Tokens",
+      "active": false
+    }
+  ],
+  "conversations": [
+    "main"
+  ]
+}

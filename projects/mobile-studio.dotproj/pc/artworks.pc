@@ -1,0 +1,285 @@
+target html
+
+/**
+ * Reusable hand-drawn coastal doodle & multi-engine artwork previews
+ * for the Mobile Mini Studio screens.
+ * Full-bleed SVGs match 390x844; gallery cards match 180x270 so zero overflow occurs.
+ */
+
+public component ArtDoodleSketch {
+  render svg canvas(viewBox: "0 0 390 844", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect paper(x: "0", y: "0", width: "390", height: "844", fill: "#f6f2ea")
+    // Subtle paper grain dots
+    circle grain1(cx: "64", cy: "184", r: "1.5", fill: "#c8bfb0", opacity: "0.45")
+    circle grain2(cx: "322", cy: "318", r: "1.5", fill: "#c8bfb0", opacity: "0.45")
+    circle grain3(cx: "210", cy: "548", r: "1.5", fill: "#c8bfb0", opacity: "0.45")
+    // Soft sun sketch
+    circle sunRing(cx: "288", cy: "228", r: "34", fill: "#f5d796", opacity: "0.45")
+    path sunStroke(d: "M262 236 C264 200, 314 194, 320 228 C324 254, 278 268, 260 244", stroke: "#d9922b", stroke-width: "4.5", stroke-linecap: "round")
+    // Expressive seagull V-sketch
+    path gullStroke(d: "M244 300 C254 288, 264 288, 270 300 C278 286, 290 286, 300 298", stroke: "#23201c", stroke-width: "4", stroke-linecap: "round", stroke-linejoin: "round")
+    // Motion tempo swoop arrow (implied wind/glide)
+    path motionArc(d: "M172 336 C210 322, 254 324, 326 290", stroke: "#ef6648", stroke-width: "2.5", stroke-dasharray: "6 7", stroke-linecap: "round", opacity: "0.85")
+    path motionHead(d: "M314 286 L328 289 L320 301", stroke: "#ef6648", stroke-width: "2.5", stroke-linecap: "round", stroke-linejoin: "round", opacity: "0.85")
+    // Three hand-sketched pine trees on left headland
+    path trunk1(d: "M72 528 L74 386", stroke: "#40382e", stroke-width: "4.5", stroke-linecap: "round")
+    path pine1(d: "M74 374 L44 426 L104 422 L50 466 L108 460 L40 510 L112 504", stroke: "#478563", stroke-width: "5.5", stroke-linecap: "round", stroke-linejoin: "round")
+    path trunk2(d: "M136 532 L134 348", stroke: "#40382e", stroke-width: "5", stroke-linecap: "round")
+    path pine2(d: "M134 330 L100 392 L168 388 L104 442 L174 438 L94 498 L180 492", stroke: "#3a7355", stroke-width: "6", stroke-linecap: "round", stroke-linejoin: "round")
+    path trunk3(d: "M198 532 L196 416", stroke: "#40382e", stroke-width: "4", stroke-linecap: "round")
+    path pine3(d: "M196 404 L172 448 L222 444 L174 484 L226 480 L168 518 L230 514", stroke: "#589c77", stroke-width: "5", stroke-linecap: "round", stroke-linejoin: "round")
+    // Shoreline slope
+    path landLine(d: "M20 534 C88 520, 168 524, 246 540", stroke: "#3c3730", stroke-width: "4", stroke-linecap: "round")
+    // Wavy blue water strokes
+    path wave1(d: "M24 584 C74 568, 128 598, 184 582 C242 566, 298 596, 366 578", stroke: "#4b89cc", stroke-width: "5.5", stroke-linecap: "round")
+    path wave2(d: "M42 624 C96 608, 152 638, 214 620 C272 604, 318 630, 358 618", stroke: "#68a2de", stroke-width: "5", stroke-linecap: "round")
+    path wave3(d: "M66 662 C126 648, 186 674, 254 658 C298 648, 328 664, 348 658", stroke: "#7eb4e8", stroke-width: "4", stroke-linecap: "round", opacity: "0.75")
+  }
+}
+
+public component ArtDoodleThumb {
+  render svg thumb(viewBox: "0 0 100 100", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect paper(x: "0", y: "0", width: "100", height: "100", fill: "#f6f2ea")
+    circle sun(cx: "74", cy: "24", r: "10", fill: "#f5d796", stroke: "#d9922b", stroke-width: "2")
+    path p1(d: "M24 68 L24 38 M15 52 L24 40 L33 52 M13 62 L24 49 L35 62", stroke: "#3a7355", stroke-width: "3", stroke-linecap: "round", stroke-linejoin: "round")
+    path p2(d: "M44 68 L44 46 M37 58 L44 48 L51 58", stroke: "#589c77", stroke-width: "2.5", stroke-linecap: "round", stroke-linejoin: "round")
+    path wave(d: "M10 80 C34 74, 62 86, 90 78", stroke: "#4b89cc", stroke-width: "3", stroke-linecap: "round")
+    path gull(d: "M62 42 C66 38, 70 38, 73 42 C76 38, 80 38, 84 41", stroke: "#23201c", stroke-width: "2", stroke-linecap: "round")
+  }
+}
+
+public component ArtWatercolorDusk {
+  render svg scene(viewBox: "0 0 390 844", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect skyBase(x: "0", y: "0", width: "390", height: "844", fill: "#212842")
+    rect bandTop(x: "0", y: "0", width: "390", height: "240", fill: "#323c63", opacity: "0.85")
+    path washMid(d: "M0 190 C90 155, 280 160, 390 210 L390 420 L0 420 Z", fill: "#a86157", opacity: "0.78")
+    path washAmber(d: "M0 285 C110 245, 255 225, 390 280 L390 490 L0 490 Z", fill: "#e8a85e", opacity: "0.86")
+    circle sunGlow(cx: "282", cy: "368", r: "58", fill: "#ffe2a8", opacity: "0.85")
+    circle sunCore(cx: "282", cy: "368", r: "32", fill: "#fff4d6", opacity: "0.95")
+    path mist1(d: "M12 426 C120 404, 270 408, 378 426 C270 444, 120 444, 12 426 Z", fill: "#f7c78f", opacity: "0.32")
+    path farRidge(d: "M0 472 C84 440, 158 454, 248 480 L0 502 Z", fill: "#2a394b", opacity: "0.75")
+    path foliage1(d: "M74 358 L44 414 L104 412 L46 454 L108 450 L38 496 L112 492 Z", fill: "#162d34", opacity: "0.92")
+    path foliage2(d: "M132 310 L92 384 L172 380 L96 436 L178 432 L86 498 L186 494 Z", fill: "#0f2229", opacity: "0.96")
+    path foliage3(d: "M184 382 L158 430 L212 428 L158 470 L216 468 L154 500 L220 496 Z", fill: "#19353c", opacity: "0.9")
+    path rimLight(d: "M134 314 L172 380 L162 382 L178 432 L168 434 L186 494", stroke: "#f7c782", stroke-width: "2", opacity: "0.45")
+    rect waterBase(x: "0", y: "490", width: "390", height: "354", fill: "#1c2d45")
+    path waterGlow(d: "M170 490 L390 490 L390 640 C300 660, 210 620, 170 540 Z", fill: "#e8a55c", opacity: "0.34")
+    path waterDeep(d: "M0 570 C140 550, 260 585, 390 560 L390 844 L0 844 Z", fill: "#152338", opacity: "0.78")
+    path shimmer1(d: "M222 520 C262 516, 304 522, 344 518", stroke: "#ffe4b0", stroke-width: "4", stroke-linecap: "round", opacity: "0.8")
+    path shimmer2(d: "M238 548 C270 544, 300 550, 328 546", stroke: "#f5c278", stroke-width: "3.2", stroke-linecap: "round", opacity: "0.68")
+    path shimmer3(d: "M252 576 C276 572, 296 578, 316 574", stroke: "#e8a864", stroke-width: "2.5", stroke-linecap: "round", opacity: "0.52")
+    path waterRipples(d: "M24 568 C92 558, 152 578, 212 566", stroke: "#5c7fa3", stroke-width: "2.5", stroke-linecap: "round", opacity: "0.45")
+    path waterRipples2(d: "M48 614 C128 604, 216 626, 326 610", stroke: "#7aa0c4", stroke-width: "2", stroke-linecap: "round", opacity: "0.35")
+    // Seagull centered cleanly at (276, 276)
+    path gullBody(d: "M244 276 C256 264, 268 264, 276 277 C284 262, 298 262, 310 274 C298 271, 286 274, 276 284 C266 274, 254 272, 244 276 Z", fill: "#fff7e8", opacity: "0.96")
+  }
+}
+
+public component ArtWatercolorDuskLargeGull {
+  render svg scene(viewBox: "0 0 390 844", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect skyBase(x: "0", y: "0", width: "390", height: "844", fill: "#212842")
+    rect bandTop(x: "0", y: "0", width: "390", height: "240", fill: "#323c63", opacity: "0.85")
+    path washMid(d: "M0 190 C90 155, 280 160, 390 210 L390 420 L0 420 Z", fill: "#a86157", opacity: "0.78")
+    path washAmber(d: "M0 285 C110 245, 255 225, 390 280 L390 490 L0 490 Z", fill: "#e8a85e", opacity: "0.86")
+    circle sunGlow(cx: "282", cy: "368", r: "58", fill: "#ffe2a8", opacity: "0.85")
+    circle sunCore(cx: "282", cy: "368", r: "32", fill: "#fff4d6", opacity: "0.95")
+    path mist1(d: "M12 426 C120 404, 270 408, 378 426 C270 444, 120 444, 12 426 Z", fill: "#f7c78f", opacity: "0.32")
+    path farRidge(d: "M0 472 C84 440, 158 454, 248 480 L0 502 Z", fill: "#2a394b", opacity: "0.75")
+    path foliage1(d: "M74 358 L44 414 L104 412 L46 454 L108 450 L38 496 L112 492 Z", fill: "#162d34", opacity: "0.92")
+    path foliage2(d: "M132 310 L92 384 L172 380 L96 436 L178 432 L86 498 L186 494 Z", fill: "#0f2229", opacity: "0.96")
+    path foliage3(d: "M184 382 L158 430 L212 428 L158 470 L216 468 L154 500 L220 496 Z", fill: "#19353c", opacity: "0.9")
+    path rimLight(d: "M134 314 L172 380 L162 382 L178 432 L168 434 L186 494", stroke: "#f7c782", stroke-width: "2", opacity: "0.45")
+    rect waterBase(x: "0", y: "490", width: "390", height: "354", fill: "#1c2d45")
+    path waterGlow(d: "M170 490 L390 490 L390 640 C300 660, 210 620, 170 540 Z", fill: "#e8a55c", opacity: "0.34")
+    path waterDeep(d: "M0 570 C140 550, 260 585, 390 560 L390 844 L0 844 Z", fill: "#152338", opacity: "0.78")
+    path shimmer1(d: "M222 520 C262 516, 304 522, 344 518", stroke: "#ffe4b0", stroke-width: "4", stroke-linecap: "round", opacity: "0.8")
+    path shimmer2(d: "M238 548 C270 544, 300 550, 328 546", stroke: "#f5c278", stroke-width: "3.2", stroke-linecap: "round", opacity: "0.68")
+    path shimmer3(d: "M252 576 C276 572, 296 578, 316 574", stroke: "#e8a864", stroke-width: "2.5", stroke-linecap: "round", opacity: "0.52")
+    path waterRipples(d: "M24 568 C92 558, 152 578, 212 566", stroke: "#5c7fa3", stroke-width: "2.5", stroke-linecap: "round", opacity: "0.45")
+    // Enlarged, gracefully soaring seagull (post Tap & Speak edit)
+    path gullHalo(d: "M196 270 C226 238, 256 238, 274 270 C294 234, 328 234, 356 266 C328 258, 298 266, 274 290 C250 266, 222 260, 196 270 Z", fill: "#ffe8bc", opacity: "0.32")
+    path gullWings(d: "M202 268 C230 238, 256 240, 274 271 C292 236, 324 236, 350 264 C324 258, 298 264, 274 287 C250 264, 224 260, 202 268 Z", fill: "#fff9ee", opacity: "0.98")
+    path gullShadow(d: "M246 268 C260 268, 268 276, 274 287 C284 276, 300 266, 320 264", stroke: "#d49a74", stroke-width: "2.2", stroke-linecap: "round", opacity: "0.6")
+  }
+}
+
+public component ArtWatercolorDuskCard {
+  render svg scene(viewBox: "0 0 180 270", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect bg(x: "0", y: "0", width: "180", height: "270", fill: "#212842")
+    path washMid(d: "M0 64 C48 44, 130 48, 180 76 L180 160 L0 160 Z", fill: "#a86157", opacity: "0.78")
+    path washAmber(d: "M0 108 C56 90, 120 82, 180 108 L180 188 L0 188 Z", fill: "#e8a85e", opacity: "0.86")
+    circle sunGlow(cx: "132", cy: "130", r: "28", fill: "#ffe2a8", opacity: "0.86")
+    circle sunCore(cx: "132", cy: "130", r: "15", fill: "#fff4d6", opacity: "0.95")
+    path p1(d: "M16 188 L32 124 L48 188 Z", fill: "#162d34", opacity: "0.92")
+    path p2(d: "M42 190 L66 94 L90 190 Z", fill: "#0f2229", opacity: "0.96")
+    path p3(d: "M78 188 L94 134 L110 188 Z", fill: "#19353c", opacity: "0.9")
+    rect sea(x: "0", y: "186", width: "180", height: "84", fill: "#1c2d45")
+    path shimmer1(d: "M102 206 C122 202, 146 208, 166 204", stroke: "#ffe4b0", stroke-width: "2.8", stroke-linecap: "round", opacity: "0.8")
+    path shimmer2(d: "M114 224 C130 220, 146 226, 160 222", stroke: "#f5c278", stroke-width: "2.2", stroke-linecap: "round", opacity: "0.65")
+    path gull(d: "M112 92 C118 85, 125 85, 129 93 C134 84, 142 84, 149 91", stroke: "#fff7e8", stroke-width: "2.6", stroke-linecap: "round")
+  }
+}
+
+public component ArtBrushworkImpasto {
+  render svg scene(viewBox: "0 0 180 270", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect bg(x: "0", y: "0", width: "180", height: "270", fill: "#13293d")
+    path s1(d: "M6 42 C48 24, 96 52, 174 34", stroke: "#28587b", stroke-width: "20", stroke-linecap: "round")
+    path s2(d: "M8 82 C58 66, 108 94, 172 74", stroke: "#3b8299", stroke-width: "18", stroke-linecap: "round")
+    path s3(d: "M14 120 C72 104, 128 128, 170 110", stroke: "#68b0ab", stroke-width: "14", stroke-linecap: "round", opacity: "0.82")
+    circle sun(cx: "136", cy: "76", r: "18", fill: "#f4d35e")
+    circle sunStroke(cx: "136", cy: "76", r: "24", stroke: "#ee964b", stroke-width: "3.8", stroke-dasharray: "11 6", opacity: "0.75")
+    path p1(d: "M24 186 L36 116 L48 186 Z", fill: "#14453d")
+    path p2(d: "M50 190 L64 94 L80 190 Z", fill: "#0d332d")
+    path p3(d: "M80 188 L92 134 L104 188 Z", fill: "#1c5d4e")
+    path pHighlight(d: "M64 98 L76 142 L72 144 L80 186", stroke: "#9be5aa", stroke-width: "2.5", stroke-linecap: "round", opacity: "0.6")
+    rect sea(x: "0", y: "182", width: "180", height: "88", fill: "#0e2236")
+    path w1(d: "M10 202 C50 190, 100 214, 170 198", stroke: "#3d85c6", stroke-width: "10", stroke-linecap: "round")
+    path w2(d: "M14 228 C64 216, 112 238, 166 224", stroke: "#76c7c0", stroke-width: "7", stroke-linecap: "round", opacity: "0.75")
+    path w3(d: "M104 210 C124 206, 144 212, 162 208", stroke: "#f4d35e", stroke-width: "4", stroke-linecap: "round", opacity: "0.85")
+    path gull(d: "M110 112 C116 105, 122 105, 126 112 C131 104, 139 104, 146 110", stroke: "#fff9e6", stroke-width: "2.8", stroke-linecap: "round")
+  }
+}
+
+public component ArtRisographPrint {
+  render svg scene(viewBox: "0 0 180 270", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect paper(x: "0", y: "0", width: "180", height: "270", fill: "#f4ead8")
+    circle sunCoral(cx: "132", cy: "82", r: "27", fill: "#ee5d45", opacity: "0.88")
+    circle sunYellow(cx: "136", cy: "79", r: "27", fill: "#f2c14e", opacity: "0.35")
+    path t1(d: "M22 188 L38 114 L54 188 Z", fill: "#284b7a", opacity: "0.9")
+    path t2(d: "M48 188 L70 88 L92 188 Z", fill: "#1d3557", opacity: "0.92")
+    path t2Offset(d: "M52 190 L74 90 L96 190 Z", fill: "#3caea3", opacity: "0.42")
+    path t3(d: "M86 188 L100 132 L114 188 Z", fill: "#284b7a", opacity: "0.86")
+    rect seaBlock(x: "0", y: "186", width: "180", height: "84", fill: "#284b7a", opacity: "0.92")
+    rect stripe1(x: "14", y: "204", width: "86", height: "5", rx: "2.5", fill: "#f4ead8", opacity: "0.72")
+    rect stripe2(x: "108", y: "204", width: "54", height: "5", rx: "2.5", fill: "#ee5d45", opacity: "0.85")
+    rect stripe3(x: "30", y: "222", width: "120", height: "4.5", rx: "2", fill: "#3caea3", opacity: "0.8")
+    rect stripe4(x: "60", y: "240", width: "86", height: "4.5", rx: "2", fill: "#f4ead8", opacity: "0.45")
+    path gull(d: "M104 118 C110 109, 118 109, 123 118 C128 109, 136 109, 143 116", stroke: "#1d3557", stroke-width: "3.2", stroke-linecap: "round")
+  }
+}
+
+public component ArtInkMarker {
+  render svg scene(viewBox: "0 0 180 270", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect paper(x: "0", y: "0", width: "180", height: "270", fill: "#faf5eb")
+    path skyWash(d: "M12 58 L168 48", stroke: "#f7d47c", stroke-width: "24", stroke-linecap: "round", opacity: "0.52")
+    path skyWash2(d: "M18 92 L162 84", stroke: "#f39d82", stroke-width: "16", stroke-linecap: "round", opacity: "0.38")
+    path p1(d: "M38 186 L40 112 M26 140 L40 118 L54 140 M24 166 L40 140 L56 166", stroke: "#23201c", stroke-width: "3.5", stroke-linecap: "round", stroke-linejoin: "round")
+    path p2(d: "M74 190 L74 92 M58 128 L74 98 L90 128 M54 156 L74 126 L94 156 M50 182 L74 152 L98 182", stroke: "#23201c", stroke-width: "4", stroke-linecap: "round", stroke-linejoin: "round")
+    path p2Fill(d: "M74 98 L54 180 L94 180 Z", fill: "#5ca37d", opacity: "0.35")
+    path p3(d: "M110 188 L110 132 M98 158 L110 138 L122 158 M96 180 L110 160 L124 180", stroke: "#23201c", stroke-width: "3", stroke-linecap: "round", stroke-linejoin: "round")
+    path seaWash(d: "M12 208 L168 204", stroke: "#75b3e3", stroke-width: "22", stroke-linecap: "round", opacity: "0.45")
+    path seaWash2(d: "M18 238 L162 234", stroke: "#4a89c7", stroke-width: "18", stroke-linecap: "round", opacity: "0.35")
+    path waveInk(d: "M14 196 C54 186, 102 204, 166 192", stroke: "#23201c", stroke-width: "2.6", stroke-linecap: "round")
+    path gull(d: "M116 112 C122 104, 128 104, 133 112 C138 104, 146 104, 152 110", stroke: "#23201c", stroke-width: "3", stroke-linecap: "round")
+  }
+}
+
+public component ArtWatercolorMorning {
+  render svg scene(viewBox: "0 0 180 270", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect bg(x: "0", y: "0", width: "180", height: "270", fill: "#dce9e5")
+    path wash1(d: "M0 0 L180 0 L180 116 C120 138, 60 126, 0 108 Z", fill: "#b7d3cf", opacity: "0.75")
+    circle sun(cx: "132", cy: "96", r: "20", fill: "#fffdf5", opacity: "0.9")
+    path pines1(d: "M22 188 L38 122 L54 188 Z", fill: "#4a6c6f", opacity: "0.78")
+    path pines2(d: "M48 190 L68 94 L88 190 Z", fill: "#355559", opacity: "0.88")
+    path pines3(d: "M82 188 L96 136 L110 188 Z", fill: "#597e80", opacity: "0.72")
+    rect fog(x: "0", y: "168", width: "180", height: "24", fill: "#f2f7f5", opacity: "0.52")
+    rect sea(x: "0", y: "186", width: "180", height: "84", fill: "#8db2b8", opacity: "0.82")
+    path shimmer(d: "M104 208 C122 204, 142 210, 160 206", stroke: "#ffffff", stroke-width: "2.6", stroke-linecap: "round", opacity: "0.75")
+    path gull(d: "M110 116 C116 108, 123 108, 127 116 C132 107, 140 107, 147 114", stroke: "#2f4b50", stroke-width: "2.4", stroke-linecap: "round")
+  }
+}
+
+public component ArtWatercolorStormy {
+  render svg scene(viewBox: "0 0 180 270", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect bg(x: "0", y: "0", width: "180", height: "270", fill: "#131b2e")
+    path cloud1(d: "M0 0 L180 0 L180 104 C126 126, 56 114, 0 92 Z", fill: "#28395e", opacity: "0.85")
+    path cloud2(d: "M44 108 C90 92, 138 98, 180 116 L180 156 L44 150 Z", fill: "#5a76a6", opacity: "0.45")
+    path pines1(d: "M22 188 L38 120 L54 188 Z", fill: "#0c1524", opacity: "0.94")
+    path pines2(d: "M48 190 L68 90 L88 190 Z", fill: "#080f1c", opacity: "0.98")
+    path pines3(d: "M82 188 L96 134 L110 188 Z", fill: "#121e33", opacity: "0.9")
+    rect sea(x: "0", y: "186", width: "180", height: "84", fill: "#182947")
+    path foam(d: "M18 212 C62 202, 114 224, 164 210", stroke: "#a8c7f0", stroke-width: "2.6", stroke-linecap: "round", opacity: "0.55")
+    path gull(d: "M110 112 C116 104, 123 104, 127 112 C132 103, 140 103, 147 110", stroke: "#e6f0ff", stroke-width: "2.6", stroke-linecap: "round")
+  }
+}
+
+public component ArtWatercolorRose {
+  render svg scene(viewBox: "0 0 180 270", fill: "none", preserveAspectRatio: "none") {
+    style {
+      width: 100%
+      height: 100%
+      display: block
+      overflow: hidden
+    }
+    rect bg(x: "0", y: "0", width: "180", height: "270", fill: "#4a3048")
+    path wash1(d: "M0 66 C52 46, 130 50, 180 78 L180 168 L0 168 Z", fill: "#d97a82", opacity: "0.75")
+    path wash2(d: "M18 124 C74 102, 130 104, 180 128 L180 188 L18 188 Z", fill: "#f7b59c", opacity: "0.82")
+    circle sun(cx: "132", cy: "142", r: "18", fill: "#fff0e3", opacity: "0.9")
+    path pines1(d: "M22 188 L38 122 L54 188 Z", fill: "#382138", opacity: "0.9")
+    path pines2(d: "M48 190 L68 94 L88 190 Z", fill: "#281529", opacity: "0.95")
+    path pines3(d: "M82 188 L96 136 L110 188 Z", fill: "#472945", opacity: "0.86")
+    rect sea(x: "0", y: "186", width: "180", height: "84", fill: "#5c3957")
+    path waterPink(d: "M90 186 L180 186 L180 238 C142 246, 108 228, 90 204 Z", fill: "#f2a696", opacity: "0.48")
+    path gull(d: "M110 114 C116 106, 123 106, 127 114 C132 105, 140 105, 147 112", stroke: "#fff2eb", stroke-width: "2.6", stroke-linecap: "round")
+  }
+}

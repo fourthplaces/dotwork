@@ -1522,3 +1522,39 @@ Rather than building one bloated "uber-brush" engine with 200 sliders (which rui
 
 ### Done when
 (1) `@dotwork/medium-kit` provides reusable `portable-gpu`-compliant substrate, subtractive pigment, stroke-kernel, and transport primitives; (2) the automated calibration proof-sheet harness verifies visual physics, `--metal --diff` parity, and ≤ 2 ms JSC performance; and (3) `pencil`, `watercolor`, and `oil` ship as clean, distinct `portable-gpu` engines — plus a 4th medium built through the factory workflow proves the rapid-creation affordance end-to-end.
+
+---
+
+## T73 — Mobile Doodle-to-Living-Art Mini Studio (Live Brushwork Pipeline, Branching Exploration Tree & Tap-and-Speak Polish) `[area: mobile]`
+**Priority:** High (P1) · **Size:** L · **Tags:** `priority: high`, `area: mobile`, `brushwork`, `doodle`, `voice`, `exploration`, `spatial-pointing`  
+**Scope:** `projects/mobile-studio.dotproj/`, `docs/mobile-doodle-art-homework.md`, `libs/rust/dotwork-server/src/synthesis/brushwork.rs`, `libs/html-host/src/mountManager.ts`, `libs/particle-host/`, `libs/player/`, `designers/`
+
+### Goal
+Bring Dotwork to mobile as a zero-prompt consumer/creator **Mini Studio** where anyone can sketch a 5-second finger doodle, immediately explore **actual live Dotwork engine output** (starting with `dotwork/brushwork` looks/filters + `dotwork/skin` / `custom/watercolor`), wander a non-destructive branching tree (**Shuffle** wider across mediums/looks vs. **More like this** / **Vary Subtle** / **Vary Strong** deeper), and polish the chosen piece by **tapping directly on the living art and speaking** (*"make the seagull bigger and slow the breeze"*) — with backend Studio/AI orchestration running in `dotwork-server` and thin live rendering on mobile.
+
+### Design & Prototype References
+- **Design Homework (Affordances, Flows, Edge Cases & Invariants):** [`docs/mobile-doodle-art-homework.md`](./mobile-doodle-art-homework.md)
+- **Dotwork Mobile Design Project:** [`projects/mobile-studio.dotproj/`](../projects/mobile-studio.dotproj/)
+  - Live engine-mounted flow: [`brushwork-studio.pc`](../projects/mobile-studio.dotproj/pc/brushwork-studio.pc) + synthesized doodle Brushwork engine [`doodle-brushwork.pc`](../projects/mobile-studio.dotproj/pc/doodle-brushwork.pc) (18k real strokes synthesized from [`coastal-doodle.png`](../projects/mobile-studio.dotproj/assets/coastal-doodle.png))
+  - Visual & interaction direction studies: [`explore-directions.pc`](../projects/mobile-studio.dotproj/pc/explore-directions.pc) (8 aesthetic/UX directions), [`ios.pc`](../projects/mobile-studio.dotproj/pc/ios.pc) & [`ios-variations.pc`](../projects/mobile-studio.dotproj/pc/ios-variations.pc) (native `target swiftui` explorations)
+
+### Requirements
+- [ ] **Wave 0 — Fix Real Engine Blockers Exposed During Live Mobile Brushwork Prototyping:**
+  - **Fix `synthesis/brushwork.rs` wave flow serialization:** Stop emitting a 2D vector array (`along: [dx, dy]`) on `Flow(kind: "wave")` when `libs/particle-shapes/src/flows.js` requires `"across" | "upright" | "depth"` (currently causes `bookOf()` to throw and renders synthesized doodle Brushwork scenes blank). Add a regression test verifying doodle-synthesized `book.json` / `brushwork.pc` compiles cleanly through `readBook()` + `bookOf()`.
+  - **Forward per-mount `style.*` Brushwork look/filter props in `HtmlMountManager` / `particle-host`:** Ensure mounted `dotwork/brushwork` children apply call-site `style.look` (`watercolour`, `impasto`, `sumi-e`, `moonlight`, `ember`, `blueprint`, etc.), `style.ground`, `style.painterly`, `style.brushScale`, `style.fat`, `style.paper`, and `style.relief` immediately on mount so multi-card galleries actually display distinct live Brushwork looks instead of falling back to the default dark stippled `brushed` look.
+- [ ] **Wave 1 — Mobile Touch Doodle Pad & Hybrid Backend Synthesis Loop:**
+  - Full-bleed touch-locked canvas (preventing iOS Safari pull-to-refresh / back-swipe conflicts) with minimal 5-swatch palette, Undo/Clear, and stroke velocity/motion capture (`DoodleStroke` + `point_times_ms` / `DoodleMotionProfile`).
+  - Zero-confirmation transition into the style gallery: render fast doodle-reactive previews within ~1s while `dotwork-server` runs one shared vision/semantic brief + Brushwork synthesis in parallel, upgrading cards progressively without ever rug-pulling a piece the user already opened (Homework Invariant 1).
+  - Quiet editable interpretation whisper pill (*"Three pines, sun, seagull & breeze · Edit"*) to correct misread doodles without redrawing.
+- [ ] **Wave 2 — Live Engine Gallery, Drill-Down Filter Stacking & Branching Tree:**
+  - Display real live Dotwork engine output (never static placeholder illustrations) while staying safely within mobile WebGL/GPU context budgets (poster-freezing off-screen/inactive cards, animating focused cards at 60fps).
+  - Clear two-axis exploration with thumb-friendly breadcrumb lineage (`Doodle › Brushwork › Watercolour › Dusk`) and Favorites tray:
+    - **Shuffle / Go wider:** explore across distinct engines & Brushwork looks.
+    - **Drill in / Go deeper:** stack real Brushwork looks & filter knobs (`paper`, `grain`, `breeze`, `painterly`) and branch with **Vary Subtle** vs. **Vary Strong** (non-destructive backtracking to any ancestor/sibling).
+- [ ] **Wave 3 — Spatial Tap-and-Speak Polishing & Export:**
+  - Full-bleed polish canvas where tapping locks spatial context at tap time (`TargetRef` entity hit-test for structured engines, or normalized `[x, y]` `region` pinpoint + frame crop for continuous/shader engines, freezing moving targets like a gliding seagull at tap instant).
+  - Hold-to-speak mic with live visible transcription + Cancel + silent **Type instead** fallback, routing scoped edits through `dotwork-server` while preserving untouched regions/styles.
+  - Atomic 1-tap **Undo / Redo**, **Hold to Compare (Before / After)**, **Admire** full-screen mode, and still/loop/live-piece export.
+
+### Done when
+(1) Both Wave 0 Brushwork engine bugs (`wave.along` synthesis crash and per-mount `style.*` look/filter forwarding) are fixed with regression tests and all 6 mounted Brushwork looks render visibly distinct in `projects/mobile-studio.dotproj/pc/brushwork-studio.pc`; (2) a user on iPhone Safari (or mobile viewport) can doodle → browse live engine variations across a branching breadcrumb tree → tap a subject and speak a polish edit → compare/undo → save/share their finished living art piece end-to-end against `dotwork-server`; and (3) `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all` exits 0.

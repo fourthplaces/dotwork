@@ -1,0 +1,1451 @@
+target swiftui
+
+import "./tokens.pc" as t
+import "./ios-art.pc" as art
+
+/**
+ * 01 · iOS Doodle Pad — Cotton-paper finger sketch canvas, 5 pigments, zero prompt box.
+ * @frame(x: 40, y: 40, width: 393, height: 852)
+ */
+public component MobileDoodlePad {
+  render ZStack screen {
+    style {
+      width: 393px
+      height: 852px
+      background: t.bgPaper
+      borderRadius: t.radiusPhone
+      cornerShape: squircle
+    }
+    VStack sketchStage {
+      style {
+        width: 100%
+        height: 100%
+        padding: 120px 24px 190px 24px
+        gap: 24px
+      }
+      HStack skySketch {
+        style {
+          width: 100%
+        }
+        Spacer
+        VStack sunAndBird {
+          style {
+            gap: 14px
+          }
+          Image sunSketch(systemName: "sun.max") {
+            style {
+              color: t.accentGold
+              fontSize: 48px
+              fontWeight: 500
+            }
+          }
+          HStack gullAndWind {
+            style {
+              gap: 10px
+            }
+            Image windCue(systemName: "wind") {
+              style {
+                color: t.accentCoral
+                fontSize: 22px
+              }
+            }
+            Image gullSketch(systemName: "bird") {
+              style {
+                color: t.inkDark
+                fontSize: 30px
+              }
+            }
+          }
+        }
+      }
+      HStack breezePillRow {
+        style {
+          width: 100%
+        }
+        Spacer
+        HStack breezePill {
+          style {
+            gap: 6px
+            padding: 6px 12px
+            background: t.bgGlassLight
+            borderRadius: t.radiusPill
+            borderColor: t.borderPaper
+            borderWidth: 1px
+          }
+          Image breezeIcon(systemName: "arrow.up.right") {
+            style {
+              color: t.accentCoral
+              fontSize: 11px
+              fontWeight: 700
+            }
+          }
+          Text breezeLabel {
+            style {
+              color: t.accentCoral
+              fontSize: 11px
+              fontWeight: 600
+            }
+            text "Breeze tempo captured"
+          }
+        }
+      }
+      Spacer
+      HStack treeSketchRow {
+        style {
+          width: 100%
+          gap: 8px
+        }
+        Image t1_2(systemName: "tree") {
+          style {
+            color: t.accentSage
+            fontSize: 64px
+          }
+        }
+        Image t2_2(systemName: "tree") {
+          style {
+            color: t.accentSage
+            fontSize: 88px
+          }
+        }
+        Image t3(systemName: "tree") {
+          style {
+            color: t.accentSage
+            fontSize: 54px
+          }
+        }
+        Spacer
+      }
+      HStack waveSketchRow {
+        style {
+          width: 100%
+          gap: 14px
+        }
+        Image w1_2(systemName: "water.waves") {
+          style {
+            color: t.accentBlue
+            fontSize: 34px
+          }
+        }
+        Image w2_2(systemName: "water.waves") {
+          style {
+            color: t.accentBlue
+            fontSize: 34px
+            opacity: 0.72
+          }
+        }
+        Image w3(systemName: "water.waves") {
+          style {
+            color: t.accentBlue
+            fontSize: 34px
+            opacity: 0.48
+          }
+        }
+        Spacer
+      }
+    }
+    VStack chrome {
+      style {
+        width: 100%
+        height: 100%
+        padding: 54px 18px 26px 18px
+      }
+      HStack topBar {
+        style {
+          width: 100%
+          gap: 8px
+        }
+        HStack brandBadge {
+          style {
+            gap: 8px
+            padding: 10px 14px
+            background: t.bgGlassLight
+            borderRadius: t.radiusPill
+            borderColor: t.borderPaper
+            borderWidth: 1px
+          }
+          Circle dot {
+            style {
+              width: 8px
+              height: 8px
+              background: t.accentCoral
+            }
+          }
+          Text brandName {
+            style {
+              color: t.inkDark
+              fontSize: 13px
+              fontWeight: 700
+            }
+            text "dotwork"
+          }
+        }
+        Spacer
+        Button undoBtn(buttonStyle: "plain", accessibilityLabel: "Undo stroke") {
+          style {
+            width: 44px
+            height: 44px
+            background: t.bgGlassLight
+            borderRadius: t.radiusPill
+            borderColor: t.borderPaper
+            borderWidth: 1px
+          }
+          Image undoIcon(systemName: "arrow.uturn.backward") {
+            style {
+              color: t.inkDark
+              fontSize: 15px
+              fontWeight: 600
+            }
+          }
+        }
+        Button clearBtn(buttonStyle: "plain") {
+          style {
+            height: 44px
+            padding: 0px 14px
+            background: t.bgGlassLight
+            borderRadius: t.radiusPill
+            borderColor: t.borderPaper
+            borderWidth: 1px
+          }
+          Text clearText {
+            style {
+              color: t.inkDark
+              fontSize: 13px
+              fontWeight: 600
+            }
+            text "Clear"
+          }
+        }
+      }
+      Spacer
+      VStack dock {
+        style {
+          width: 100%
+          gap: 12px
+        }
+        HStack palettePill {
+          style {
+            width: 100%
+            padding: 10px 14px
+            gap: 14px
+            background: t.bgGlassLight
+            borderRadius: t.radiusPill
+            borderColor: t.borderPaper
+            borderWidth: 1px
+          }
+          Circle sw1 {
+            style {
+              width: 24px
+              height: 24px
+              background: t.inkDark
+            }
+          }
+          ZStack sw2Active {
+            style {
+              width: 30px
+              height: 30px
+              borderRadius: t.radiusPill
+              borderColor: t.inkDark
+              borderWidth: 2px
+            }
+            Circle sw2 {
+              style {
+                width: 22px
+                height: 22px
+                background: t.accentSage
+              }
+            }
+          }
+          Circle sw3 {
+            style {
+              width: 24px
+              height: 24px
+              background: t.accentBlue
+            }
+          }
+          Circle sw4 {
+            style {
+              width: 24px
+              height: 24px
+              background: t.accentGold
+            }
+          }
+          Circle sw5 {
+            style {
+              width: 24px
+              height: 24px
+              background: t.accentCoral
+            }
+          }
+          Spacer
+          Text sizeBadge {
+            style {
+              padding: 6px 10px
+              background: t.bgPaperSoft
+              borderRadius: t.radiusPill
+              color: t.inkDark
+              fontSize: 12px
+              fontWeight: 600
+            }
+            text "Md"
+          }
+        }
+        HStack ctaRow {
+          style {
+            width: 100%
+          }
+          Text hint {
+            style {
+              color: t.inkDarkSecondary
+              fontSize: 13px
+            }
+            text "Draw anything · no prompt"
+          }
+          Spacer
+          Button seeStylesBtn(buttonStyle: "plain") {
+            style {
+              height: 48px
+              padding: 0px 22px
+              background: t.inkDark
+              borderRadius: t.radiusPill
+            }
+            HStack ctaLabel {
+              style {
+                gap: 8px
+              }
+              Text tLabel {
+                style {
+                  color: t.bgPaper
+                  fontSize: 15px
+                  fontWeight: 600
+                }
+                text "See styles"
+              }
+              Image arrow_2(systemName: "arrow.right") {
+                style {
+                  color: t.bgPaper
+                  fontSize: 14px
+                  fontWeight: 600
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 02 · iOS Style Gallery — Instant living previews across 4 Dotwork mediums.
+ * @frame(x: 470, y: 40, width: 393, height: 852)
+ */
+public component MobileStyleGallery {
+  render VStack screen_2 {
+    style {
+      width: 393px
+      height: 852px
+      background: t.bgStage
+      borderRadius: t.radiusPhone
+      cornerShape: squircle
+      padding: 54px 16px 26px 16px
+      gap: 20px
+    }
+    HStack header {
+      style {
+        width: 361px
+        gap: 12px
+        alignItems: center
+      }
+      Button doodleBack(buttonStyle: "plain", accessibilityLabel: "Return to doodle") {
+        style {
+          height: 44px
+          padding: 0px 16px
+          background: t.bgPaper
+          borderRadius: t.radiusSm
+          cornerShape: squircle
+        }
+        Text backLabel {
+          style {
+            color: t.inkDark
+            fontSize: 16px
+            fontWeight: 600
+          }
+          text "back"
+        }
+      }
+      Spacer
+    }
+    Text heading {
+      style {
+        width: 361px
+        color: t.inkPrimary
+        fontSize: 22px
+        fontDesign: serif
+        fontWeight: 500
+      }
+      text "Your sketch, four ways"
+    }
+    VStack grid {
+      style {
+        width: 361px
+        gap: 12px
+      }
+      HStack row1 {
+        style {
+          width: 361px
+          gap: 12px
+        }
+        art.NativeStyleCard cWatercolor(styleName: "Watercolor", subtitle: "More like this", skyTop: #212842, skyMid: #a86157, skyBottom: #e8a85e, seaColor: #1c2d45, treeColor: #0f2229, sunColor: #ffe2a8, gullColor: #fff7e8, selected: true)
+        art.NativeStyleCard cBrushwork(styleName: "Brushwork", subtitle: "More like this", skyTop: #13293d, skyMid: #28587b, skyBottom: #3b8299, seaColor: #0e2236, treeColor: #0d332d, sunColor: #f4d35e, gullColor: #fff9e6)
+      }
+      HStack row2 {
+        style {
+          width: 361px
+          gap: 12px
+        }
+        art.NativeStyleCard cRiso(styleName: "Risograph", subtitle: "More like this", skyTop: #f4ead8, skyMid: #f1e3c6, skyBottom: #edd7b0, seaColor: #284b7a, treeColor: #1d3557, sunColor: #ee5d45, gullColor: #1d3557)
+        art.NativeStyleCard cMarker(styleName: "Ink Marker", subtitle: "More like this", skyTop: #faf5eb, skyMid: #f7e1a0, skyBottom: #f3c4a8, seaColor: #75b3e3, treeColor: #23201c, sunColor: #ef6648, gullColor: #23201c)
+      }
+    }
+    Spacer
+    HStack bottomBar {
+      style {
+        width: 361px
+      }
+      Button polishBtn(buttonStyle: "plain") {
+        style {
+          width: 361px
+          height: 52px
+          background: t.accentCoral
+          borderRadius: t.radiusPill
+        }
+        HStack pInner {
+          style {
+            gap: 6px
+          }
+          Text pText {
+            style {
+              color: t.inkPrimary
+              fontSize: 16px
+              fontWeight: 600
+            }
+            text "Polish"
+          }
+          Image pArrow(systemName: "arrow.right") {
+            style {
+              color: t.inkPrimary
+              fontSize: 14px
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 03 · iOS Branch Tree ("More Like This") — Lineage strip + 4 focused Watercolor moods.
+ * @frame(x: 900, y: 40, width: 393, height: 852)
+ */
+public component MobileBranchTree {
+  render VStack screen_3 {
+    style {
+      width: 393px
+      height: 852px
+      background: t.bgStage
+      borderRadius: t.radiusPhone
+      cornerShape: squircle
+      padding: 54px 16px 26px 16px
+      gap: 14px
+    }
+    HStack lineage {
+      style {
+        width: 361px
+        gap: 6px
+      }
+      Button crumb1(buttonStyle: "plain") {
+        style {
+          height: 44px
+          padding: 0px 12px
+          background: t.bgSurfaceRaised
+          borderRadius: t.radiusPill
+          borderColor: t.borderGlass
+          borderWidth: 1px
+        }
+        Text l1 {
+          style {
+            color: t.inkSecondary
+            fontSize: 12px
+            fontWeight: 500
+          }
+          text "Doodle"
+        }
+      }
+      Image chev1(systemName: "chevron.right") {
+        style {
+          color: t.inkMuted
+          fontSize: 10px
+        }
+      }
+      Button crumb2(buttonStyle: "plain") {
+        style {
+          height: 44px
+          padding: 0px 12px
+          background: t.bgSurfaceRaised
+          borderRadius: t.radiusPill
+          borderColor: t.borderGlass
+          borderWidth: 1px
+        }
+        Text l2 {
+          style {
+            color: t.inkSecondary
+            fontSize: 12px
+            fontWeight: 500
+          }
+          text "Watercolor"
+        }
+      }
+      Image chev2(systemName: "chevron.right") {
+        style {
+          color: t.inkMuted
+          fontSize: 10px
+        }
+      }
+      Text crumb3 {
+        style {
+          padding: 12px 14px
+          background: t.accentGoldSoft
+          borderRadius: t.radiusPill
+          borderColor: t.accentGold
+          borderWidth: 1px
+          color: t.accentGold
+          fontSize: 12px
+          fontWeight: 600
+        }
+        text "Branch 2"
+      }
+      Spacer
+    }
+    HStack headingRow {
+      style {
+        width: 361px
+      }
+      Text title {
+        style {
+          color: t.inkPrimary
+          fontSize: 22px
+          fontDesign: serif
+          fontWeight: 500
+        }
+        text "More like Watercolor"
+      }
+      Spacer
+      Text moodsLabel {
+        style {
+          color: t.inkSecondary
+          fontSize: 12px
+        }
+        text "4 moods"
+      }
+    }
+    HStack row1_2 {
+      style {
+        width: 361px
+        gap: 12px
+      }
+      art.NativeStyleCard mDusk(styleName: "Golden Dusk", subtitle: "Selected · calm", skyTop: #212842, skyMid: #a86157, skyBottom: #e8a85e, seaColor: #1c2d45, treeColor: #0f2229, sunColor: #ffe2a8, gullColor: #fff7e8, selected: true) {
+        override moreBtn {
+          style {
+            fontSize: 15px
+          }
+        }
+      }
+      art.NativeStyleCard mMorning(styleName: "Misty Morning", subtitle: "Jade fog", skyTop: #b7d3cf, skyMid: #cbe0dc, skyBottom: #dce9e5, seaColor: #8db2b8, treeColor: #355559, sunColor: #fffdf5, gullColor: #2f4b50)
+    }
+    HStack row2_2 {
+      style {
+        width: 361px
+        gap: 12px
+      }
+      art.NativeStyleCard mStormy(styleName: "Stormy Indigo", subtitle: "Brisk wind", skyTop: #131b2e, skyMid: #24355a, skyBottom: #3f558a, seaColor: #182947, treeColor: #080f1c, sunColor: #a8c7f0, gullColor: #e6f0ff)
+      art.NativeStyleCard mRose(styleName: "Rose Tide", subtitle: "Blush glow", skyTop: #4a3048, skyMid: #a65768, skyBottom: #f7b59c, seaColor: #5c3957, treeColor: #281529, sunColor: #fff0e3, gullColor: #fff2eb)
+    }
+    Spacer
+    HStack bottomBar_2 {
+      style {
+        width: 361px
+        gap: 10px
+      }
+      Button deeperBtn(buttonStyle: "plain") {
+        style {
+          width: 220px
+          height: 48px
+          background: t.bgSurfaceRaised
+          borderRadius: t.radiusPill
+          borderColor: t.borderGlass
+          borderWidth: 1px
+        }
+        HStack dInner {
+          style {
+            gap: 6px
+          }
+          Image sp(systemName: "sparkles") {
+            style {
+              color: t.accentGold
+              fontSize: 13px
+            }
+          }
+          Text dText {
+            style {
+              color: t.inkPrimary
+              fontSize: 14px
+              fontWeight: 600
+            }
+            text "More like Dusk"
+          }
+        }
+      }
+      Button polishBtn_2(buttonStyle: "plain") {
+        style {
+          width: 131px
+          height: 48px
+          background: t.accentCoral
+          borderRadius: t.radiusPill
+        }
+        HStack pInner_2 {
+          style {
+            gap: 6px
+          }
+          Text pText_2 {
+            style {
+              color: t.inkPrimary
+              fontSize: 15px
+              fontWeight: 600
+            }
+            text "Polish"
+          }
+          Image pArrow_2(systemName: "arrow.right") {
+            style {
+              color: t.inkPrimary
+              fontSize: 14px
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 04 · iOS Polish — Tap & Speak (Target Reticle locked on Seagull + Live Voice Transcript).
+ * @frame(x: 1330, y: 40, width: 393, height: 852)
+ */
+public component MobilePolishSpeak {
+  render ZStack screen_4 {
+    style {
+      width: 393px
+      height: 852px
+      background: t.bgStage
+      borderRadius: t.radiusPhone
+      cornerShape: squircle
+      overflow: hidden
+    }
+    art.NativeArtBackdrop liveStage(skyTop: #212842, skyMid: #a86157, skyBottom: #e8a85e, seaColor: #1c2d45, treeColor: #0f2229, sunColor: #ffe2a8, gullColor: #fff7e8)
+    VStack chrome_2 {
+      style {
+        width: 393px
+        height: 852px
+        padding: 54px 18px 26px 18px
+      }
+      HStack topBar_2 {
+        style {
+          width: 357px
+        }
+        Button backBtn(buttonStyle: "plain") {
+          style {
+            height: 44px
+            padding: 0px 14px
+            background: t.bgGlass
+            borderRadius: t.radiusPill
+            borderColor: t.borderGlass
+            borderWidth: 1px
+          }
+          HStack bInner {
+            style {
+              gap: 5px
+            }
+            Image chev(systemName: "chevron.left") {
+              style {
+                color: t.inkPrimary
+                fontSize: 13px
+              }
+            }
+            Text bLbl {
+              style {
+                color: t.inkPrimary
+                fontSize: 13px
+                fontWeight: 600
+              }
+              text "back"
+            }
+          }
+        }
+        Spacer
+        Text pieceTitle {
+          style {
+            padding: 10px 14px
+            background: t.bgGlass
+            borderRadius: t.radiusPill
+            borderColor: t.borderGlass
+            borderWidth: 1px
+            color: t.inkPrimary
+            fontSize: 12px
+            fontWeight: 600
+          }
+          text "Golden Dusk"
+        }
+        Spacer
+        Button pauseBtn(buttonStyle: "plain", accessibilityLabel: "Pause motion") {
+          style {
+            width: 44px
+            height: 44px
+            background: t.bgGlass
+            borderRadius: t.radiusPill
+            borderColor: t.borderGlass
+            borderWidth: 1px
+          }
+          Image pauseIcon(systemName: "pause.fill") {
+            style {
+              color: t.inkPrimary
+              fontSize: 13px
+            }
+          }
+        }
+      }
+      HStack reticleRow {
+        style {
+          width: 357px
+          padding: 108px 18px 0px 0px
+        }
+        Spacer
+        VStack targetPin {
+          style {
+            gap: 8px
+          }
+          ZStack reticle {
+            style {
+              width: 78px
+              height: 78px
+              borderRadius: t.radiusPill
+              background: t.accentGoldSoft
+              borderColor: t.accentGold
+              borderWidth: 2px
+            }
+            ZStack innerRing {
+              style {
+                width: 52px
+                height: 52px
+                borderRadius: t.radiusPill
+                borderColor: t.inkPrimary
+                borderWidth: 1px
+              }
+            }
+          }
+          HStack pinChip {
+            style {
+              gap: 6px
+              padding: 6px 12px
+              background: t.bgGlass
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            Image scope(systemName: "scope") {
+              style {
+                color: t.accentGold
+                fontSize: 11px
+              }
+            }
+            Text pinLabel {
+              style {
+                color: t.accentGold
+                fontSize: 12px
+                fontWeight: 600
+              }
+              text "Seagull · Locked"
+            }
+            Image close(systemName: "xmark") {
+              style {
+                color: t.inkSecondary
+                fontSize: 10px
+              }
+            }
+          }
+        }
+      }
+      Spacer
+      VStack voiceOverlay {
+        style {
+          width: 357px
+          gap: 14px
+        }
+        VStack transcriptCard {
+          style {
+            width: 357px
+            padding: 16px
+            gap: 10px
+            background: t.bgGlass
+            borderRadius: t.radiusCard
+            cornerShape: squircle
+            borderColor: t.borderGlass
+            borderWidth: 1px
+          }
+          HStack micHeader {
+            style {
+              width: 100%
+            }
+            HStack statusLeft {
+              style {
+                gap: 6px
+              }
+              Circle recDot {
+                style {
+                  width: 8px
+                  height: 8px
+                  background: t.accentCoral
+                }
+              }
+              Text recText {
+                style {
+                  color: t.accentCoral
+                  fontSize: 11px
+                  fontWeight: 700
+                }
+                text "LISTENING · SEAGULL"
+              }
+            }
+            Spacer
+            Image waveIcon(systemName: "waveform") {
+              style {
+                color: t.accentGold
+                fontSize: 16px
+                fontWeight: 600
+              }
+            }
+          }
+          Text spokenQuote {
+            style {
+              color: t.inkPrimary
+              fontSize: 17px
+              fontWeight: 500
+            }
+            text "“Can you make the seagull bigger and slower?”"
+          }
+        }
+        HStack dockRow {
+          style {
+            width: 357px
+            padding: 0px 6px
+          }
+          Button typeBtn(buttonStyle: "plain") {
+            style {
+              height: 44px
+              padding: 0px 14px
+              background: t.bgGlass
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            HStack tyInner {
+              style {
+                gap: 6px
+              }
+              Image kb(systemName: "keyboard") {
+                style {
+                  color: t.inkPrimary
+                  fontSize: 13px
+                }
+              }
+              Text tyLbl {
+                style {
+                  color: t.inkPrimary
+                  fontSize: 13px
+                  fontWeight: 500
+                }
+                text "Type"
+              }
+            }
+          }
+          Spacer
+          Button micOrb(buttonStyle: "plain", accessibilityLabel: "Release to apply voice command") {
+            style {
+              width: 64px
+              height: 64px
+              background: t.accentCoral
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            Image micGlyph(systemName: "mic.fill") {
+              style {
+                color: t.inkPrimary
+                fontSize: 24px
+              }
+            }
+          }
+          Spacer
+          Button cancelBtn(buttonStyle: "plain") {
+            style {
+              height: 44px
+              padding: 0px 16px
+              background: t.bgGlass
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            Text cLbl {
+              style {
+                color: t.inkPrimary
+                fontSize: 13px
+                fontWeight: 500
+              }
+              text "Cancel"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 05 · iOS Polish — Compare, Undo & Light Tactile Motion Feel (Enlarged Seagull).
+ * @frame(x: 1760, y: 40, width: 393, height: 852)
+ */
+public component MobilePolishCompare {
+  render ZStack screen_5 {
+    style {
+      width: 393px
+      height: 852px
+      background: t.bgStage
+      borderRadius: t.radiusPhone
+      cornerShape: squircle
+      overflow: hidden
+    }
+    art.NativeArtBackdrop updatedStage(skyTop: #212842, skyMid: #a86157, skyBottom: #e8a85e, seaColor: #1c2d45, treeColor: #0f2229, sunColor: #ffe2a8, gullColor: #fff9ee, largeGull: true)
+    VStack chrome_3 {
+      style {
+        width: 393px
+        height: 852px
+        padding: 54px 16px 26px 16px
+        gap: 10px
+      }
+      HStack topBar_3 {
+        style {
+          width: 361px
+          gap: 8px
+        }
+        Button undoBtn_2(buttonStyle: "plain") {
+          style {
+            height: 44px
+            padding: 0px 14px
+            background: t.bgGlass
+            borderRadius: t.radiusPill
+            borderColor: t.borderGlass
+            borderWidth: 1px
+          }
+          HStack uInner {
+            style {
+              gap: 5px
+            }
+            Image uIcon(systemName: "arrow.uturn.backward") {
+              style {
+                color: t.inkPrimary
+                fontSize: 13px
+              }
+            }
+            Text uLbl {
+              style {
+                color: t.inkPrimary
+                fontSize: 13px
+                fontWeight: 600
+              }
+              text "Undo"
+            }
+          }
+        }
+        Button compareBtn(buttonStyle: "plain") {
+          style {
+            height: 44px
+            padding: 0px 14px
+            background: t.bgGlass
+            borderRadius: t.radiusPill
+            borderColor: t.accentGold
+            borderWidth: 1px
+          }
+          HStack cmpInner {
+            style {
+              gap: 6px
+            }
+            Image cmpIcon(systemName: "rectangle.split.2x1") {
+              style {
+                color: t.accentGold
+                fontSize: 13px
+              }
+            }
+            Text cmpLbl {
+              style {
+                color: t.accentGold
+                fontSize: 13px
+                fontWeight: 600
+              }
+              text "Compare"
+            }
+          }
+        }
+        Spacer
+        Button doneBtn(buttonStyle: "plain") {
+          style {
+            height: 44px
+            padding: 0px 18px
+            background: t.accentCoral
+            borderRadius: t.radiusPill
+          }
+          Text dLbl {
+            style {
+              color: t.inkPrimary
+              fontSize: 14px
+              fontWeight: 600
+            }
+            text "Done"
+          }
+        }
+      }
+      HStack toastRow {
+        style {
+          width: 361px
+        }
+        Spacer
+        HStack toastPill {
+          style {
+            gap: 6px
+            padding: 7px 14px
+            background: t.bgGlass
+            borderRadius: t.radiusPill
+            borderColor: t.borderGlass
+            borderWidth: 1px
+          }
+          Image okIcon(systemName: "checkmark.circle.fill") {
+            style {
+              color: t.accentSageBright
+              fontSize: 13px
+            }
+          }
+          Text okText {
+            style {
+              color: t.accentSageBright
+              fontSize: 12px
+              fontWeight: 600
+            }
+            text "Seagull enlarged · slower glide"
+          }
+        }
+        Spacer
+      }
+      Spacer
+      VStack bottomControls {
+        style {
+          width: 361px
+          gap: 10px
+        }
+        HStack quickChips {
+          style {
+            width: 361px
+            gap: 8px
+          }
+          Button ch1(buttonStyle: "plain") {
+            style {
+              height: 44px
+              padding: 0px 12px
+              background: t.bgGlass
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            Text t1_3 {
+              style {
+                color: t.inkPrimary
+                fontSize: 12px
+                fontWeight: 500
+              }
+              text "Warmer glow"
+            }
+          }
+          Button ch2(buttonStyle: "plain") {
+            style {
+              height: 44px
+              padding: 0px 12px
+              background: t.bgGlass
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            Text t2_3 {
+              style {
+                color: t.inkPrimary
+                fontSize: 12px
+                fontWeight: 500
+              }
+              text "Softer mist"
+            }
+          }
+          Button ch3(buttonStyle: "plain") {
+            style {
+              height: 44px
+              padding: 0px 12px
+              background: t.bgGlass
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            Text t3_2 {
+              style {
+                color: t.inkPrimary
+                fontSize: 12px
+                fontWeight: 500
+              }
+              text "2nd bird"
+            }
+          }
+        }
+        HStack motionBar {
+          style {
+            width: 361px
+            padding: 12px 16px
+            gap: 12px
+            background: t.bgGlass
+            borderRadius: t.radiusCard
+            cornerShape: squircle
+            borderColor: t.borderGlass
+            borderWidth: 1px
+          }
+          Text mLbl {
+            style {
+              color: t.inkSecondary
+              fontSize: 12px
+              fontWeight: 600
+            }
+            text "Motion"
+          }
+          ProgressView(value: 0.36, total: 1)
+          Text mVal {
+            style {
+              color: t.inkPrimary
+              fontSize: 12px
+              fontWeight: 600
+            }
+            text "0.4×"
+          }
+        }
+        HStack dockRow_2 {
+          style {
+            width: 361px
+            gap: 10px
+          }
+          Button pauseBtn_2(buttonStyle: "plain", accessibilityLabel: "Pause motion") {
+            style {
+              width: 48px
+              height: 48px
+              background: t.bgGlass
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            Image pIcon(systemName: "pause.fill") {
+              style {
+                color: t.inkPrimary
+                fontSize: 14px
+              }
+            }
+          }
+          Button holdSpeakBtn(buttonStyle: "plain") {
+            style {
+              width: 245px
+              height: 48px
+              background: t.bgGlass
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            HStack hsInner {
+              style {
+                gap: 8px
+              }
+              Image mIcon(systemName: "mic.fill") {
+                style {
+                  color: t.accentCoral
+                  fontSize: 14px
+                }
+              }
+              Text hsLbl {
+                style {
+                  color: t.inkPrimary
+                  fontSize: 13px
+                  fontWeight: 600
+                }
+                text "Tap art & hold to speak"
+              }
+            }
+          }
+          Button kbBtn(buttonStyle: "plain", accessibilityLabel: "Type tweak") {
+            style {
+              width: 48px
+              height: 48px
+              background: t.bgGlass
+              borderRadius: t.radiusPill
+              borderColor: t.borderGlass
+              borderWidth: 1px
+            }
+            Image kbIcon(systemName: "keyboard") {
+              style {
+                color: t.inkPrimary
+                fontSize: 14px
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 06 · iOS Finished Piece — Museum Admire & Keep Sheet.
+ * @frame(x: 2190, y: 40, width: 393, height: 852)
+ */
+public component MobileFinishedPiece {
+  render ZStack screen_6 {
+    style {
+      width: 393px
+      height: 852px
+      background: t.bgStage
+      borderRadius: t.radiusPhone
+      cornerShape: squircle
+      overflow: hidden
+    }
+    art.NativeArtBackdrop finalStage(skyTop: #212842, skyMid: #a86157, skyBottom: #e8a85e, seaColor: #1c2d45, treeColor: #0f2229, sunColor: #ffe2a8, gullColor: #fff9ee, largeGull: true)
+    VStack chrome_4 {
+      style {
+        width: 393px
+        height: 852px
+        padding: 54px 18px 26px 18px
+      }
+      HStack topBar_4 {
+        style {
+          width: 357px
+        }
+        Button backBtn_2(buttonStyle: "plain") {
+          style {
+            height: 44px
+            padding: 0px 14px
+            background: t.bgGlass
+            borderRadius: t.radiusPill
+            borderColor: t.borderGlass
+            borderWidth: 1px
+          }
+          HStack bInner_2 {
+            style {
+              gap: 5px
+            }
+            Image chev_2(systemName: "chevron.left") {
+              style {
+                color: t.inkPrimary
+                fontSize: 13px
+              }
+            }
+            Text bLbl_2 {
+              style {
+                color: t.inkPrimary
+                fontSize: 13px
+                fontWeight: 600
+              }
+              text "Polish"
+            }
+          }
+        }
+        Spacer
+        Button admireBtn(buttonStyle: "plain") {
+          style {
+            height: 44px
+            padding: 0px 14px
+            background: t.bgGlass
+            borderRadius: t.radiusPill
+            borderColor: t.borderGlass
+            borderWidth: 1px
+          }
+          HStack aInner {
+            style {
+              gap: 6px
+            }
+            Image vf(systemName: "viewfinder") {
+              style {
+                color: t.inkPrimary
+                fontSize: 13px
+              }
+            }
+            Text aLbl {
+              style {
+                color: t.inkPrimary
+                fontSize: 13px
+                fontWeight: 600
+              }
+              text "Admire"
+            }
+          }
+        }
+      }
+      Spacer
+      VStack finishCard {
+        style {
+          width: 357px
+          padding: 18px
+          gap: 14px
+          background: t.bgGlass
+          borderRadius: t.radiusCard
+          cornerShape: squircle
+          borderColor: t.borderGlass
+          borderWidth: 1px
+        }
+        HStack titleBlock {
+          style {
+            width: 100%
+          }
+          VStack metaStack {
+            style {
+              gap: 4px
+            }
+            Text pieceTitle_2 {
+              style {
+                color: t.inkPrimary
+                fontSize: 30px
+                fontDesign: serif
+                fontWeight: 500
+              }
+              text "Coastal Dusk"
+            }
+            Text pieceSub {
+              style {
+                color: t.inkSecondary
+                fontSize: 12px
+              }
+              text "Watercolor · From your doodle · 2 tweaks"
+            }
+          }
+          Spacer
+          ZStack originStamp {
+            style {
+              width: 44px
+              height: 44px
+              background: t.bgPaper
+              borderRadius: t.radiusSm
+              cornerShape: squircle
+            }
+            Image treeStamp(systemName: "tree") {
+              style {
+                color: t.accentSage
+                fontSize: 20px
+              }
+            }
+          }
+        }
+        HStack actionsRow {
+          style {
+            width: 321px
+            gap: 10px
+          }
+          Button saveBtn(buttonStyle: "plain") {
+            style {
+              width: 155px
+              height: 48px
+              background: t.inkPrimary
+              borderRadius: t.radiusPill
+            }
+            HStack sInner {
+              style {
+                gap: 6px
+              }
+              Image dl(systemName: "arrow.down.to.line") {
+                style {
+                  color: t.inkDark
+                  fontSize: 14px
+                  fontWeight: 600
+                }
+              }
+              Text sLbl {
+                style {
+                  color: t.inkDark
+                  fontSize: 14px
+                  fontWeight: 600
+                }
+                text "Save Still"
+              }
+            }
+          }
+          Button shareBtn(buttonStyle: "plain") {
+            style {
+              width: 155px
+              height: 48px
+              background: t.accentCoral
+              borderRadius: t.radiusPill
+            }
+            HStack shInner_2 {
+              style {
+                gap: 6px
+              }
+              Image sh(systemName: "square.and.arrow.up") {
+                style {
+                  color: t.inkPrimary
+                  fontSize: 14px
+                  fontWeight: 600
+                }
+              }
+              Text shLbl {
+                style {
+                  color: t.inkPrimary
+                  fontSize: 14px
+                  fontWeight: 600
+                }
+                text "Share Live"
+              }
+            }
+          }
+        }
+        Button newDoodleBtn(buttonStyle: "plain") {
+          style {
+            width: 321px
+            height: 44px
+          }
+          HStack nInner {
+            style {
+              gap: 6px
+            }
+            Image pl(systemName: "plus") {
+              style {
+                color: t.inkSecondary
+                fontSize: 13px
+              }
+            }
+            Text nLbl {
+              style {
+                color: t.inkSecondary
+                fontSize: 13px
+                fontWeight: 500
+              }
+              text "Start a new doodle"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+target html
+import "../screens.pc" as s
+
+public component DoodlePad {
+  render s.Screen01_DoodlePad root()
+}

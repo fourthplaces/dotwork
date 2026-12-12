@@ -1,0 +1,6 @@
+target html
+import "../screens.pc" as s
+
+public component StyleGallery {
+  render s.Screen02_StyleGallery root()
+}

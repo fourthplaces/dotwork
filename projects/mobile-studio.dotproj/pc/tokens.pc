@@ -1,0 +1,47 @@
+target any
+
+// Surfaces — museum dark lightbox + warm cotton paper for doodling
+public token bgStage = #0e0e11
+public token bgSurface = #17171c
+public token bgSurfaceRaised = #212128
+public token bgGlass = rgba(18, 18, 22, 0.78)
+public token bgGlassLight = rgba(246, 242, 234, 0.88)
+public token bgPaper = #f6f2ea
+public token bgPaperSoft = #ece6da
+
+// Ink & borders
+public token inkPrimary = #f6f3ec
+public token inkSecondary = #b1aca2
+public token inkMuted = #7d7870
+public token inkDark = #1b1916
+public token inkDarkSecondary = #5f5a51
+public token borderGlass = rgba(255, 255, 255, 0.16)
+public token borderPaper = rgba(27, 25, 22, 0.14)
+
+// Expressive accents & doodle pigments
+public token accentCoral = #ef6648
+public token accentCoralGlow = rgba(239, 102, 72, 0.36)
+public token accentGold = #e8b556
+public token accentGoldSoft = rgba(232, 181, 86, 0.22)
+public token accentSage = #549674
+public token accentSageBright = #6cd49e
+public token accentBlue = #5593d6
+
+// Typography
+public token fontSans = "Inter", -apple-system, BlinkMacSystemFont, sans-serif
+public token fontDisplay = "Instrument Serif", Georgia, ui-serif, serif
+public token fontMono = "JetBrains Mono", "SF Mono", ui-monospace, monospace
+
+// Radii
+public token radiusPhone = 40px
+public token radiusCard = 22px
+public token radiusSm = 12px
+public token radiusPill = 999px
+
+// Spacing
+public token s1 = 4px
+public token s2 = 8px
+public token s3 = 12px
+public token s4 = 16px
+public token s5 = 20px
+public token s6 = 24px

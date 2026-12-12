@@ -1,0 +1,427 @@
+target swiftui
+
+import "./tokens.pc" as t
+
+/**
+ * Reusable atmospheric coastal art preview for native SwiftUI 6.
+ * Uses pure SwiftUI layered VStack color bands + ZStack SF Symbols (guaranteed native rendering).
+ */
+public component NativeArtBackdrop {
+  prop skyTop: color = #212842
+  prop skyMid: color = #a86157
+  prop skyBottom: color = #e8a85e
+  prop seaColor: color = #1c2d45
+  prop treeColor: color = #0f2229
+  prop sunColor: color = #ffe2a8
+  prop gullColor: color = #fff7e8
+
+  variant largeGull
+
+  render ZStack backdrop {
+    style {
+      width: 100%
+      height: 100%
+      background: seaColor
+    }
+    VStack horizonBands {
+      style {
+        width: 100%
+        height: 100%
+        gap: 0px
+      }
+      Rectangle bandSkyTop {
+        style {
+          width: 100%
+          height: 220px
+          background: skyTop
+        }
+      }
+      Rectangle bandSkyMid {
+        style {
+          width: 100%
+          height: 120px
+          background: skyMid
+        }
+      }
+      Rectangle bandSkyGlow {
+        style {
+          width: 100%
+          height: 160px
+          background: skyBottom
+        }
+      }
+      Rectangle bandSea {
+        style {
+          width: 100%
+          height: 352px
+          background: seaColor
+        }
+      }
+    }
+    VStack composition {
+      style {
+        width: 100%
+        height: 100%
+        padding: 230px 36px 260px 28px
+        gap: 16px
+      }
+      HStack gullRow {
+        style {
+          width: 100%
+          padding: 0px 42px 0px 0px
+        }
+        Spacer
+        Image gull(systemName: "bird.fill") {
+          style {
+            color: gullColor
+            fontSize: 28px
+          }
+          style variant largeGull {
+            fontSize: 54px
+          }
+        }
+      }
+      HStack horizonRow {
+        style {
+          width: 100%
+        }
+        HStack pines {
+          style {
+            gap: 2px
+          }
+          Image p1(systemName: "tree.fill") {
+            style {
+              color: treeColor
+              fontSize: 48px
+            }
+          }
+          Image p2(systemName: "tree.fill") {
+            style {
+              color: treeColor
+              fontSize: 74px
+            }
+          }
+          Image p3(systemName: "tree.fill") {
+            style {
+              color: treeColor
+              fontSize: 42px
+            }
+          }
+        }
+        Spacer
+        ZStack sunDisc {
+          style {
+            width: 84px
+            height: 84px
+            borderRadius: t.radiusPill
+            background: sunColor
+            opacity: 0.42
+          }
+          ZStack sunInner {
+            style {
+              width: 48px
+              height: 48px
+              borderRadius: t.radiusPill
+              background: sunColor
+            }
+          }
+        }
+      }
+      Spacer
+      HStack waveRow {
+        style {
+          width: 100%
+          gap: 14px
+        }
+        Image w1(systemName: "water.waves") {
+          style {
+            color: sunColor
+            fontSize: 22px
+            opacity: 0.35
+          }
+        }
+        Spacer
+        Image w2(systemName: "water.waves") {
+          style {
+            color: sunColor
+            fontSize: 28px
+            opacity: 0.72
+          }
+        }
+      }
+    }
+  }
+}
+
+public component NativeStyleCard {
+  prop styleName: string = "Watercolor"
+  prop subtitle: string = "More like this"
+  prop skyTop: color = #212842
+  prop skyMid: color = #a86157
+  prop skyBottom: color = #e8a85e
+  prop seaColor: color = #1c2d45
+  prop treeColor: color = #0f2229
+  prop sunColor: color = #ffe2a8
+  prop gullColor: color = #fff7e8
+
+  variant selected
+
+  render ZStack card {
+    style {
+      width: 174px
+      height: 248px
+      borderRadius: t.radiusCard
+      cornerShape: squircle
+      borderColor: t.borderGlass
+      borderWidth: 1px
+      overflow: hidden
+      background: seaColor
+    }
+    style variant selected {
+      borderColor: t.accentGold
+      borderWidth: 2px
+    }
+    VStack cardBands {
+      style {
+        width: 174px
+        height: 248px
+        gap: 0px
+      }
+      Rectangle b1 {
+        style {
+          width: 174px
+          height: 68px
+          background: skyTop
+        }
+      }
+      Rectangle b2 {
+        style {
+          width: 174px
+          height: 42px
+          background: skyMid
+        }
+      }
+      Rectangle b3 {
+        style {
+          width: 174px
+          height: 54px
+          background: skyBottom
+        }
+      }
+      Rectangle b4 {
+        style {
+          width: 174px
+          height: 84px
+          background: seaColor
+        }
+      }
+    }
+    VStack miniArt {
+      style {
+        width: 174px
+        height: 248px
+        padding: 58px 14px 66px 12px
+        gap: 8px
+      }
+      HStack gRow {
+        style {
+          width: 100%
+        }
+        Spacer
+        Image mg(systemName: "bird.fill") {
+          style {
+            color: gullColor
+            fontSize: 16px
+          }
+        }
+      }
+      HStack pRow {
+        style {
+          width: 100%
+        }
+        Image t1(systemName: "tree.fill") {
+          style {
+            color: treeColor
+            fontSize: 28px
+          }
+        }
+        Image t2(systemName: "tree.fill") {
+          style {
+            color: treeColor
+            fontSize: 42px
+          }
+        }
+        Spacer
+        ZStack msun {
+          style {
+            width: 32px
+            height: 32px
+            borderRadius: t.radiusPill
+            background: sunColor
+            opacity: 0.88
+          }
+        }
+      }
+      Spacer
+    }
+    VStack overlay {
+      style {
+        width: 174px
+        height: 248px
+        padding: 10px
+      }
+      HStack topTags {
+        style {
+          width: 100%
+        }
+        Text mediumBadge {
+          style {
+            padding: 5px 9px
+            background: t.bgGlass
+            borderRadius: t.radiusPill
+            color: t.inkPrimary
+            fontSize: 11px
+            fontWeight: 600
+          }
+          text styleName
+        }
+        Spacer
+        Image favIcon(systemName: "heart.fill") {
+          style {
+            color: t.accentCoral
+            fontSize: 13px
+          }
+        }
+      }
+      Spacer
+      Button moreBtn(buttonStyle: "plain", accessibilityLabel: "More like this") {
+        style {
+          width: 154px
+          minHeight: 44px
+          background: t.bgGlass
+          borderRadius: t.radiusPill
+          borderColor: t.borderGlass
+          borderWidth: 1px
+        }
+        HStack btnContent {
+          style {
+            gap: 5px
+          }
+          Text btnLabel {
+            style {
+              color: t.inkPrimary
+              fontSize: 11px
+              fontWeight: 600
+            }
+            text subtitle
+          }
+          Image arrow(systemName: "arrow.up.right") {
+            style {
+              color: t.inkSecondary
+              fontSize: 10px
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+
+/**
+ * Reusable mini thumbnail card for filmstrip & bento sibling rails.
+ */
+public component MiniMoodTile {
+  prop label: string = "Dusk"
+  prop skyTop: color = #212842
+  prop skyBottom: color = #e8a85e
+  prop seaColor: color = #1c2d45
+  prop treeColor: color = #0f2229
+  prop sunColor: color = #ffe2a8
+
+  variant active
+
+  render VStack tile {
+    style {
+      width: 78px
+      gap: 6px
+    }
+    ZStack thumb {
+      style {
+        width: 78px
+        height: 92px
+        borderRadius: 16px
+        cornerShape: squircle
+        borderColor: t.borderGlass
+        borderWidth: 1px
+        overflow: hidden
+        background: seaColor
+      }
+      style variant active {
+        borderColor: t.accentGold
+        borderWidth: 2px
+      }
+      VStack bands {
+        style {
+          width: 78px
+          height: 92px
+          gap: 0px
+        }
+        Rectangle b1_2 {
+          style {
+            width: 78px
+            height: 34px
+            background: skyTop
+          }
+        }
+        Rectangle b2_2 {
+          style {
+            width: 78px
+            height: 28px
+            background: skyBottom
+          }
+        }
+        Rectangle b3_2 {
+          style {
+            width: 78px
+            height: 30px
+            background: seaColor
+          }
+        }
+      }
+      HStack icons {
+        style {
+          width: 78px
+          padding: 0px 8px
+        }
+        Image tr(systemName: "tree.fill") {
+          style {
+            color: treeColor
+            fontSize: 22px
+          }
+        }
+        Spacer
+        Circle sn {
+          style {
+            width: 14px
+            height: 14px
+            background: sunColor
+          }
+        }
+      }
+    }
+    Text lbl {
+      style {
+        color: t.inkSecondary
+        fontSize: 11px
+        fontWeight: 500
+      }
+      style variant active {
+        color: t.accentGold
+        fontWeight: 600
+      }
+      text label
+    }
+  }
+}
+

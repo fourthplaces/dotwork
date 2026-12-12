@@ -1,0 +1,6 @@
+target html
+import "../screens.pc" as s
+
+public component PolishTapAndSpeak {
+  render s.Screen04_PolishTapAndSpeak root()
+}

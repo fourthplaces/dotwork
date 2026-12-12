@@ -1,0 +1,1147 @@
+target html
+
+import "./tokens.pc" as t
+import "./doodle-brushwork.pc" as bw
+import "./artworks.pc" as art
+
+style iosFrame {
+  position: relative
+  width: 393px
+  height: 852px
+  borderRadius: 44px
+  overflow: hidden
+  display: flex
+  flexDirection: column
+  fontFamily: t.fontSans
+  boxSizing: border-box
+}
+
+style statusDark {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: 16px 28px 8px 28px
+  fontSize: 13px
+  fontWeight: 600
+  letterSpacing: -0.01em
+  color: #f8f6f2
+  flexShrink: 0
+}
+
+style statusLight {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: 16px 28px 8px 28px
+  fontSize: 13px
+  fontWeight: 600
+  letterSpacing: -0.01em
+  color: #1c1917
+  flexShrink: 0
+}
+
+style pillBtn {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  gap: 6px
+  minHeight: 44px
+  borderRadius: 999px
+  borderStyle: none
+  cursor: pointer
+  fontFamily: t.fontSans
+  boxSizing: border-box
+  style variant focus {
+    outline: 2px solid #ef6648
+    outlineOffset: 2px
+  }
+}
+
+style homeBarLight {
+  width: 134px
+  height: 5px
+  borderRadius: 999px
+  backgroundColor: rgba(28, 25, 23, 0.22)
+  margin: 10px auto 8px auto
+  flexShrink: 0
+}
+
+style homeBarDark {
+  width: 134px
+  height: 5px
+  borderRadius: 999px
+  backgroundColor: rgba(255, 255, 255, 0.34)
+  margin: 10px auto 8px auto
+  flexShrink: 0
+}
+
+/**
+ * 01 · Real Doodle Input — The exact rough coastal sketch fed into Dotwork's Brushwork pipeline.
+ * @frame(x: 60, y: 60, width: 393, height: 852)
+ */
+public component Step01_DoodleInput {
+  render div screen {
+    style extends iosFrame {
+      backgroundColor: #f6f2ea
+      color: #1c1917
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: rgba(28, 25, 23, 0.1)
+    }
+
+    // Exact rough coastal sketch vector (never breaks across server restarts!)
+    div rawDoodle {
+      style {
+        position: absolute
+        inset: 0px
+        zIndex: 0
+      }
+      art.ArtDoodleSketch sketch()
+    }
+
+    div topUi {
+      style { position: relative; zIndex: 2; display: flex; flexDirection: column }
+      div status {
+        style extends statusLight
+        span tm { text "9:41" }
+        span sig { style { fontSize: 12px; opacity: 0.65 } text "5G · 94%" }
+      }
+      div navRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          padding: 4px 18px 8px 18px
+        }
+        div brand {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: 8px
+            padding: 8px 14px
+            borderRadius: 999px
+            backgroundColor: rgba(246, 242, 234, 0.9)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(28, 25, 23, 0.1)
+          }
+          div dot { style { width: 8px; height: 8px; borderRadius: 999px; backgroundColor: #ef6648 } }
+          span nm { style { fontSize: 13px; fontWeight: 700; letterSpacing: -0.01em } text "dotwork · mini" }
+        }
+        div tools {
+          style { display: flex; gap: 8px }
+          button undo(type: "button", aria-label: "Undo stroke") {
+            style extends pillBtn {
+              minWidth: 44px
+              backgroundColor: rgba(246, 242, 234, 0.92)
+              borderStyle: solid
+              borderWidth: 1px
+              borderColor: rgba(28, 25, 23, 0.1)
+              color: #1c1917
+              fontSize: 15px
+            }
+            text "↶"
+          }
+          button clear(type: "button") {
+            style extends pillBtn {
+              padding: 0px 14px
+              backgroundColor: rgba(246, 242, 234, 0.92)
+              borderStyle: solid
+              borderWidth: 1px
+              borderColor: rgba(28, 25, 23, 0.1)
+              color: #1c1917
+              fontSize: 13px
+              fontWeight: 600
+            }
+            text "Clear"
+          }
+        }
+      }
+    }
+
+    div sp { style { flex: 1 } }
+
+    div dock {
+      style {
+        position: relative
+        zIndex: 2
+        padding: 12px 18px 2px 18px
+        display: flex
+        flexDirection: column
+        gap: 12px
+        background: linear-gradient(180deg, rgba(246,242,234,0) 0%, rgba(246,242,234,0.95) 30%, rgba(246,242,234,1) 100%)
+      }
+      div swatches {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          padding: 8px 14px
+          borderRadius: 999px
+          backgroundColor: #ffffff
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: rgba(28, 25, 23, 0.1)
+          boxShadow: "0 4px 16px rgba(28,25,23,0.06)"
+        }
+        div dots {
+          style { display: flex; alignItems: center; gap: 14px }
+          div d1 { style { width: 22px; height: 22px; borderRadius: 999px; backgroundColor: #1c1917 } }
+          div d2 {
+            style {
+              width: 26px
+              height: 26px
+              borderRadius: 999px
+              backgroundColor: #3b7a59
+              borderStyle: solid
+              borderWidth: 3px
+              borderColor: #ffffff
+              boxShadow: "0 0 0 2px #1c1917"
+            }
+          }
+          div d3 { style { width: 22px; height: 22px; borderRadius: 999px; backgroundColor: #4b89cc } }
+          div d4 { style { width: 22px; height: 22px; borderRadius: 999px; backgroundColor: #d9922b } }
+          div d5 { style { width: 22px; height: 22px; borderRadius: 999px; backgroundColor: #ef6648 } }
+        }
+        span meta { style { fontSize: 11px; fontFamily: t.fontMono; color: #78716c } text "18k strokes" }
+      }
+      div ctaRow {
+        style { display: flex; alignItems: center; justifyContent: space-between; gap: 10px }
+        span hint { style { fontSize: 12px; color: #57534e; paddingLeft: 6px } text "Sketch → live Brushwork" }
+        button goBtn(type: "button") {
+          style extends pillBtn {
+            minHeight: 48px
+            padding: 0px 22px
+            backgroundColor: #1c1917
+            color: #f6f2ea
+            fontSize: 14px
+            fontWeight: 600
+          }
+          text "See styles →"
+        }
+      }
+      div hb { style extends homeBarLight }
+    }
+  }
+}
+
+/**
+ * 02 · Live Brushwork Engine Gallery — 4 REAL mounted `dotwork/brushwork` engines!
+ * Actual synthesized doodle rendered live through Watercolour, Impasto, Sumi-e, and Moonlight.
+ * @frame(x: 580, y: 60, width: 393, height: 852)
+ */
+public component Step02_LiveEngineGallery {
+  render div screen {
+    style extends iosFrame {
+      backgroundColor: #0d0e11
+      color: #f6f3ec
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: rgba(255, 255, 255, 0.14)
+    }
+
+    div status {
+      style extends statusDark
+      span tm { text "9:41" }
+      span sig { style { fontSize: 12px; opacity: 0.7 } text "5G · 94%" }
+    }
+
+    // Back-to-doodle thumb + actual AI interpretation whisper from dotwork-serve
+    div topBar {
+      style {
+        display: flex
+        alignItems: center
+        gap: 8px
+        padding: 4px 16px 10px 16px
+        flexShrink: 0
+      }
+      div doodleThumb {
+        style {
+          width: 44px
+          height: 44px
+          borderRadius: 12px
+          overflow: hidden
+          backgroundColor: #f6f2ea
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: rgba(255, 255, 255, 0.2)
+          flexShrink: 0
+        }
+        art.ArtDoodleThumb th()
+      }
+      button whisper(type: "button") {
+        style extends pillBtn {
+          flex: 1
+          justifyContent: space-between
+          padding: 0px 14px
+          backgroundColor: #181920
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: rgba(255, 255, 255, 0.12)
+          color: #f6f3ec
+          fontSize: 12px
+          fontWeight: 500
+          overflow: hidden
+        }
+        span txt {
+          style { whiteSpace: nowrap; overflow: hidden; textOverflow: ellipsis }
+          text "✦ Pines, sun, gull & breeze"
+        }
+        span ed { style { fontSize: 11px; color: #9a958c; flexShrink: 0 } text "Edit" }
+      }
+    }
+
+    div headRow {
+      style {
+        display: flex
+        alignItems: baseline
+        justifyContent: space-between
+        padding: 2px 18px 10px 18px
+        flexShrink: 0
+      }
+      span title { style { fontFamily: t.fontDisplay; fontSize: 26px; color: #f6f3ec } text "Brushwork studies" }
+      span badge { style { fontFamily: t.fontMono; fontSize: 10px; color: #6cd49e; letterSpacing: 0.06em } text "● 3 LIVE ENGINES" }
+    }
+
+    // Editorial Spotlight Bento: 1 big live Watercolour hero + 2 live sibling engines (keeps total board <= 6 GPU contexts!)
+    div bentoWrap {
+      style {
+        flex: 1
+        minHeight: 0px
+        display: flex
+        flexDirection: column
+        gap: 10px
+        padding: 0px 16px
+      }
+
+      // Featured Hero Live Engine: Watercolour
+      div c1 {
+        style {
+          position: relative
+          flex: 1.45
+          minHeight: 0px
+          borderRadius: 22px
+          overflow: hidden
+          borderStyle: solid
+          borderWidth: 2px
+          borderColor: #e8b556
+          backgroundColor: #f4efe6
+        }
+        div mountBox {
+          style { position: absolute; inset: 0px }
+          bw.DoodleBrushwork liveWc(
+            scene: "doodle",
+            look: "watercolour",
+            ground: #f4efe6,
+            painterly: 0.82,
+            brushScale: 2.1,
+            fat: 2.6,
+            paper: 0.48,
+            relief: 0.12
+          ) {
+            style { width: 100%; height: 100% }
+          }
+        }
+        div label {
+          style {
+            position: absolute
+            bottom: 12px
+            left: 12px
+            zIndex: 2
+            padding: 6px 12px
+            borderRadius: 999px
+            backgroundColor: rgba(16, 16, 20, 0.72)
+            backdropFilter: blur(14px)
+            fontSize: 12px
+            fontWeight: 600
+            color: #ffffff
+          }
+          text "Watercolour · Selected"
+        }
+      }
+
+      // 2-up Sibling Live Engines Row: Impasto + Sumi-e
+      div sibRow {
+        style {
+          flex: 1
+          minHeight: 0px
+          display: grid
+          gridTemplateColumns: 1fr 1fr
+          gap: 10px
+        }
+        div c2 {
+          style {
+            position: relative
+            minHeight: 0px
+            borderRadius: 20px
+            overflow: hidden
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.14)
+            backgroundColor: #171c28
+          }
+          div mountBox {
+            style { position: absolute; inset: 0px }
+            bw.DoodleBrushwork liveImp(
+              scene: "doodle",
+              look: "impasto",
+              ground: #171c28,
+              painterly: 0.94,
+              brushScale: 2.4,
+              fat: 3.1,
+              paper: 0.22,
+              relief: 0.65
+            ) {
+              style { width: 100%; height: 100% }
+            }
+          }
+          div label {
+            style {
+              position: absolute
+              bottom: 10px
+              left: 10px
+              zIndex: 2
+              padding: 5px 10px
+              borderRadius: 999px
+              backgroundColor: rgba(16, 16, 20, 0.72)
+              backdropFilter: blur(12px)
+              fontSize: 11px
+              fontWeight: 600
+              color: #ffffff
+            }
+            text "Impasto"
+          }
+        }
+
+        div c3 {
+          style {
+            position: relative
+            minHeight: 0px
+            borderRadius: 20px
+            overflow: hidden
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.14)
+            backgroundColor: #eee8dc
+          }
+          div mountBox {
+            style { position: absolute; inset: 0px }
+            bw.DoodleBrushwork liveSumi(
+              scene: "doodle",
+              look: "sumi-e",
+              ground: #eee8dc,
+              painterly: 0.72,
+              brushScale: 2.0,
+              fat: 2.2,
+              paper: 0.58,
+              relief: 0.1
+            ) {
+              style { width: 100%; height: 100% }
+            }
+          }
+          div label {
+            style {
+              position: absolute
+              bottom: 10px
+              left: 10px
+              zIndex: 2
+              padding: 5px 10px
+              borderRadius: 999px
+              backgroundColor: rgba(16, 16, 20, 0.72)
+              backdropFilter: blur(12px)
+              fontSize: 11px
+              fontWeight: 600
+              color: #ffffff
+            }
+            text "Sumi-e Ink"
+          }
+        }
+      }
+    }
+
+    div foot {
+      style {
+        display: flex
+        gap: 10px
+        padding: 14px 16px 2px 16px
+        flexShrink: 0
+      }
+      button shuf(type: "button") {
+        style extends pillBtn {
+          flex: 1
+          minHeight: 48px
+          backgroundColor: #1b1c24
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: rgba(255, 255, 255, 0.14)
+          color: #f6f3ec
+          fontSize: 13px
+          fontWeight: 600
+        }
+        text "↻ Shuffle looks"
+      }
+      button drill(type: "button") {
+        style extends pillBtn {
+          padding: 0px 22px
+          minHeight: 48px
+          backgroundColor: #f6f3ec
+          color: #0d0e11
+          fontSize: 13px
+          fontWeight: 700
+        }
+        text "Drill in →"
+      }
+    }
+    div hb { style extends homeBarDark }
+  }
+}
+
+/**
+ * 03 · Drill-Down Lightbox + Live Brushwork Filters.
+ * Full-bleed live `bw.DoodleWatercolour` engine with look/filter stacking + Vary Subtle / Strong + Speak.
+ * @frame(x: 1100, y: 60, width: 393, height: 852)
+ */
+public component Step03_DrillDownFilters {
+  render div screen {
+    style extends iosFrame {
+      backgroundColor: #f4efe6
+      color: #1c1917
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: rgba(28, 25, 23, 0.12)
+    }
+
+    // Full-bleed REAL LIVE `dotwork/brushwork` Moonlight engine!
+    div fullStage {
+      style { position: absolute; inset: 0px; zIndex: 0 }
+      bw.DoodleBrushwork heroMoon(
+        scene: "doodle",
+        look: "moonlight",
+        ground: #12172a,
+        painterly: 0.84,
+        brushScale: 2.2,
+        fat: 2.6,
+        paper: 0.18,
+        relief: 0.22
+      ) {
+        style { width: 100%; height: 100% }
+      }
+    }
+
+    div bottomVeil {
+      style {
+        position: absolute
+        inset: 0px
+        zIndex: 1
+        pointerEvents: none
+        background: linear-gradient(180deg, rgba(244,239,230,0.45) 0%, rgba(244,239,230,0) 18%, rgba(16,16,20,0) 56%, rgba(16,16,20,0.82) 100%)
+      }
+    }
+
+    div ui {
+      style { position: relative; zIndex: 2; display: flex; flexDirection: column; height: 100% }
+      div status {
+        style extends statusLight
+        span tm { text "9:41" }
+        span sig { style { fontSize: 12px; opacity: 0.7 } text "5G · 94%" }
+      }
+
+      // Floating glass breadcrumb + favorite
+      div topBar {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          padding: 4px 16px
+          gap: 8px
+        }
+        div crumb {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: 6px
+            minHeight: 44px
+            padding: 0px 14px
+            borderRadius: 999px
+            backgroundColor: rgba(22, 20, 24, 0.68)
+            backdropFilter: blur(20px)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.24)
+            color: #ffffff
+            fontSize: 12px
+            fontWeight: 600
+          }
+          span a { style { opacity: 0.7 } text "Doodle" }
+          span s1 { style { opacity: 0.45 } text "›" }
+          span b { style { opacity: 0.78 } text "Brushwork" }
+          span s2 { style { opacity: 0.45 } text "›" }
+          span c { style { color: #f6c973 } text "Watercolour" }
+        }
+        button fav(type: "button", aria-label: "Save") {
+          style extends pillBtn {
+            minWidth: 44px
+            backgroundColor: rgba(22, 20, 24, 0.68)
+            backdropFilter: blur(20px)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.24)
+            color: #ef6648
+            fontSize: 16px
+          }
+          text "♥"
+        }
+      }
+
+      div sp { style { flex: 1 } }
+
+      // Frosted drill-down filter & variation dock
+      div dockWrap {
+        style { padding: 0px 14px 4px 14px; display: flex; flexDirection: column; gap: 10px }
+        div glassSheet {
+          style {
+            padding: 14px
+            borderRadius: 26px
+            backgroundColor: rgba(18, 18, 22, 0.76)
+            backdropFilter: blur(26px) saturate(180%)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.22)
+            display: flex
+            flexDirection: column
+            gap: 11px
+            color: #ffffff
+          }
+
+          // Real Brushwork Look filter pills
+          div lookStrip {
+            style { display: flex; gap: 6px; overflow: hidden }
+            span p1 {
+              style { padding: 6px 11px; borderRadius: 999px; backgroundColor: #ffffff; color: #141418; fontSize: 11px; fontWeight: 700 }
+              text "Watercolour"
+            }
+            span p2 {
+              style { padding: 6px 11px; borderRadius: 999px; backgroundColor: rgba(255,255,255,0.12); color: #e2dfd8; fontSize: 11px; fontWeight: 500 }
+              text "Impasto"
+            }
+            span p3 {
+              style { padding: 6px 11px; borderRadius: 999px; backgroundColor: rgba(255,255,255,0.12); color: #e2dfd8; fontSize: 11px; fontWeight: 500 }
+              text "Sumi-e"
+            }
+            span p4 {
+              style { padding: 6px 11px; borderRadius: 999px; backgroundColor: rgba(255,255,255,0.12); color: #e2dfd8; fontSize: 11px; fontWeight: 500 }
+              text "Ember"
+            }
+          }
+
+          // Tactile filter chips (real Brushwork parameters)
+          div filterChips {
+            style { display: flex; gap: 6px; fontFamily: t.fontMono; fontSize: 10px }
+            span f1 {
+              style { padding: 5px 10px; borderRadius: 8px; backgroundColor: rgba(255,255,255,0.08); color: #f6c973 }
+              text "PAPER 42%"
+            }
+            span f2 {
+              style { padding: 5px 10px; borderRadius: 8px; backgroundColor: rgba(255,255,255,0.08); color: #d6d3cd }
+              text "GRAIN SOFT"
+            }
+            span f3 {
+              style { padding: 5px 10px; borderRadius: 8px; backgroundColor: rgba(255,255,255,0.08); color: #d6d3cd }
+              text "BREEZE 0.6×"
+            }
+          }
+
+          // Branch intensity split (Midjourney-style Vary Subtle / Vary Strong)
+          div varyRow {
+            style { display: flex; gap: 8px }
+            button sub(type: "button") {
+              style extends pillBtn {
+                flex: 1
+                backgroundColor: rgba(255,255,255,0.14)
+                color: #ffffff
+                fontSize: 13px
+                fontWeight: 600
+              }
+              text "◌ Vary Subtle"
+            }
+            button str(type: "button") {
+              style extends pillBtn {
+                flex: 1
+                backgroundColor: rgba(232, 181, 86, 0.2)
+                borderStyle: solid
+                borderWidth: 1px
+                borderColor: #e8b556
+                color: #f6c973
+                fontSize: 13px
+                fontWeight: 600
+              }
+              text "✦ Vary Strong"
+            }
+          }
+
+          // Direct Speak + Keep
+          div speakRow {
+            style { display: flex; gap: 8px }
+            button speak(type: "button") {
+              style extends pillBtn {
+                flex: 1
+                minHeight: 46px
+                backgroundColor: rgba(255,255,255,0.1)
+                borderStyle: solid
+                borderWidth: 1px
+                borderColor: rgba(255,255,255,0.18)
+                color: #ffffff
+                fontSize: 13px
+                fontWeight: 600
+              }
+              text "🎙 Tap art & hold to speak"
+            }
+            button keep(type: "button") {
+              style extends pillBtn {
+                padding: 0px 20px
+                minHeight: 46px
+                backgroundColor: #ef6648
+                color: #ffffff
+                fontSize: 14px
+                fontWeight: 700
+              }
+              text "Keep"
+            }
+          }
+        }
+        div hb { style extends homeBarDark }
+      }
+    }
+  }
+}
+
+/**
+ * 04 · Live Branch Tree — Drilling Deeper Across Real Brushwork Looks.
+ * Live `bw.DoodleEmber` engine on top + interactive visual tree map below.
+ * @frame(x: 1620, y: 60, width: 393, height: 852)
+ */
+public component Step04_BranchTreeLive {
+  render div screen {
+    style extends iosFrame {
+      backgroundColor: #0c0d11
+      color: #f6f3ec
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: rgba(255, 255, 255, 0.14)
+    }
+
+    // Upper 54%: REAL LIVE `bw.DoodleEmber` Brushwork engine!
+    div topEngine {
+      style { position: relative; height: 454px; overflow: hidden; flexShrink: 0; backgroundColor: #1c1315 }
+      div mountWrap {
+        style { position: absolute; inset: 0px }
+        bw.DoodleBrushwork liveEmber(
+          scene: "doodle",
+          look: "ember",
+          ground: #1c1315,
+          painterly: 0.88,
+          brushScale: 2.3,
+          fat: 2.9,
+          paper: 0.2,
+          relief: 0.35
+        ) {
+          style { width: 100%; height: 100% }
+        }
+      }
+      div fade {
+        style {
+          position: absolute
+          inset: 0px
+          zIndex: 1
+          pointerEvents: none
+          background: linear-gradient(180deg, rgba(12,13,17,0.45) 0%, rgba(12,13,17,0) 20%, rgba(12,13,17,0) 64%, rgba(12,13,17,1) 100%)
+        }
+      }
+      div status {
+        style extends statusDark { position: relative; zIndex: 2 }
+        span tm { text "9:41" }
+        span sig { style { fontSize: 12px; opacity: 0.8 } text "5G · 94%" }
+      }
+      div titleBar {
+        style {
+          position: absolute
+          bottom: 14px
+          left: 18px
+          right: 18px
+          zIndex: 2
+          display: flex
+          alignItems: flex-end
+          justifyContent: space-between
+        }
+        div left {
+          style { display: flex; flexDirection: column; gap: 2px }
+          span k { style { fontFamily: t.fontMono; fontSize: 10px; letterSpacing: 0.08em; color: #f08a6c } text "BRANCH DEPTH 3 · EMBER FILTER" }
+          span n { style { fontFamily: t.fontDisplay; fontSize: 28px; color: #ffffff } text "Ember Dusk" }
+        }
+        button pol(type: "button") {
+          style extends pillBtn {
+            padding: 0px 18px
+            backgroundColor: #ffffff
+            color: #0c0d11
+            fontSize: 13px
+            fontWeight: 700
+          }
+          text "🎙 Direct"
+        }
+      }
+    }
+
+    // Lower 46%: Clean visual exploration tree
+    div treeBody {
+      style {
+        flex: 1
+        padding: 10px 20px 6px 20px
+        display: flex
+        flexDirection: column
+        alignItems: center
+        justifyContent: space-between
+      }
+      div rootNode {
+        style { display: flex; flexDirection: column; alignItems: center; gap: 4px }
+        div orb {
+          style {
+            width: 44px
+            height: 44px
+            borderRadius: 999px
+            overflow: hidden
+            borderStyle: solid
+            borderWidth: 1.5px
+            borderColor: rgba(255,255,255,0.35)
+            backgroundColor: #f6f2ea
+          }
+          art.ArtDoodleThumb d()
+        }
+        span l { style { fontSize: 10px; color: #8c909c } text "Doodle" }
+      }
+
+      div stem1 {
+        style {
+          width: 210px
+          height: 16px
+          borderTopStyle: solid
+          borderTopWidth: 1px
+          borderTopColor: rgba(255,255,255,0.22)
+          borderLeftStyle: solid
+          borderLeftWidth: 1px
+          borderLeftColor: rgba(255,255,255,0.22)
+          borderRightStyle: solid
+          borderRightWidth: 1px
+          borderRightColor: rgba(255,255,255,0.22)
+          borderRadius: 8px 8px 0px 0px
+        }
+      }
+
+      div midRow {
+        style { width: 100%; display: flex; justifyContent: space-around; alignItems: center }
+        div n1 {
+          style {
+            padding: 8px 14px
+            borderRadius: 999px
+            backgroundColor: #191b22
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255,255,255,0.14)
+            fontSize: 11px
+            color: #9ca1ae
+          }
+          text "Watercolour"
+        }
+        div n2 {
+          style {
+            padding: 9px 16px
+            borderRadius: 999px
+            backgroundColor: rgba(240, 138, 108, 0.16)
+            borderStyle: solid
+            borderWidth: 1.5px
+            borderColor: #f08a6c
+            fontSize: 12px
+            fontWeight: 700
+            color: #f08a6c
+          }
+          text "● Moonlight"
+        }
+        div n3 {
+          style {
+            padding: 8px 14px
+            borderRadius: 999px
+            backgroundColor: #191b22
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255,255,255,0.14)
+            fontSize: 11px
+            color: #9ca1ae
+          }
+          text "Sumi-e"
+        }
+      }
+
+      div stem2 {
+        style {
+          width: 170px
+          height: 16px
+          borderTopStyle: solid
+          borderTopWidth: 1.5px
+          borderTopColor: #f08a6c
+          borderLeftStyle: solid
+          borderLeftWidth: 1.5px
+          borderLeftColor: #f08a6c
+          borderRightStyle: solid
+          borderRightWidth: 1.5px
+          borderRightColor: rgba(240, 138, 108, 0.45)
+          borderRadius: 8px 8px 0px 0px
+        }
+      }
+
+      div leafRow {
+        style { width: 100%; display: flex; justifyContent: center; gap: 10px }
+        div l1 {
+          style {
+            padding: 10px 14px
+            borderRadius: 999px
+            backgroundColor: #ffffff
+            color: #0c0d11
+            fontSize: 12px
+            fontWeight: 700
+          }
+          text "Ember Dusk"
+        }
+        div l2 {
+          style {
+            padding: 10px 14px
+            borderRadius: 999px
+            backgroundColor: #142747
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: #3b69a8
+            color: #bcd6fa
+            fontSize: 12px
+            fontWeight: 600
+          }
+          text "Blueprint"
+        }
+        button add(type: "button") {
+          style extends pillBtn {
+            padding: 0px 14px
+            backgroundColor: transparent
+            borderStyle: dashed
+            borderWidth: 1.5px
+            borderColor: #f08a6c
+            color: #f08a6c
+            fontSize: 12px
+            fontWeight: 600
+          }
+          text "+ Vary"
+        }
+      }
+
+      span tip { style { fontSize: 11px; color: #6e727e } text "Tap any node to jump · zero lost branches" }
+    }
+    div hb { style extends homeBarDark }
+  }
+}
+
+/**
+ * 05 · Tap & Speak Polish on Live `bw.DoodleBlueprint` Engine.
+ * Spatial target lock + live voice direction over real living Brushwork strokes.
+ * @frame(x: 2140, y: 60, width: 393, height: 852)
+ */
+public component Step05_TapAndSpeakLive {
+  render div screen {
+    style extends iosFrame {
+      backgroundColor: #0d213f
+      color: #ffffff
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: rgba(255, 255, 255, 0.16)
+    }
+
+    // Full-bleed REAL LIVE `bw.DoodleBrushwork` Blueprint engine!
+    div fullStage {
+      style { position: absolute; inset: 0px; zIndex: 0 }
+      bw.DoodleBrushwork liveBp(
+        scene: "doodle",
+        look: "blueprint",
+        ground: #0d213f,
+        painterly: 0.68,
+        brushScale: 1.9,
+        fat: 2.2,
+        paper: 0.3,
+        relief: 0.1
+      ) {
+        style { width: 100%; height: 100% }
+      }
+    }
+
+    div scrim {
+      style {
+        position: absolute
+        inset: 0px
+        zIndex: 1
+        pointerEvents: none
+        background: linear-gradient(180deg, rgba(10,18,34,0.48) 0%, rgba(10,18,34,0) 20%, rgba(10,18,34,0) 58%, rgba(10,18,34,0.86) 100%)
+      }
+    }
+
+    // Spatial pinpoint over the seagull area
+    div targetPin {
+      style {
+        position: absolute
+        top: 210px
+        left: 236px
+        zIndex: 3
+        display: flex
+        flexDirection: column
+        alignItems: center
+        gap: 8px
+      }
+      div halo {
+        style {
+          width: 78px
+          height: 78px
+          borderRadius: 999px
+          borderStyle: solid
+          borderWidth: 1.5px
+          borderColor: rgba(255, 255, 255, 0.92)
+          backgroundColor: rgba(232, 181, 86, 0.16)
+          boxShadow: "0 0 28px rgba(232, 181, 86, 0.55)"
+        }
+      }
+      div tag {
+        style {
+          padding: 4px 11px
+          borderRadius: 999px
+          backgroundColor: rgba(12, 16, 26, 0.72)
+          backdropFilter: blur(14px)
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: rgba(255, 255, 255, 0.28)
+          color: #f6c973
+          fontSize: 11px
+          fontWeight: 600
+        }
+        text "◎ Seagull · Locked ×"
+      }
+    }
+
+    div ui {
+      style { position: relative; zIndex: 2; display: flex; flexDirection: column; height: 100% }
+      div status {
+        style extends statusDark
+        span tm { text "9:41" }
+        span sig { style { fontSize: 12px; opacity: 0.85 } text "5G · 94%" }
+      }
+      div topBar {
+        style { display: flex; alignItems: center; justifyContent: space-between; padding: 4px 16px }
+        button undoBtn(type: "button") {
+          style extends pillBtn {
+            padding: 0px 14px
+            backgroundColor: rgba(12, 16, 26, 0.58)
+            backdropFilter: blur(18px)
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: rgba(255, 255, 255, 0.24)
+            color: #ffffff
+            fontSize: 12px
+            fontWeight: 600
+          }
+          text "↶ Undo"
+        }
+        span badge {
+          style {
+            padding: 7px 12px
+            borderRadius: 999px
+            backgroundColor: rgba(12, 16, 26, 0.58)
+            backdropFilter: blur(18px)
+            fontSize: 11px
+            fontWeight: 600
+            color: #ffffff
+          }
+          text "Blueprint · Live"
+        }
+        button doneBtn(type: "button") {
+          style extends pillBtn {
+            padding: 0px 16px
+            backgroundColor: #ffffff
+            color: #0d213f
+            fontSize: 12px
+            fontWeight: 700
+          }
+          text "Done"
+        }
+      }
+
+      div sp { style { flex: 1 } }
+
+      div voiceDock {
+        style {
+          padding: 0px 24px 6px 24px
+          display: flex
+          flexDirection: column
+          alignItems: center
+          gap: 16px
+        }
+        p spoken {
+          style {
+            margin: 0px
+            textAlign: center
+            fontFamily: t.fontDisplay
+            fontSize: 26px
+            lineHeight: 1.2
+            color: #ffffff
+            textShadow: "0 4px 24px rgba(0, 0, 0, 0.6)"
+          }
+          text "“Make the seagull bigger and slow the breeze…”"
+        }
+        div orbRow {
+          style {
+            width: 100%
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            padding: 0px 14px
+          }
+          button cmpBtn(type: "button") {
+            style extends pillBtn {
+              padding: 0px 14px
+              backgroundColor: rgba(255, 255, 255, 0.14)
+              backdropFilter: blur(18px)
+              color: #ffffff
+              fontSize: 12px
+              fontWeight: 600
+            }
+            text "◐ Compare"
+          }
+          button orb(type: "button", aria-label: "Hold to speak") {
+            style {
+              width: 74px
+              height: 74px
+              borderRadius: 999px
+              borderStyle: solid
+              borderWidth: 2px
+              borderColor: rgba(255, 255, 255, 0.78)
+              background: radial-gradient(circle at 35% 30%, #ffe0a3 0%, #f06e48 52%, #b83428 100%)
+              boxShadow: "0 0 42px rgba(240, 110, 72, 0.7), 0 10px 28px rgba(0, 0, 0, 0.45)"
+              cursor: pointer
+            }
+          }
+          button kbBtn(type: "button", aria-label: "Type tweak") {
+            style extends pillBtn {
+              minWidth: 44px
+              backgroundColor: rgba(255, 255, 255, 0.14)
+              backdropFilter: blur(18px)
+              color: #ffffff
+              fontSize: 15px
+            }
+            text "⌨"
+          }
+        }
+        div hb { style extends homeBarDark }
+      }
+    }
+  }
+}

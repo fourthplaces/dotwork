@@ -1,0 +1,1556 @@
+target html
+
+import "./tokens.pc" as t
+import "./artworks.pc" as art
+
+// Shared visual styles for consistent mobile mini-studio chrome
+style phoneFrame {
+  position: relative
+  width: 390px
+  height: 844px
+  borderRadius: t.radiusPhone
+  overflow: hidden
+  display: flex
+  flexDirection: column
+  fontFamily: t.fontSans
+  boxSizing: border-box
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderGlass
+  backgroundColor: t.bgStage
+  color: t.inkPrimary
+}
+
+style statusBar {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  padding: 14px 26px 8px 26px
+  fontSize: 13px
+  fontWeight: 600
+  letterSpacing: -0.01em
+  flexShrink: 0
+}
+
+style glassPill {
+  backgroundColor: t.bgGlass
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderGlass
+  borderRadius: t.radiusPill
+  backdropFilter: blur(16px)
+}
+
+style iconButtonDark {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  minWidth: 44px
+  minHeight: 44px
+  borderRadius: t.radiusPill
+  backgroundColor: t.bgGlass
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderGlass
+  color: t.inkPrimary
+  cursor: pointer
+  fontSize: 14px
+  fontWeight: 500
+  padding: 0px 12px
+  boxSizing: border-box
+  style variant focus {
+    outline: 2px solid #ef6648
+    outlineOffset: 2px
+  }
+}
+
+style iconButtonPaper {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  minWidth: 44px
+  minHeight: 44px
+  borderRadius: t.radiusPill
+  backgroundColor: t.bgGlassLight
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderPaper
+  color: t.inkDark
+  cursor: pointer
+  fontSize: 14px
+  fontWeight: 600
+  padding: 0px 12px
+  boxSizing: border-box
+  style variant focus {
+    outline: 2px solid #ef6648
+    outlineOffset: 2px
+  }
+}
+
+style swatchButton {
+  minHeight: 44px
+  minWidth: 44px
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  background: transparent
+  borderStyle: none
+  padding: 0px
+  cursor: pointer
+  borderRadius: t.radiusPill
+  style variant focus {
+    outline: 2px solid #ef6648
+  }
+}
+
+style sizeChipPaper {
+  minWidth: 44px
+  minHeight: 44px
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  borderRadius: t.radiusPill
+  backgroundColor: t.bgPaperSoft
+  borderStyle: none
+  color: t.inkDark
+  fontSize: 12px
+  fontWeight: 600
+  cursor: pointer
+  style variant focus {
+    outline: 2px solid #ef6648
+  }
+}
+
+style primaryCta {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  gap: t.s2
+  minHeight: 48px
+  padding: 0px 22px
+  borderRadius: t.radiusPill
+  backgroundColor: t.accentCoral
+  color: t.inkPrimary
+  borderStyle: none
+  fontSize: 15px
+  fontWeight: 600
+  letterSpacing: -0.01em
+  cursor: pointer
+  boxSizing: border-box
+  style variant focus {
+    outline: 2px solid #f6f3ec
+    outlineOffset: 2px
+  }
+}
+
+style secondaryCtaDark {
+  flex: 1
+  minHeight: 48px
+  borderRadius: t.radiusPill
+  backgroundColor: t.bgSurfaceRaised
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderGlass
+  color: t.inkPrimary
+  fontSize: 14px
+  fontWeight: 600
+  cursor: pointer
+  style variant focus {
+    outline: 2px solid #ef6648
+    outlineOffset: 2px
+  }
+}
+
+style cardMoreBtn {
+  width: 100%
+  minHeight: 44px
+  borderRadius: t.radiusPill
+  backgroundColor: t.bgGlass
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderGlass
+  color: t.inkPrimary
+  fontSize: 12px
+  fontWeight: 600
+  cursor: pointer
+  style variant focus {
+    outline: 2px solid #ef6648
+  }
+}
+
+style crumbButton {
+  minHeight: 44px
+  padding: 0px 12px
+  borderRadius: t.radiusPill
+  backgroundColor: t.bgSurfaceRaised
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderGlass
+  color: t.inkSecondary
+  fontSize: 12px
+  fontWeight: 500
+  cursor: pointer
+  style variant focus {
+    outline: 2px solid #ef6648
+  }
+}
+
+style whisperButton {
+  flex: 1
+  minHeight: 44px
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: t.s2
+  padding: 0px 14px
+  borderRadius: t.radiusPill
+  backgroundColor: t.bgSurfaceRaised
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderGlass
+  color: t.inkPrimary
+  fontSize: 13px
+  cursor: pointer
+  overflow: hidden
+  style variant focus {
+    outline: 2px solid #ef6648
+  }
+}
+
+style doodleThumbBtn {
+  minWidth: 44px
+  minHeight: 44px
+  padding: 3px
+  borderRadius: t.radiusSm
+  backgroundColor: t.bgPaper
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderGlass
+  overflow: hidden
+  cursor: pointer
+  flexShrink: 0
+  style variant focus {
+    outline: 2px solid #ef6648
+  }
+}
+
+style micOrbActive {
+  width: 72px
+  height: 72px
+  borderRadius: t.radiusPill
+  backgroundColor: t.accentCoral
+  color: t.inkPrimary
+  borderStyle: solid
+  borderWidth: 4px
+  borderColor: t.accentCoralGlow
+  boxShadow: "0 0 32px rgba(239, 102, 72, 0.55)"
+  fontSize: 22px
+  fontWeight: 700
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  cursor: pointer
+  style variant focus {
+    outline: 2px solid #f6f3ec
+    outlineOffset: 3px
+  }
+}
+
+style holdSpeakPill {
+  flex: 1
+  margin: 0px 10px
+  minHeight: 50px
+  borderRadius: t.radiusPill
+  backgroundColor: t.bgGlass
+  borderStyle: solid
+  borderWidth: 1px
+  borderColor: t.borderGlass
+  color: t.inkPrimary
+  fontSize: 14px
+  fontWeight: 600
+  cursor: pointer
+  style variant focus {
+    outline: 2px solid #ef6648
+  }
+}
+
+style ghostActionBtn {
+  minHeight: 44px
+  padding: 0px 18px
+  borderRadius: t.radiusPill
+  background: transparent
+  borderStyle: none
+  color: t.inkSecondary
+  fontSize: 13px
+  fontWeight: 500
+  cursor: pointer
+  style variant focus {
+    outline: 2px solid #ef6648
+  }
+}
+
+style homeIndicator {
+  width: 134px
+  height: 5px
+  borderRadius: t.radiusPill
+  backgroundColor: t.borderGlass
+  margin: 10px auto 8px auto
+  flexShrink: 0
+}
+
+/**
+ * 01 · Doodle Pad — Instant warm cotton-paper sketch surface.
+ * Zero prompt box, 5 tactile pigments, implicit motion swoop, 1 primary CTA.
+ * @frame(x: 40, y: 40, width: 390, height: 844)
+ */
+public component Screen01_DoodlePad {
+  render div screen {
+    style extends phoneFrame {
+      backgroundColor: t.bgPaper
+      color: t.inkDark
+      borderColor: t.borderPaper
+    }
+
+    div canvasWrap {
+      style {
+        position: absolute
+        inset: 0px
+        zIndex: 0
+      }
+      art.ArtDoodleSketch sketch()
+    }
+
+    div topOverlay {
+      style {
+        position: relative
+        zIndex: 2
+        display: flex
+        flexDirection: column
+      }
+      div iosStatus {
+        style extends statusBar {
+          color: t.inkDark
+        }
+        span time { text "9:41" }
+        span indicators {
+          style { fontSize: 12px; opacity: 0.72 }
+          text "5G · 92%"
+        }
+      }
+      div navRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          padding: 4px 16px 8px 16px
+        }
+        div brandChip {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: t.s2
+            padding: 8px 14px
+            borderRadius: t.radiusPill
+            backgroundColor: t.bgGlassLight
+            borderStyle: solid
+            borderWidth: 1px
+            borderColor: t.borderPaper
+          }
+          div dotMark {
+            style {
+              width: 8px
+              height: 8px
+              borderRadius: t.radiusPill
+              backgroundColor: t.accentCoral
+            }
+          }
+          span brandText {
+            style {
+              fontSize: 13px
+              fontWeight: 600
+              letterSpacing: -0.01em
+              color: t.inkDark
+            }
+            text "dotwork"
+          }
+        }
+        div topActions {
+          style {
+            display: flex
+            alignItems: center
+            gap: t.s2
+          }
+          button undoBtn(type: "button", aria-label: "Undo stroke") {
+            style extends iconButtonPaper
+            text "↶"
+          }
+          button clearBtn(type: "button", aria-label: "Clear canvas") {
+            style extends iconButtonPaper
+            text "Clear"
+          }
+        }
+      }
+    }
+
+    div motionHint {
+      style {
+        position: relative
+        zIndex: 2
+        marginTop: 224px
+        marginLeft: 176px
+        alignSelf: flex-start
+        padding: 4px 10px
+        borderRadius: t.radiusPill
+        backgroundColor: t.bgGlassLight
+        borderStyle: solid
+        borderWidth: 1px
+        borderColor: t.borderPaper
+        fontSize: 11px
+        fontWeight: 500
+        color: t.accentCoral
+      }
+      text "↗ Breeze tempo captured"
+    }
+
+    div spacer {
+      style { flex: 1 }
+    }
+
+    div bottomDock {
+      style {
+        position: relative
+        zIndex: 2
+        padding: 14px 16px 6px 16px
+        display: flex
+        flexDirection: column
+        gap: t.s3
+        background: linear-gradient(180deg, rgba(246, 242, 234, 0) 0%, rgba(246, 242, 234, 0.92) 28%, rgba(246, 242, 234, 0.98) 100%)
+      }
+      div paletteBar {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          padding: 4px 10px
+          borderRadius: t.radiusPill
+          backgroundColor: t.bgGlassLight
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderPaper
+        }
+        div swatches {
+          style {
+            display: flex
+            alignItems: center
+            gap: t.s1
+          }
+          button swInk(type: "button", aria-label: "Charcoal ink") {
+            style extends swatchButton
+            div dot {
+              style { width: 24px; height: 24px; borderRadius: t.radiusPill; backgroundColor: t.inkDark }
+            }
+          }
+          button swSage(type: "button", aria-label: "Pine sage") {
+            style extends swatchButton
+            div dotActive {
+              style {
+                width: 28px
+                height: 28px
+                borderRadius: t.radiusPill
+                backgroundColor: t.accentSage
+                borderStyle: solid
+                borderWidth: 3px
+                borderColor: t.bgPaper
+                boxShadow: "0 0 0 2px #1b1916"
+              }
+            }
+          }
+          button swBlue(type: "button", aria-label: "Coastal blue") {
+            style extends swatchButton
+            div dot {
+              style { width: 24px; height: 24px; borderRadius: t.radiusPill; backgroundColor: t.accentBlue }
+            }
+          }
+          button swGold(type: "button", aria-label: "Warm ochre") {
+            style extends swatchButton
+            div dot {
+              style { width: 24px; height: 24px; borderRadius: t.radiusPill; backgroundColor: t.accentGold }
+            }
+          }
+          button swCoral(type: "button", aria-label: "Coral dusk") {
+            style extends swatchButton
+            div dot {
+              style { width: 24px; height: 24px; borderRadius: t.radiusPill; backgroundColor: t.accentCoral }
+            }
+          }
+        }
+        button strokeBtn(type: "button", aria-label: "Brush size") {
+          style extends sizeChipPaper
+          text "Md"
+        }
+      }
+
+      div actionRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: t.s3
+        }
+        span quietHint {
+          style {
+            fontSize: 13px
+            color: t.inkDarkSecondary
+            paddingLeft: t.s2
+          }
+          text "Draw anything · no prompt"
+        }
+        button seeStylesBtn(type: "button") {
+          style extends primaryCta {
+            backgroundColor: t.inkDark
+            color: t.bgPaper
+          }
+          text "See styles →"
+        }
+      }
+      div homeBar {
+        style extends homeIndicator {
+          backgroundColor: t.borderPaper
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 02 · Style Gallery — Zero-dead-air multi-engine living previews.
+ * Quiet editable interpretation whisper pill + 4 mediums + Shuffle wider.
+ * @frame(x: 470, y: 40, width: 390, height: 844)
+ */
+public component Screen02_StyleGallery {
+  render div screen {
+    style extends phoneFrame
+
+    div iosStatus {
+      style extends statusBar
+      span time { text "9:41" }
+      span indicators {
+        style { fontSize: 12px; color: t.inkSecondary }
+        text "5G · 92%"
+      }
+    }
+
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        gap: t.s2
+        padding: 4px 16px 10px 16px
+        flexShrink: 0
+      }
+      button backDoodle(type: "button", aria-label: "Edit doodle") {
+        style extends doodleThumbBtn
+        div miniWrap {
+          style { width: 36px; height: 36px; borderRadius: 8px; overflow: hidden }
+          art.ArtDoodleThumb thumb()
+        }
+      }
+
+      button whisperPill(type: "button") {
+        style extends whisperButton
+        span seenText {
+          style {
+            whiteSpace: nowrap
+            overflow: hidden
+            textOverflow: ellipsis
+            fontWeight: 500
+          }
+          text "✦ Pine trees & seagull"
+        }
+        span editLabel {
+          style {
+            fontSize: 11px
+            color: t.inkSecondary
+            flexShrink: 0
+          }
+          text "Edit"
+        }
+      }
+
+      button favBtn(type: "button", aria-label: "Saved favorites") {
+        style extends iconButtonDark
+        text "♥ 2"
+      }
+    }
+
+    div subHeader {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: 2px 18px 10px 18px
+        flexShrink: 0
+      }
+      span title {
+        style {
+          fontSize: 22px
+          fontFamily: t.fontDisplay
+          letterSpacing: -0.01em
+          color: t.inkPrimary
+        }
+        text "Your sketch, four ways"
+      }
+      span liveStatus {
+        style {
+          fontSize: 11px
+          color: t.accentSageBright
+          fontWeight: 500
+        }
+        text "● Live"
+      }
+    }
+
+    div grid {
+      style {
+        flex: 1
+        minHeight: 0px
+        display: grid
+        gridTemplateColumns: 1fr 1fr
+        gridTemplateRows: 1fr 1fr
+        gap: t.s3
+        padding: 0px 16px
+        overflow: hidden
+      }
+
+      div cardWatercolor {
+        style {
+          position: relative
+          minHeight: 0px
+          borderRadius: t.radiusCard
+          overflow: hidden
+          borderStyle: solid
+          borderWidth: 1.5px
+          borderColor: t.accentGold
+          backgroundColor: t.bgSurface
+          display: flex
+          flexDirection: column
+        }
+        div media {
+          style { position: absolute; inset: 0px }
+          art.ArtWatercolorDuskCard art1()
+        }
+        div topRow {
+          style {
+            position: relative
+            zIndex: 2
+            display: flex
+            justifyContent: space-between
+            padding: 10px
+          }
+          span tag {
+            style {
+              padding: 4px 9px
+              borderRadius: t.radiusPill
+              backgroundColor: t.bgGlass
+              fontSize: 11px
+              fontWeight: 600
+              color: t.inkPrimary
+            }
+            text "Watercolor"
+          }
+          span heart {
+            style {
+              width: 26px
+              height: 26px
+              borderRadius: t.radiusPill
+              backgroundColor: t.bgGlass
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              fontSize: 12px
+              color: t.accentCoral
+            }
+            text "♥"
+          }
+        }
+        div cardSpacer { style { flex: 1 } }
+        div cardFoot {
+          style {
+            position: relative
+            zIndex: 2
+            padding: 10px
+            background: linear-gradient(180deg, rgba(14, 14, 17, 0) 0%, rgba(14, 14, 17, 0.84) 100%)
+          }
+          button moreBtn1(type: "button") {
+            style extends cardMoreBtn
+            text "More like this ↗"
+          }
+        }
+      }
+
+      div cardBrushwork {
+        style {
+          position: relative
+          borderRadius: t.radiusCard
+          overflow: hidden
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderGlass
+          backgroundColor: t.bgSurface
+          display: flex
+          flexDirection: column
+        }
+        div media {
+          style { position: absolute; inset: 0px }
+          art.ArtBrushworkImpasto art2()
+        }
+        div topRow {
+          style {
+            position: relative
+            zIndex: 2
+            display: flex
+            justifyContent: space-between
+            padding: 10px
+          }
+          span tag {
+            style {
+              padding: 4px 9px
+              borderRadius: t.radiusPill
+              backgroundColor: t.bgGlass
+              fontSize: 11px
+              fontWeight: 600
+              color: t.inkPrimary
+            }
+            text "Brushwork"
+          }
+        }
+        div cardSpacer { style { flex: 1 } }
+        div cardFoot {
+          style {
+            position: relative
+            zIndex: 2
+            padding: 10px
+            background: linear-gradient(180deg, rgba(14, 14, 17, 0) 0%, rgba(14, 14, 17, 0.82) 100%)
+          }
+          button moreBtn2(type: "button") {
+            style extends cardMoreBtn
+            text "More like this ↗"
+          }
+        }
+      }
+
+      div cardRiso {
+        style {
+          position: relative
+          borderRadius: t.radiusCard
+          overflow: hidden
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderGlass
+          backgroundColor: t.bgSurface
+          display: flex
+          flexDirection: column
+        }
+        div media {
+          style { position: absolute; inset: 0px }
+          art.ArtRisographPrint art3()
+        }
+        div topRow {
+          style {
+            position: relative
+            zIndex: 2
+            display: flex
+            justifyContent: space-between
+            padding: 10px
+          }
+          span tag {
+            style {
+              padding: 4px 9px
+              borderRadius: t.radiusPill
+              backgroundColor: t.bgGlass
+              fontSize: 11px
+              fontWeight: 600
+              color: t.inkPrimary
+            }
+            text "Risograph"
+          }
+        }
+        div cardSpacer { style { flex: 1 } }
+        div cardFoot {
+          style {
+            position: relative
+            zIndex: 2
+            padding: 10px
+            background: linear-gradient(180deg, rgba(14, 14, 17, 0) 0%, rgba(14, 14, 17, 0.82) 100%)
+          }
+          button moreBtn3(type: "button") {
+            style extends cardMoreBtn
+            text "More like this ↗"
+          }
+        }
+      }
+
+      div cardMarker {
+        style {
+          position: relative
+          borderRadius: t.radiusCard
+          overflow: hidden
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderGlass
+          backgroundColor: t.bgSurface
+          display: flex
+          flexDirection: column
+        }
+        div media {
+          style { position: absolute; inset: 0px }
+          art.ArtInkMarker art4()
+        }
+        div topRow {
+          style {
+            position: relative
+            zIndex: 2
+            display: flex
+            justifyContent: space-between
+            padding: 10px
+          }
+          span tag {
+            style {
+              padding: 4px 9px
+              borderRadius: t.radiusPill
+              backgroundColor: t.bgGlass
+              fontSize: 11px
+              fontWeight: 600
+              color: t.inkPrimary
+            }
+            text "Ink Marker"
+          }
+        }
+        div cardSpacer { style { flex: 1 } }
+        div cardFoot {
+          style {
+            position: relative
+            zIndex: 2
+            padding: 10px
+            background: linear-gradient(180deg, rgba(14, 14, 17, 0) 0%, rgba(14, 14, 17, 0.82) 100%)
+          }
+          button moreBtn4(type: "button") {
+            style extends cardMoreBtn
+            text "More like this ↗"
+          }
+        }
+      }
+    }
+
+    div bottomBar {
+      style {
+        padding: 14px 16px 4px 16px
+        display: flex
+        flexDirection: column
+        gap: t.s2
+        flexShrink: 0
+      }
+      div controls {
+        style {
+          display: flex
+          alignItems: center
+          gap: t.s2
+        }
+        button shuffleBtn(type: "button") {
+          style extends secondaryCtaDark
+          text "↻ Shuffle mediums"
+        }
+        button openPolishBtn(type: "button") {
+          style extends primaryCta
+          text "Polish →"
+        }
+      }
+      div homeBar { style extends homeIndicator }
+    }
+  }
+}
+
+/**
+ * 03 · Branch Tree ("More Like This") — Deepen within Watercolor.
+ * Compact lineage breadcrumb strip + 4 siblings + non-destructive backtracking.
+ * @frame(x: 900, y: 40, width: 390, height: 844)
+ */
+public component Screen03_BranchTree {
+  render div screen {
+    style extends phoneFrame
+
+    div iosStatus {
+      style extends statusBar
+      span time { text "9:41" }
+      span indicators {
+        style { fontSize: 12px; color: t.inkSecondary }
+        text "5G · 92%"
+      }
+    }
+
+    div lineageStrip {
+      style {
+        display: flex
+        alignItems: center
+        gap: 6px
+        padding: 4px 16px 10px 16px
+        flexShrink: 0
+      }
+      button crumbDoodle(type: "button") {
+        style extends crumbButton
+        text "Doodle"
+      }
+      span sep1 {
+        style { color: t.inkMuted; fontSize: 12px }
+        text "›"
+      }
+      button crumbMedium(type: "button") {
+        style extends crumbButton
+        text "Watercolor"
+      }
+      span sep2 {
+        style { color: t.inkMuted; fontSize: 12px }
+        text "›"
+      }
+      div crumbActive {
+        style {
+          minHeight: 44px
+          padding: 0px 14px
+          borderRadius: t.radiusPill
+          backgroundColor: t.accentGoldSoft
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.accentGold
+          color: t.accentGold
+          fontSize: 12px
+          fontWeight: 600
+          display: inline-flex
+          alignItems: center
+        }
+        text "Branch 2"
+      }
+    }
+
+    div branchHead {
+      style {
+        padding: 2px 18px 12px 18px
+        display: flex
+        justifyContent: space-between
+        alignItems: baseline
+        flexShrink: 0
+      }
+      span title {
+        style {
+          fontSize: 22px
+          fontFamily: t.fontDisplay
+          color: t.inkPrimary
+        }
+        text "More like Watercolor"
+      }
+      span depthNote {
+        style {
+          fontSize: 12px
+          color: t.inkSecondary
+        }
+        text "4 moods"
+      }
+    }
+
+    div grid {
+      style {
+        flex: 1
+        minHeight: 0px
+        display: grid
+        gridTemplateColumns: 1fr 1fr
+        gridTemplateRows: 1fr 1fr
+        gap: t.s3
+        padding: 0px 16px
+        overflow: hidden
+      }
+
+      div varDusk {
+        style {
+          position: relative
+          minHeight: 0px
+          borderRadius: t.radiusCard
+          overflow: hidden
+          borderStyle: solid
+          borderWidth: 2px
+          borderColor: t.accentGold
+          display: flex
+          flexDirection: column
+        }
+        div media { style { position: absolute; inset: 0px } art.ArtWatercolorDuskCard v1() }
+        div badgeRow {
+          style { position: relative; zIndex: 2; padding: 10px; display: flex; justifyContent: space-between }
+          span pill {
+            style { padding: 4px 9px; borderRadius: t.radiusPill; backgroundColor: t.accentGold; color: t.inkDark; fontSize: 11px; fontWeight: 700 }
+            text "Selected"
+          }
+          span heart {
+            style { width: 26px; height: 26px; borderRadius: t.radiusPill; backgroundColor: t.bgGlass; color: t.accentCoral; display: inline-flex; alignItems: center; justifyContent: center; fontSize: 12px }
+            text "♥"
+          }
+        }
+        div sp { style { flex: 1 } }
+        div cap {
+          style { position: relative; zIndex: 2; padding: 12px; background: linear-gradient(180deg, rgba(14, 14, 17, 0) 0%, rgba(14, 14, 17, 0.88) 100%) }
+          div name { style { fontSize: 14px; fontWeight: 600; color: t.inkPrimary } text "Golden Dusk" }
+          div desc { style { fontSize: 11px; color: t.inkSecondary; marginTop: 2px } text "Warm amber · calm drift" }
+        }
+      }
+
+      div varMorning {
+        style {
+          position: relative
+          minHeight: 0px
+          borderRadius: t.radiusCard
+          overflow: hidden
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderGlass
+          display: flex
+          flexDirection: column
+        }
+        div media { style { position: absolute; inset: 0px } art.ArtWatercolorMorning v2() }
+        div sp { style { flex: 1 } }
+        div cap {
+          style { position: relative; zIndex: 2; padding: 12px; background: linear-gradient(180deg, rgba(14, 14, 17, 0) 0%, rgba(14, 14, 17, 0.85) 100%) }
+          div name { style { fontSize: 14px; fontWeight: 600; color: t.inkPrimary } text "Misty Morning" }
+          div desc { style { fontSize: 11px; color: t.inkSecondary; marginTop: 2px } text "Jade fog · soft tide" }
+        }
+      }
+
+      div varStormy {
+        style {
+          position: relative
+          minHeight: 0px
+          borderRadius: t.radiusCard
+          overflow: hidden
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderGlass
+          display: flex
+          flexDirection: column
+        }
+        div media { style { position: absolute; inset: 0px } art.ArtWatercolorStormy v3() }
+        div sp { style { flex: 1 } }
+        div cap {
+          style { position: relative; zIndex: 2; padding: 12px; background: linear-gradient(180deg, rgba(14, 14, 17, 0) 0%, rgba(14, 14, 17, 0.85) 100%) }
+          div name { style { fontSize: 14px; fontWeight: 600; color: t.inkPrimary } text "Stormy Indigo" }
+          div desc { style { fontSize: 11px; color: t.inkSecondary; marginTop: 2px } text "Deep wash · brisk wind" }
+        }
+      }
+
+      div varRose {
+        style {
+          position: relative
+          minHeight: 0px
+          borderRadius: t.radiusCard
+          overflow: hidden
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderGlass
+          display: flex
+          flexDirection: column
+        }
+        div media { style { position: absolute; inset: 0px } art.ArtWatercolorRose v4() }
+        div sp { style { flex: 1 } }
+        div cap {
+          style { position: relative; zIndex: 2; padding: 12px; background: linear-gradient(180deg, rgba(14, 14, 17, 0) 0%, rgba(14, 14, 17, 0.85) 100%) }
+          div name { style { fontSize: 14px; fontWeight: 600; color: t.inkPrimary } text "Rose Tide" }
+          div desc { style { fontSize: 11px; color: t.inkSecondary; marginTop: 2px } text "Blush glow · gentle sway" }
+        }
+      }
+    }
+
+    div bottomBar {
+      style {
+        padding: 14px 16px 4px 16px
+        display: flex
+        flexDirection: column
+        gap: t.s2
+        flexShrink: 0
+      }
+      div controls {
+        style { display: flex; alignItems: center; gap: t.s2 }
+        button deeperBtn(type: "button") {
+          style extends secondaryCtaDark
+          text "✦ More like Dusk"
+        }
+        button polishBtn(type: "button") {
+          style extends primaryCta
+          text "Polish →"
+        }
+      }
+      div homeBar { style extends homeIndicator }
+    }
+  }
+}
+
+/**
+ * 04 · Polish — Point & Speak (Active Target Lock + Live Mic Transcript).
+ * Full-bleed living art, pulsing spatial reticle on Seagull, live voice pill.
+ * @frame(x: 1330, y: 40, width: 390, height: 844)
+ */
+public component Screen04_PolishTapAndSpeak {
+  render div screen {
+    style extends phoneFrame
+
+    div fullArt {
+      style { position: absolute; inset: 0px; zIndex: 0 }
+      art.ArtWatercolorDusk stage()
+    }
+
+    div scrim {
+      style {
+        position: absolute
+        inset: 0px
+        zIndex: 1
+        pointerEvents: none
+        background: linear-gradient(180deg, rgba(14, 14, 17, 0.56) 0%, rgba(14, 14, 17, 0) 22%, rgba(14, 14, 17, 0) 64%, rgba(14, 14, 17, 0.84) 100%)
+      }
+    }
+
+    div topOverlay {
+      style { position: relative; zIndex: 3; display: flex; flexDirection: column }
+      div iosStatus {
+        style extends statusBar
+        span time { text "9:41" }
+        span indicators { style { fontSize: 12px; opacity: 0.85 } text "5G · 92%" }
+      }
+      div topBar {
+        style { display: flex; alignItems: center; justifyContent: space-between; padding: 4px 16px }
+        button backBtn(type: "button", aria-label: "Back to tree") {
+          style extends iconButtonDark
+          text "‹ Tree"
+        }
+        div pieceTag {
+          style extends glassPill {
+            padding: 8px 14px
+            fontSize: 12px
+            fontWeight: 500
+            color: t.inkPrimary
+          }
+          text "Golden Dusk"
+        }
+        button pauseBtn(type: "button", aria-label: "Pause motion") {
+          style extends iconButtonDark
+          text "❚❚"
+        }
+      }
+    }
+
+    div targetAnchor {
+      style {
+        position: absolute
+        top: 234px
+        left: 188px
+        width: 176px
+        zIndex: 4
+        display: flex
+        flexDirection: column
+        alignItems: center
+        gap: t.s2
+      }
+      div pulseRingOuter {
+        style {
+          width: 84px
+          height: 84px
+          borderRadius: t.radiusPill
+          borderStyle: solid
+          borderWidth: 2px
+          borderColor: t.accentGold
+          backgroundColor: t.accentGoldSoft
+          display: flex
+          alignItems: center
+          justifyContent: center
+          boxShadow: "0 0 28px rgba(232, 181, 86, 0.45)"
+        }
+        div pulseRingInner {
+          style {
+            width: 56px
+            height: 56px
+            borderRadius: t.radiusPill
+            borderStyle: dashed
+            borderWidth: 1.5px
+            borderColor: t.inkPrimary
+          }
+        }
+      }
+      div pinChip {
+        style extends glassPill {
+          padding: 5px 12px
+          display: inline-flex
+          alignItems: center
+          gap: 6px
+          fontSize: 12px
+          fontWeight: 600
+          color: t.accentGold
+          whiteSpace: nowrap
+        }
+        text "◎ Seagull · Locked ×"
+      }
+    }
+
+    div spacer { style { flex: 1 } }
+
+    div bottomVoiceOverlay {
+      style {
+        position: relative
+        zIndex: 4
+        padding: 0px 18px 4px 18px
+        display: flex
+        flexDirection: column
+        gap: 14px
+      }
+
+      div transcriptCard {
+        style {
+          padding: 14px 16px
+          borderRadius: t.radiusCard
+          backgroundColor: t.bgGlass
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderGlass
+          backdropFilter: blur(18px)
+          display: flex
+          flexDirection: column
+          gap: 10px
+        }
+        div listeningHeader {
+          style { display: flex; alignItems: center; justifyContent: space-between }
+          div waveRow {
+            style { display: flex; alignItems: center; gap: 6px }
+            div liveDot {
+              style { width: 8px; height: 8px; borderRadius: t.radiusPill; backgroundColor: t.accentCoral }
+            }
+            span label {
+              style { fontSize: 11px; fontWeight: 600; letterSpacing: 0.04em; color: t.accentCoral }
+              text "LISTENING · SEAGULL"
+            }
+          }
+          div miniWave {
+            style { display: flex; alignItems: center; gap: 3px }
+            div b1 { style { width: 3px; height: 8px; borderRadius: 2px; backgroundColor: t.accentCoral } }
+            div b2 { style { width: 3px; height: 16px; borderRadius: 2px; backgroundColor: t.accentCoral } }
+            div b3 { style { width: 3px; height: 12px; borderRadius: 2px; backgroundColor: t.accentCoral } }
+            div b4 { style { width: 3px; height: 20px; borderRadius: 2px; backgroundColor: t.accentGold } }
+            div b5 { style { width: 3px; height: 10px; borderRadius: 2px; backgroundColor: t.accentCoral } }
+          }
+        }
+        p spokenText {
+          style {
+            margin: 0px
+            fontSize: 17px
+            lineHeight: 1.35
+            fontWeight: 500
+            color: t.inkPrimary
+          }
+          text "“Can you make the seagull bigger and slower?”"
+        }
+      }
+
+      div dockRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          padding: 0px 10px
+        }
+        button typeBtn(type: "button", aria-label: "Type instead") {
+          style extends iconButtonDark
+          text "⌨ Type"
+        }
+        button micActive(type: "button", aria-label: "Release to apply voice edit") {
+          style extends micOrbActive
+          text "●"
+        }
+        button cancelBtn(type: "button") {
+          style extends iconButtonDark
+          text "Cancel"
+        }
+      }
+
+      div homeBar { style extends homeIndicator }
+    }
+  }
+}
+
+/**
+ * 05 · Polish — Post-Edit Compare, Undo & Light Tactile Feel.
+ * Enlarged seagull preserved inside untouched dusk scene + Hold-to-Compare + quick chips.
+ * @frame(x: 1760, y: 40, width: 390, height: 844)
+ */
+public component Screen05_PolishCompare {
+  render div screen {
+    style extends phoneFrame
+
+    div fullArt {
+      style { position: absolute; inset: 0px; zIndex: 0 }
+      art.ArtWatercolorDuskLargeGull stageAfter()
+    }
+
+    div scrim {
+      style {
+        position: absolute
+        inset: 0px
+        zIndex: 1
+        pointerEvents: none
+        background: linear-gradient(180deg, rgba(14, 14, 17, 0.58) 0%, rgba(14, 14, 17, 0) 24%, rgba(14, 14, 17, 0) 64%, rgba(14, 14, 17, 0.86) 100%)
+      }
+    }
+
+    div topOverlay {
+      style { position: relative; zIndex: 3; display: flex; flexDirection: column; gap: 10px }
+      div iosStatus {
+        style extends statusBar
+        span time { text "9:41" }
+        span indicators { style { fontSize: 12px; opacity: 0.85 } text "5G · 92%" }
+      }
+      div topBar {
+        style { display: flex; alignItems: center; justifyContent: space-between; padding: 0px 16px }
+        div leftBtns {
+          style { display: flex; gap: t.s2 }
+          button undoEditBtn(type: "button", aria-label: "Undo last edit") {
+            style extends iconButtonDark
+            text "↶ Undo"
+          }
+          button compareBtn(type: "button") {
+            style extends iconButtonDark {
+              color: t.accentGold
+              borderColor: t.accentGold
+            }
+            text "◐ Compare"
+          }
+        }
+        button finishBtn(type: "button") {
+          style extends primaryCta {
+            minHeight: 44px
+            padding: 0px 18px
+            fontSize: 14px
+          }
+          text "Done"
+        }
+      }
+      div toastPill {
+        style extends glassPill {
+          alignSelf: center
+          padding: 7px 14px
+          fontSize: 12px
+          fontWeight: 500
+          color: t.accentSageBright
+        }
+        text "✓ Seagull enlarged · slower glide"
+      }
+    }
+
+    div spacer { style { flex: 1 } }
+
+    div bottomControls {
+      style {
+        position: relative
+        zIndex: 3
+        padding: 0px 16px 4px 16px
+        display: flex
+        flexDirection: column
+        gap: t.s3
+      }
+
+      div chipRow {
+        style { display: flex; gap: t.s2; overflow: hidden }
+        button c1(type: "button") {
+          style extends iconButtonDark { fontSize: 12px; padding: 0px 14px }
+          text "Warmer glow"
+        }
+        button c2(type: "button") {
+          style extends iconButtonDark { fontSize: 12px; padding: 0px 14px }
+          text "Softer mist"
+        }
+        button c3(type: "button") {
+          style extends iconButtonDark { fontSize: 12px; padding: 0px 14px }
+          text "Add 2nd bird"
+        }
+      }
+
+      div feelBar {
+        style {
+          padding: 12px 16px
+          borderRadius: t.radiusCard
+          backgroundColor: t.bgGlass
+          borderStyle: solid
+          borderWidth: 1px
+          borderColor: t.borderGlass
+          display: flex
+          alignItems: center
+          gap: t.s3
+        }
+        span speedLabel {
+          style { fontSize: 12px; fontWeight: 600; color: t.inkSecondary; flexShrink: 0 }
+          text "Motion"
+        }
+        div track {
+          style {
+            flex: 1
+            height: 4px
+            borderRadius: t.radiusPill
+            backgroundColor: t.borderGlass
+            position: relative
+          }
+          div fill {
+            style { width: 34%; height: 4px; borderRadius: t.radiusPill; backgroundColor: t.accentGold }
+          }
+        }
+        span speedVal {
+          style { fontSize: 12px; fontFamily: t.fontMono; color: t.inkPrimary; flexShrink: 0 }
+          text "0.4×"
+        }
+      }
+
+      div dockRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          padding: 0px 6px
+        }
+        button playToggle(type: "button", aria-label: "Pause or play") {
+          style extends iconButtonDark
+          text "❚❚"
+        }
+        button holdSpeakBtn(type: "button") {
+          style extends holdSpeakPill
+          text "🎙 Tap art & hold to speak"
+        }
+        button typeFallback(type: "button", aria-label: "Type tweak") {
+          style extends iconButtonDark
+          text "⌨"
+        }
+      }
+
+      div homeBar { style extends homeIndicator }
+    }
+  }
+}
+
+/**
+ * 06 · Finished Art Piece — Museum Admire & Keep Sheet.
+ * Clean full-bleed presentation, minimal lineage signature, save/share/re-enter.
+ * @frame(x: 2190, y: 40, width: 390, height: 844)
+ */
+public component Screen06_FinishedPiece {
+  render div screen {
+    style extends phoneFrame
+
+    div fullArt {
+      style { position: absolute; inset: 0px; zIndex: 0 }
+      art.ArtWatercolorDuskLargeGull finalStage()
+    }
+
+    div scrim {
+      style {
+        position: absolute
+        inset: 0px
+        zIndex: 1
+        pointerEvents: none
+        background: linear-gradient(180deg, rgba(14, 14, 17, 0.36) 0%, rgba(14, 14, 17, 0) 20%, rgba(14, 14, 17, 0) 58%, rgba(14, 14, 17, 0.92) 100%)
+      }
+    }
+
+    div topOverlay {
+      style { position: relative; zIndex: 3 }
+      div iosStatus {
+        style extends statusBar
+        span time { text "9:41" }
+        span indicators { style { fontSize: 12px; opacity: 0.85 } text "5G · 92%" }
+      }
+      div topActions {
+        style { display: flex; justifyContent: space-between; padding: 4px 16px }
+        button editAgainBtn(type: "button") {
+          style extends iconButtonDark
+          text "‹ Polish"
+        }
+        button admireBtn(type: "button") {
+          style extends iconButtonDark
+          text "⛶ Admire"
+        }
+      }
+    }
+
+    div spacer { style { flex: 1 } }
+
+    div finishSheet {
+      style {
+        position: relative
+        zIndex: 3
+        padding: 18px 18px 4px 18px
+        display: flex
+        flexDirection: column
+        gap: 14px
+      }
+      div titleBlock {
+        style { display: flex; alignItems: flex-end; justifyContent: space-between }
+        div leftText {
+          style { display: flex; flexDirection: column; gap: t.s1 }
+          h1 pieceTitle {
+            style {
+              margin: 0px
+              fontFamily: t.fontDisplay
+              fontSize: 30px
+              fontWeight: 400
+              letterSpacing: -0.01em
+              color: t.inkPrimary
+            }
+            text "Coastal Dusk"
+          }
+          span meta {
+            style { fontSize: 12px; color: t.inkSecondary }
+            text "Watercolor · From your doodle · 2 tweaks"
+          }
+        }
+        div doodleStamp {
+          style {
+            width: 44px
+            height: 44px
+            borderRadius: t.radiusSm
+            overflow: hidden
+            borderStyle: solid
+            borderWidth: 1.5px
+            borderColor: t.borderGlass
+            backgroundColor: t.bgPaper
+            flexShrink: 0
+          }
+          art.ArtDoodleThumb originStamp()
+        }
+      }
+
+      div primaryActions {
+        style { display: flex; gap: t.s2 }
+        button saveBtn(type: "button") {
+          style extends primaryCta {
+            flex: 1
+            backgroundColor: t.inkPrimary
+            color: t.inkDark
+          }
+          text "Save Still / Loop"
+        }
+        button shareBtn(type: "button") {
+          style extends primaryCta {
+            flex: 1
+          }
+          text "Share Live Art"
+        }
+      }
+
+      div secondaryRow {
+        style { display: flex; justifyContent: center }
+        button newDoodleBtn(type: "button") {
+          style extends ghostActionBtn
+          text "+ Start a new doodle"
+        }
+      }
+
+      div homeBar { style extends homeIndicator }
+    }
+  }
+}
