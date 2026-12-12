@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import SwiftUI
 import Testing
 @testable import DotworkPlayer
 
@@ -376,5 +377,90 @@ struct DotworkPortableGpuTests {
         #expect(throws: DotworkError.self) {
             _ = try DotworkBundle(data: Data(bytes))
         }
+    }
+
+    @Test("DotworkBundle decodes portableGpu initialSceneJSON and loads from DOTWORK_PREVIEW_RESOURCES_DIR, and DotworkView accepts Color roles/params")
+    @MainActor
+    func portableGpuSceneAndSwiftUiColorModifiers() throws {
+        let json: [String: Any] = [
+            "format": "dotwork.bundle",
+            "version": 1,
+            "runtimeClass": "portable-gpu",
+            "id": "custom/watercolor",
+            "title": "Watercolor Pigment Sim",
+            "portableGpu": [
+                "maxInstances": 64,
+                "strideBytes": 20,
+                "scene": [
+                    "tokens": ["accent": "#52ffd8", "surface": "#f5f0e6"],
+                    "nodes": [
+                        [
+                            "tag": "Paper",
+                            "args": ["tint": "#f5f0e6", "wetness": 0.72],
+                            "children": [
+                                ["tag": "Wash", "args": ["x": 0.5, "y": 0.5, "radius": 0.25, "color": "#52ffd8"]],
+                            ],
+                        ],
+                    ],
+                ],
+                "passes": [
+                    [
+                        "id": "wash",
+                        "metalMsl": WATERCOLOR_WASH_MSL,
+                        "blend": "premultiplied-alpha",
+                        "loadOp": "load",
+                        "isFinalPresent": false,
+                        "feedbackFormat": "rgba16float",
+                    ],
+                    [
+                        "id": "present",
+                        "metalMsl": PRESENT_SRGB_MSL,
+                        "blend": "none",
+                        "loadOp": "clear",
+                        "isFinalPresent": true,
+                    ],
+                ],
+            ],
+            "scripts": [
+                [
+                    "role": "gpu-engine",
+                    "path": "engine.js",
+                    "source": "var __dotworkGpuEngine = { update: function(s, doc, dt, ctx) { return doc.byTag('Wash').length; } };",
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dotwork-preview-res-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try data.write(to: tmpDir.appendingPathComponent("lagoon.dotwork"))
+
+        setenv("DOTWORK_PREVIEW_RESOURCES_DIR", tmpDir.path, 1)
+        defer { unsetenv("DOTWORK_PREVIEW_RESOURCES_DIR") }
+
+        let loaded = try DotworkBundle.named("lagoon")
+        #expect(loaded.kind == .portableGpu)
+        let spec = try #require(loaded.portableGpuSpec)
+        let sceneData = try #require(spec.initialSceneJSON)
+        let sceneStr = try #require(String(data: sceneData, encoding: .utf8))
+        #expect(sceneStr.contains("Paper"))
+        #expect(sceneStr.contains("#52ffd8"))
+
+        // Verify the embedded scene nodes drive the JSC host directly.
+        let host = try DotworkGpuScriptHost(scriptSource: spec.scriptSource, maxInstances: 64, strideBytes: 20)
+        let stepped = try #require(host.stepSync(docJSON: sceneStr, width: 128, height: 128))
+        #expect(stepped.instanceCount == 1)
+
+        // Verify SwiftUI DotworkView accepts SwiftUI Color tokens directly for roles & params.
+        let view = DotworkView("lagoon")
+            .role("accent", Color.mint)
+            .role("ground", "#0b1020")
+            .param("tint", Color.orange)
+            .playing(true)
+            .driver("storyboard", 0.5)
+            .scene("main")
+            .calm(false)
+        _ = view.body
     }
 }

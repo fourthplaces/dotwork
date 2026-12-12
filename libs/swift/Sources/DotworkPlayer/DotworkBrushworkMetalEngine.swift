@@ -18,10 +18,85 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         public let sceneName: String
     }
 
+    public struct EntityBounds: Sendable, Equatable {
+        public let entityIndex: Int
+        public let entityId: String
+        public let visible: Bool
+        public let minX: Float
+        public let minY: Float
+        public let maxX: Float
+        public let maxY: Float
+        public let depth: Float
+        public let presence: Float
+
+        public init(
+            entityIndex: Int,
+            entityId: String,
+            visible: Bool,
+            minX: Float,
+            minY: Float,
+            maxX: Float,
+            maxY: Float,
+            depth: Float,
+            presence: Float
+        ) {
+            self.entityIndex = entityIndex
+            self.entityId = entityId
+            self.visible = visible
+            self.minX = minX
+            self.minY = minY
+            self.maxX = maxX
+            self.maxY = maxY
+            self.depth = depth
+            self.presence = presence
+        }
+
+        public var width: Float { max(0, maxX - minX) }
+        public var height: Float { max(0, maxY - minY) }
+        public var area: Float { width * height }
+    }
+
+    /// Allocation-free flat bounds value matching `DotworkBrushworkEntityBounds` (zero `String` copies).
+    public struct RawEntityBounds: Sendable, Equatable {
+        public let entityIndex: Int
+        public let visible: Bool
+        public let minX: Float
+        public let minY: Float
+        public let maxX: Float
+        public let maxY: Float
+        public let depth: Float
+        public let presence: Float
+
+        public init(
+            entityIndex: Int,
+            visible: Bool,
+            minX: Float,
+            minY: Float,
+            maxX: Float,
+            maxY: Float,
+            depth: Float,
+            presence: Float
+        ) {
+            self.entityIndex = entityIndex
+            self.visible = visible
+            self.minX = minX
+            self.minY = minY
+            self.maxX = maxX
+            self.maxY = maxY
+            self.depth = depth
+            self.presence = presence
+        }
+
+        public var width: Float { max(0, maxX - minX) }
+        public var height: Float { max(0, maxY - minY) }
+        public var area: Float { width * height }
+    }
+
     private let lock = NSLock()
     private var handle: OpaquePointer?
 
     public let sceneNames: [String]
+    public let entityIds: [String]
     public let totalPaintingDots: Int
 
     private static func lastErrorMessage() -> String {
@@ -52,6 +127,14 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         } else {
             self.sceneNames = []
         }
+
+        if let cEntities = dotwork_brushwork_entities_json(created) {
+            defer { dotwork_player_string_free(cEntities) }
+            let jsonStr = String(cString: cEntities)
+            self.entityIds = (try? JSONDecoder().decode([String].self, from: Data(jsonStr.utf8))) ?? []
+        } else {
+            self.entityIds = []
+        }
     }
 
     deinit {
@@ -67,6 +150,104 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         defer { lock.unlock() }
         guard let h = handle else { return }
         dotwork_brushwork_set_pointer(h, x, y, active, down)
+    }
+
+    /// Copies same-frame evaluated viewport-pixel bounds into a pre-reserved reusable buffer with
+    /// zero heap allocations and zero `String` copies at 120Hz steady state.
+    public func copyLatestRawEntityBounds(into buffer: inout [RawEntityBounds]) {
+        lock.lock()
+        defer { lock.unlock() }
+        buffer.removeAll(keepingCapacity: true)
+        guard let h = handle else { return }
+        var count: Int = 0
+        guard let ptr = dotwork_brushwork_entity_bounds_ptr(h, &count), count > 0 else {
+            return
+        }
+        if buffer.capacity < count {
+            buffer.reserveCapacity(count)
+        }
+        let buf = UnsafeBufferPointer(start: ptr, count: count)
+        for item in buf {
+            buffer.append(
+                RawEntityBounds(
+                    entityIndex: Int(item.entity_index),
+                    visible: item.visible != 0,
+                    minX: item.min_x,
+                    minY: item.min_y,
+                    maxX: item.max_x,
+                    maxY: item.max_y,
+                    depth: item.depth,
+                    presence: item.presence
+                )
+            )
+        }
+    }
+
+    /// Reads the same-frame evaluated viewport-pixel bounds for all entities from the latest `step`
+    /// via zero-copy C-ABI pointer traversal.
+    public func latestEntityBounds() -> [EntityBounds] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return [] }
+        var count: Int = 0
+        guard let ptr = dotwork_brushwork_entity_bounds_ptr(h, &count), count > 0 else {
+            return []
+        }
+        let buf = UnsafeBufferPointer(start: ptr, count: count)
+        var result: [EntityBounds] = []
+        result.reserveCapacity(count)
+        for item in buf {
+            let idx = Int(item.entity_index)
+            let eid = (idx >= 0 && idx < entityIds.count) ? entityIds[idx] : "entity-\(idx)"
+            result.append(
+                EntityBounds(
+                    entityIndex: idx,
+                    entityId: eid,
+                    visible: item.visible != 0,
+                    minX: item.min_x,
+                    minY: item.min_y,
+                    maxX: item.max_x,
+                    maxY: item.max_y,
+                    depth: item.depth,
+                    presence: item.presence
+                )
+            )
+        }
+        return result
+    }
+
+    /// Applies a reversible temporary per-entity parameter override (zero heap allocations, non-destructive).
+    @discardableResult
+    public func setEntityOverride(
+        entityId: String,
+        scale: Float = 1.0,
+        alpha: Float = 1.0,
+        offsetX: Float = 0.0,
+        offsetY: Float = 0.0
+    ) -> Bool {
+        guard let idx = entityIds.firstIndex(of: entityId) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return false }
+        return dotwork_brushwork_set_entity_override(h, idx, scale, alpha, offsetX, offsetY) == 0
+    }
+
+    /// Clears a temporary per-entity override, immediately restoring authored scene values.
+    @discardableResult
+    public func clearEntityOverride(entityId: String) -> Bool {
+        guard let idx = entityIds.firstIndex(of: entityId) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return false }
+        return dotwork_brushwork_clear_entity_override(h, idx) == 0
+    }
+
+    /// Clears all active temporary per-entity overrides.
+    public func clearAllEntityOverrides() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return }
+        dotwork_brushwork_clear_all_entity_overrides(h)
     }
 
     /// Zero-copy hot-path frame evaluation: steps the shared Rust engine and exposes its packed
@@ -92,7 +273,7 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         defer { lock.unlock() }
 
         guard let h = handle else {
-            var zeroParams = [Float](repeating: 0, count: 8)
+            let zeroParams = [Float](repeating: 0, count: 8)
             return try zeroParams.withUnsafeBytes { pRaw in
                 try body(UnsafeRawBufferPointer(start: nil, count: 0), 0, pRaw, 0, "")
             }
@@ -137,7 +318,7 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         }
 
         guard rc == 0 else {
-            var zeroParams = [Float](repeating: 0, count: 8)
+            let zeroParams = [Float](repeating: 0, count: 8)
             return try zeroParams.withUnsafeBytes { pRaw in
                 try body(UnsafeRawBufferPointer(start: nil, count: 0), 0, pRaw, 0, "")
             }

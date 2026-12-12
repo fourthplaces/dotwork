@@ -1175,6 +1175,7 @@ dependencies = [
  "paperclip-native",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

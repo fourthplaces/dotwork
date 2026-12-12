@@ -1174,8 +1174,7 @@ test('HtmlInteractionHost.hitTestBox inverse-transforms all 4 corners for a 45-d
   mountEl.style.transform = `matrix(${s}, ${s}, ${-s}, ${s}, 0, 0)`;
   rootEl.appendChild(mountEl);
 
-  let receivedChildStart: { x: number; y: number } | null = null;
-  let receivedChildCurrent: { x: number; y: number } | null = null;
+  let captured: { start: { x: number; y: number }; current: { x: number; y: number } } | null = null;
 
   const fakeChildMount = {
     virtId: 'mount_rot',
@@ -1184,8 +1183,7 @@ test('HtmlInteractionHost.hitTestBox inverse-transforms all 4 corners for a 45-d
     host: {
       interaction: {
         async hitTestBox(req: { requestId: number; start: { x: number; y: number }; current: { x: number; y: number } }) {
-          receivedChildStart = req.start;
-          receivedChildCurrent = req.current;
+          captured = { start: req.start, current: req.current };
           return {
             requestId: req.requestId,
             revision: 1,
@@ -1228,6 +1226,7 @@ test('HtmlInteractionHost.hitTestBox inverse-transforms all 4 corners for a 45-d
 
   // Square marquee whose two opposite corners (100,100) and (200,200) lie on the exact 45° diagonal.
   // Inverse-transforming only 2 corners collapses height to 0; inverse-transforming all 4 corners yields a ~141x141 AABB!
+  assert.ok(interaction.hitTestBox, 'interaction.hitTestBox should exist');
   const res = await interaction.hitTestBox({
     requestId: 7,
     surfaceId: 'main',
@@ -1235,9 +1234,10 @@ test('HtmlInteractionHost.hitTestBox inverse-transforms all 4 corners for a 45-d
     current: { x: 200, y: 200 },
   });
 
-  assert.ok(receivedChildStart && receivedChildCurrent, 'child mount hitTestBox should be called');
-  const childW = Math.abs(receivedChildCurrent!.x - receivedChildStart!.x);
-  const childH = Math.abs(receivedChildCurrent!.y - receivedChildStart!.y);
+  assert.ok(captured !== null, 'child mount hitTestBox should be called');
+  const box = captured as { start: { x: number; y: number }; current: { x: number; y: number } };
+  const childW = Math.abs(box.current.x - box.start.x);
+  const childH = Math.abs(box.current.y - box.start.y);
   assert.ok(childW > 130, `expected non-collapsed rotated marquee width (~141), got ${childW}`);
   assert.ok(childH > 130, `expected non-collapsed rotated marquee height (~141), got ${childH}`);
   assert.equal(res.targets.length, 1);

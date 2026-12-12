@@ -9,6 +9,12 @@ pub struct EscapeContext {
     #[serde(default)]
     pub active_gesture: bool,
     #[serde(default)]
+    pub shortcuts_open: bool,
+    #[serde(default)]
+    pub history_active: bool,
+    #[serde(default)]
+    pub history_prepared: bool,
+    #[serde(default)]
     pub modal_doodle: bool,
     #[serde(default)]
     pub modal_new_project: bool,
@@ -67,6 +73,9 @@ pub enum SelectionUnwindAction {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum EscapeDecision {
     CancelActiveGesture,
+    CloseShortcutsModal,
+    DismissHistoryPrepared,
+    ExitHistoryMode,
     CloseBlockingModal,
     ExitCommentPlacement,
     ExitPreviewMode,
@@ -124,6 +133,16 @@ pub fn decide_selection_unwind(ctx: &EscapeContext) -> SelectionUnwindAction {
 pub fn decide_escape(ctx: &EscapeContext) -> EscapeDecision {
     if ctx.active_gesture {
         return EscapeDecision::CancelActiveGesture;
+    }
+    if ctx.shortcuts_open {
+        return EscapeDecision::CloseShortcutsModal;
+    }
+    if ctx.history_active {
+        return if ctx.history_prepared {
+            EscapeDecision::DismissHistoryPrepared
+        } else {
+            EscapeDecision::ExitHistoryMode
+        };
     }
     if ctx.modal_doodle || ctx.modal_new_project {
         return EscapeDecision::CloseBlockingModal;

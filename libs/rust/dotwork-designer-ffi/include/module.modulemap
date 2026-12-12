@@ -1,0 +1,4 @@
+module CDotworkDesignerFFI {
+    header "dotwork_designer_ffi.h"
+    export *
+}

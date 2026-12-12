@@ -39,8 +39,9 @@ pub use error::{Diagnostic, ShaderError, SpiceNameProblem};
 pub use ident::{metal_identifier, wgsl_member_name};
 pub use manifest::{InputView, ModuleView, ParamView, TargetView};
 pub use portable_gpu::{
-    compile_brushwork_portable_gpu, compile_instance_layout, compile_portable_gpu_engine_dir,
-    compile_portable_gpu_pass, validate_portable_gpu_wgsl,
+    attach_portable_gpu_scene, compile_brushwork_portable_gpu, compile_instance_layout,
+    compile_portable_gpu_engine_dir, compile_portable_gpu_engine_files, compile_portable_gpu_pass,
+    validate_portable_gpu_wgsl,
     BRUSHWORK_MAX_INSTANCES, BRUSHWORK_PRESENT_WGSL, BRUSHWORK_STROKES_WGSL,
     CompiledInstanceAttribute, CompiledInstanceLayout, CompiledPortableGpuPass, InstanceFieldSpec,
     InstanceFormat, PortableAssetTextureSpec, PortableBlendMode, PortableGpuDiagnostic,

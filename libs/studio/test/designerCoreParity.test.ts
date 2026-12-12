@@ -6,16 +6,35 @@ import { initialState, type DotworkState } from '../src/app/state.ts';
 import { rootReducer } from '../src/app/reducer.ts';
 import type { DotworkEvent } from '../src/app/events.ts';
 import {
+  createInitialEditSessionState,
   decideEscapeCore,
+  formatShortcutLabelCore,
+  searchQuickFindCore,
+  transitionEditSessionCore,
+  transitionKeymapCore,
   transitionSelectionCore,
   transitionToolCore,
   validateHitFenceCore,
+  type CoreCommandBindingDescriptor,
+  type CoreCommandEnv,
+  type CoreKeymapEvent,
+  type CoreQuickFindItem,
   type CoreSelectionContext,
   type CoreSelectionEvent,
+  type EditSessionEvent,
   type EscapeContext,
   type EscapeDecision,
   type HitFence,
 } from '../src/app/designerCore.ts';
+import {
+  initialExplorationUiState,
+  reduceExplorationUiState,
+  selectActiveChatControls,
+  selectBuildStartRequest,
+  selectCandidateHasPendingUpgrade,
+  selectFocusedCandidate,
+  type ExplorationUiEvent,
+} from '../src/domains/exploration/index.ts';
 import { initialSelectionState } from '../src/domains/selection/state.ts';
 import type { CanvasToolEvent, CanvasToolState } from '@dotwork/stage-protocol';
 
@@ -231,8 +250,203 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
     // Verify 100 camera pan ticks preserve exact selection object identity
     const selBefore = s.selection;
     for (let i = 0; i < 100; i += 1) {
-      s = dispatch(s, { type: 'ui/canvasPanned', delta: { x: 2, y: -1 } });
+      s = dispatch(s, {
+        type: 'ui/canvasPanned',
+        delta: { x: 2, y: -1 },
+        mousePosition: { x: 400, y: 300 },
+        metaKey: false,
+        ctrlKey: false,
+      });
     }
     assert.equal(s.selection, selBefore, '100 camera ticks must preserve selection reference identity');
+  });
+
+  it('Phase 2A: replays all shared JSON edit_session fixtures via WASM with exact transaction & rollback semantics', () => {
+    const file = JSON.parse(
+      fs.readFileSync(new URL('edit_session.json', FIXTURES_DIR), 'utf8'),
+    ) as {
+      traces: Array<{
+        name: string;
+        steps: Array<{
+          event: EditSessionEvent;
+          expectActiveEditId: string | null;
+          expectDirty?: boolean;
+          expectEffectKinds: string[];
+        }>;
+      }>;
+    };
+
+    for (const trace of file.traces) {
+      let state = createInitialEditSessionState();
+      for (let i = 0; i < trace.steps.length; i += 1) {
+        const step = trace.steps[i]!;
+        const res = transitionEditSessionCore(state, step.event);
+        state = res.state;
+        assert.equal(
+          state.active?.editId ?? null,
+          step.expectActiveEditId,
+          `edit trace '${trace.name}'[${i}] active editId mismatch`,
+        );
+        if (step.expectDirty !== undefined) {
+          assert.equal(state.active?.dirty, step.expectDirty, `edit trace '${trace.name}'[${i}] dirty mismatch`);
+        }
+        assert.deepEqual(
+          res.effects.map((e) => e.kind),
+          step.expectEffectKinds,
+          `edit trace '${trace.name}'[${i}] effects mismatch`,
+        );
+      }
+    }
+  });
+
+  it('Phase 2B: replays all shared JSON commands_and_quickfind fixtures via WASM with 100% parity', () => {
+    const file = JSON.parse(
+      fs.readFileSync(new URL('commands_and_quickfind.json', FIXTURES_DIR), 'utf8'),
+    ) as {
+      formatCases: Array<{ shortcut: string; isMac: boolean; hold: boolean; expected: string }>;
+      commands: CoreCommandBindingDescriptor[];
+      keymapTraces: Array<{
+        name: string;
+        steps: Array<{
+          env: CoreCommandEnv;
+          event: CoreKeymapEvent;
+          expectDecisionKind: string;
+          expectCommandId?: string;
+          expectActiveHolds: string[];
+        }>;
+      }>;
+      quickFindItems: CoreQuickFindItem[];
+      quickFindQueries: Array<{
+        query: string;
+        expectTopId: string;
+        expectCount?: number;
+        expectMinCount?: number;
+      }>;
+    };
+
+    for (const fc of file.formatCases) {
+      assert.equal(formatShortcutLabelCore(fc.shortcut, fc.isMac, fc.hold), fc.expected);
+    }
+
+    for (const trace of file.keymapTraces) {
+      let holds: string[] = [];
+      for (let i = 0; i < trace.steps.length; i += 1) {
+        const step = trace.steps[i]!;
+        const res = transitionKeymapCore(holds, file.commands, step.env, step.event);
+        holds = res.activeHolds;
+        assert.equal(res.decision.kind, step.expectDecisionKind, `keymap '${trace.name}'[${i}]`);
+        if (step.expectCommandId !== undefined) {
+          assert.equal((res.decision as { commandId?: string }).commandId, step.expectCommandId);
+        }
+        assert.deepEqual(holds, step.expectActiveHolds);
+      }
+    }
+
+    for (const q of file.quickFindQueries) {
+      const hits = searchQuickFindCore(file.quickFindItems, q.query);
+      assert.ok(hits.length > 0, `quickfind '${q.query}' returned no results`);
+      assert.equal(hits[0]!.id, q.expectTopId, `quickfind '${q.query}' top hit mismatch`);
+      if (q.expectCount !== undefined) {
+        assert.equal(hits.length, q.expectCount);
+      }
+      if (q.expectMinCount !== undefined) {
+        assert.ok(hits.length >= q.expectMinCount);
+      }
+    }
+  });
+
+  it('Creative Exploration: replays shared JSON exploration_session fixtures via WASM with 100% Rust parity and < 1ms p95', () => {
+    const file = JSON.parse(
+      fs.readFileSync(new URL('exploration_session.json', FIXTURES_DIR), 'utf8'),
+    ) as {
+      traces: Array<{
+        name: string;
+        steps: Array<{
+          event: ExplorationUiEvent;
+          expectSelectedTargetId?: string;
+          expectActiveGeneration?: number;
+          expectSlot0Status?: string;
+          expectFocusedRevision?: number;
+          expectPendingUpgrade?: boolean;
+          expectLiveControlIds?: string[];
+          expectRerollControlIds?: string[];
+          buildRequestOptions?: Record<string, unknown>;
+          expectRequestLockCheckpoint?: string;
+          expectRequestRerollControlKeys?: string[];
+          expectRequestInterpretationOverride?: string;
+        }>;
+      }>;
+    };
+
+    const timingsMs: number[] = [];
+    for (const trace of file.traces) {
+      let state = structuredClone(initialExplorationUiState);
+      for (let i = 0; i < trace.steps.length; i += 1) {
+        const step = trace.steps[i]!;
+        const t0 = performance.now();
+        state = reduceExplorationUiState(state, step.event);
+        timingsMs.push(performance.now() - t0);
+
+        if (step.expectSelectedTargetId !== undefined) {
+          assert.equal(state.selectedTargetId, step.expectSelectedTargetId);
+        }
+        if (step.expectActiveGeneration !== undefined) {
+          assert.equal(state.activeGeneration, step.expectActiveGeneration);
+        }
+        if (step.expectSlot0Status !== undefined) {
+          assert.equal(state.slots[0]?.status, step.expectSlot0Status);
+        }
+        if (step.expectFocusedRevision !== undefined) {
+          assert.equal(selectFocusedCandidate(state)?.revision, step.expectFocusedRevision);
+        }
+        if (step.expectPendingUpgrade !== undefined) {
+          assert.equal(
+            selectCandidateHasPendingUpgrade(state, state.focusedCandidateId!),
+            step.expectPendingUpgrade,
+          );
+        }
+        if (step.expectLiveControlIds !== undefined) {
+          assert.deepEqual(
+            selectActiveChatControls(state).live.map((c) => c.id),
+            step.expectLiveControlIds,
+          );
+        }
+        if (step.expectRerollControlIds !== undefined) {
+          assert.deepEqual(
+            selectActiveChatControls(state).reroll.map((c) => c.id),
+            step.expectRerollControlIds,
+          );
+        }
+        if (step.buildRequestOptions) {
+          const req = selectBuildStartRequest(state, step.buildRequestOptions as never);
+          assert.ok(req);
+          if (step.expectRequestLockCheckpoint !== undefined) {
+            assert.equal(req.steering?.lockCheckpoint, step.expectRequestLockCheckpoint);
+          }
+          if (step.expectRequestRerollControlKeys !== undefined) {
+            assert.deepEqual(Object.keys(req.controls ?? {}), step.expectRequestRerollControlKeys);
+          }
+          if (step.expectRequestInterpretationOverride !== undefined) {
+            assert.equal(req.interpretationOverride, step.expectRequestInterpretationOverride);
+          }
+        }
+      }
+    }
+
+    // Warm micro-benchmark for snappy UI responsiveness (< 1 ms p95)
+    let benchState = structuredClone(initialExplorationUiState);
+    const benchTimings: number[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      const t0 = performance.now();
+      benchState = reduceExplorationUiState(benchState, {
+        type: 'exploration/controlChanged',
+        controlId: 'turntableSpeed',
+        value: (i % 20) * 0.1,
+      });
+      benchTimings.push(performance.now() - t0);
+    }
+    benchTimings.sort((a, b) => a - b);
+    const p95 = benchTimings[Math.floor(benchTimings.length * 0.95)]!;
+    assert.ok(p95 < 1.0, `expected exploration WASM p95 < 1.0ms, got ${p95.toFixed(4)}ms`);
   });
 });

@@ -181,6 +181,47 @@ pub async fn render_native_snapshot(
                 .map(str::trim)
                 .unwrap_or("auto")
                 .to_ascii_lowercase();
+            let mut asset_files = req.asset_files;
+            let mut seen_assets: std::collections::BTreeSet<String> =
+                asset_files.iter().map(|(k, _)| k.clone()).collect();
+            if let Some(mounted) = req.payload.get("mountedArtifacts").and_then(Value::as_object) {
+                use base64::Engine as _;
+                for art in mounted.values() {
+                    let Some(payload) = art.get("payload").and_then(Value::as_object) else {
+                        continue;
+                    };
+                    if let Some(lottie_obj) = payload.get("lottieBaked").and_then(Value::as_object) {
+                        if let (Some(filename), Some(json_str)) = (
+                            lottie_obj.get("filename").and_then(Value::as_str),
+                            lottie_obj.get("jsonString").and_then(Value::as_str),
+                        ) {
+                            if !filename.contains('/')
+                                && !filename.contains("..")
+                                && filename.ends_with(".json")
+                                && seen_assets.insert(filename.to_string())
+                            {
+                                asset_files.push((filename.to_string(), json_str.as_bytes().to_vec()));
+                            }
+                        }
+                    }
+                    if let Some(bundle_obj) = payload.get("appleBundle").and_then(Value::as_object) {
+                        if let (Some(filename), Some(b64)) = (
+                            bundle_obj.get("filename").and_then(Value::as_str),
+                            bundle_obj.get("bundleBase64").and_then(Value::as_str),
+                        ) {
+                            if !filename.contains('/')
+                                && !filename.contains("..")
+                                && filename.ends_with(".dotwork")
+                                && seen_assets.insert(filename.to_string())
+                            {
+                                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                                    asset_files.push((filename.to_string(), bytes));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let native_req = NativePreviewRequest {
                 instrumented_swift,
                 component,
@@ -190,7 +231,7 @@ pub async fn render_native_snapshot(
                 scale: req.scale,
                 color_scheme: req.color_scheme,
                 companion_sources,
-                asset_files: req.asset_files,
+                asset_files,
             };
 
             // Run ALL simulator probing & native compilation strictly on a blocking worker thread.

@@ -350,8 +350,7 @@ fn apply_batch_selection(
     let next_entity_id = merged.first().cloned();
     let unchanged = sel.entity_ids == merged
         && sel.entity_id == next_entity_id
-        && sel.selected_ref.as_ref().map(|r| r.runtime_id.as_str())
-            == next_ref.as_ref().map(|r| r.runtime_id.as_str())
+        && sel.selected_ref == next_ref
         && sel.pin_id.is_none()
         && sel.draft_pin.is_none();
     if unchanged {

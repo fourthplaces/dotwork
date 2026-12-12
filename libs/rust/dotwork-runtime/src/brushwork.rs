@@ -83,8 +83,46 @@ struct EntityForm {
 
 #[derive(Debug, Clone)]
 struct EntityDef {
+    id: String,
     brush_scale: f32,
     forms: Vec<EntityForm>,
+}
+
+/// Same-frame evaluated viewport-pixel bounding box for one Brushwork entity.
+/// Layout is `#[repr(C)]` for zero-copy FFI transfer into Apple Metal / SwiftUI overlays.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BrushworkEntityBounds {
+    pub entity_index: u32,
+    pub visible: u32,
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+    pub depth: f32,
+    pub presence: f32,
+}
+
+/// Reversible temporary per-entity parameter override for live 120Hz authoring preview/cancel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BrushworkEntityOverride {
+    active: bool,
+    scale_mul: f32,
+    alpha_mul: f32,
+    offset_x: f32,
+    offset_y: f32,
+}
+
+impl Default for BrushworkEntityOverride {
+    fn default() -> Self {
+        Self {
+            active: false,
+            scale_mul: 1.0,
+            alpha_mul: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -156,6 +194,8 @@ pub struct BrushworkEngine {
     instance_count: usize,
     params_f32: [f32; BRUSHWORK_PARAMS_F32_COUNT],
     active_scene_index: usize,
+    entity_bounds: Vec<BrushworkEntityBounds>,
+    entity_overrides: Vec<BrushworkEntityOverride>,
 }
 
 impl BrushworkEngine {
@@ -430,6 +470,7 @@ impl BrushworkEngine {
                 entity_names.push(eid.as_str());
                 entity_form_maps.push((form_names, default_form_idx));
                 entities.push(EntityDef {
+                    id: eid.clone(),
                     brush_scale: brush,
                     forms,
                 });
@@ -521,7 +562,68 @@ impl BrushworkEngine {
             instance_count: 0,
             params_f32: initial_params,
             active_scene_index: 0,
+            entity_bounds: (0..entity_count)
+                .map(|idx| BrushworkEntityBounds {
+                    entity_index: idx as u32,
+                    ..BrushworkEntityBounds::default()
+                })
+                .collect(),
+            entity_overrides: vec![BrushworkEntityOverride::default(); entity_count],
         })
+    }
+
+    /// Stable entity IDs declared by the loaded Brushwork book, indexed by `entity_index`.
+    pub fn entity_ids(&self) -> Vec<&str> {
+        self.entities.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    /// Same-frame evaluated viewport-pixel bounds for every entity from the latest [`Self::step`].
+    pub fn entity_bounds(&self) -> &[BrushworkEntityBounds] {
+        &self.entity_bounds
+    }
+
+    /// Applies a reversible temporary override to `entity_index` without mutating authored scenes.
+    pub fn set_entity_override(
+        &mut self,
+        entity_index: usize,
+        scale_mul: f32,
+        alpha_mul: f32,
+        offset_x: f32,
+        offset_y: f32,
+    ) -> bool {
+        let Some(slot) = self.entity_overrides.get_mut(entity_index) else {
+            return false;
+        };
+        slot.active = true;
+        slot.scale_mul = if scale_mul.is_finite() {
+            scale_mul.clamp(0.05, 8.0)
+        } else {
+            1.0
+        };
+        slot.alpha_mul = if alpha_mul.is_finite() {
+            alpha_mul.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        slot.offset_x = if offset_x.is_finite() { offset_x } else { 0.0 };
+        slot.offset_y = if offset_y.is_finite() { offset_y } else { 0.0 };
+        true
+    }
+
+    /// Clears a temporary override for `entity_index`, restoring authored scene values immediately.
+    pub fn clear_entity_override(&mut self, entity_index: usize) -> bool {
+        let Some(slot) = self.entity_overrides.get_mut(entity_index) else {
+            return false;
+        };
+        *slot = BrushworkEntityOverride::default();
+        true
+    }
+
+    /// Clears all active temporary entity overrides.
+    pub fn clear_all_entity_overrides(&mut self) {
+        for slot in &mut self.entity_overrides {
+            *slot = BrushworkEntityOverride::default();
+        }
     }
 
     /// Scene names declared by the loaded Brushwork book, in order.
@@ -635,6 +737,18 @@ impl BrushworkEngine {
 
         self.instance_bytes.clear();
         self.instance_count = 0;
+        for (idx, b) in self.entity_bounds.iter_mut().enumerate() {
+            *b = BrushworkEntityBounds {
+                entity_index: idx as u32,
+                visible: 0,
+                min_x: 0.0,
+                min_y: 0.0,
+                max_x: 0.0,
+                max_y: 0.0,
+                depth: 0.0,
+                presence: 0.0,
+            };
+        }
 
         if self.scenes.is_empty() {
             self.params_f32 = pack_params(self.default_ground);
@@ -763,7 +877,7 @@ impl BrushworkEngine {
             let ha = self.scratch_hold_a[e_idx].map(|i| self.scenes[idx_a].holds[i]);
             let hb = self.scratch_hold_b[e_idx].map(|i| self.scenes[idx_b].holds[i]);
 
-            let (presence, at_x, at_y, size, depth, form_idx, morph_arc) = match (ha, hb) {
+            let (mut presence, mut at_x, mut at_y, mut size, depth, form_idx, morph_arc) = match (ha, hb) {
                 (Some(a), Some(b)) => (
                     mix(a.alpha, b.alpha, blend),
                     mix(a.at_x, b.at_x, blend),
@@ -794,6 +908,14 @@ impl BrushworkEngine {
                 (None, None) => continue,
             };
 
+            let ov = self.entity_overrides[e_idx];
+            if ov.active {
+                size *= ov.scale_mul;
+                presence = (presence * ov.alpha_mul).clamp(0.0, 1.0);
+                at_x += ov.offset_x;
+                at_y += ov.offset_y;
+            }
+
             if presence <= 0.008 {
                 continue;
             }
@@ -817,6 +939,12 @@ impl BrushworkEngine {
             let dot_radius_base = base_radius
                 * (0.85 + ent.brush_scale * 1.15).clamp(0.85, 2.4)
                 * size.max(0.01).sqrt().clamp(0.65, 1.5);
+
+            let mut ent_min_x = f32::INFINITY;
+            let mut ent_min_y = f32::INFINITY;
+            let mut ent_max_x = f32::NEG_INFINITY;
+            let mut ent_max_y = f32::NEG_INFINITY;
+            let mut ent_emitted = false;
 
             let mut sample_idx = 0usize;
             let mut i = 0usize;
@@ -941,6 +1069,13 @@ impl BrushworkEngine {
                     .clamp(0.0, 255.0) as u8;
                 let radius = dot_radius_base * cloud.size_scale[i];
 
+                // Track exact same-frame entity bounding box in viewport pixels (zero alloc).
+                ent_min_x = ent_min_x.min(px - radius);
+                ent_min_y = ent_min_y.min(py - radius);
+                ent_max_x = ent_max_x.max(px + radius);
+                ent_max_y = ent_max_y.max(py + radius);
+                ent_emitted = true;
+
                 // Pack 32 bytes matching `brushwork_strokes.wgsl` InstanceIn layout.
                 self.instance_bytes.extend_from_slice(&p0x.to_le_bytes());
                 self.instance_bytes.extend_from_slice(&p0y.to_le_bytes());
@@ -963,6 +1098,18 @@ impl BrushworkEngine {
             }
 
             prev_slot.valid_len = sample_idx;
+            if ent_emitted {
+                self.entity_bounds[e_idx] = BrushworkEntityBounds {
+                    entity_index: e_idx as u32,
+                    visible: 1,
+                    min_x: ent_min_x,
+                    min_y: ent_min_y,
+                    max_x: ent_max_x,
+                    max_y: ent_max_y,
+                    depth,
+                    presence,
+                };
+            }
         }
 
         self.params_f32 = pack_params(ground);
@@ -1123,5 +1270,79 @@ mod tests {
         let settled_near = read_p1(eng.instance_bytes(), 0);
         let settled_delta = (settled_near.0 - rest_near.0).hypot(settled_near.1 - rest_near.1);
         assert!(settled_delta < 0.5, "stroke should settle back to rest after release (delta={settled_delta})");
+    }
+
+    #[test]
+    fn entity_bounds_track_moving_entities_and_overrides_are_strictly_reversible() {
+        let book = serde_json::json!({
+            "name": "AuthoringProof",
+            "paintings": {
+                "bird": {
+                    "width": 100, "height": 100,
+                    "palette": ["#ffffff"],
+                    "x": [40, 60], "y": [40, 60],
+                    "c": [0, 0]
+                }
+            },
+            "entities": {
+                "gull": {
+                    "brush": 0.5,
+                    "forms": {
+                        "glide": {
+                            "painting": "bird",
+                            "runs": { "by": [1.0, 0.0], "speed": 0.25, "round": true }
+                        }
+                    }
+                }
+            },
+            "scenes": [
+                {
+                    "name": "flight",
+                    "holds": {
+                        "gull": { "as": "glide", "at": [0.0, 0.0], "size": 0.5 }
+                    }
+                }
+            ]
+        });
+        let bytes = serde_json::to_vec(&book).unwrap();
+        let mut eng = BrushworkEngine::from_book_json_bytes(&bytes, 256).unwrap();
+
+        assert_eq!(eng.entity_ids(), vec!["gull"]);
+        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        let base_bounds = eng.entity_bounds()[0];
+        let base_bytes = eng.instance_bytes().to_vec();
+        assert_eq!(base_bounds.visible, 1);
+        assert!(base_bounds.max_x > base_bounds.min_x);
+        assert!(base_bounds.max_y > base_bounds.min_y);
+
+        // Moving entity bounds shift across time
+        eng.step(1.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        let moved_bounds = eng.entity_bounds()[0];
+        assert!(
+            (moved_bounds.min_x - base_bounds.min_x).abs() > 5.0,
+            "moving gull bounds should shift over 1s ({:?} -> {:?})",
+            base_bounds,
+            moved_bounds
+        );
+
+        // Apply temporary authoring override at t=0: shift & double scale
+        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        let baseline_at_t0 = eng.instance_bytes().to_vec();
+        let base_bounds_t0 = eng.entity_bounds()[0];
+        assert!(eng.set_entity_override(0, 2.0, 0.75, 0.15, -0.1));
+        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        let edited_bounds = eng.entity_bounds()[0];
+        let base_w = base_bounds_t0.max_x - base_bounds_t0.min_x;
+        let edited_w = edited_bounds.max_x - edited_bounds.min_x;
+        assert!(edited_w > base_w * 1.4, "scale_mul=2.0 should noticeably expand bounds ({base_w} -> {edited_w})");
+        assert!(edited_bounds.min_x > base_bounds_t0.min_x, "positive offset_x should shift bounds right");
+        assert_ne!(eng.instance_bytes(), baseline_at_t0.as_slice());
+
+        // Clear override and re-evaluate at the exact same timestamp -> exact bounds & instances restored
+        assert!(eng.clear_entity_override(0));
+        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        assert_eq!(eng.entity_bounds()[0], base_bounds_t0);
+        assert_eq!(eng.instance_bytes(), base_bytes.as_slice());
     }
 }

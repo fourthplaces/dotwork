@@ -1,0 +1,266 @@
+{
+  "traces": [
+    {
+      "name": "unfamiliar_remote_engine_live_reroll_knobs_no_rug_pull_and_generation_fencing",
+      "steps": [
+        {
+          "event": {
+            "type": "exploration/described",
+            "offers": [
+              {
+                "targetId": "custom/doodle-3d",
+                "executorVersion": "doodle-3d-v1",
+                "label": "Doodle to 3D",
+                "acceptedInputs": ["doodle", "motion_arrows", "text"],
+                "outputProfiles": ["model.glb.v1"],
+                "count": { "default": 3, "min": 1, "max": 6 },
+                "steering": {
+                  "supportsDrift": true,
+                  "supportsReferencePull": true,
+                  "supportsSelectionScope": false,
+                  "supportsMultiParentBlend": false
+                },
+                "controls": [
+                  {
+                    "id": "turntableSpeed",
+                    "label": "Turntable speed",
+                    "kind": "slider",
+                    "effect": "live",
+                    "liveBinding": "spin",
+                    "defaultValue": 0.6,
+                    "min": 0.0,
+                    "max": 2.0,
+                    "step": 0.1
+                  },
+                  {
+                    "id": "materialFinish",
+                    "label": "Material",
+                    "kind": "pills",
+                    "effect": "reroll",
+                    "defaultValue": "clay",
+                    "options": [
+                      { "value": "clay", "label": "Matte Clay" },
+                      { "value": "celadon", "label": "Celadon Glaze" }
+                    ]
+                  }
+                ],
+                "availability": "available"
+              }
+            ],
+            "activeTarget": "custom/doodle-3d"
+          },
+          "expectSelectedTargetId": "custom/doodle-3d",
+          "expectLiveControlIds": ["turntableSpeed"],
+          "expectRerollControlIds": ["materialFinish"]
+        },
+        {
+          "event": {
+            "type": "exploration/started",
+            "ack": {
+              "protocolVersion": 1,
+              "explorationId": "exp-1",
+              "runId": "run-1",
+              "generation": 1,
+              "targetId": "custom/doodle-3d",
+              "intent": "generate",
+              "fidelity": "preview",
+              "slots": [
+                { "slot": 0, "attempt": 1, "status": "queued" },
+                { "slot": 1, "attempt": 1, "status": "queued" }
+              ],
+              "baseEpoch": 1,
+              "baseRev": 1,
+              "baseTreeSha256": "abc",
+              "idempotentReplay": false
+            }
+          },
+          "expectActiveGeneration": 1,
+          "expectSlot0Status": "queued"
+        },
+        {
+          "event": {
+            "type": "exploration/envelopeReceived",
+            "envelope": {
+              "protocolVersion": 1,
+              "explorationId": "exp-1",
+              "runId": "run-1",
+              "generation": 1,
+              "sequence": 1,
+              "slot": 0,
+              "attempt": 1,
+              "candidateId": "cand-a",
+              "candidateRevision": 1,
+              "event": {
+                "type": "candidate",
+                "slot": 0,
+                "candidate": {
+                  "id": "cand-a",
+                  "revision": 1,
+                  "targetId": "custom/doodle-3d",
+                  "label": "1 · Clay Teapot r1",
+                  "readiness": "preview",
+                  "artifacts": [
+                    {
+                      "digest": "sha-cand-a-r1",
+                      "mediaType": "model/gltf-binary",
+                      "byteLength": 4096,
+                      "role": "playable",
+                      "format": "model.glb.v1",
+                      "formatVersion": 1
+                    }
+                  ],
+                  "checkpoints": [
+                    {
+                      "ref": "ckpt:3d:cand-a-r1",
+                      "label": "Keep 3D form",
+                      "description": "Freeze mesh geometry"
+                    }
+                  ],
+                  "continuation": "cont:cand-a:r1"
+                }
+              }
+            }
+          },
+          "expectSlot0Status": "ready"
+        },
+        {
+          "event": {
+            "type": "exploration/candidateFocused",
+            "candidateId": "cand-a"
+          },
+          "expectFocusedRevision": 1,
+          "expectPendingUpgrade": false
+        },
+        {
+          "event": {
+            "type": "exploration/envelopeReceived",
+            "envelope": {
+              "protocolVersion": 1,
+              "explorationId": "exp-1",
+              "runId": "run-2",
+              "generation": 2,
+              "sequence": 2,
+              "slot": 0,
+              "attempt": 1,
+              "candidateId": "cand-a",
+              "candidateRevision": 2,
+              "event": {
+                "type": "candidate",
+                "slot": 0,
+                "candidate": {
+                  "id": "cand-a",
+                  "revision": 2,
+                  "targetId": "custom/doodle-3d",
+                  "label": "1 · Clay Teapot r2",
+                  "readiness": "ready",
+                  "artifacts": [
+                    {
+                      "digest": "sha-cand-a-r2",
+                      "mediaType": "model/gltf-binary",
+                      "byteLength": 8192,
+                      "role": "playable",
+                      "format": "model.glb.v1",
+                      "formatVersion": 1
+                    }
+                  ],
+                  "checkpoints": [
+                    {
+                      "ref": "ckpt:3d:cand-a-r2",
+                      "label": "Keep 3D form",
+                      "description": "Freeze mesh geometry"
+                    }
+                  ],
+                  "continuation": "cont:cand-a:r2"
+                }
+              }
+            }
+          },
+          "expectFocusedRevision": 1,
+          "expectPendingUpgrade": true
+        },
+        {
+          "event": {
+            "type": "exploration/displayedRevisionSelected",
+            "candidateId": "cand-a",
+            "revision": 2
+          },
+          "expectFocusedRevision": 2,
+          "expectPendingUpgrade": false
+        },
+        {
+          "event": {
+            "type": "exploration/checkpointLockSelected",
+            "checkpointRef": "ckpt:3d:cand-a-r2"
+          }
+        },
+        {
+          "event": {
+            "type": "exploration/controlChanged",
+            "controlId": "materialFinish",
+            "value": "celadon"
+          }
+        },
+        {
+          "event": {
+            "type": "exploration/controlChanged",
+            "controlId": "turntableSpeed",
+            "value": 1.4
+          },
+          "buildRequestOptions": {
+            "instruction": "Glossy glaze study",
+            "interpretationOverride": "Celadon ceramic teapot on bamboo stand",
+            "clarifierAnswers": { "lighting": "north-window" },
+            "slotTargets": ["custom/doodle-3d", "dotwork/brushwork"]
+          },
+          "expectRequestLockCheckpoint": "ckpt:3d:cand-a-r2",
+          "expectRequestRerollControlKeys": ["materialFinish"],
+          "expectRequestInterpretationOverride": "Celadon ceramic teapot on bamboo stand"
+        },
+        {
+          "event": {
+            "type": "exploration/started",
+            "ack": {
+              "protocolVersion": 1,
+              "explorationId": "exp-1",
+              "runId": "run-3",
+              "generation": 3,
+              "targetId": "custom/doodle-3d",
+              "intent": "generate",
+              "fidelity": "preview",
+              "slots": [{ "slot": 0, "attempt": 1, "status": "queued" }],
+              "baseEpoch": 1,
+              "baseRev": 1,
+              "baseTreeSha256": "abc",
+              "idempotentReplay": false
+            }
+          },
+          "expectActiveGeneration": 3,
+          "expectSlot0Status": "queued"
+        },
+        {
+          "event": {
+            "type": "exploration/envelopeReceived",
+            "envelope": {
+              "protocolVersion": 1,
+              "explorationId": "exp-1",
+              "runId": "run-1",
+              "generation": 1,
+              "sequence": 9,
+              "slot": 0,
+              "attempt": 1,
+              "event": {
+                "type": "failed",
+                "slot": 0,
+                "code": "stale",
+                "message": "late timeout",
+                "retryable": true
+              }
+            }
+          },
+          "expectActiveGeneration": 3,
+          "expectSlot0Status": "queued"
+        }
+      ]
+    }
+  ]
+}

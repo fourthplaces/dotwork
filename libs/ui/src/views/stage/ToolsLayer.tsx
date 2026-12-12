@@ -346,6 +346,7 @@ function ToolsLayerInner(props: ToolsLayerProps) {
     transform: Transform;
     interaction: StageInteractionHost | null | undefined;
     scopeRef: NodeRef | null | undefined;
+    documentRevision: number;
     onSelect: ((payload: StageMarqueeSelectPayload) => void) | undefined;
     onToolEvent: ((event: CanvasToolEvent) => void) | undefined;
     onPanViewport: ((dxScreen: number, dyScreen: number) => void) | undefined;
@@ -354,6 +355,7 @@ function ToolsLayerInner(props: ToolsLayerProps) {
     transform: props.transform,
     interaction: props.interaction,
     scopeRef: props.marqueeScopeRef,
+    documentRevision: props.documentRevision ?? 0,
     onSelect: props.onMarqueeSelect,
     onToolEvent: props.onToolEvent,
     onPanViewport: props.onPanViewport,

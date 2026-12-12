@@ -53,6 +53,22 @@ export interface EngineTriggerSchema {
   description?: string;
 }
 
+export interface EnginePipelineStageSpec {
+  id: string;
+  label: string;
+  description?: string;
+  hostCapability?: string;
+  private?: boolean;
+}
+
+export interface EnginePipelineStyleSpec {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+  badge?: string;
+}
+
 export interface EnginePipelineClarifierSpec {
   id: string;
   when?: string;
@@ -67,6 +83,8 @@ export interface EnginePipelineSpec {
   intentTags?: string[];
   doodleSemantics?: string;
   clarifiers?: EnginePipelineClarifierSpec[];
+  styles?: EnginePipelineStyleSpec[];
+  stages?: EnginePipelineStageSpec[];
   supportsDoodleInput?: boolean;
   supportsMotionArrows?: boolean;
   supportsLayerSlicing?: boolean;

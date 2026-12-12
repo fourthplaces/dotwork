@@ -1371,14 +1371,27 @@ public component {comp_name} {{\n\
             &live_view,
         );
         // Hydrate session dot-paintings (`assets/book.json` + `assets/paintings/*.json`)
-        // into Brushwork payloads so AI-painted assets (`dotwork_paint_asset`) render live!
+        // and calibrated `look` / `changes` filter defaults into Brushwork payloads so
+        // AI-painted & explored assets render live with full painterly filters!
         {
             let mut session_paintings = serde_json::Map::new();
+            let mut session_book_look: Option<Value> = None;
+            let mut session_book_changes: Option<Value> = None;
             if let Some(book_bytes) = s.workspace.read_bytes("assets/book.json") {
                 if let Ok(book_val) = serde_json::from_slice::<Value>(&book_bytes) {
                     if let Some(map) = book_val.get("paintings").and_then(Value::as_object) {
                         for (k, v) in map {
                             session_paintings.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if let Some(look_val) = book_val.get("look") {
+                        if !look_val.is_null() {
+                            session_book_look = Some(look_val.clone());
+                        }
+                    }
+                    if let Some(changes_val) = book_val.get("changes") {
+                        if changes_val.is_object() {
+                            session_book_changes = Some(changes_val.clone());
                         }
                     }
                 }
@@ -1393,22 +1406,13 @@ public component {comp_name} {{\n\
                     session_paintings.insert(key, val);
                 }
             }
-            if !session_paintings.is_empty() {
-                if compiled.target_id == "dotwork/brushwork" {
-                    if let Some(obj) = compiled.payload.as_object_mut() {
-                        let entry = obj
-                            .entry("paintings".to_string())
-                            .or_insert_with(|| Value::Object(serde_json::Map::new()));
-                        if let Some(target_map) = entry.as_object_mut() {
-                            for (k, v) in &session_paintings {
-                                target_map.entry(k.clone()).or_insert_with(|| v.clone());
-                            }
-                        }
-                    }
-                }
-                for art in compiled.mounted_artifacts.values_mut() {
-                    if art.target_id == "dotwork/brushwork" {
-                        if let Some(obj) = art.payload.as_object_mut() {
+            if !session_paintings.is_empty()
+                || session_book_look.is_some()
+                || session_book_changes.is_some()
+            {
+                let hydrate_payload = |payload: &mut Value| {
+                    if let Some(obj) = payload.as_object_mut() {
+                        if !session_paintings.is_empty() {
                             let entry = obj
                                 .entry("paintings".to_string())
                                 .or_insert_with(|| Value::Object(serde_json::Map::new()));
@@ -1418,6 +1422,29 @@ public component {comp_name} {{\n\
                                 }
                             }
                         }
+                        if let Some(ref look_val) = session_book_look {
+                            let should_apply = match obj.get("look") {
+                                None | Some(Value::Null) => true,
+                                Some(Value::String(_)) if look_val.is_object() => true,
+                                _ => false,
+                            };
+                            if should_apply {
+                                obj.insert("look".to_string(), look_val.clone());
+                            }
+                        }
+                        if let Some(ref changes_val) = session_book_changes {
+                            if !obj.contains_key("changes") {
+                                obj.insert("changes".to_string(), changes_val.clone());
+                            }
+                        }
+                    }
+                };
+                if compiled.target_id == "dotwork/brushwork" {
+                    hydrate_payload(&mut compiled.payload);
+                }
+                for art in compiled.mounted_artifacts.values_mut() {
+                    if art.target_id == "dotwork/brushwork" {
+                        hydrate_payload(&mut art.payload);
                     }
                 }
             }

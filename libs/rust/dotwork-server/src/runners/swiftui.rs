@@ -38,7 +38,7 @@ pub struct SwiftUiRunnerBackend;
 pub static SWIFTUI_RUNNER_BACKEND: SwiftUiRunnerBackend = SwiftUiRunnerBackend;
 
 #[cfg(target_os = "macos")]
-const HARNESS_VERSION: &str = "dw-swiftui-stream-v5";
+const HARNESS_VERSION: &str = "dw-swiftui-stream-v7";
 #[cfg(target_os = "macos")]
 const MAX_CACHED_RUNNER_BINS: usize = 24;
 #[cfg(target_os = "macos")]

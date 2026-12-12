@@ -766,7 +766,7 @@ style darkLine {
 // REUSABLE REALISTIC MINI PAINTING ARTWORK (NO FAKE 3-STRIPE ICON!)
 // ============================================================================
 
-/** @frame(x: 40, y: 2160, width: 68, height: 84) */
+/** @frame(x: 4180, y: 1740, width: 68, height: 84) */
 component PaintingThumb {
   variant size = lg | sm
 
@@ -804,7 +804,7 @@ component PaintingThumb {
   }
 }
 
-/** @frame(x: 240, y: 2160, width: 34, height: 42) */
+/** @frame(x: 4340, y: 1740, width: 34, height: 42) */
 component AntiRefThumb {
   render div frame {
     style extends antiThumbSm
@@ -1203,8 +1203,8 @@ public component W10_01_FullStudio_UnifiedChat {
 // ============================================================================
 
 /**
- * 02 · Full 1440 × 900 Studio (Act 3) — Cohesive Multi-Screen Stage + Calm Taste Memory Drawer
- * @frame(x: 3080, y: 40, width: 1440, height: 900)
+ * 05 · Full 1440 × 900 Studio (Step 5) — Cohesive Multi-Screen Stage + Calm Taste Memory Drawer
+ * @frame(x: 1620, y: 1120, width: 1440, height: 900)
  */
 public component W10_02_FullStudio_TasteDrawer {
   render div app {
@@ -1628,8 +1628,8 @@ public component W10_02_FullStudio_TasteDrawer {
 // ============================================================================
 
 /**
- * 03 · Unified Chat Close-Up — New Thread, Reverse Taste Capture, Turn-Only Pause & History Graft
- * @frame(x: 1560, y: 1120, width: 410, height: 700)
+ * 07 · Unified Chat Close-Up (Step 7) — New Thread, Turn-Only Pause & History Graft
+ * @frame(x: 3690, y: 1120, width: 410, height: 700)
  */
 public component W10_03_ChatEverydayAndDetour {
   render div root {
@@ -1743,8 +1743,8 @@ public component W10_03_ChatEverydayAndDetour {
 // ============================================================================
 
 /**
- * 04 · Unified Spotlight (`⌘/`) — Search, Preview & Mute Taste Memory Without Leaving Keyboard
- * @frame(x: 2080, y: 1120, width: 740, height: 520)
+ * 08 · Unified Spotlight (`⌘/` · Step 8) — Search, Preview & Mute Taste Memory Without Leaving Keyboard
+ * @frame(x: 4180, y: 1120, width: 740, height: 520)
  */
 public component W10_04_SpotlightTasteControl {
   render div root {
@@ -1998,8 +1998,8 @@ style comparePill {
 // ============================================================================
 
 /**
- * 05 · Full 1440 × 900 Studio (Act 2) — Spatial Pins, Layer Lock, Working/Stop, Clarifier & Scoped Impact
- * @frame(x: 1560, y: 40, width: 1440, height: 900)
+ * 04 · Full 1440 × 900 Studio (Step 4) — Spatial Pins, Layer Lock, Scoped Impact & Queued Steer
+ * @frame(x: 40, y: 1120, width: 1440, height: 900)
  */
 public component W10_05_FullStudio_PinsClarifyImpact {
   render div app {
@@ -2350,8 +2350,8 @@ public component W10_05_FullStudio_PinsClarifyImpact {
 // ============================================================================
 
 /**
- * 06 · Unified Chat Close-Up — Working/Stop, Taste Clarifier, Scoped Impact & Reverse Taste Capture
- * @frame(x: 2920, y: 1120, width: 410, height: 700)
+ * 06 · Unified Chat Close-Up (Step 6) — Working/Stop, Taste Clarifier & Scoped Impact
+ * @frame(x: 3200, y: 1120, width: 410, height: 700)
  */
 public component W10_06_ChatWorkingAndImpact {
   render div root {
@@ -2619,38 +2619,268 @@ style exploreRows {
   flexDirection: column
   alignItems: center
   justifyContent: center
-  gap: kt.space6
+  gap: kt.space8
   width: 100%
 }
 
 style branchStem {
   width: 1.5px
-  height: 18px
+  height: 24px
   background: kt.accentBorder
-  marginTop: -12px
-  marginBottom: -12px
+  marginTop: -10px
+  marginBottom: 8px
 }
 
-style refInlineRow {
+style rowSectionLabel {
   display: flex
   alignItems: center
   justifyContent: space-between
+  width: 786px
+  paddingBottom: kt.space1
+}
+
+style fullScaleScreen {
+  display: flex
+  flexDirection: column
+  width: 248px
+  height: 162px
+  radius: kt.radiusSm
+  background: "linear-gradient(160deg, #EAEBE6 0%, #E1E4DF 52%, #EAE2DA 100%)"
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  shadow: { x: 0, y: 18px, blur: 40px, color: kt.shadowOverlay }
+  color: #233750
+  overflow: hidden
+}
+
+// pc-allow(no-raw-color): full-scale 1280x800 variation canvas in cool mist tone
+style fullScaleMist {
+  display: flex
+  flexDirection: column
+  width: 248px
+  height: 162px
+  radius: kt.radiusSm
+  background: "linear-gradient(160deg, #EBF0F3 0%, #DFE7EC 100%)"
+  border: { width: 1px, style: solid, color: kt.border }
+  shadow: { x: 0, y: 14px, blur: 32px, color: kt.shadowPanel }
+  color: #233750
+  opacity: 0.84
+  overflow: hidden
+}
+
+// pc-allow(no-raw-color): full-scale 1280x800 wild twilight variation canvas
+style fullScaleDusk {
+  display: flex
+  flexDirection: column
+  width: 248px
+  height: 162px
+  radius: kt.radiusSm
+  background: "linear-gradient(160deg, #243854 0%, #273B30 100%)"
+  border: { width: 1px, style: solid, color: kt.border }
+  shadow: { x: 0, y: 14px, blur: 32px, color: kt.shadowPanel }
+  color: #EAD49F
+  opacity: 0.86
+  overflow: hidden
+}
+
+style miniGrid2 {
+  display: grid
+  gridTemplateColumns: "1fr 1fr"
+  gap: kt.space2
+  width: 100%
+}
+
+style miniTileZen {
+  display: flex
+  flexDirection: column
+  gap: kt.space1
+  padding: kt.space2
+  radius: kt.radiusXs
+  background: "rgba(255, 255, 255, 0.42)"
+  border: { width: 1px, style: solid, color: "rgba(35, 55, 80, 0.1)" }
+  font: { family: kt.fontSans, size: kt.textMicro }
+  color: #233750
+}
+
+style zoomFooterPill {
+  display: inline-flex
+  alignItems: center
   gap: kt.space3
-  padding: { x: kt.space3, y: kt.space2 }
-  radius: kt.radiusInput
-  background: kt.bgCanvas
-  border: { width: 1px, style: solid, color: kt.borderHairline }
+  height: 32px
+  padding: { x: kt.space4, y: 0 }
+  radius: kt.radiusPill
+  background: kt.bgPill
+  border: { width: 1px, style: solid, color: kt.border }
+  color: kt.inkSecondary
+  font: { family: kt.fontMono, size: kt.textMicro }
+}
+
+
+// ============================================================================
+// UNIFIED 3-ICON EXPLORATION GRAMMAR (`[↻]` ROLL · `[⊞]` FULL-APP PORTAL · `[✓]` KEEP)
+// ============================================================================
+
+style iconTip {
+  position: absolute
+  top: -48px
+  right: -46px
+  display: inline-flex
+  alignItems: center
+  gap: kt.space2
+  height: 22px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusXs
+  background: kt.bgSidecar
+  border: { width: 1px, style: solid, color: kt.borderStrong }
+  shadow: { x: 0, y: 6px, blur: 16px, color: kt.shadowOverlay }
+  color: kt.inkPrimary
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 500 }
+  whiteSpace: nowrap
+}
+
+style cornerIconBtn {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 20px
+  height: 20px
+  padding: 0
+  radius: kt.radiusXs
+  background: kt.bgWellHover
+  border: { width: 1px, style: solid, color: kt.border }
+  color: kt.inkSecondary
+}
+
+style cornerIconActive {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 20px
+  height: 20px
+  padding: 0
+  radius: kt.radiusXs
+  background: kt.accentSoft
+  border: { width: 1px, style: solid, color: kt.accentBorder }
+  color: kt.accent
+}
+
+style cornerIconPick {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 20px
+  height: 20px
+  padding: 0
+  radius: kt.radiusXs
+  background: kt.accent
+  color: kt.inkOnSolid
+}
+
+style deviceShowcaseRow {
+  display: flex
+  flexDirection: row
+  alignItems: center
+  justifyContent: center
+  gap: kt.space7
+  padding: { top: kt.space4, bottom: 0, x: 0 }
+}
+
+style desktopStackCol {
+  display: flex
+  flexDirection: column
+  gap: 42px
+  alignItems: flex-start
+}
+
+style iosScreenFrame {
+  width: 212px
+  height: 458px
+  radius: kt.radiusLg
+  overflow: hidden
+  display: flex
+  flexDirection: column
+  background: #F6F3EC
+  border: { width: 1px, style: solid, color: "rgba(35, 55, 80, 0.14)" }
+  shadow: { x: 0, y: 18px, blur: 36px, color: kt.shadowOverlay }
+}
+
+style iosStatusRow {
+  height: 28px
+  padding: { x: kt.space4, y: 0 }
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  background: #F4F0E7
+  color: #233750
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 600 }
+}
+
+style iosIsland {
+  width: 54px
+  height: 12px
+  radius: kt.radiusPill
+  background: #1B1E29
+}
+
+style iosTagChip {
+  display: inline-flex
+  alignItems: center
+  height: 18px
+  padding: { x: kt.space3, y: 0 }
+  radius: kt.radiusPill
+  background: "rgba(107, 134, 83, 0.14)"
+  color: #4A6338
+  font: { family: kt.fontSans, size: kt.textMicro, weight: 500 }
+}
+
+style iosHomeBarWrap {
+  height: 16px
+  display: flex
+  alignItems: center
+  justifyContent: center
+  background: #E8DFD5
+}
+
+style iosHomeBar {
+  width: 68px
+  height: 3px
+  radius: kt.radiusPill
+  background: "rgba(35, 55, 80, 0.32)"
+}
+
+style portalTopBtn {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 24px
+  height: 24px
+  padding: 0
+  radius: kt.radiusPill
+  background: kt.bgWellHover
+  border: { width: 1px, style: solid, color: kt.border }
+  color: kt.inkPrimary
+}
+
+style portalTopPick {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 24px
+  height: 24px
+  padding: 0
+  radius: kt.radiusPill
+  background: kt.accent
+  color: kt.inkOnSolid
 }
 
 // ============================================================================
-// VIEW 07 · FULL 1440 x 900 STUDIO — ON-CANVAS EXPLORE MODE (DIRECT ✓ PICK & ↻ ROLL)
+// STEP 2 · W10_08 — MIDJOURNEY VARIATION TREE WITH EXPLICIT [↻] [⊞] [✓] ICONS
 // ============================================================================
 
 /**
- * 07 · Full 1440 × 900 Studio — Explore Mode: Subtle/Balanced/Wild Spread + Direct On-Canvas ✓ Pick & ↻ Roll Branching
- * @frame(x: 40, y: 1120, width: 1440, height: 900)
+ * 02 · Full 1440 × 900 Studio (Step 2 · Variation Tree) — Explicit [↻] Roll · [⊞] Full App · [✓] Keep Icons
+ * @frame(x: 1620, y: 40, width: 1440, height: 900)
  */
-public component W10_07_FullStudio_RollAndInfluence {
+public component W10_08_FullStudio_PortalMinimap {
   render div app {
     style extends desktopShell
 
@@ -2725,174 +2955,228 @@ public component W10_07_FullStudio_RollAndInfluence {
         }
       }
 
-      // ---- CENTER LIVE CANVAS · FAMILIAR 4-MODE BAR (EXPLORE ACTIVE — ZERO CONFUSING "DONE"!) ----
+      // ---- CENTER INFINITE CANVAS · CONSISTENT [↻] [⊞] [✓] ICONS ON EVERY VARIATION ----
       div center {
         style extends stageCol
 
         kit.KitFloatingPill {
           div modes {
             style extends a.row { gap: kt.space1 }
-            a.KitIconButton(size: "pill", tone: "ghost") { i.IconLayout(size: "sm") }
+            a.KitIconButton(size: "pill", tone: "active") { i.IconLayout(size: "sm") }
             a.KitIconButton(size: "pill", tone: "ghost") { i.IconPlay(size: "sm") }
             a.KitIconButton(size: "pill", tone: "ghost") { i.IconHistory(size: "sm") }
-            a.KitIconButton(size: "pill", tone: "active") { i.IconSparkles(size: "sm") }
           }
           div sep { style extends barSep }
-          a.KitText(role: "small", tone: "secondary", weight: "medium") { text "Explore · 6 takes" }
+          a.KitText(role: "small", tone: "secondary", weight: "medium") { text "VesperNotes · Variations" }
         }
 
         div area {
           style extends stageCenter
 
           div rows {
-            style extends exploreRows
+            style extends exploreRows { gap: kt.space8 }
 
-            // ---- ROW 1: AUTOMATIC SPECTRUM SPREAD DIRECTLY ON CANVAS (Subtle · Balanced · Wild) ----
+            // ---- ROW 1: INITIAL 3 OPTIONS (Subtle · Balanced · Wild) — EACH WITH [↻] [⊞] [✓] ----
             div fan1 {
-              style extends rollFan
+              style extends rollFan { gap: kt.space4 }
 
-              // Subtle
-              div wrap1 {
+              // 1 · Cool Mist
+              div w1 {
                 style extends selWrap
                 span t1 {
                   style extends mutedArtTag
-                  text "Subtle · Cool Mist"
+                  text "1 · Cool Mist"
                 }
-                div acts1 {
+                div a1 {
                   style extends cardCornerActs
-                  span r1 {
-                    style extends cornerBtnIdle
+                  span b1r {
+                    style extends cornerIconBtn
                     i.IconRepeat(size: "xs")
                   }
-                  span k1 {
-                    style extends cornerBtnIdle
+                  span b1g {
+                    style extends cornerIconBtn
+                    i.IconLayout(size: "xs")
+                  }
+                  span b1k {
+                    style extends cornerIconBtn
                     i.IconCheck(size: "xs")
                   }
                 }
-                div card1 {
-                  style extends rollCardMist { width: 214px; height: 184px }
+                div c1 {
+                  style extends fullScaleMist
                   div top1 {
-                    style extends zenTop
-                    text "Vesper"
-                    span {
-                      style extends zenBtnPrimary
-                      text "+"
-                    }
-                  }
-                  div body1 {
-                    style extends zenMain { padding: kt.space4; gap: kt.space2 }
-                    span {
-                      style extends zenTitle { fontSize: kt.textBody }
-                      text "North Pavilion"
-                    }
-                    span {
-                      style extends zenCopy
-                      text "Closest to current — cooler mist paper."
-                    }
-                  }
-                  div f1 {
-                    style extends zenFoot { background: "rgba(180, 198, 210, 0.35)" }
-                    text "00:52 / 02:14"
-                  }
-                }
-              }
-
-              // Balanced (Branched Parent — user clicked ↻ here to roll 3 more below!)
-              div wrap2 {
-                style extends selWrap
-                span t2 {
-                  style extends mutedArtTag { color: kt.accent; background: kt.accentSoft }
-                  text "Balanced · Warm Cedar"
-                }
-                div acts2 {
-                  style extends cardCornerActs
-                  span r2 {
-                    style extends cornerBtnIdle { border: { width: 1px, style: solid, color: kt.accentBorder }; color: kt.accent }
-                    i.IconRepeat(size: "xs")
-                    text "3"
-                  }
-                  span k2 {
-                    style extends cornerBtnIdle
-                    i.IconCheck(size: "xs")
-                  }
-                }
-                div card2 {
-                  style extends rollCardCedar { width: 224px; height: 184px }
-                  div top2 {
-                    style extends zenTop
+                    style extends zenTop { height: 22px; padding: { x: kt.space3, y: 0 } }
                     text "Vesper Notes"
                     span {
                       style extends zenBtnPrimary
                       text "+ New"
                     }
                   }
-                  div body2 {
-                    style extends zenMain { padding: kt.space4; gap: kt.space2 }
-                    span {
-                      style extends zenTitle { fontSize: kt.textBody }
-                      text "North Pavilion"
+                  div mid1 {
+                    style extends zenMid
+                    div rail1 {
+                      style extends zenRail { width: 60px; padding: kt.space2 }
+                      div ra1 {
+                        style extends zenRailActive
+                        text "Pavilion"
+                      }
+                      span {
+                        style extends zenRailItem
+                        text "Slate"
+                      }
                     }
-                    span {
-                      style extends zenCopy
-                      text "Warm cedar accent over cotton paper."
+                    div body1 {
+                      style extends zenMain { padding: kt.space3; gap: kt.space1 }
+                      span {
+                        style extends zenTitle { fontSize: kt.textCaption }
+                        text "North Pavilion"
+                      }
+                      span {
+                        style extends zenCopy
+                        text "Cool overcast mist."
+                      }
                     }
                   }
-                  div f2 {
-                    style extends zenFoot
+                  div f1 {
+                    style extends zenFoot { height: 22px; background: "rgba(180, 198, 210, 0.35)" }
                     text "Wind · 02:14"
                   }
                 }
               }
 
-              // Wild
-              div wrap3 {
+              // 2 · Warm Cedar (User tapped [↻] -> highlighted active! Branching 3 variations below)
+              div w2 {
                 style extends selWrap
-                span t3 {
-                  style extends mutedArtTag
-                  text "Wild · Deep Dusk"
+                span t2 {
+                  style extends mutedArtTag { color: kt.accent; background: kt.accentSoft }
+                  text "2 · Warm Cedar"
                 }
-                div acts3 {
+                div a2 {
                   style extends cardCornerActs
-                  span r3 {
-                    style extends cornerBtnIdle
+                  span b2r {
+                    style extends cornerIconActive
                     i.IconRepeat(size: "xs")
                   }
-                  span k3 {
-                    style extends cornerBtnIdle
+                  span b2g {
+                    style extends cornerIconBtn
+                    i.IconLayout(size: "xs")
+                  }
+                  span b2k {
+                    style extends cornerIconBtn
                     i.IconCheck(size: "xs")
                   }
                 }
-                div card3 {
-                  style extends rollCardDusk { width: 214px; height: 184px }
+                div c2 {
+                  style extends fullScaleScreen
+                  div top2 {
+                    style extends zenTop { height: 22px; padding: { x: kt.space3, y: 0 } }
+                    text "Vesper Notes"
+                    span {
+                      style extends zenBtnPrimary
+                      text "+ New"
+                    }
+                  }
+                  div mid2 {
+                    style extends zenMid
+                    div rail2 {
+                      style extends zenRail { width: 62px; padding: kt.space2 }
+                      div ra2 {
+                        style extends zenRailActive
+                        text "Pavilion"
+                      }
+                      span {
+                        style extends zenRailItem
+                        text "Slate"
+                      }
+                      span {
+                        style extends zenRailItem
+                        text "Moss"
+                      }
+                    }
+                    div body2 {
+                      style extends zenMain { padding: kt.space3; gap: kt.space1 }
+                      span {
+                        style extends zenTitle { fontSize: kt.textCaption }
+                        text "North Pavilion"
+                      }
+                      span {
+                        style extends zenCopy
+                        text "Warm cedar & cotton paper."
+                      }
+                      div cd2 {
+                        style extends zenCedarCard
+                        text "Zen Washi"
+                      }
+                    }
+                  }
+                  div f2 {
+                    style extends zenFoot { height: 22px }
+                    text "Wind · 02:14"
+                    div tr2 {
+                      style extends zenScrubTrack
+                      div fl2 { style extends zenScrubFill }
+                    }
+                  }
+                }
+              }
+
+              // 3 · Deep Dusk
+              div w3 {
+                style extends selWrap
+                span t3 {
+                  style extends mutedArtTag
+                  text "3 · Deep Dusk"
+                }
+                div a3 {
+                  style extends cardCornerActs
+                  span b3r {
+                    style extends cornerIconBtn
+                    i.IconRepeat(size: "xs")
+                  }
+                  span b3g {
+                    style extends cornerIconBtn
+                    i.IconLayout(size: "xs")
+                  }
+                  span b3k {
+                    style extends cornerIconBtn
+                    i.IconCheck(size: "xs")
+                  }
+                }
+                div c3 {
+                  style extends fullScaleDusk
                   div top3 {
-                    style extends darkTop
-                    text "Vesper"
-                    span { text "+" }
+                    style extends darkTop { height: 22px; padding: { x: kt.space3, y: 0 } }
+                    text "Vesper Notes"
+                    span { text "+ New" }
                   }
                   div main3 {
-                    style extends darkMain { padding: kt.space4 }
+                    style extends darkMain { padding: kt.space3; gap: kt.space2 }
                     span {
-                      style { fontFamily: "Georgia", serif; fontSize: kt.textBody; color: #EAD49F }
+                      style {
+                        fontFamily: "Georgia", serif
+                        fontSize: kt.textCaption
+                        color: #EAD49F
+                      }
                       text "North Pavilion"
                     }
                     span {
                       style extends darkLine
-                      text "Wild twilight departure in slate & pine."
+                      text "Twilight slate & deep pine."
                     }
                   }
                 }
               }
             }
 
-            // Subtle vertical connector linking Balanced -> its 3 branched variations on the same canvas
+            // Branch stem linking 2 · Warm Cedar -> its 3 variations of VesperNotes directly below
             div stem { style extends branchStem }
 
-            // ---- ROW 2: 3 BRANCHED VARIATIONS OF "WARM CEDAR" ON THE SAME CANVAS ----
+            // ---- ROW 2: 3 MORE VARIATIONS OF "2 · WARM CEDAR" (SAME SCREEN) ----
             div fan2 {
-              style extends rollFan
+              style extends rollFan { gap: kt.space4 }
 
               // 2a · Airy Paper
-              div bWrap1 {
+              div bw1 {
                 style extends selWrap
                 span bt1 {
                   style extends mutedArtTag
@@ -2900,46 +3184,50 @@ public component W10_07_FullStudio_RollAndInfluence {
                 }
                 div ba1 {
                   style extends cardCornerActs
-                  span br1 {
-                    style extends cornerBtnIdle
+                  span b2ar {
+                    style extends cornerIconBtn
                     i.IconRepeat(size: "xs")
                   }
-                  span bk1 {
-                    style extends cornerBtnIdle
+                  span b2ag {
+                    style extends cornerIconBtn
+                    i.IconLayout(size: "xs")
+                  }
+                  span b2ak {
+                    style extends cornerIconBtn
                     i.IconCheck(size: "xs")
                   }
                 }
-                div bCard1 {
-                  style extends rollCardCedar { width: 214px; height: 192px; opacity: 0.78 }
+                div bc1 {
+                  style extends fullScaleScreen { opacity: 0.84 }
                   div btop1 {
-                    style extends zenTop
+                    style extends zenTop { height: 22px; padding: { x: kt.space3, y: 0 } }
                     text "Vesper Notes"
                   }
                   div bmain1 {
-                    style extends zenMain { padding: kt.space4; gap: kt.space2 }
+                    style extends zenMain { padding: kt.space3; gap: kt.space1 }
                     span {
-                      style extends zenTitle { fontSize: kt.textBody }
+                      style extends zenTitle { fontSize: kt.textCaption }
                       text "North Pavilion"
                     }
                     span {
                       style extends zenCopy
-                      text "Extra open margins with whisper hairlines."
+                      text "Extra generous margins & hairline rules."
                     }
                   }
                   div bf1 {
-                    style extends zenFoot
-                    text "00:52 / 02:14"
+                    style extends zenFoot { height: 22px }
+                    text "Wind · 02:14"
                   }
                 }
               }
 
-              // 2b · Tactile Cedar (SELECTED DIRECTLY ON CANVAS WITH TOP-RIGHT ✓ PICK & ↻ MORE!)
-              div bWrap2 {
+              // 2b · Tactile Cedar (SELECTED! Hovering [⊞] shows tooltip "Preview full app in this style" -> taps into Step 3!)
+              div bw2 {
                 style extends selWrap
-                div bCard2 {
-                  style extends rollCardCedar { width: 244px; height: 204px }
+                div bc2 {
+                  style extends fullScaleScreen
                   div btop2 {
-                    style extends zenTop
+                    style extends zenTop { height: 22px; padding: { x: kt.space3, y: 0 } }
                     text "Vesper Notes"
                     span {
                       style extends zenBtnPrimary
@@ -2949,7 +3237,7 @@ public component W10_07_FullStudio_RollAndInfluence {
                   div bmid2 {
                     style extends zenMid
                     div brail2 {
-                      style extends zenRail { width: 68px; padding: kt.space3 }
+                      style extends zenRail { width: 64px; padding: kt.space2 }
                       div bra2 {
                         style extends zenRailActive
                         text "Pavilion"
@@ -2964,14 +3252,14 @@ public component W10_07_FullStudio_RollAndInfluence {
                       }
                     }
                     div bmain2 {
-                      style extends zenMain { padding: kt.space3; gap: kt.space2 }
+                      style extends zenMain { padding: kt.space3; gap: kt.space1 }
                       span {
-                        style extends zenTitle { fontSize: kt.textBody }
+                        style extends zenTitle { fontSize: kt.textCaption }
                         text "North Pavilion"
                       }
                       span {
                         style extends zenCopy
-                        text "Sunlit cedar trim & tactile paper grain."
+                        text "Sunlit cedar trim & cotton grain."
                       }
                       div bcd2 {
                         style extends zenCedarCard
@@ -2980,7 +3268,7 @@ public component W10_07_FullStudio_RollAndInfluence {
                     }
                   }
                   div bf2 {
-                    style extends zenFoot
+                    style extends zenFoot { height: 22px }
                     text "Wind · 02:14"
                     div btr2 {
                       style extends zenScrubTrack
@@ -2988,28 +3276,35 @@ public component W10_07_FullStudio_RollAndInfluence {
                     }
                   }
                 }
-                div box2 { style extends selBox }
+                div bbox2 { style extends selBox }
                 span bt2 {
                   style extends selTag
                   text "2b · Tactile Cedar"
                 }
+                span tip2 {
+                  style extends iconTip
+                  i.IconLayout(size: "xs")
+                  text "Preview full app in this style"
+                }
                 div ba2 {
                   style extends cardCornerActs
-                  span br2 {
-                    style extends cornerBtnIdle
+                  span b2br {
+                    style extends cornerIconBtn
                     i.IconRepeat(size: "xs")
-                    text "More"
                   }
-                  span bk2 {
-                    style extends cornerBtnPick
+                  span b2bg {
+                    style extends cornerIconActive
+                    i.IconLayout(size: "xs")
+                  }
+                  span b2bk {
+                    style extends cornerIconPick
                     i.IconCheck(size: "xs")
-                    text "Pick"
                   }
                 }
               }
 
               // 2c · Quiet Serif
-              div bWrap3 {
+              div bw3 {
                 style extends selWrap
                 span bt3 {
                   style extends mutedArtTag
@@ -3017,25 +3312,29 @@ public component W10_07_FullStudio_RollAndInfluence {
                 }
                 div ba3 {
                   style extends cardCornerActs
-                  span br3 {
-                    style extends cornerBtnIdle
+                  span b2cr {
+                    style extends cornerIconBtn
                     i.IconRepeat(size: "xs")
                   }
-                  span bk3 {
-                    style extends cornerBtnIdle
+                  span b2cg {
+                    style extends cornerIconBtn
+                    i.IconLayout(size: "xs")
+                  }
+                  span b2ck {
+                    style extends cornerIconBtn
                     i.IconCheck(size: "xs")
                   }
                 }
-                div bCard3 {
-                  style extends rollCardCedar { width: 214px; height: 192px; opacity: 0.78 }
+                div bc3 {
+                  style extends fullScaleScreen { opacity: 0.84 }
                   div btop3 {
-                    style extends zenTop
+                    style extends zenTop { height: 22px; padding: { x: kt.space3, y: 0 } }
                     text "Vesper Notes"
                   }
                   div bmain3 {
-                    style extends zenMain { padding: kt.space4; gap: kt.space2 }
+                    style extends zenMain { padding: kt.space3; gap: kt.space1 }
                     span {
-                      style extends zenTitle { fontSize: kt.textBody }
+                      style extends zenTitle { fontSize: kt.textCaption }
                       text "North Pavilion"
                     }
                     span {
@@ -3044,8 +3343,8 @@ public component W10_07_FullStudio_RollAndInfluence {
                     }
                   }
                   div bf3 {
-                    style extends zenFoot
-                    text "00:52 / 02:14"
+                    style extends zenFoot { height: 22px }
+                    text "Wind · 02:14"
                   }
                 }
               }
@@ -3053,10 +3352,15 @@ public component W10_07_FullStudio_RollAndInfluence {
           }
         }
 
-        kit.KitBottomDock
+        div zDock {
+          style extends zoomFooterPill
+          i.IconFrame(size: "xs")
+          i.IconSparkles(size: "xs")
+          text "−  34%  +"
+        }
       }
 
-      // ---- RIGHT PANEL · ULTRA-CALM CHAT (CANVAS CARRIES ALL ROLL & PICK ACTIONS!) ----
+      // ---- RIGHT PANEL · CONVERSATIONAL VARIATION TREE ----
       div right {
         style extends rightRailCol
         kit.KitPanel {
@@ -3069,11 +3373,7 @@ public component W10_07_FullStudio_RollAndInfluence {
 
           kit.KitPanelHeader {
             insert left {
-              div th {
-                style extends a.row { gap: kt.space2 }
-                a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Explore · VesperNotes" }
-                i.IconChevronDown(size: "xs")
-              }
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Chat" }
             }
             insert right {
               span tasteBtn {
@@ -3092,39 +3392,22 @@ public component W10_07_FullStudio_RollAndInfluence {
 
           chat.KitChatStream {
             chat.KitUserMessage {
-              text "Show me a few directions for VesperNotes."
+              text "Show me 3 directions for VesperNotes."
             }
 
             chat.KitAgentMessage {
-              text "Switched to Explore and laid out Subtle, Balanced, and Wild on the canvas. Click ↻ on any card for more like it, or ✓ to pick your winner."
+              text "Laid out 3 full 1280×800 takes on canvas. On any screen: ↻ rolls 3 variations below it, ⊞ opens a full-app preview in that style, and ✓ keeps it."
             }
 
-            div logBranch {
+            div logB {
               style extends whisperLog
-              span l1 { style extends whisperLine }
-              a.KitText(role: "small", tone: "faint") { text "Branched 3 from Balanced · Warm Cedar" }
-              span l2 { style extends whisperLine }
+              span lb1 { style extends whisperLine }
+              a.KitText(role: "small", tone: "faint") { text "Rolled 3 variations from 2 · Warm Cedar" }
+              span lb2 { style extends whisperLine }
             }
 
-            // Pairwise Gut-Pick Learning (--p)
             chat.KitAgentMessage {
-              text "You leaned into Warm Cedar twice — save that preference to Taste Memory when you pick 2b?"
-              insert widget {
-                chat.KitChatCard {
-                  a.KitText(role: "small", tone: "primary", weight: "medium") {
-                    text "Favor sunlit cedar accents over cool mist on breathable paper."
-                  }
-                  insert footer {
-                    chat.KitChatCardFooter {
-                      div fRow2 {
-                        style extends a.rowBetween { width: 100% }
-                        a.KitButton(size: "xs", tone: "ghost") { text "Skip" }
-                        a.KitButton(size: "xs", tone: "accent") { text "Save to Taste" }
-                      }
-                    }
-                  }
-                }
-              }
+              text "Branched 2a, 2b, and 2c directly beneath Warm Cedar. Tap ⊞ on 2b to see the rest of your app in this look, or ✓ to commit."
             }
           }
 
@@ -3148,7 +3431,472 @@ public component W10_07_FullStudio_RollAndInfluence {
                 text "Zen Washi"
               }
             }
-            a.KitText(role: "caption", tone: "faint") { text "Ask for more like 2b, or click ✓ Pick on canvas…" }
+            a.KitText(role: "caption", tone: "faint") { text "Steer 2b, or tap ↻ / ⊞ / ✓ on canvas…" }
+            div cBar {
+              style extends a.rowBetween
+              div cTools {
+                style extends a.row { gap: kt.space2 }
+                a.KitIconButton(size: "xs", tone: "subtle") { i.IconImage(size: "xs") }
+                a.KitIconButton(size: "xs", tone: "subtle") { i.IconPencil(size: "xs") }
+                a.KitText(role: "small", tone: "faint") { text "Claude ▾" }
+              }
+              button sendBtn(type: "button", aria-label: "Send") {
+                style extends composerSend
+                i.IconSend(size: "xs")
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// STEP 3 · W10_07 — TAPPED [⊞] -> FULL-APP MULTI-DEVICE PREVIEW + TOP-BAR [↻] [✓]
+// ============================================================================
+
+/**
+ * 03 · Full 1440 × 900 Studio (Step 3 · Inside ⊞ Full-App Portal) — Large Device Canvases + Top-Bar [↻] [✓]
+ * @frame(x: 3200, y: 40, width: 1440, height: 900)
+ */
+public component W10_07_FullStudio_RollAndInfluence {
+  render div app {
+    style extends desktopShell
+
+    div ws {
+      style extends studioWorkspace
+
+      // ---- LEFT PANEL ----
+      div left {
+        style extends leftRailCol
+        kit.KitPanel {
+          div winChrome {
+            style extends panelChromeTop
+            div leftWin {
+              style extends a.row { gap: kt.space2 }
+              div lights {
+                style extends trafficGroup
+                span d1 { style extends trafficDot }
+                span d2 { style extends trafficDot }
+                span d3 { style extends trafficDot }
+              }
+              a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "Vesper App" }
+            }
+            a.KitIconButton(size: "xs", tone: "ghost") { i.IconHome(size: "xs") }
+          }
+
+          kit.KitTabBar(spread: "even") {
+            kit.KitTab {
+              insert icon { i.IconLayers(size: "xs") }
+              text "Layers"
+            }
+            kit.KitTab(active: true) {
+              insert icon { i.IconFile(size: "xs") }
+              text "Files"
+            }
+            kit.KitTab {
+              insert icon { i.IconToken(size: "xs") }
+              text "System"
+            }
+          }
+
+          div tree {
+            style extends a.col {
+              flex: 1
+              padding: kt.space3
+              gap: kt.space1
+              overflow: hidden
+            }
+            kit.KitTreeRow(state: "selected") {
+              insert icon { i.IconLayout(size: "xs") }
+              insert label { a.KitText(role: "caption", tone: "accent", weight: "medium") { text "2b · Tactile Cedar" } }
+              insert meta { a.KitText(role: "mono", tone: "faint") { text "3" } }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon { i.IconFrame(size: "xs") }
+              insert label { text "VesperNotes · Desktop" }
+              insert meta { a.KitText(role: "mono", tone: "faint") { text "1440" } }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon { i.IconFrame(size: "xs") }
+              insert label { text "ExportPrefs · Desktop" }
+              insert meta { a.KitText(role: "mono", tone: "faint") { text "1280" } }
+            }
+            kit.KitTreeRow(indent: "d1") {
+              insert icon { i.IconFrame(size: "xs") }
+              insert label { text "VesperNotes · iOS" }
+              insert meta { a.KitText(role: "mono", tone: "faint") { text "390" } }
+            }
+          }
+
+          kit.KitPanelFooter {
+            a.KitText(role: "small", tone: "faint") { text "Preview tokens · isolated" }
+            a.KitKbd { text "⌘/" }
+          }
+        }
+      }
+
+      // ---- CENTER INFINITE CANVAS · MULTI-DEVICE SHOWCASE OF 2b · TACTILE CEDAR ----
+      div center {
+        style extends stageCol
+
+        // Top Breadcrumb Control Bar: [↻] Roll whole style · [✓] Commit 2b · Tactile Cedar · Esc to pop out
+        kit.KitFloatingPill {
+          div bc {
+            style extends a.row { gap: kt.space2; padding: { x: kt.space2, y: 0 } }
+            a.KitText(role: "small", tone: "muted") { text "Vesper App" }
+            i.IconChevronRight(size: "xs")
+            div bcCur {
+              style extends a.row { gap: kt.space1 }
+              i.IconLayout(size: "xs")
+              a.KitText(role: "small", tone: "primary", weight: "semibold") { text "2b · Tactile Cedar" }
+            }
+          }
+          div sep1 { style extends barSep }
+          div topActs {
+            style extends a.row { gap: kt.space2 }
+            span topRoll {
+              style extends portalTopBtn
+              i.IconRepeat(size: "xs")
+            }
+            span topPick {
+              style extends portalTopPick
+              i.IconCheck(size: "xs")
+            }
+          }
+          div sep2 { style extends barSep }
+          a.KitKbd { text "Esc" }
+        }
+
+        div area {
+          style extends stageCenter
+
+          // True-to-form-factor large canvases (Desktop 1440×900, Desktop Settings 1280×800, iOS 390×844)
+          // Zero per-card [↻]/[✓] clutter — you're evaluating 2b · Tactile Cedar as one cohesive direction!
+          div showcase {
+            style extends deviceShowcaseRow
+
+            // LEFT COLUMN: Large Desktop Hero + Desktop Settings
+            div deskCol {
+              style extends desktopStackCol
+
+              // 1 · VesperNotes · Desktop 1440×900 (468 × 292px — crisp 16:10)
+              div d1Wrap {
+                style extends selWrap
+                span d1Tag {
+                  style extends mutedArtTag
+                  text "VesperNotes · Desktop 1440×900"
+                }
+                div d1Card {
+                  style extends fullScaleScreen { width: 468px; height: 292px }
+                  div dt1 {
+                    style extends zenTop { height: 32px; padding: { x: kt.space4, y: 0 } }
+                    text "Vesper Notes"
+                    span {
+                      style extends zenBtnPrimary
+                      text "+ New Entry"
+                    }
+                  }
+                  div dm1 {
+                    style extends zenMid
+                    div dr1 {
+                      style extends zenRail { width: 112px; padding: kt.space4; gap: kt.space2 }
+                      div dra1 {
+                        style extends zenRailActive
+                        text "North Pavilion"
+                      }
+                      span {
+                        style extends zenRailItem
+                        text "Slate Terrace"
+                      }
+                      span {
+                        style extends zenRailItem
+                        text "Moss Garden"
+                      }
+                      span {
+                        style extends zenRailItem
+                        text "Dusk Tapes"
+                      }
+                    }
+                    div db1 {
+                      style extends zenMain { padding: kt.space5; gap: kt.space3 }
+                      span {
+                        style extends zenTitle { fontSize: kt.textTitle }
+                        text "North Pavilion, October Dusk"
+                      }
+                      span {
+                        style extends zenCopy { lineHeight: 1.5 }
+                        text "Warm cedar pillars catch the last pale sun while wind moves across the pond. Quiet cotton paper, soft hairlines, zero harsh chrome."
+                      }
+                      div dced1 {
+                        style extends zenCedarCard { padding: kt.space3 }
+                        text "Field Tape 04 · Wind in Pines · 02:14"
+                      }
+                    }
+                  }
+                  div df1 {
+                    style extends zenFoot { height: 32px; padding: { x: kt.space4, y: 0 } }
+                    text "Playing · Wind in Pines · 02:14"
+                    div dtr1 {
+                      style extends zenScrubTrack { width: 140px }
+                      div dfl1 { style extends zenScrubFill }
+                    }
+                  }
+                }
+              }
+
+              // 2 · ExportPrefs · Desktop 1280×800 (468 × 224px — utility form screen)
+              div d2Wrap {
+                style extends selWrap
+                span d2Tag {
+                  style extends mutedArtTag
+                  text "ExportPrefs · Desktop 1280×800"
+                }
+                div d2Card {
+                  style extends fullScaleScreen { width: 468px; height: 224px }
+                  div dt2 {
+                    style extends zenTop { height: 30px; padding: { x: kt.space4, y: 0 } }
+                    text "Workspace Preferences"
+                    span {
+                      style {
+                        font: { family: kt.fontSans, size: kt.textMicro, weight: 500 }
+                        color: #4A6338
+                      }
+                      text "● Synced"
+                    }
+                  }
+                  div dm2 {
+                    style extends zenMid
+                    div dr2 {
+                      style extends zenRail { width: 112px; padding: kt.space4; gap: kt.space2 }
+                      span {
+                        style extends zenRailItem
+                        text "General"
+                      }
+                      div dra2 {
+                        style extends zenRailActive
+                        text "Export Targets"
+                      }
+                      span {
+                        style extends zenRailItem
+                        text "Tokens"
+                      }
+                    }
+                    div db2 {
+                      style extends zenMain { padding: kt.space4; gap: kt.space3 }
+                      div dseg2 {
+                        style extends zenSegBar
+                        span {
+                          style extends zenSegActive
+                          text "React / CSS"
+                        }
+                        span {
+                          style extends zenSegIdle
+                          text "SwiftUI 6"
+                        }
+                        span {
+                          style extends zenSegIdle
+                          text "Compose"
+                        }
+                      }
+                      div dtog2 {
+                        style extends a.rowBetween
+                        span {
+                          style extends zenCopy
+                          text "Inline design tokens & warm paper surface"
+                        }
+                        span {
+                          style extends zenToggleOn
+                          span { style extends zenToggleDot }
+                        }
+                      }
+                      div dced2 {
+                        style extends zenCedarCard
+                        text "Bundle ready · 142 KB · 48 tokens verified"
+                      }
+                    }
+                  }
+                  div df2 {
+                    style extends zenFoot { height: 30px; padding: { x: kt.space4, y: 0 } }
+                    text "./dist/production"
+                    span {
+                      style extends zenBtnPrimary
+                      text "Save Preferences"
+                    }
+                  }
+                }
+              }
+            }
+
+            // RIGHT COLUMN: True-Proportion Tall iOS Phone Canvas (212 × 458px ≈ 390×844)
+            div mobWrap {
+              style extends selWrap
+              span mobTag {
+                style extends mutedArtTag
+                text "VesperNotes · iOS 390×844"
+              }
+              div phone {
+                style extends iosScreenFrame
+                div pStat {
+                  style extends iosStatusRow
+                  text "9:41"
+                  div isl { style extends iosIsland }
+                  text "5G"
+                }
+                div pHead {
+                  style extends zenTop { height: 34px; padding: { x: kt.space4, y: 0 } }
+                  text "Vesper"
+                  span {
+                    style extends zenBtnPrimary
+                    text "+ New"
+                  }
+                }
+                div pBody {
+                  style extends zenMain { padding: kt.space4; gap: kt.space3 }
+                  div pChips {
+                    style extends a.row { gap: kt.space2 }
+                    span ch1 {
+                      style extends iosTagChip
+                      text "Pavilion"
+                    }
+                    span ch2 {
+                      style extends iosTagChip
+                      text "October"
+                    }
+                  }
+                  span {
+                    style extends zenTitle { fontSize: kt.textBody }
+                    text "North Pavilion"
+                  }
+                  span {
+                    style extends zenCopy { lineHeight: 1.5 }
+                    text "Warm cedar beams against dusk foliage. Crisp typography with gentle cotton-paper grain on mobile."
+                  }
+                  div pCedar {
+                    style extends zenCedarCard { padding: kt.space3 }
+                    text "Wind in Pines · 02:14"
+                  }
+                  div pGrid {
+                    style extends miniGrid2
+                    div pg1 {
+                      style extends miniTileZen
+                      text "Slate · 4:08"
+                    }
+                    div pg2 {
+                      style extends miniTileZen
+                      text "Moss · 1:45"
+                    }
+                  }
+                }
+                div pFoot {
+                  style extends zenFoot { height: 34px; padding: { x: kt.space4, y: 0 } }
+                  text "Wind · 02:14"
+                  div ptr {
+                    style extends zenScrubTrack { width: 58px }
+                    div pfl { style extends zenScrubFill }
+                  }
+                }
+                div pHome {
+                  style extends iosHomeBarWrap
+                  div pBar { style extends iosHomeBar }
+                }
+              }
+            }
+          }
+        }
+
+        div zDock {
+          style extends zoomFooterPill
+          i.IconFrame(size: "xs")
+          i.IconSparkles(size: "xs")
+          text "−  34%  +"
+        }
+      }
+
+      // ---- RIGHT PANEL · WHOLE-STYLE STEERING INSIDE ⊞ FULL APP ----
+      div right {
+        style extends rightRailCol
+        kit.KitPanel {
+          kit.KitTabBar(spread: "icons") {
+            kit.KitTab(iconOnly: true) { insert icon { i.IconPalette(size: "sm") } }
+            kit.KitTab(iconOnly: true) { insert icon { i.IconSliders(size: "sm") } }
+            kit.KitTab(iconOnly: true) { insert icon { i.IconMotion(size: "sm") } }
+            kit.KitTab(iconOnly: true, active: true) { insert icon { i.IconSparkles(size: "sm") } }
+          }
+
+          kit.KitPanelHeader {
+            insert left {
+              div th {
+                style extends a.row { gap: kt.space2 }
+                a.KitText(role: "caption", tone: "primary", weight: "semibold") { text "2b · Full App" }
+                i.IconChevronDown(size: "xs")
+              }
+            }
+            insert right {
+              span tasteBtn {
+                style extends quietTasteTrigger
+                span dots {
+                  style extends swatchCluster
+                  span s1 { style extends swDotSlate }
+                  span s2 { style extends swDotMoss }
+                  span s3 { style extends swDotCedar }
+                }
+                text "Zen Washi"
+                a.KitText(role: "mono", tone: "faint") { text "3" }
+              }
+            }
+          }
+
+          chat.KitChatStream {
+            div logIn {
+              style extends whisperLog
+              span l1 { style extends whisperLine }
+              a.KitText(role: "small", tone: "faint") { text "Opened ⊞ Full App for 2b · Tactile Cedar" }
+              span l2 { style extends whisperLine }
+            }
+
+            chat.KitAgentMessage {
+              text "Previewing 2b · Tactile Cedar at true device sizes (Desktop 1440×900, Settings 1280×800, iOS 390×844). All 3 share isolated preview tokens — use ↻ or ✓ in the top bar to roll or commit this direction."
+            }
+
+            chat.KitUserMessage {
+              text "Soften the borders slightly and keep the warm cedar footer."
+            }
+
+            div logSync {
+              style extends whisperLog
+              span l3 { style extends whisperLine }
+              a.KitText(role: "small", tone: "faint") { text "Updated 3 preview screens · tokens.pc untouched" }
+              span l4 { style extends whisperLine }
+            }
+
+            chat.KitAgentMessage {
+              text "Softened hairlines across Desktop, Settings, and iOS together. Tap ✓ in the top bar whenever you want to lock 2b · Tactile Cedar into your project and Taste Memory."
+            }
+          }
+
+          div comp {
+            style extends unifiedComposer
+            div strip {
+              style extends contextStrip
+              span cSel {
+                style extends ctxChip
+                i.IconLayout(size: "xs")
+                text "2b · Full App"
+              }
+              span cTaste {
+                style extends ctxChip
+                span dots2 {
+                  style extends swatchCluster
+                  span s4 { style extends swDotSlate }
+                  span s5 { style extends swDotMoss }
+                  span s6 { style extends swDotCedar }
+                }
+                text "Preview tokens"
+              }
+            }
+            a.KitText(role: "caption", tone: "faint") { text "Steer all 3 screens, or add tablet / onboarding…" }
             div cBar {
               style extends a.rowBetween
               div cTools {

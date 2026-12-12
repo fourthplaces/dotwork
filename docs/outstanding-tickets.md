@@ -1525,6 +1525,65 @@ Rather than building one bloated "uber-brush" engine with 200 sliders (which rui
 
 ---
 
+## T71 — Chat-Native Taste Memory, Variation Trees (`↻`/`⊞`/`✓`) & Multi-Device Portal Navigation `[area: designer]`
+**Priority:** Medium (P2) · **Size:** L · **Tags:** `priority: medium`, `area: designer`, `taste-memory`, `exploration`, `portals` *(Builds on landed `dotwork-server::exploration`, `explore/*` DAG Takes, `dotwork-designer-core` & `w10-taste-memory-flows.pc`)*  
+**Scope:** `libs/rust/dotwork-server/src/exploration/`, `libs/rust/dotwork-server/src/sessions/exploration.rs`, `libs/rust/dotwork-designer-core`, `libs/swift/Sources/DotworkDesigner`, `libs/stage-protocol`, `libs/studio`, `libs/ui`, `docs/project-scrapbook-homework.md`, `docs/taste-memory-and-portals-architecture.md`
+
+### Goal
+Deliver consistent, human-calibrated visual direction across Dotwork projects with **zero extra top-level chrome** and **zero Paperclip grammar changes for v1**, unifying:
+1. **Chat-Native Taste Memory (`.dotproj/taste/`):** Drop inspiration, anti-references (`Avoid`), doodles, and gut reactions directly into the existing `✦` Chat rail; manage atomic notes, `Influence`, `Capture screen`, and 1-click versioned `Revert` in a slide-over Taste Memory Drawer + `⌘/` Spotlight + turn-only pause in the unified composer strip, with full MCP / external agent parity.
+2. **On-Canvas Variation Tree (`↻` / `⊞` / `✓`):** Branch 3 variations below any candidate (`↻`), pop into a Multi-Device Full-App preview (`⊞`), or commit (`✓`) while folding unchosen takes cleanly behind a single History receipt.
+3. **Multi-Device `⊞ Full App` Breadcrumb Portal:** Evaluate a single candidate direction across true-to-device canvases (`Desktop 1440×900`, `Settings 1280×800`, `iOS 390×844`) backed by isolated `explore/*` DAG Takes and live in-memory token overlays, with whole-style `↻` and `✓` in the top Breadcrumb Control Bar (`Project › ⊞ <candidate> | ↻ ✓ | Esc`) powered by portable `dotwork-designer-core::EditingScopeKind::Portal` across Web and Native macOS.
+
+### Design & Architecture References
+- **Locked UX Homework:** [`docs/project-scrapbook-homework.md`](./project-scrapbook-homework.md)
+- **Aligned Architecture Spec (reviewed with GPT-6.3-Astra):** [`docs/taste-memory-and-portals-architecture.md`](./taste-memory-and-portals-architecture.md)
+- **Verified Clean-Room Studio Storyboard:** [`libs/ui/src/studio-cleanroom.dotproj/pc/w10-taste-memory-flows.pc`](../libs/ui/src/studio-cleanroom.dotproj/pc/w10-taste-memory-flows.pc) (`W10_01`–`W10_08`)
+
+### Requirements
+- [ ] **Wave 1 — Seal Landed Exploration Foundations (7 P0/P1 Fixes + Convergence):**
+  - **P0 (`exploration/service.rs:824`):** Freeze effective `Option<TasteSnapshot>` per run (including explicit `None` when `muteTaste: true`) so muted turns and retries never silently resurrect prior taste.
+  - **P0 (`sessions/exploration.rs:407`):** Pin the initial base beat and fork child rolls (`↻`) from the inspected parent candidate's private Take (never live `main` or stale `rec.base_pc_files`).
+  - **P0 (`exploration/service.rs:719`):** Fence generation, progress, and cancellation per branch/run so rolling two sibling candidates concurrently does not cancel the first.
+  - **P0 (`exploration/engines/html.rs:891`):** Remove `Steered by {taste.summary}` provenance strings from generated production fallback content and add sentinel export-leakage tests.
+  - **P1:** Filter private `explore/*` Takes consistently across `history_beats`, `summarize_active_takes`, events, mutation, and exports; stage `draft_take_ref` before publishing candidate readiness; require `(proposal_id, expected_memory_version)` and durable disk flush on `approve_taste_delta`.
+  - Converge `mcp.rs:2304` (`session_propose_variations`) onto Universal Exploration and converge TS `libs/studio/src/domains/exploration/index.ts` onto portable `dotwork-designer-core::transition_exploration` with shared Rust/WASM/Swift fixtures.
+- [ ] **Wave 2 — Durable `.dotproj/taste/` Repository & Chat-Native Taste UI:**
+  - Implement per-file git-mergeable repository (`taste.json` with monotonic `memoryVersion` / `activeRevisionId` / `influence`, `notes/<id>.json`, `revisions/<id>.json`, `media/<sha256>.*`), one-time legacy snapshot migration, and out-of-band pending proposal queue.
+  - Make `ExplorationService::TasteSnapshot` a bounded read-only projection of `.dotproj/taste/` (strict `Avoid` quarantine, capped positive visual anchors, motion contact strips) and expose `dotwork_taste_read` + `dotwork_taste_propose` MCP tools.
+  - Build Taste Memory Drawer (`Influence`, `Capture screen`, 1-click `Revert`, atomic note toggles), unified composer strip (click-to-pause turn-only detour), and `⌘/` Spotlight taste actions in clean-room Kit.
+- [ ] **Wave 3 — Variation Tree (`↻`/`⊞`/`✓`) & Portable `EditingScopeKind::Portal`:**
+  - Add `EditingScopeKind::Portal`, `PortalScope { exploration_id, candidate_id, revision, return_viewport, return_selection }`, `top_scope_is_portal`, and `SelectionUnwindAction::PopPortalScope` in `dotwork-designer-core` (`selection.rs`, `cancellation.rs`); key `ScopePushed` dedup by `(exploration_id, candidate_id, revision)`, preserve portals across `ScopeRemapped`, and wire full scope context into `NativeStudioReducer.swift:401`.
+  - Add target-neutral `previewManifest` per immutable candidate revision and ephemeral in-memory token overlays over immutable `TreeView` compilation (`compile_history_tree_view`) so steering inside `⊞ Full App` updates Desktop, Settings, and iOS in lockstep without mutating `tokens.pc`.
+  - Ship on-canvas `↻`/`⊞`/`✓` overlays, tidy-tree branch auto-layout, and top Breadcrumb Control Bar (`↻` / `✓` / `Esc`) derived from active `EditingScope`.
+- [ ] **Wave 4 — Atomic `PromotionPlan` & Conversational Calibration Loop:**
+  - Extend `SessionStore::exploration_promote` with explicit `PromotionPlan` (chosen production files, preview-only stress-test exclusions, optional `sync_tokens` with dependency-graph validation, optional coordinated taste revision, optimistic concurrency guards in idempotency digest) committing in one undoable transaction behind a single History receipt.
+  - Wire conversational Split → Gut Diff (`cut`/`keep`/`shift`) → Blind Multi-Device Proof → Lock loop into Studio Chat.
+
+### Done when
+(1) All 7 Wave-1 exploration defects are sealed and shared Rust/WASM/Swift reducer + `PopPortalScope` Escape fixtures pass; (2) `.dotproj/taste/` persists cleanly across git merges, reverts, missing media, MCP proposals, and zero-export-leak checks; (3) the `W10_08 → W10_07` Variation Tree and Multi-Device `⊞ Full App` portal flow works end-to-end with isolated live token scrubbing and atomic undoable `PromotionPlan` commits; and (4) `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all` exits 0 with zero Paperclip grammar regressions.
+
+---
+
+## T72 — Fix No-Op `Add Element` Menu Action & Canvas `Container`/`Text` Tool Insertion `[area: designer]`
+**Priority:** Low (P3) · **Size:** S · **Tags:** `priority: low`, `area: designer`, `layers`, `stage-tools`  
+**Scope:** `libs/studio/src/DotworkStudio.tsx`, `libs/studio/src/containers/`, `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/ui/src/views/panels/`
+
+### Problem Observed
+Found during live end-to-end verification on `mothership.dotproj` (`previews/landing-demo.pc`, `HTML / CSS / React` target):
+1. **Layers `Add layer (+)` → `Add Element` is a no-op:** Clicking `Add layer (+)` → `Add Element` closes the menu without inserting a child element into the selected component/node or dispatching a `pc.mutate` command (tested both with the root component `LandingDemo` selected and with its child `title` selected).
+2. **Canvas `Container` (`□`) & `Text` (`T`) tools do not insert elements on click/drag:** Selecting the `Container` or `Text` tool in the bottom stage toolbar and clicking/dragging inside an existing HTML component (`LandingDemo`) does not insert a new element or emit a mutation (whereas `Layers → Add layer (+) → New Component…` works reliably).
+
+### Requirements
+- [ ] Wire `Layers → Add layer (+) → Add Element` to dispatch a valid `insertElement` / `pc.mutate` op into the selected component or container (defaulting to the active component root when a leaf text node is selected) and auto-select the inserted node.
+- [ ] Wire canvas `Container` (`□`) and `Text` (`T`) tool click/drag gestures in `ToolsLayer` → `DotworkStudio` to insert a new `div` / `text` node inside the hit component/frame (or create a new top-level frame when drawn on empty canvas), sync Layers + Inspector immediately, and return cleanly to the Select tool (or keep tool armed per Studio conventions).
+- [ ] Add regression tests covering both insertion flows (menu `Add Element` + stage `Container`/`Text` draw) including 1-step `Cmd+Z` undo.
+
+### Done when
+(1) `Add layer (+) → Add Element` inserts and selects a child element cleanly across HTML `.pc` pages; (2) `Container` (`□`) and `Text` (`T`) stage tools insert elements on click/drag with immediate Stage/Layers/Inspector sync and clean undo; and (3) regression tests pass.
+
+---
+
 ## T73 — Mobile Doodle-to-Living-Art Mini Studio (Live Brushwork Pipeline, Branching Exploration Tree & Tap-and-Speak Polish) `[area: mobile]`
 **Priority:** High (P1) · **Size:** L · **Tags:** `priority: high`, `area: mobile`, `brushwork`, `doodle`, `voice`, `exploration`, `spatial-pointing`  
 **Scope:** `projects/mobile-studio.dotproj/`, `docs/mobile-doodle-art-homework.md`, `libs/rust/dotwork-server/src/synthesis/brushwork.rs`, `libs/html-host/src/mountManager.ts`, `libs/particle-host/`, `libs/player/`, `designers/`

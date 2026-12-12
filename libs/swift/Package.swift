@@ -13,6 +13,14 @@ let package = Package(
             targets: ["DotworkPlayer"]
         ),
         .library(
+            name: "DotworkDesigner",
+            targets: ["DotworkDesigner"]
+        ),
+        .library(
+            name: "DotworkDesignerWebSurface",
+            targets: ["DotworkDesignerWebSurface"]
+        ),
+        .library(
             name: "DotworkBrushworkWeb",
             targets: ["DotworkBrushworkWeb"]
         ),
@@ -24,11 +32,19 @@ let package = Package(
             name: "dotwork-metal-preview",
             targets: ["DotworkMetalPreview"]
         ),
+        .executable(
+            name: "dotwork-native-designer",
+            targets: ["DotworkNativeDesigner"]
+        ),
     ],
     targets: [
         .binaryTarget(
             name: "DotworkPlayerFFI",
             path: "Artifacts/DotworkPlayerFFI.xcframework"
+        ),
+        .binaryTarget(
+            name: "DotworkDesignerFFI",
+            path: "Artifacts/DotworkDesignerFFI.xcframework"
         ),
         .binaryTarget(
             name: "DotworkCompilerFFI",
@@ -38,6 +54,25 @@ let package = Package(
             name: "DotworkPlayer",
             dependencies: [
                 "DotworkPlayerFFI",
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .target(
+            name: "DotworkDesigner",
+            dependencies: [
+                "DotworkDesignerFFI",
+                "DotworkPlayer",
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .target(
+            name: "DotworkDesignerWebSurface",
+            dependencies: [
+                "DotworkDesigner",
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
@@ -71,6 +106,17 @@ let package = Package(
                 .swiftLanguageMode(.v6),
             ]
         ),
+        .executableTarget(
+            name: "DotworkNativeDesigner",
+            dependencies: [
+                "DotworkDesigner",
+                "DotworkDesignerWebSurface",
+                "DotworkPlayer",
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
         .testTarget(
             name: "DotworkPlayerTests",
             dependencies: ["DotworkPlayer"],
@@ -91,6 +137,20 @@ let package = Package(
         .testTarget(
             name: "DotworkCompilerTests",
             dependencies: ["DotworkCompiler", "DotworkPlayer"],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .testTarget(
+            name: "DotworkDesignerTests",
+            dependencies: ["DotworkDesigner", "DotworkPlayer"],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .testTarget(
+            name: "DotworkDesignerWebSurfaceTests",
+            dependencies: ["DotworkDesignerWebSurface", "DotworkDesigner"],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

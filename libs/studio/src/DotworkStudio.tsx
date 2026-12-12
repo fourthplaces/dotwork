@@ -71,6 +71,13 @@ import {
 } from './app/inspector.ts';
 import { rootReducer } from './app/reducer.ts';
 import {
+  buildEscapeContext,
+  createInitialEditSessionState,
+  decideEscapeCore,
+  transitionEditSessionCore,
+  type EditSessionState,
+} from './app/designerCore.ts';
+import {
   selectActiveBranch,
   selectActiveProject,
   selectActiveVariantCombo,
@@ -394,6 +401,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     }, [enableSelfHostHmr]);
 
     const [shell, dispatchShell] = useReducer(studioShellReducer, INITIAL_STUDIO_SHELL);
+    const shortcutsOpenRef = useRef(shell.shortcutsOpen);
+    shortcutsOpenRef.current = shell.shortcutsOpen;
     const commandRegistry = useMemo(() => createStudioCommandRegistry(), []);
     const isMacPlatform = useMemo(
       () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
@@ -401,6 +410,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
     const previewBaselineRef = useRef<PersistedBoardSnapshot | null>(null);
     const draggingControlsRef = useRef<Set<string>>(new Set());
+    const editSessionRef = useRef<EditSessionState>(createInitialEditSessionState());
     const heldAiParamsRef = useRef<Map<string, unknown>>(new Map());
     const pendingEngineSnapshotRef = useRef<Map<string, unknown>>(new Map());
     const recentEditsRef = useRef<StudioRecentEdit[]>([]);
@@ -433,18 +443,52 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     }>({ inFlight: false, timer: null, flush: null, pending: new Map() });
 
     const handleControlDragStateChange = useCallback((controlId: string, dragging: boolean) => {
+      const st = machineRef.current?.getState();
+      const docGen = st?.session.pcTree?.revision ?? 0;
+      const selId = st?.selection.entityId ?? controlId;
+      const targetRef = st?.selection.selectedRef ?? {
+        targetId: st?.stage.pcInterface?.target ?? 'html',
+        surfaceId: 'main',
+        mountPath: [],
+        runtimeId: selId,
+        virtId: selId,
+      };
       if (dragging) {
         draggingControlsRef.current.add(controlId);
+        const beginRes = transitionEditSessionCore(editSessionRef.current, {
+          type: 'begin',
+          docGeneration: docGen,
+          surfaceId: 'main',
+          target: targetRef,
+          originValues: {},
+        });
+        editSessionRef.current = beginRes.state;
         return;
       }
       draggingControlsRef.current.delete(controlId);
-      // Immediately flush any trailing debounced Paperclip AST commit when drag ends.
       const queue = pcScrubQueueRef.current;
       if (queue.timer) {
         clearTimeout(queue.timer);
         queue.timer = null;
       }
-      queue.flush?.();
+      let shouldFlush = true;
+      const activeEdit = editSessionRef.current.active;
+      if (activeEdit) {
+        const commitRes = transitionEditSessionCore(editSessionRef.current, {
+          type: 'commit',
+          editId: activeEdit.editId,
+          docGeneration: docGen,
+        });
+        editSessionRef.current = commitRes.state;
+        // Only flush AST commit when Rust EditSession confirms dirty release for this docGeneration.
+        shouldFlush = commitRes.effects.some((e) => e.kind === 'commitWorkspaceTransaction');
+        if (!shouldFlush) {
+          queue.pending.clear();
+        }
+      }
+      if (shouldFlush) {
+        queue.flush?.();
+      }
       const host = hostRef.current;
       if (!host?.authoring) return;
       const ctrlBare = controlId.includes('.') ? (controlId.split('.').pop() ?? controlId) : controlId;
@@ -1008,6 +1052,17 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             };
 
             if (coalesceKey && draggingControlsRef.current.has(controlId)) {
+              const activeEdit = editSessionRef.current.active;
+              const docGen = machineRef.current?.getState()?.session.pcTree?.revision ?? 0;
+              if (activeEdit) {
+                const prevRes = transitionEditSessionCore(editSessionRef.current, {
+                  type: 'preview',
+                  editId: activeEdit.editId,
+                  docGeneration: docGen,
+                  values: { [controlId]: value },
+                });
+                editSessionRef.current = prevRes.state;
+              }
               queue.pending.set(pendingKey, { targetId, controlId, value, seq });
               // T4 60fps fast-lane: when the live surface already handles ephemeral CSS-var
               // previewing synchronously (`previewControl`), defer AST commits completely until
@@ -1621,14 +1676,24 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         state: machine.getState(),
         dispatch: (ev) => {
           if (ev.type === 'ui/escapePressed') {
-            dispatchShell({ type: 'setShortcutsOpen', open: false });
             const hr = historyReelRef.current;
-            if (hr.isActiveRef.current) {
-              if (hr.state.prepared || hr.state.preparing) {
-                hr.actions.dismissPrepared();
-              } else {
-                void hr.actions.exitHistoryMode();
-              }
+            const decision = decideEscapeCore(
+              buildEscapeContext(machine.getState(), {
+                shortcutsOpen: shortcutsOpenRef.current,
+                historyActive: hr.isActiveRef.current,
+                historyPrepared: Boolean(hr.state.prepared || hr.state.preparing),
+              }),
+            );
+            if (decision.kind === 'closeShortcutsModal') {
+              dispatchShell({ type: 'setShortcutsOpen', open: false });
+              return;
+            }
+            if (decision.kind === 'dismissHistoryPrepared') {
+              hr.actions.dismissPrepared();
+              return;
+            }
+            if (decision.kind === 'exitHistoryMode') {
+              void hr.actions.exitHistoryMode();
               return;
             }
           }
@@ -1678,7 +1743,26 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             state: machine.getState(),
             dispatch: (ev) => {
               if (ev.type === 'ui/escapePressed') {
-                dispatchShell({ type: 'setShortcutsOpen', open: false });
+                const hr = historyReelRef.current;
+                const decision = decideEscapeCore(
+                  buildEscapeContext(machine.getState(), {
+                    shortcutsOpen: shortcutsOpenRef.current,
+                    historyActive: hr.isActiveRef.current,
+                    historyPrepared: Boolean(hr.state.prepared || hr.state.preparing),
+                  }),
+                );
+                if (decision.kind === 'closeShortcutsModal') {
+                  dispatchShell({ type: 'setShortcutsOpen', open: false });
+                  return;
+                }
+                if (decision.kind === 'dismissHistoryPrepared') {
+                  hr.actions.dismissPrepared();
+                  return;
+                }
+                if (decision.kind === 'exitHistoryMode') {
+                  void hr.actions.exitHistoryMode();
+                  return;
+                }
               }
               machine.dispatch(ev);
             },
@@ -1811,13 +1895,22 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 const payload = compiled.payload as BookDocument | null | undefined;
                 if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
                   const branch = selectActiveBranch(machine.getState());
+                  const payloadLook = (payload as unknown as { look?: unknown }).look;
+                  const payloadPreset =
+                    typeof payloadLook === 'string' && payloadLook.trim()
+                      ? payloadLook.trim()
+                      : payloadLook &&
+                          typeof payloadLook === 'object' &&
+                          typeof (payloadLook as Record<string, unknown>).preset === 'string'
+                        ? String((payloadLook as Record<string, unknown>).preset).trim()
+                        : undefined;
                   machine.dispatch({
                     type: 'catalog/bookLoaded',
                     projectId: activeProject.id,
                     branchId: branch.id,
                     book: payload,
                     sceneIndex: activeProject.sceneIndex ?? 0,
-                    suggestedLook: activeProject.defaultLook ?? 'brushed',
+                    suggestedLook: payloadPreset || activeProject.defaultLook || 'brushed',
                   });
                   created.send({ kind: 'applyPayload', payload });
                 }

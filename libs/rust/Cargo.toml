@@ -33,6 +33,8 @@ members = [
     "dotwork-designer-core",
     # Lean WASM bindings over dotwork-designer-core (kept strictly separate from `dotwork-wasm` / `pkg-player`).
     "dotwork-designer-wasm",
+    # Lean C-ABI bindings over dotwork-designer-core for Apple XCFramework (`DotworkDesignerFFI`).
+    "dotwork-designer-ffi",
     # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`).
     "dotwork-server",
 ]

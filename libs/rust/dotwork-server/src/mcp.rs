@@ -594,6 +594,102 @@ pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value
                 "required": ["sessionId", "sha256"]
             }
         }),
+        json!({
+            "name": "exploration_describe",
+            "description": "Discover all executable CreativeEngines (Brushwork, HTML/CSS, Lottie, custom `engines/*/schema.json`, and remote workers) along with their raised Chat knobs, output profiles, N-option bounds, and semantic host capability guarantees.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "outputProfiles": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "exploration_start",
+            "description": "Non-blocking universal creative exploration: generate N isolated candidates (or `continue` an existing candidate to higher fidelity, or lock an opaque checkpoint) without mutating the live workspace.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "explorationId": { "type": "string" },
+                    "targetId": { "type": "string" },
+                    "slotTargets": { "type": "array", "items": { "type": "string" }, "description": "Optional per-slot targetIds for cross-engine heterogeneous galleries in one unified exploration." },
+                    "instruction": { "type": "string" },
+                    "interpretationOverride": { "type": "string", "description": "Optional user-edited override of the engine's prior Reflection.interpretation." },
+                    "clarifierAnswers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Structured answers keyed by Clarifier.id." },
+                    "count": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "intent": { "type": "string", "enum": ["generate", "continue"] },
+                    "fidelity": { "type": "string", "enum": ["preview", "full"] },
+                    "base": { "type": "object" },
+                    "steering": { "type": "object" },
+                    "controls": { "type": "object" },
+                    "inputs": { "type": "array", "items": { "type": "object" } },
+                    "outputProfiles": { "type": "array", "items": { "type": "string" } },
+                    "idempotencyKey": { "type": "string" }
+                },
+                "required": ["sessionId", "targetId"]
+            }
+        }),
+        json!({
+            "name": "exploration_get",
+            "description": "Read the durable snapshot of an exploration (lineage runs, immutable candidate revisions, raised knobs, favorites, and events after an optional sequence cursor).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "explorationId": { "type": "string" },
+                    "afterSequence": { "type": "integer" }
+                },
+                "required": ["sessionId", "explorationId"]
+            }
+        }),
+        json!({
+            "name": "exploration_retry",
+            "description": "Retry a single failed slot inside an exploration run without touching healthy sibling candidates.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "explorationId": { "type": "string" },
+                    "runId": { "type": "string" },
+                    "slot": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["sessionId", "explorationId", "runId", "slot"]
+            }
+        }),
+        json!({
+            "name": "exploration_cancel",
+            "description": "Cooperatively cancel an active exploration run (or a single slot) while preserving already completed candidate revisions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "explorationId": { "type": "string" },
+                    "runId": { "type": "string" },
+                    "slot": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["sessionId", "explorationId"]
+            }
+        }),
+        json!({
+            "name": "exploration_promote",
+            "description": "Atomically promote one immutable candidate revision onto the live workspace with 1-click Undo and optimistic concurrency checks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "explorationId": { "type": "string" },
+                    "candidateId": { "type": "string" },
+                    "candidateRevision": { "type": "integer", "minimum": 1 },
+                    "forceReconcile": { "type": "boolean" },
+                    "label": { "type": "string" },
+                    "idempotencyKey": { "type": "string" }
+                },
+                "required": ["sessionId", "explorationId", "candidateId", "candidateRevision"]
+            }
+        }),
     ]);
     tools.extend([
         json!({
@@ -3011,6 +3107,65 @@ pub async fn dispatch_session_tool(
                 "sources": sources,
                 "suggestions": suggestions,
             })))
+        }
+        "exploration_describe" => {
+            let sid = str_arg("sessionId")?;
+            let profiles: Vec<String> = args
+                .get("outputProfiles")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let described = store.exploration_describe(&sid, profiles)?;
+            Ok(ToolReply::json(&described))
+        }
+        "exploration_start" => {
+            let sid = str_arg("sessionId")?;
+            let req: crate::exploration::StartExplorationRequest =
+                serde_json::from_value(args.clone())
+                    .map_err(|e| format!("Invalid exploration_start arguments: {e}"))?;
+            let ack = store.exploration_start(&sid, &ctx.actor.id, req)?;
+            Ok(ToolReply::json(&serde_json::to_value(&ack).unwrap_or_default()))
+        }
+        "exploration_get" => {
+            let sid = str_arg("sessionId")?;
+            let exp_id = str_arg("explorationId")?;
+            let after_seq = args.get("afterSequence").and_then(Value::as_u64);
+            let snap = store.exploration_get(&sid, &ctx.actor.id, &exp_id, after_seq)?;
+            Ok(ToolReply::json(&serde_json::to_value(&snap).unwrap_or_default()))
+        }
+        "exploration_retry" => {
+            let sid = str_arg("sessionId")?;
+            let exp_id = str_arg("explorationId")?;
+            let run_id = str_arg("runId")?;
+            let slot = args
+                .get("slot")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "Missing `slot`".to_string())? as usize;
+            let ack = store.exploration_retry(&sid, &ctx.actor.id, &exp_id, &run_id, slot)?;
+            Ok(ToolReply::json(&serde_json::to_value(&ack).unwrap_or_default()))
+        }
+        "exploration_cancel" => {
+            let sid = str_arg("sessionId")?;
+            let exp_id = str_arg("explorationId")?;
+            let run_id = args.get("runId").and_then(Value::as_str);
+            let slot = args.get("slot").and_then(Value::as_u64).map(|v| v as usize);
+            let cancelled =
+                store.exploration_cancel(&sid, &ctx.actor.id, &exp_id, run_id, slot)?;
+            Ok(ToolReply::json(&json!({ "ok": true, "cancelled": cancelled })))
+        }
+        "exploration_promote" => {
+            let sid = str_arg("sessionId")?;
+            let req: crate::exploration::PromoteCandidateRequest =
+                serde_json::from_value(args.clone())
+                    .map_err(|e| format!("Invalid exploration_promote arguments: {e}"))?;
+            let receipt =
+                store.exploration_promote(&sid, &ctx.actor.id, &ctx.actor.name, req)?;
+            Ok(ToolReply::json(&serde_json::to_value(&receipt).unwrap_or_default()))
         }
         "room_thread_create" => {
             let sid = str_arg("sessionId")?;

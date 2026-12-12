@@ -413,6 +413,33 @@ pub fn compile_mounted_artifacts_for_canvases(
     engine_files: &BTreeMap<String, String>,
     workspace_pc_files: &BTreeMap<String, String>,
     project_root: Option<&Path>,
+    mount_index: Option<&mut MountDependencyIndex>,
+) -> BTreeMap<String, paperclip::engine::CompiledMountArtifact> {
+    compile_mounted_artifacts_for_canvases_with_assets(
+        mem,
+        canvases,
+        changed_rels,
+        pc_ast_cache,
+        overlays,
+        engine_files,
+        None,
+        workspace_pc_files,
+        project_root,
+        mount_index,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_mounted_artifacts_for_canvases_with_assets(
+    mem: &dyn paperclip::FileLoader,
+    canvases: &[String],
+    changed_rels: &[String],
+    pc_ast_cache: &mut paperclip::ParsedDocCache,
+    overlays: &BTreeMap<String, paperclip::Document>,
+    engine_files: &BTreeMap<String, String>,
+    asset_files: Option<&BTreeMap<String, Vec<u8>>>,
+    workspace_pc_files: &BTreeMap<String, String>,
+    project_root: Option<&Path>,
     mut mount_index: Option<&mut MountDependencyIndex>,
 ) -> BTreeMap<String, paperclip::engine::CompiledMountArtifact> {
     if canvases.is_empty() {
@@ -462,11 +489,24 @@ pub fn compile_mounted_artifacts_for_canvases(
             continue;
         };
         if is_swiftui_target(entry_target) && !compiled.mounted_artifacts.is_empty() {
+            let mut extra_assets: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            if let Some(assets) = asset_files {
+                for (rel, bytes) in assets {
+                    extra_assets.insert(format!("assets/{rel}"), bytes.clone());
+                }
+            }
+            for (rel, text) in engine_files {
+                extra_assets.insert(format!("engines/{rel}"), text.as_bytes().to_vec());
+            }
             enrich_swiftui_mounted_artifacts(
                 &graph,
                 &mut compiled.mounted_artifacts,
                 project_root,
-                None,
+                if extra_assets.is_empty() {
+                    None
+                } else {
+                    Some(&extra_assets)
+                },
             );
         }
         stamp_mount_read_only(
@@ -499,9 +539,13 @@ pub fn compile_mounted_artifacts_for_canvases(
 /// Enrich cross-target child artifacts mounted inside a `target swiftui` canvas with their
 /// native Apple runtime assets:
 /// - `dotwork/brushwork` & `dotwork/skin` -> compiled `.dotwork` bundle targeting Apple Metal
-///   (`Platform::Ios` -> `ShaderTarget::MetalMsl`, shared by iOS & macOS via `DotworkPlayer`).
+///   (`Platform::Ios` -> `ShaderTarget::MetalMsl`, shared by iOS & macOS via `DotworkPlayer`),
+///   with Brushwork sampled paintings hydrated from `assets/book.json` / `assets/paintings/*.json`.
 /// - `custom/lottie` -> deterministic standard Bodymovin `.json` asset (procedural or external
 ///   with Paperclip tokens & `<ColorSlot>` overrides resolved for `lottie-ios`).
+/// - Any `runtime: "portable-gpu"` custom engine (`custom/watercolor`, `custom/marker`, etc.) ->
+///   compiled `.dotwork` bundle (`runtimeClass: "portable-gpu"` + Naga Apple Metal MSL + bundled
+///   `engine.js` + embedded lowered `.pc` scene) playable natively via `DotworkPortableGpuRenderer`.
 pub fn enrich_swiftui_mounted_artifacts(
     parent_graph: &paperclip::PcGraph,
     mounted_artifacts: &mut BTreeMap<String, paperclip::engine::CompiledMountArtifact>,
@@ -515,6 +559,8 @@ pub fn enrich_swiftui_mounted_artifacts(
     };
     use dotwork_runtime::schema::skin::SKIN_FILE;
     use dotwork_runtime::schema::Platform;
+
+    let mut cached_paintings: Option<serde_json::Map<String, Value>> = None;
 
     for artifact in mounted_artifacts.values_mut() {
         if artifact.error.is_some() {
@@ -538,71 +584,22 @@ pub fn enrich_swiftui_mounted_artifacts(
 
         match artifact.target_id.as_str() {
             TARGET_BRUSHWORK => {
-                if let Ok(book) = serde_json::from_value::<dotwork_runtime::schema::book::BookDocument>(
+                match serde_json::from_value::<dotwork_runtime::schema::book::BookDocument>(
                     artifact.payload.clone(),
                 ) {
-                    let opts = BuildOptions {
-                        platforms: vec![Platform::Ios],
-                        ..BuildOptions::default()
-                    };
-                    if let Ok(packed) = bundle_for_book(&book, &stem, &opts) {
-                        if let Ok(bytes) = packed.to_bytes(Container::Zip) {
-                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                            if let Some(obj) = artifact.payload.as_object_mut() {
-                                obj.insert(
-                                    "appleBundle".to_string(),
-                                    json!({
-                                        "stem": stem,
-                                        "filename": format!("{stem}.dotwork"),
-                                        "platforms": ["ios", "macos"],
-                                        "shaderTargets": ["metal-msl"],
-                                        "byteLength": bytes.len(),
-                                        "bundleBase64": b64,
-                                    }),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            TARGET_SKIN => {
-                if let Ok(skin) = dotwork_paperclip::lower_skin(&child_graph, None) {
-                    let base_dir = project_root
-                        .map(Path::to_path_buf)
-                        .or_else(|| Path::new(child_file).parent().map(Path::to_path_buf))
-                        .unwrap_or_else(|| PathBuf::from("."));
-                    let (virtual_skin, remapped) =
-                        dotwork_paperclip::prepare_virtual_skin_entries(&base_dir, &skin);
-                    if let Ok(skin_json) = serde_json::to_vec(&virtual_skin) {
-                        let virtual_skin_path = base_dir.join(SKIN_FILE);
-                        let read = |path: &Path| {
-                            if path == virtual_skin_path {
-                                Ok(skin_json.clone())
-                            } else {
-                                let target_path = remapped.get(path).map(PathBuf::as_path).unwrap_or(path);
-                                std::fs::read(target_path).map_err(|e| ExportError::Io {
-                                    path: target_path.to_path_buf(),
-                                    message: e.to_string(),
-                                })
-                            }
-                        };
+                    Ok(mut book) => {
+                        let paintings = cached_paintings.get_or_insert_with(|| {
+                            dotwork_paperclip::load_brushwork_paintings(project_root, extra_files)
+                        });
+                        dotwork_paperclip::hydrate_book_paintings(&mut book, paintings);
                         let opts = BuildOptions {
                             platforms: vec![Platform::Ios],
                             ..BuildOptions::default()
                         };
-                        let remix = Remix {
-                            platforms: Some(vec![Platform::Ios]),
-                            ..Remix::default()
-                        };
-                        if let Ok((packed, _)) = bundle_from_skin_source_with_remix(
-                            &base_dir,
-                            &read,
-                            None,
-                            &opts,
-                            &remix,
-                            Runners::new(),
-                        ) {
-                            if let Ok(bytes) = packed.to_bytes(Container::Auto) {
+                        match bundle_for_book(&book, &stem, &opts)
+                            .and_then(|packed| packed.to_bytes(Container::Zip))
+                        {
+                            Ok(bytes) => {
                                 let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
                                 if let Some(obj) = artifact.payload.as_object_mut() {
                                     obj.insert(
@@ -610,16 +607,130 @@ pub fn enrich_swiftui_mounted_artifacts(
                                         json!({
                                             "stem": stem,
                                             "filename": format!("{stem}.dotwork"),
+                                            "runtimeClass": "brushwork",
                                             "platforms": ["ios", "macos"],
                                             "shaderTargets": ["metal-msl"],
-                                            "skinHash": packed.bundle.skin_hash,
                                             "byteLength": bytes.len(),
                                             "bundleBase64": b64,
                                         }),
                                     );
                                 }
                             }
+                            Err(e) => {
+                                artifact.error = Some(format!(
+                                    "Apple Metal Brushwork bundle failed for {child_file}: {e}"
+                                ));
+                            }
                         }
+                    }
+                    Err(e) => {
+                        artifact.error = Some(format!(
+                            "Brushwork payload decode failed for {child_file}: {e}"
+                        ));
+                    }
+                }
+            }
+            TARGET_SKIN => {
+                match dotwork_paperclip::lower_skin(&child_graph, None) {
+                    Ok(skin) => {
+                        let base_dir = project_root
+                            .map(Path::to_path_buf)
+                            .or_else(|| Path::new(child_file).parent().map(Path::to_path_buf))
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        let (virtual_skin, remapped) =
+                            dotwork_paperclip::prepare_virtual_skin_entries(&base_dir, &skin);
+                        match serde_json::to_vec(&virtual_skin) {
+                            Ok(skin_json) => {
+                                let virtual_skin_path = base_dir.join(SKIN_FILE);
+                                let read = |path: &Path| {
+                                    if path == virtual_skin_path {
+                                        return Ok(skin_json.clone());
+                                    }
+                                    let target_path =
+                                        remapped.get(path).map(PathBuf::as_path).unwrap_or(path);
+                                    if let Some(extra) = extra_files {
+                                        if let Ok(rel) = target_path.strip_prefix(&base_dir) {
+                                            let rel_str =
+                                                rel.to_string_lossy().replace('\\', "/");
+                                            if let Some(bytes) = extra
+                                                .get(&rel_str)
+                                                .or_else(|| extra.get(&format!("assets/{rel_str}")))
+                                            {
+                                                return Ok(bytes.clone());
+                                            }
+                                        }
+                                        if let Some(file_name) =
+                                            target_path.file_name().and_then(OsStr::to_str)
+                                        {
+                                            if let Some((_, bytes)) = extra.iter().find(|(k, _)| {
+                                                k.as_str() == file_name
+                                                    || k.ends_with(&format!("/{file_name}"))
+                                            }) {
+                                                return Ok(bytes.clone());
+                                            }
+                                        }
+                                    }
+                                    std::fs::read(target_path).map_err(|e| ExportError::Io {
+                                        path: target_path.to_path_buf(),
+                                        message: e.to_string(),
+                                    })
+                                };
+                                let opts = BuildOptions {
+                                    platforms: vec![Platform::Ios],
+                                    ..BuildOptions::default()
+                                };
+                                let remix = Remix {
+                                    platforms: Some(vec![Platform::Ios]),
+                                    ..Remix::default()
+                                };
+                                match bundle_from_skin_source_with_remix(
+                                    &base_dir,
+                                    &read,
+                                    None,
+                                    &opts,
+                                    &remix,
+                                    Runners::new(),
+                                )
+                                .and_then(|(packed, _)| {
+                                    let skin_hash = packed.bundle.skin_hash.clone();
+                                    packed.to_bytes(Container::Auto).map(|bytes| (skin_hash, bytes))
+                                }) {
+                                    Ok((skin_hash, bytes)) => {
+                                        let b64 =
+                                            base64::engine::general_purpose::STANDARD.encode(&bytes);
+                                        if let Some(obj) = artifact.payload.as_object_mut() {
+                                            obj.insert(
+                                                "appleBundle".to_string(),
+                                                json!({
+                                                    "stem": stem,
+                                                    "filename": format!("{stem}.dotwork"),
+                                                    "runtimeClass": "skin",
+                                                    "platforms": ["ios", "macos"],
+                                                    "shaderTargets": ["metal-msl"],
+                                                    "skinHash": skin_hash,
+                                                    "byteLength": bytes.len(),
+                                                    "bundleBase64": b64,
+                                                }),
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        artifact.error = Some(format!(
+                                            "Apple Metal Skin bundle failed for {child_file}: {e}"
+                                        ));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                artifact.error = Some(format!(
+                                    "Skin JSON serialization failed for {child_file}: {e}"
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        artifact.error =
+                            Some(format!("Skin lowering failed for {child_file}: {e}"));
                     }
                 }
             }
@@ -630,23 +741,59 @@ pub fn enrich_swiftui_mounted_artifacts(
                     base_dir: project_root,
                     extra_files,
                 };
-                if let Ok(baked) = dotwork_paperclip::bake_lottie_json(&child_graph, &bake_opts) {
-                    if let Some(obj) = artifact.payload.as_object_mut() {
-                        obj.insert(
-                            "lottieBaked".to_string(),
-                            serde_json::to_value(&baked).unwrap_or(Value::Null),
-                        );
+                match dotwork_paperclip::bake_lottie_json(&child_graph, &bake_opts) {
+                    Ok(baked) => {
+                        if let Some(obj) = artifact.payload.as_object_mut() {
+                            obj.insert(
+                                "lottieBaked".to_string(),
+                                serde_json::to_value(&baked).unwrap_or(Value::Null),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        artifact.error =
+                            Some(format!("Lottie JSON baking failed for {child_file}: {e}"));
                     }
                 }
             }
-            _ => {}
+            other => match dotwork_paperclip::compile_portable_gpu_pc_bundle(
+                &child_graph,
+                other,
+                Some(comp_name.as_str()),
+                project_root,
+                extra_files,
+            ) {
+                Ok(Some(bytes)) => {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    if let Some(obj) = artifact.payload.as_object_mut() {
+                        obj.insert(
+                            "appleBundle".to_string(),
+                            json!({
+                                "stem": stem,
+                                "filename": format!("{stem}.dotwork"),
+                                "runtimeClass": "portable-gpu",
+                                "platforms": ["ios", "macos"],
+                                "shaderTargets": ["metal-msl"],
+                                "byteLength": bytes.len(),
+                                "bundleBase64": b64,
+                            }),
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    artifact.error = Some(format!(
+                        "Portable-GPU Apple bundle failed for {child_file} ({other}): {e}"
+                    ));
+                }
+            },
         }
     }
 }
 
-/// SwiftUI Mounted Artifact Reactor: compiles imported `dotwork/brushwork`, `dotwork/skin`, and
-/// `custom/lottie` child mounts for affected `target swiftui` canvases whenever a `.pc` file or
-/// engine `schema.json` changes.
+/// SwiftUI Mounted Artifact Reactor: compiles imported `dotwork/brushwork`, `dotwork/skin`,
+/// `custom/lottie`, and any `runtime: "portable-gpu"` custom engine child mounts for affected
+/// `target swiftui` canvases whenever a `.pc` file, engine source, or painting asset changes.
 struct SwiftUiMountReactor;
 
 impl WorkspaceReactor for SwiftUiMountReactor {
@@ -657,7 +804,9 @@ impl WorkspaceReactor for SwiftUiMountReactor {
     fn interests(&self, changed_paths: &[String]) -> bool {
         changed_paths.iter().any(|p| {
             (p.starts_with("pc/") && p.ends_with(".pc"))
-                || (p.starts_with("engines/") && p.ends_with("schema.json"))
+                || p.starts_with("engines/")
+                || p == "assets/book.json"
+                || (p.starts_with("assets/paintings/") && p.ends_with(".json"))
         })
     }
 
@@ -667,11 +816,13 @@ impl WorkspaceReactor for SwiftUiMountReactor {
         changed_paths: &[String],
         report: &mut ReactorReport,
     ) {
-        let schema_changed = changed_paths
-            .iter()
-            .any(|p| p.starts_with("engines/") && p.ends_with("schema.json"));
+        let engine_or_asset_changed = changed_paths.iter().any(|p| {
+            p.starts_with("engines/")
+                || p == "assets/book.json"
+                || (p.starts_with("assets/paintings/") && p.ends_with(".json"))
+        });
         let mut rels = changed_pc_rel_paths(changed_paths);
-        if schema_changed {
+        if engine_or_asset_changed {
             for rel in ctx.workspace.text_map_under("pc/").keys() {
                 if rel.ends_with(".pc") && !rels.contains(rel) {
                     rels.push(rel.clone());
@@ -718,13 +869,19 @@ impl WorkspaceReactor for SwiftUiMountReactor {
             return;
         }
 
-        let mounted_updated = compile_mounted_artifacts_for_canvases(
+        let asset_files = ctx.workspace.bytes_map_under("assets/");
+        let mounted_updated = compile_mounted_artifacts_for_canvases_with_assets(
             &mem,
             &swiftui_entries,
             &rels,
             ctx.pc_ast_cache,
             &BTreeMap::new(),
             &engine_files,
+            if asset_files.is_empty() {
+                None
+            } else {
+                Some(&asset_files)
+            },
             &workspace_pc_files,
             ctx.project_root,
             Some(ctx.mount_index),

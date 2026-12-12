@@ -7,6 +7,13 @@
 
 import type { DotworkState } from '../app/state.ts';
 import type { DotworkEvent } from '../app/events.ts';
+import {
+  formatShortcutLabelCore,
+  transitionKeymapCore,
+  type CoreCommandBindingDescriptor,
+  type CoreCommandEnv,
+  type CoreKeyEventInput,
+} from '../app/designerCore.ts';
 import { filterDoodleStrokesForDoc } from '../session/types.ts';
 
 export type CommandCategory =
@@ -98,125 +105,47 @@ export function isWhenContextActive(when: CommandWhen, state: DotworkState): boo
   }
 }
 
-type ParsedBinding = {
-  mod: boolean;
-  shift: boolean;
-  alt: boolean;
-  key: string;
-};
-
-function parseBinding(spec: string): ParsedBinding {
-  const tokens = spec.split('+').filter((t, idx, arr) => {
-    // Handle trailing '+' key such as 'Mod++' or '+'
-    if (t === '' && idx === arr.length - 1) return false;
-    return true;
-  });
-  let mod = false;
-  let shift = false;
-  let alt = false;
-  let key = '';
-  if (spec.endsWith('++') || spec === '+') {
-    key = '+';
-    for (const part of spec.slice(0, -1).split('+')) {
-      const p = part.trim().toLowerCase();
-      if (p === 'mod' || p === 'cmd' || p === 'meta' || p === 'ctrl') mod = true;
-      else if (p === 'shift') shift = true;
-      else if (p === 'alt' || p === 'option') alt = true;
-    }
-    return { mod, shift, alt, key };
-  }
-  for (let i = 0; i < tokens.length; i++) {
-    const raw = tokens[i].trim();
-    const lower = raw.toLowerCase();
-    if (i < tokens.length - 1) {
-      if (lower === 'mod' || lower === 'cmd' || lower === 'meta' || lower === 'ctrl') {
-        mod = true;
-        continue;
-      }
-      if (lower === 'shift') {
-        shift = true;
-        continue;
-      }
-      if (lower === 'alt' || lower === 'option') {
-        alt = true;
-        continue;
-      }
-    }
-    key = lower;
-  }
-  return { mod, shift, alt, key };
-}
-
-function normalizeEventKey(e: KeyboardEvent): string {
-  const k = e.key;
-  if (k === ' ') return 'space';
-  if (k === 'Equal' || e.code === 'Equal') return e.shiftKey ? '+' : '=';
-  if (e.code === 'Minus') return '-';
-  if (e.code === 'Digit0') return '0';
-  if (e.code === 'Slash') return e.shiftKey ? '?' : '/';
-  if (e.code === 'BracketLeft') return '[';
-  if (e.code === 'BracketRight') return ']';
-  if (e.code === 'Backslash') return '\\';
-  if (e.code.startsWith('Key') && e.code.length === 4) {
-    return e.code.slice(3).toLowerCase();
-  }
-  return k.toLowerCase();
-}
-
-function bindingMatchesEvent(binding: ParsedBinding, e: KeyboardEvent): boolean {
-  const mod = e.metaKey || e.ctrlKey;
-  if (binding.mod !== mod) return false;
-  if (binding.alt !== e.altKey) return false;
-
-  const evKey = normalizeEventKey(e);
-  // Punctuation shortcuts like '?' or '+' inherently require Shift on US keyboards
-  const implicitShift = binding.key === '?' || binding.key === '+';
-  if (!implicitShift && binding.shift !== e.shiftKey) return false;
-  if (implicitShift && binding.shift && !e.shiftKey) return false;
-
-  return evKey === binding.key || e.key.toLowerCase() === binding.key;
-}
-
 export function formatShortcutLabel(shortcut: string, isMac = true, hold = false): string {
-  const parsed = parseBinding(shortcut);
-  const parts: string[] = [];
-  if (parsed.mod) parts.push(isMac ? '⌘' : 'Ctrl');
-  if (parsed.alt) parts.push(isMac ? '⌥' : 'Alt');
-  if (parsed.shift) parts.push(isMac ? '⇧' : 'Shift');
-  const keyMap: Record<string, string> = {
-    '=': '+',
-    '+': '+',
-    '-': '−',
-    space: 'Space',
-    backspace: isMac ? '⌫' : 'Bksp',
-    delete: 'Del',
-    escape: 'Esc',
-    '\\': '\\',
-    '[': '[',
-    ']': ']',
-    '/': '/',
-    '?': '?',
-  };
-  const label = keyMap[parsed.key] ?? parsed.key.toUpperCase();
-  parts.push(label);
-  const joined = isMac ? parts.join('') : parts.join('+');
-  return hold ? `Hold ${joined}` : joined;
+  return formatShortcutLabelCore(shortcut, isMac, hold);
 }
 
-function whenSpecificity(when: CommandWhen): number {
-  switch (when) {
-    case 'selection.entity':
-      return 4;
-    case 'panel.chat':
-    case 'panel.design':
-      return 3;
-    case 'canvas':
-      return 2;
-    case 'workspace':
-      return 1;
-    case 'global':
-      return 0;
+function buildCommandEnv(state: DotworkState): CoreCommandEnv {
+  return {
+    inWorkspace: state.workspace.screen === 'workspace',
+    inPreview: Boolean(state.workspace.previewMode),
+    modalDoodle: Boolean(state.modals.doodle),
+    modalNewProject: Boolean(state.modals.newProject),
+    hasSelectedEntity: Boolean(state.selection.entityId),
+    rightPanelOpen: Boolean(state.workspace.rightPanelOpen),
+    rightPanelTab: state.workspace.rightPanelTab,
+  };
+}
+
+function toCoreKeyEvent(e: KeyboardEvent, isTyping: boolean): CoreKeyEventInput {
+  return {
+    key: e.key ?? '',
+    code: e.code ?? '',
+    metaKey: Boolean(e.metaKey),
+    ctrlKey: Boolean(e.ctrlKey),
+    altKey: Boolean(e.altKey),
+    shiftKey: Boolean(e.shiftKey),
+    repeat: Boolean(e.repeat),
+    isTyping,
+  };
+}
+
+function toCoreDescriptors(commands: Iterable<StudioCommand>): CoreCommandBindingDescriptor[] {
+  const out: CoreCommandBindingDescriptor[] = [];
+  for (const cmd of commands) {
+    out.push({
+      id: cmd.id,
+      shortcut: cmd.shortcut,
+      aliases: cmd.aliases ?? [],
+      when: cmd.when,
+      hold: Boolean(cmd.hold),
+    });
   }
+  return out;
 }
 
 export function createBuiltInStudioCommands(): StudioCommand[] {
@@ -600,28 +529,20 @@ export function createStudioCommandRegistry(
       return cmd.run(ctx) !== false;
     },
     matchKeyEvent(e, state, isTyping) {
-      const candidates: StudioCommand[] = [];
-      for (const cmd of byId.values()) {
-        if (!isWhenContextActive(cmd.when, state)) continue;
-        const bindings = [cmd.shortcut, ...(cmd.aliases ?? [])].map(parseBinding);
-        for (const b of bindings) {
-          // While typing in an input/textarea, allow Escape and explicit Mod-chord view/shortcuts keys
-          // (leaving Mod+Z/C/V/X/A to native text editing!)
-          if (isTyping) {
-            const allowWhileTyping =
-              b.key === 'escape' ||
-              (b.mod && (b.key === '=' || b.key === '+' || b.key === '-' || b.key === '0' || b.key === '2' || b.key === 'k' || b.key === '[' || b.key === ']' || b.key === '\\' || b.key === '/'));
-            if (!allowWhileTyping) continue;
-          }
-          if (bindingMatchesEvent(b, e)) {
-            candidates.push(cmd);
-            break;
-          }
-        }
+      const res = transitionKeymapCore(
+        [],
+        toCoreDescriptors(byId.values()),
+        buildCommandEnv(state),
+        { type: 'keyDown', event: toCoreKeyEvent(e, isTyping) },
+      );
+      if (
+        res.decision.kind === 'execute' ||
+        res.decision.kind === 'holdBegin' ||
+        res.decision.kind === 'holdRepeatConsumed'
+      ) {
+        return byId.get(res.decision.commandId) ?? null;
       }
-      if (candidates.length === 0) return null;
-      candidates.sort((a, b) => whenSpecificity(b.when) - whenSpecificity(a.when));
-      return candidates[0];
+      return null;
     },
   };
 }
@@ -635,7 +556,7 @@ export function bindStudioKeymap(
   getContext: () => StudioCommandContext,
   target: Window | Document = typeof window !== 'undefined' ? window : (globalThis as unknown as Window),
 ): () => void {
-  const activeHolds = new Map<string, StudioCommand>();
+  let activeHoldIds: string[] = [];
 
   const NON_TEXT_INPUT_TYPES = new Set([
     'range',
@@ -661,50 +582,81 @@ export function bindStudioKeymap(
     return tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(node.isContentEditable);
   };
 
+  const currentDescriptors = (): CoreCommandBindingDescriptor[] =>
+    registry.list().map((c) => ({
+      id: c.id,
+      shortcut: c.shortcut,
+      aliases: c.aliases ?? [],
+      when: c.when,
+      hold: Boolean(c.hold),
+    }));
+
   const onKeyDown = (ev: Event) => {
     const e = ev as KeyboardEvent;
     const typing = isTypingTarget(e.target);
     const ctx = getContext();
-    const cmd = registry.matchKeyEvent(e, ctx.state, typing);
-    if (!cmd) return;
-
-    if (cmd.hold) {
-      if (e.repeat || activeHolds.has(cmd.id)) {
+    const res = transitionKeymapCore(
+      activeHoldIds,
+      currentDescriptors(),
+      buildCommandEnv(ctx.state),
+      { type: 'keyDown', event: toCoreKeyEvent(e, typing) },
+    );
+    switch (res.decision.kind) {
+      case 'holdRepeatConsumed':
         e.preventDefault();
         return;
+      case 'holdBegin': {
+        const cmd = registry.get(res.decision.commandId);
+        if (cmd && cmd.run(ctx) !== false) {
+          e.preventDefault();
+          activeHoldIds = res.activeHolds;
+        }
+        return;
       }
-      if (cmd.run(ctx) !== false) {
-        e.preventDefault();
-        activeHolds.set(cmd.id, cmd);
+      case 'execute': {
+        const cmd = registry.get(res.decision.commandId);
+        if (cmd && cmd.run(ctx) !== false) {
+          e.preventDefault();
+        }
+        return;
       }
-      return;
-    }
-
-    if (cmd.run(ctx) !== false) {
-      e.preventDefault();
+      default:
+        return;
     }
   };
 
   const onKeyUp = (ev: Event) => {
-    if (activeHolds.size === 0) return;
+    if (activeHoldIds.length === 0) return;
     const e = ev as KeyboardEvent;
-    const evKey = normalizeEventKey(e);
     const ctx = getContext();
-    for (const [id, cmd] of Array.from(activeHolds.entries())) {
-      const bindings = [cmd.shortcut, ...(cmd.aliases ?? [])].map(parseBinding);
-      if (bindings.some((b) => b.key === evKey || b.key === e.key.toLowerCase())) {
-        activeHolds.delete(id);
-        cmd.release?.(ctx);
+    const res = transitionKeymapCore(
+      activeHoldIds,
+      currentDescriptors(),
+      buildCommandEnv(ctx.state),
+      { type: 'keyUp', event: toCoreKeyEvent(e, false) },
+    );
+    activeHoldIds = res.activeHolds;
+    if (res.decision.kind === 'holdRelease') {
+      for (const id of res.decision.commandIds) {
+        registry.get(id)?.release?.(ctx);
       }
     }
   };
 
   const releaseAllHolds = () => {
-    if (activeHolds.size === 0) return;
+    if (activeHoldIds.length === 0) return;
     const ctx = getContext();
-    for (const [id, cmd] of Array.from(activeHolds.entries())) {
-      activeHolds.delete(id);
-      cmd.release?.(ctx);
+    const res = transitionKeymapCore(
+      activeHoldIds,
+      currentDescriptors(),
+      buildCommandEnv(ctx.state),
+      { type: 'windowBlur' },
+    );
+    activeHoldIds = res.activeHolds;
+    if (res.decision.kind === 'holdRelease') {
+      for (const id of res.decision.commandIds) {
+        registry.get(id)?.release?.(ctx);
+      }
     }
   };
 

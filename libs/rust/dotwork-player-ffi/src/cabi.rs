@@ -1008,3 +1008,102 @@ pub unsafe extern "C" fn dotwork_brushwork_params_ptr(
     }));
     res.unwrap_or(ptr::null())
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_entities_json(
+    handle: *const DotworkBrushworkHandle,
+) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        let Some(h) = handle.as_ref() else {
+            return Err("Null brushwork handle.".to_string());
+        };
+        let ids = h.engine.entity_ids();
+        Ok(serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string()))
+    }));
+    match res {
+        Ok(Ok(text)) => into_c_string(text),
+        Ok(Err(msg)) => {
+            set_last_error(msg);
+            ptr::null_mut()
+        }
+        Err(payload) => {
+            set_last_error(panic_message(payload));
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_entity_bounds_ptr(
+    handle: *const DotworkBrushworkHandle,
+    out_count: *mut usize,
+) -> *const dotwork_runtime::brushwork::BrushworkEntityBounds {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_ref() else {
+            if !out_count.is_null() {
+                *out_count = 0;
+            }
+            return ptr::null();
+        };
+        let bounds = h.engine.entity_bounds();
+        if !out_count.is_null() {
+            *out_count = bounds.len();
+        }
+        if bounds.is_empty() { ptr::null() } else { bounds.as_ptr() }
+    }));
+    res.unwrap_or(ptr::null())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_set_entity_override(
+    handle: *mut DotworkBrushworkHandle,
+    entity_index: usize,
+    scale_mul: f32,
+    alpha_mul: f32,
+    offset_x: f32,
+    offset_y: f32,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_mut() else {
+            return -1;
+        };
+        if h.engine
+            .set_entity_override(entity_index, scale_mul, alpha_mul, offset_x, offset_y)
+        {
+            0
+        } else {
+            -1
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_clear_entity_override(
+    handle: *mut DotworkBrushworkHandle,
+    entity_index: usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_mut() else {
+            return -1;
+        };
+        if h.engine.clear_entity_override(entity_index) {
+            0
+        } else {
+            -1
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_clear_all_entity_overrides(
+    handle: *mut DotworkBrushworkHandle,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(h) = handle.as_mut() {
+            h.engine.clear_all_entity_overrides();
+        }
+    }));
+}

@@ -694,7 +694,7 @@ pub fn image_to_brushwork_painting(
 ) -> Result<Value, String> {
     let img = image::load_from_memory(img_bytes)
         .map_err(|e| format!("decode image for Brushwork painting: {e}"))?;
-    let palette_hex = extract_palette_from_image(&img, 12);
+    let palette_hex = extract_palette_from_image(&img, 24);
     if palette_hex.is_empty() {
         return Err("image contains no visible opaque pixels".to_string());
     }
@@ -706,30 +706,57 @@ pub fn image_to_brushwork_painting(
     let target_w = 640u32;
     let aspect = (img.height() as f32 / img.width().max(1) as f32).clamp(0.35, 1.8);
     let target_h = ((target_w as f32) * aspect).round().max(180.0) as u32;
-    let sample_grid = img.resize_exact(160, (160.0 * aspect).round().max(64.0) as u32, FilterType::Triangle).to_rgba8();
+    let sample_grid = img
+        .resize_exact(192, (192.0 * aspect).round().max(72.0) as u32, FilterType::Triangle)
+        .to_rgba8();
     let (gw, gh) = sample_grid.dimensions();
 
-    // Deterministic stratified sampling weighted by luminance/contrast so details pop
-    let mut candidates: Vec<(u32, u32, usize, u32)> = Vec::new();
+    // Deterministic gradient-aware painterly sampling (zero Moiré diagonal striping!):
+    // computes local Sobel tangent angle for natural stroke flow + edge-adaptive brush widths.
+    let mut candidates: Vec<(u32, u32, usize, u32, i32, u32)> = Vec::new();
+    // Alpha gate: ignore semi-transparent cutout fringes (straight-alpha Triangle downsampling blends
+    // transparent [0,0,0,0] edges toward dark grey/black; requiring alpha >= 185 eliminates dark seams!)
+    let lum_at = |x: u32, y: u32, fallback_lum: f32| -> f32 {
+        let p = sample_grid.get_pixel(x.min(gw - 1), y.min(gh - 1));
+        if p[3] < 185 {
+            fallback_lum
+        } else {
+            0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+        }
+    };
+
     for gy in 0..gh {
         for gx in 0..gw {
             let px = sample_grid.get_pixel(gx, gy);
-            if px[3] < 40 {
+            if px[3] < 185 {
                 continue;
             }
-            let lum = (px[0] as u32 * 299 + px[1] as u32 * 587 + px[2] as u32 * 114) / 1000;
-            // Skip near-black pure background only if very dark; keep rich shadows
-            if lum < 10 && px[3] < 245 {
+            let lum_f = 0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32;
+            let lum = lum_f as u32;
+            if lum < 8 && px[3] < 245 {
                 continue;
             }
             let ci = nearest_palette_index([px[0], px[1], px[2]], &palette_rgb);
-            // Simple edge/highlight boost so contours & highlights get slightly denser dabs
-            let right = sample_grid.get_pixel((gx + 1).min(gw - 1), gy);
-            let diff = (px[0] as i32 - right[0] as i32).abs()
-                + (px[1] as i32 - right[1] as i32).abs()
-                + (px[2] as i32 - right[2] as i32).abs();
-            let weight = 10 + (diff as u32 / 8) + (lum / 25);
-            candidates.push((gx, gy, ci, weight));
+            let grad_x = lum_at(gx + 1, gy, lum_f) - lum_at(gx.saturating_sub(1), gy, lum_f);
+            let grad_y = lum_at(gx, gy + 1, lum_f) - lum_at(gx, gy.saturating_sub(1), lum_f);
+            let grad_mag = (grad_x * grad_x + grad_y * grad_y).sqrt();
+            // Stroke tangent is perpendicular to luminance gradient so strokes hug contours!
+            let tangent_deg = if grad_mag > 12.0 {
+                (grad_y.atan2(grad_x).to_degrees() + 90.0).rem_euclid(180.0) as i32
+            } else {
+                // Soft horizontal painterly wash in calm sky/sea
+                ((gx.wrapping_mul(17) ^ gy.wrapping_mul(31)) % 18) as i32 - 9
+            };
+            // Fine strokes on high-contrast detail (lighthouse/gull/boat), lush washes in calm areas
+            let stroke_w = if grad_mag > 45.0 {
+                11
+            } else if grad_mag > 18.0 {
+                16
+            } else {
+                24
+            };
+            let priority = 10 + (grad_mag as u32 / 3);
+            candidates.push((gx, gy, ci, priority, tangent_deg, stroke_w));
         }
     }
 
@@ -737,12 +764,32 @@ pub fn image_to_brushwork_painting(
         return Err("no sampleable pixels found in image".to_string());
     }
 
-    // Deterministic hash-seeded selection up to `max_dots`
+    // Deterministic hash-shuffled stratified selection (zero aliasing stripes!)
+    // Sort by deterministic hash mixed with edge priority so contours & smooth fills both look organic.
+    let mut scored: Vec<(u64, usize)> = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, &(gx, gy, _, priority, _, _))| {
+            let mut h = (gx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (gy as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+                ^ (i as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+            h ^= h >> 30;
+            h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            h ^= h >> 27;
+            // Edge pixels get a gentle priority boost so fine subjects (lighthouse, gull, boat) stay crisp
+            let boosted = (h & 0xFFFF_FFFF) / (1 + (priority as u64).min(24) / 6);
+            (boosted, i)
+        })
+        .collect();
+    scored.sort_unstable_by_key(|&(score, _)| score);
+
     let limit = max_dots.min(candidates.len()).max(200.min(candidates.len()));
-    let stride = (candidates.len() as f64 / limit as f64).max(1.0);
     let mut xs = Vec::with_capacity(limit);
     let mut ys = Vec::with_capacity(limit);
     let mut cs = Vec::with_capacity(limit);
+    let mut angles = Vec::with_capacity(limit);
+    let mut widths = Vec::with_capacity(limit);
+    let mut lengths = Vec::with_capacity(limit);
 
     let mut hash_state: u32 = 0x811c_9dc5;
     let mut next_jitter = || -> f32 {
@@ -753,30 +800,38 @@ pub fn image_to_brushwork_painting(
     let sx = target_w as f32 / gw as f32;
     let sy = target_h as f32 / gh as f32;
 
-    for i in 0..limit {
-        let idx = ((i as f64) * stride).floor() as usize;
-        if let Some(&(gx, gy, ci, _)) = candidates.get(idx) {
-            let x = ((gx as f32 + 0.5 + next_jitter() * 0.9) * sx)
-                .round()
-                .clamp(2.0, (target_w - 2) as f32) as u32;
-            let y = ((gy as f32 + 0.5 + next_jitter() * 0.9) * sy)
-                .round()
-                .clamp(2.0, (target_h - 2) as f32) as u32;
-            xs.push(x);
-            ys.push(y);
-            cs.push(ci);
-        }
+    // Draw broader washes first, finer contour strokes on top for authentic painterly layering!
+    let mut chosen: Vec<usize> = scored.into_iter().take(limit).map(|(_, idx)| idx).collect();
+    chosen.sort_unstable_by(|&a, &b| candidates[b].5.cmp(&candidates[a].5));
+
+    for idx in chosen {
+        let (gx, gy, ci, _, angle_deg, stroke_w) = candidates[idx];
+        let x = ((gx as f32 + 0.5 + next_jitter() * 0.85) * sx)
+            .round()
+            .clamp(2.0, (target_w - 2) as f32) as u32;
+        let y = ((gy as f32 + 0.5 + next_jitter() * 0.85) * sy)
+            .round()
+            .clamp(2.0, (target_h - 2) as f32) as u32;
+        xs.push(x);
+        ys.push(y);
+        cs.push(ci);
+        angles.push(angle_deg.rem_euclid(180));
+        widths.push(stroke_w);
+        lengths.push((stroke_w * 3 / 4).max(8));
     }
 
     Ok(json!({
         "picture": picture_name,
         "width": target_w,
         "height": target_h,
-        "painted": 0.42,
+        "painted": 0.48,
         "palette": palette_hex,
         "x": xs,
         "y": ys,
         "c": cs,
+        "a": angles,
+        "w": widths,
+        "rl": lengths,
     }))
 }
 

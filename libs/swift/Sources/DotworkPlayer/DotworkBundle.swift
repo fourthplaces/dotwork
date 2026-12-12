@@ -18,6 +18,9 @@ public struct DotworkPortableGpuBundleSpec: Sendable {
     public let seed: UInt32
     public let passes: [DotworkPortablePassDescriptor]
     public let scriptSource: String
+    /// Optional lowered `.pc` scene JSON (`nodes`, `tokens`, `params`, `drivers`, `variants`)
+    /// embedded when compiling a `portable-gpu` `.pc` component into a `.dotwork` bundle.
+    public let initialSceneJSON: Data?
 
     public init(
         id: String,
@@ -27,7 +30,8 @@ public struct DotworkPortableGpuBundleSpec: Sendable {
         fixedStepSecs: Double,
         seed: UInt32,
         passes: [DotworkPortablePassDescriptor],
-        scriptSource: String
+        scriptSource: String,
+        initialSceneJSON: Data? = nil
     ) {
         self.id = id
         self.title = title
@@ -37,6 +41,7 @@ public struct DotworkPortableGpuBundleSpec: Sendable {
         self.seed = seed
         self.passes = passes
         self.scriptSource = scriptSource
+        self.initialSceneJSON = initialSceneJSON
     }
 }
 
@@ -276,6 +281,18 @@ public struct DotworkBundle: Sendable {
                 .source
                 ?? entries["engine.js"].flatMap { String(data: $0, encoding: .utf8) }
                 ?? ""
+            let initialSceneJSON: Data? = {
+                if let sceneFile = entries["scene.json"] {
+                    return sceneFile
+                }
+                if let root = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
+                   let pgDict = root["portableGpu"] as? [String: Any],
+                   let sceneObj = pgDict["scene"],
+                   JSONSerialization.isValidJSONObject(sceneObj) {
+                    return try? JSONSerialization.data(withJSONObject: sceneObj)
+                }
+                return nil
+            }()
             return DotworkPortableGpuBundleSpec(
                 id: header.id ?? "custom/engine",
                 title: header.title ?? header.id ?? "Portable GPU Engine",
@@ -284,7 +301,8 @@ public struct DotworkBundle: Sendable {
                 fixedStepSecs: pg.fixedStepSecs ?? (1.0 / 60.0),
                 seed: pg.seed ?? 42,
                 passes: passes,
-                scriptSource: scriptSource
+                scriptSource: scriptSource,
+                initialSceneJSON: initialSceneJSON
             )
         }()
 
@@ -333,10 +351,19 @@ public struct DotworkBundle: Sendable {
 
     public static func named(_ name: String, in bundle: Bundle = .main) throws -> DotworkBundle {
         let base = name.hasSuffix(".dotwork") ? String(name.dropLast(".dotwork".count)) : name
-        guard let url = bundle.url(forResource: base, withExtension: "dotwork") else {
-            throw DotworkError.invalidBundle("Could not find \(base).dotwork in bundle.")
+        if let envDir = ProcessInfo.processInfo.environment["DOTWORK_PREVIEW_RESOURCES_DIR"], !envDir.isEmpty {
+            let envUrl = URL(fileURLWithPath: envDir, isDirectory: true)
+                .appendingPathComponent("\(base).dotwork")
+            if FileManager.default.fileExists(atPath: envUrl.path) {
+                return try DotworkBundle(url: envUrl)
+            }
         }
-        return try DotworkBundle(url: url)
+        if let url = bundle.url(forResource: base, withExtension: "dotwork")
+            ?? bundle.url(forResource: base, withExtension: "dotwork", subdirectory: "Resources")
+            ?? bundle.url(forResource: base, withExtension: "dotwork", subdirectory: "DotworkAssets") {
+            return try DotworkBundle(url: url)
+        }
+        throw DotworkError.invalidBundle("Could not find \(base).dotwork in bundle.")
     }
 
     public func assetData(forKey key: String) -> Data? {

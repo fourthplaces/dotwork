@@ -267,6 +267,19 @@ pub enum ExploreFidelity {
     Full,
 }
 
+/// Decouples surface dialogue policy from engine synthesis:
+/// - `Autonomous` (e.g. Mobile one-tap): LLM uses its best judgment immediately with zero
+///   back-and-forth clarifying questions.
+/// - `Collaborative` (e.g. Desktop Studio): engine may emit structured [`EngineEvent::Clarifier`]
+///   pills to refine style/mood interactively alongside or before rolls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionMode {
+    #[default]
+    Autonomous,
+    Collaborative,
+}
+
 /// Compact branch-scoped conversational turn passed to engines for genuine Chat ↔ Engine dialogue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -326,12 +339,21 @@ pub struct ExploreRequest {
     #[serde(default)]
     pub fidelity: ExploreFidelity,
     #[serde(default)]
+    pub interaction_mode: InteractionMode,
+    #[serde(default)]
     pub steering: ExploreSteering,
     #[serde(default)]
     pub controls: BTreeMap<String, Value>,
     #[serde(default)]
     pub output_profiles: Vec<String>,
-    /// Optional single-slot filter when retrying just one failed slot (`exploration.retry`).
+    /// Optional user override of the engine's doodle/seed interpretation (e.g. tapping the whisper pill).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpretation_override: Option<String>,
+    /// Optional structured answers to engine-emitted [`EngineEvent::Clarifier`] pills (`clarifierId -> answer`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clarifier_answers: BTreeMap<String, String>,
+    /// Optional single-slot filter when retrying just one failed slot (`exploration.retry`) or
+    /// when a cross-engine gallery routes one specific slot to this engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_slot: Option<usize>,
     /// Optional existing workspace `.pc` text snapshot (immutable read-only context for engines that
@@ -392,6 +414,11 @@ pub struct CheckpointOffer {
 pub struct CandidateDocPatch {
     #[serde(default)]
     pub pc_files: BTreeMap<String, String>,
+    /// Additional engine-owned workspace text files (`code/*`, `shaders/*`, `engines/*`) staged &
+    /// promoted atomically alongside `.pc` files (e.g. WGSL passes, mixed-media WebGL2/Three.js
+    /// `engine.ts`, or `behavior.js` scripts).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_text_files: BTreeMap<String, String>,
     #[serde(default)]
     pub asset_digests: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -445,6 +472,7 @@ pub struct ReflectionDiff {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EngineEvent {
+    #[serde(rename_all = "camelCase")]
     Progress {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slot: Option<usize>,
@@ -454,6 +482,7 @@ pub enum EngineEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fraction: Option<f32>,
     },
+    #[serde(rename_all = "camelCase")]
     Reflection {
         summary: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -463,12 +492,14 @@ pub enum EngineEvent {
         #[serde(default)]
         editable_interpretation: bool,
     },
+    #[serde(rename_all = "camelCase")]
     Clarifier {
         id: String,
         question: String,
         #[serde(default)]
         options: Vec<String>,
     },
+    #[serde(rename_all = "camelCase")]
     Candidate {
         slot: usize,
         candidate: Candidate,
@@ -476,10 +507,12 @@ pub enum EngineEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         doc_patch: Option<CandidateDocPatch>,
     },
+    #[serde(rename_all = "camelCase")]
     TasteProposal {
         summary: String,
         delta: TasteDelta,
     },
+    #[serde(rename_all = "camelCase")]
     Failed {
         slot: usize,
         code: String,
@@ -558,6 +591,7 @@ pub type CapInferenceFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, Stri
 pub type CapImageFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>;
 pub type CapVisionFuture<'a> =
     Pin<Box<dyn Future<Output = Result<VisionResult, String>> + Send + 'a>>;
+pub type CapCaptureFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>;
 pub type CreativeExploreFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
 /// Scoped, capability-gated services injected by the Exploration Host into a [`CreativeEngine`].
@@ -567,6 +601,13 @@ pub type CreativeExploreFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Stri
 pub trait HostCapabilities: Send + Sync {
     /// Read an immutable artifact by digest (from this exploration's scoped store or workspace blobs).
     fn read_artifact(&self, digest: &str) -> Result<(String, Vec<u8>), String>;
+
+    /// Read an immutable candidate revision within the SAME exploration (enables multi-parent
+    /// sibling blending like "combine #2's layout with #3's palette" without leaking opaque
+    /// artifact semantics into Studio).
+    fn read_candidate(&self, _candidate_id: &str, _revision: u32) -> Result<Candidate, String> {
+        Err("Candidate lookup unavailable on this HostCapabilities implementation.".to_string())
+    }
 
     /// Persist an immutable artifact (study PNG, poster, compiled bundle, checkpoint JSON) into
     /// workspace-scoped isolated storage and return its content-addressed [`ArtifactRef`].
@@ -604,6 +645,20 @@ pub trait HostCapabilities: Send + Sync {
 
     /// Side-effect-free validation of candidate `.pc` files (syntax/typecheck/lint).
     fn validate_pc_draft(&self, pc_files: &BTreeMap<String, String>) -> Result<Vec<String>, String>;
+
+    /// Optional headless visual capture for engine self-critique or poster generation.
+    fn has_capture(&self) -> bool {
+        false
+    }
+
+    fn capture_html_preview<'a>(
+        &'a self,
+        _html: &'a str,
+        _width: u32,
+        _height: u32,
+    ) -> CapCaptureFuture<'a> {
+        Box::pin(async { Err("Headless visual capture unavailable on this host.".to_string()) })
+    }
 
     fn cancellation(&self) -> CancellationSignal;
 

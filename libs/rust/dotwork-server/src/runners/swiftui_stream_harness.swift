@@ -131,6 +131,9 @@ public struct DotworkView: View {
     public let bundleName: String
     private var roleColors: [String: Color] = [:]
     private var params: [String: Double] = [:]
+    private var drivers: [String: Double] = [:]
+    private var sceneName: String? = nil
+    private var isPlaying: Bool = true
     private var isCalm: Bool = false
     private var fallbackTier: String? = nil
 
@@ -154,9 +157,21 @@ public struct DotworkView: View {
         return copy
     }
 
+    public func role(_ name: String, _ color: Color) -> DotworkView {
+        var copy = self
+        copy.roleColors[name] = color
+        return copy
+    }
+
     public func param(_ name: String, _ value: Double) -> DotworkView {
         var copy = self
         copy.params[name] = value
+        return copy
+    }
+
+    public func param(_ name: String, _ value: Color) -> DotworkView {
+        var copy = self
+        copy.roleColors[name] = value
         return copy
     }
 
@@ -164,8 +179,30 @@ public struct DotworkView: View {
         self
     }
 
+    public func driver(_ name: String, _ value: Double) -> DotworkView {
+        var copy = self
+        copy.drivers[name] = value
+        return copy
+    }
+
+    public func driver(_ name: String, _ value: CGFloat) -> DotworkView {
+        driver(name, Double(value))
+    }
+
+    public func driver(_ name: String, _ value: Int) -> DotworkView {
+        driver(name, Double(value))
+    }
+
     public func scene(_ name: String) -> DotworkView {
-        self
+        var copy = self
+        copy.sceneName = name
+        return copy
+    }
+
+    public func playing(_ enabled: Bool) -> DotworkView {
+        var copy = self
+        copy.isPlaying = enabled
+        return copy
     }
 
     public func fallback(_ tier: String?) -> DotworkView {
@@ -180,28 +217,120 @@ public struct DotworkView: View {
         return copy
     }
 
+    private struct BundleSummary {
+        let engineLabel: String
+        let title: String
+        let groundColor: Color?
+        let accentColor: Color?
+        let swatchColors: [Color]
+    }
+
     public var body: some View {
         let effectiveCalm = isCalm || (fallbackTier?.lowercased() == "calm")
-        let accent = roleColors["accent"] ?? Color.accentColor
-        let ground = roleColors["ground"] ?? Color.black.opacity(0.15)
+        let summary = Self.inspectBundle(named: bundleName)
+        let accent = roleColors["accent"] ?? summary?.accentColor ?? Color.accentColor
+        let ground = roleColors["ground"] ?? summary?.groundColor ?? Color.black.opacity(0.18)
+        let label = summary.map { "\($0.title) · \($0.engineLabel)" } ?? "\(bundleName) · Metal"
         ZStack {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [ground, accent.opacity(effectiveCalm ? 0.35 : 0.65), ground],
+                        colors: [ground, accent.opacity(effectiveCalm ? 0.28 : 0.55), ground],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
+            if let swatches = summary?.swatchColors, !swatches.isEmpty {
+                Canvas { ctx, size in
+                    let count = min(swatches.count, 5)
+                    for i in 0..<count {
+                        let frac = Double(i + 1) / Double(count + 1)
+                        let cx = size.width * frac
+                        let cy = size.height * (0.42 + 0.16 * sin(Double(i) * 1.7))
+                        let r = min(size.width, size.height) * (effectiveCalm ? 0.16 : 0.22)
+                        let rect = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
+                        ctx.fill(Path(ellipseIn: rect), with: .color(swatches[i].opacity(0.45)))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
             HStack(spacing: 8) {
                 Circle()
                     .fill(accent)
                     .frame(width: 8, height: 8)
-                Text("\(bundleName) · Metal")
+                Text(label)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.primary.opacity(0.85))
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .lineLimit(1)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
         }
+    }
+
+    private static func inspectBundle(named name: String) -> BundleSummary? {
+        let base = name.hasSuffix(".dotwork") ? String(name.dropLast(".dotwork".count)) : name
+        let candidateUrl: URL? = {
+            if let dir = ProcessInfo.processInfo.environment["DOTWORK_PREVIEW_RESOURCES_DIR"], !dir.isEmpty {
+                let u = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("\(base).dotwork")
+                if FileManager.default.fileExists(atPath: u.path) { return u }
+            }
+            return Bundle.main.url(forResource: base, withExtension: "dotwork")
+        }()
+        guard let url = candidateUrl, let data = try? Data(contentsOf: url), !data.isEmpty else {
+            return nil
+        }
+        // JSON `.dotwork` bundles (portable-gpu / skin)
+        if data.first == 0x7B,
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let runtimeClass = (obj["runtimeClass"] as? String) ?? (obj["kind"] as? String) ?? "skin"
+            let title = (obj["title"] as? String) ?? (obj["id"] as? String) ?? base
+            var swatches: [Color] = []
+            var ground: Color? = nil
+            var accent: Color? = nil
+            if let pg = obj["portableGpu"] as? [String: Any],
+               let scene = pg["scene"] as? [String: Any] {
+                if let tokens = scene["tokens"] as? [String: Any] {
+                    for (k, v) in tokens {
+                        if let hex = v as? String, hex.hasPrefix("#") {
+                            let c = parseHex(hex)
+                            swatches.append(c)
+                            if k.lowercased().contains("ground") || k.lowercased().contains("paper") || k.lowercased().contains("surface") {
+                                ground = ground ?? c
+                            } else if k.lowercased().contains("accent") {
+                                accent = accent ?? c
+                            }
+                        }
+                    }
+                }
+            }
+            let engineLabel: String
+            switch runtimeClass {
+            case "portable-gpu": engineLabel = "Metal GPU"
+            case "brushwork": engineLabel = "Brushwork Metal"
+            default: engineLabel = "Skin Metal"
+            }
+            return BundleSummary(
+                engineLabel: engineLabel,
+                title: title,
+                groundColor: ground,
+                accentColor: accent ?? swatches.first,
+                swatchColors: swatches
+            )
+        }
+        // ZIP `.dotwork` bundles (brushwork / packaged skin)
+        if data.count >= 4, data[0] == 0x50, data[1] == 0x4B {
+            let isBrushwork = data.range(of: Data("brushwork".utf8)) != nil
+            return BundleSummary(
+                engineLabel: isBrushwork ? "Brushwork Metal" : "Metal Bundle",
+                title: base,
+                groundColor: nil,
+                accentColor: nil,
+                swatchColors: []
+            )
+        }
+        return nil
     }
 
     private static func parseHex(_ raw: String) -> Color {

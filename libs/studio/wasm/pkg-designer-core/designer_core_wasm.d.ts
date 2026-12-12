@@ -1,7 +1,21 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export function buildExplorationStartRequestJson(state_json: string, options_json: string): string;
+
 export function decideEscapeJson(ctx_json: string): string;
+
+export function formatShortcutLabel(shortcut: string, is_mac: boolean, hold: boolean): string;
+
+export function searchQuickFindJson(items_json: string, raw_query: string): string;
+
+export function selectExplorationControlsJson(state_json: string): string;
+
+export function transitionEditSessionJson(state_json: string, event_json: string): string;
+
+export function transitionExplorationJson(state_json: string, event_json: string): string;
+
+export function transitionKeymapJson(active_holds_json: string, commands_json: string, env_json: string, event_json: string): string;
 
 export function transitionSelectionJson(state_json: string, event_json: string, ctx_json: string): string;
 
@@ -13,7 +27,14 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly buildExplorationStartRequestJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly decideEscapeJson: (a: number, b: number) => [number, number, number, number];
+    readonly formatShortcutLabel: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly searchQuickFindJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly selectExplorationControlsJson: (a: number, b: number) => [number, number, number, number];
+    readonly transitionEditSessionJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly transitionExplorationJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly transitionKeymapJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly transitionSelectionJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly transitionToolJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly validateHitFenceJson: (a: number, b: number, c: number, d: number) => [number, number, number];

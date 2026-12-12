@@ -2,6 +2,7 @@ export * from './canvasBridge.ts';
 export * from './geom.ts';
 export * from './geometryChannel.ts';
 export * from './engine.ts';
+export * from './exploration.ts';
 export * from './gpuBudget.ts';
 export * from './interaction.ts';
 export * from './liveInspect.ts';

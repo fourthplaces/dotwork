@@ -14,7 +14,34 @@ import {
 } from '../session/pcLayerTree.ts';
 import type { PcMutationOp, PcProjectIndex } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
+import { searchQuickFindCore, type CoreQuickFindItem } from '../app/designerCore.ts';
 import { buildQuickFindCommands, runQuickFindCommand } from './quickFindCommands.ts';
+
+function rankQuickFindItemsWithCore(items: readonly QuickFindItem[], query: string): QuickFindItem[] {
+  const byId = new Map<string, QuickFindItem>();
+  const coreItems: CoreQuickFindItem[] = [];
+  for (const item of items) {
+    byId.set(item.id, item);
+    coreItems.push({
+      id: item.id,
+      kind: item.kind,
+      name: item.name,
+      path: item.path,
+      subtitle: item.subtitle,
+      tokenValue: item.tokenValue,
+      description: item.description,
+      keywords: item.keywords,
+      buckets: item.buckets,
+    });
+  }
+  const hits = searchQuickFindCore(coreItems, query);
+  const ranked: QuickFindItem[] = [];
+  for (const hit of hits) {
+    const found = byId.get(hit.id);
+    if (found) ranked.push(found);
+  }
+  return ranked;
+}
 
 function formatTokenJsonValue(val: unknown): string {
   if (val == null) return '';
@@ -447,6 +474,7 @@ function QuickFindOpenHost(props: Omit<QuickFindHostProps, 'open'>) {
       onDragEndItem={props.onComponentDragEnd}
       onAskAi={handleQuickFindAskAi}
       renderCommandPreview={renderCommandPreview}
+      searchItems={rankQuickFindItemsWithCore}
     />
   );
 }

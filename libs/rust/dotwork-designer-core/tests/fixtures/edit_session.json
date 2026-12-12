@@ -1,0 +1,221 @@
+{
+  "description": "Shared behavioral trace fixtures for Phase 2A portable EditSession (Begin -> Preview* -> Commit | Cancel | DocumentChanged | TargetDeleted).",
+  "traces": [
+    {
+      "name": "dirty_scrub_emits_live_overrides_and_single_commit_on_release",
+      "steps": [
+        {
+          "event": {
+            "type": "begin",
+            "docGeneration": 7,
+            "surfaceId": "main",
+            "target": {
+              "targetId": "dotwork/brushwork",
+              "surfaceId": "main",
+              "mountPath": [],
+              "runtimeId": "seagull",
+              "virtId": "seagull"
+            },
+            "originValues": { "scale": 1.0, "alpha": 1.0 }
+          },
+          "expectActiveEditId": "edit-1",
+          "expectEffectKinds": []
+        },
+        {
+          "event": {
+            "type": "preview",
+            "editId": "edit-1",
+            "docGeneration": 7,
+            "values": { "scale": 1.4 }
+          },
+          "expectActiveEditId": "edit-1",
+          "expectDirty": true,
+          "expectEffectKinds": ["applyHostOverride"]
+        },
+        {
+          "event": {
+            "type": "preview",
+            "editId": "edit-1",
+            "docGeneration": 7,
+            "values": { "scale": 1.65, "offsetX": 0.08 }
+          },
+          "expectActiveEditId": "edit-1",
+          "expectDirty": true,
+          "expectEffectKinds": ["applyHostOverride"]
+        },
+        {
+          "event": {
+            "type": "commit",
+            "editId": "edit-1",
+            "docGeneration": 7
+          },
+          "expectActiveEditId": null,
+          "expectEffectKinds": ["commitWorkspaceTransaction", "releaseHostOverride"]
+        }
+      ]
+    },
+    {
+      "name": "cancel_and_noop_release_emit_zero_commits_and_revert_host_override",
+      "steps": [
+        {
+          "event": {
+            "type": "begin",
+            "docGeneration": 3,
+            "surfaceId": "main",
+            "target": {
+              "targetId": "html",
+              "surfaceId": "main",
+              "mountPath": [],
+              "runtimeId": "btn-1",
+              "virtId": "btn-1"
+            },
+            "originValues": { "opacity": 1.0 }
+          },
+          "expectActiveEditId": "edit-1",
+          "expectEffectKinds": []
+        },
+        {
+          "event": {
+            "type": "preview",
+            "editId": "edit-1",
+            "docGeneration": 3,
+            "values": { "opacity": 0.4 }
+          },
+          "expectActiveEditId": "edit-1",
+          "expectDirty": true,
+          "expectEffectKinds": ["applyHostOverride"]
+        },
+        {
+          "event": { "type": "cancel" },
+          "expectActiveEditId": null,
+          "expectEffectKinds": ["revertHostOverride"]
+        },
+        {
+          "event": {
+            "type": "begin",
+            "docGeneration": 3,
+            "surfaceId": "main",
+            "target": {
+              "targetId": "html",
+              "surfaceId": "main",
+              "mountPath": [],
+              "runtimeId": "btn-1",
+              "virtId": "btn-1"
+            },
+            "originValues": { "opacity": 1.0 }
+          },
+          "expectActiveEditId": "edit-2",
+          "expectEffectKinds": []
+        },
+        {
+          "event": {
+            "type": "preview",
+            "editId": "edit-2",
+            "docGeneration": 3,
+            "values": { "opacity": 0.5 }
+          },
+          "expectActiveEditId": "edit-2",
+          "expectDirty": true,
+          "expectEffectKinds": ["applyHostOverride"]
+        },
+        {
+          "event": {
+            "type": "preview",
+            "editId": "edit-2",
+            "docGeneration": 3,
+            "values": { "opacity": 1.0 }
+          },
+          "expectActiveEditId": "edit-2",
+          "expectDirty": false,
+          "expectEffectKinds": ["applyHostOverride"]
+        },
+        {
+          "event": {
+            "type": "commit",
+            "editId": "edit-2",
+            "docGeneration": 3
+          },
+          "expectActiveEditId": null,
+          "expectEffectKinds": ["revertHostOverride"]
+        }
+      ]
+    },
+    {
+      "name": "stale_doc_generation_and_target_deletion_fence_safely",
+      "steps": [
+        {
+          "event": {
+            "type": "begin",
+            "docGeneration": 10,
+            "surfaceId": "main",
+            "target": {
+              "targetId": "dotwork/brushwork",
+              "surfaceId": "main",
+              "mountPath": [],
+              "runtimeId": "boat",
+              "virtId": "boat"
+            },
+            "originValues": { "scale": 1.0 }
+          },
+          "expectActiveEditId": "edit-1",
+          "expectEffectKinds": []
+        },
+        {
+          "event": {
+            "type": "preview",
+            "editId": "edit-1",
+            "docGeneration": 9,
+            "values": { "scale": 2.0 }
+          },
+          "expectActiveEditId": "edit-1",
+          "expectDirty": false,
+          "expectEffectKinds": []
+        },
+        {
+          "event": {
+            "type": "preview",
+            "editId": "edit-99",
+            "docGeneration": 10,
+            "values": { "scale": 2.0 }
+          },
+          "expectActiveEditId": "edit-1",
+          "expectDirty": false,
+          "expectEffectKinds": []
+        },
+        {
+          "event": {
+            "type": "targetDeleted",
+            "targetId": "boat"
+          },
+          "expectActiveEditId": null,
+          "expectEffectKinds": ["revertHostOverride"]
+        },
+        {
+          "event": {
+            "type": "begin",
+            "docGeneration": 10,
+            "surfaceId": "main",
+            "target": {
+              "targetId": "dotwork/brushwork",
+              "surfaceId": "main",
+              "mountPath": [],
+              "runtimeId": "seagull",
+              "virtId": "seagull"
+            },
+            "originValues": { "scale": 1.0 }
+          },
+          "expectActiveEditId": "edit-2",
+          "expectEffectKinds": []
+        },
+        {
+          "event": {
+            "type": "documentChanged",
+            "docGeneration": 11
+          },
+          "expectActiveEditId": null,
+          "expectEffectKinds": ["revertHostOverride"]
+        }
+      ]
+    }
+  ]
+}

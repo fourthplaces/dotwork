@@ -238,6 +238,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             get(get_exploration_artifact),
         )
         .route(
+            "/api/dotwork/sessions/{id}/explorations/register-remote",
+            post(post_exploration_register_remote),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/explorations/{exp_id}",
             get(get_exploration_snapshot),
         )
@@ -4987,14 +4991,43 @@ async fn delete_runtime_errors(
     }
 }
 
-fn exploration_http_principal(headers: &HeaderMap) -> String {
-    headers
+fn resolve_exploration_http_principal(
+    store: &SessionStore,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let sec = store.security_config();
+    if let Some(ref expected_token) = sec.bearer_token {
+        let provided = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+            .map(str::trim);
+        if provided != Some(expected_token.as_str()) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Unauthorized: valid Bearer token required." })),
+            ));
+        }
+        let Some(principal) = headers
+            .get("x-dotwork-principal")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Forbidden: x-dotwork-principal header required when auth is enabled." })),
+            ));
+        };
+        return Ok(principal.to_string());
+    }
+    Ok(headers
         .get("x-dotwork-principal")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("local-owner")
-        .to_string()
+        .to_string())
 }
 
 fn map_exploration_http_err(err: String) -> (StatusCode, Json<Value>) {
@@ -5013,8 +5046,12 @@ fn map_exploration_http_err(err: String) -> (StatusCode, Json<Value>) {
 async fn get_exploration_describe(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
+    if let Err(err) = resolve_exploration_http_principal(&store, &headers) {
+        return err;
+    }
     let profiles: Vec<String> = query
         .get("profiles")
         .map(|s| {
@@ -5037,7 +5074,10 @@ async fn post_exploration_start(
     headers: HeaderMap,
     Json(req): Json<crate::exploration::StartExplorationRequest>,
 ) -> impl IntoResponse {
-    let principal = exploration_http_principal(&headers);
+    let principal = match resolve_exploration_http_principal(&store, &headers) {
+        Ok(p) => p,
+        Err(err) => return err,
+    };
     match store.exploration_start(&id, &principal, req) {
         Ok(ack) => (StatusCode::ACCEPTED, Json(serde_json::to_value(&ack).unwrap_or_default())),
         Err(e) => map_exploration_http_err(e),
@@ -5048,9 +5088,12 @@ async fn get_exploration_snapshot(
     State(store): State<Arc<SessionStore>>,
     Path((id, exp_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let principal = exploration_http_principal(&headers);
+    let principal = match resolve_exploration_http_principal(&store, &headers) {
+        Ok(p) => p,
+        Err(err) => return err,
+    };
     let after_seq = query.get("afterSequence").and_then(|s| s.parse::<u64>().ok());
     match store.exploration_get(&id, &principal, &exp_id, after_seq) {
         Ok(snap) => (StatusCode::OK, Json(serde_json::to_value(&snap).unwrap_or_default())),
@@ -5064,7 +5107,10 @@ async fn post_exploration_cancel(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let principal = exploration_http_principal(&headers);
+    let principal = match resolve_exploration_http_principal(&store, &headers) {
+        Ok(p) => p,
+        Err(err) => return err,
+    };
     let run_id = body.get("runId").and_then(Value::as_str);
     let slot = body.get("slot").and_then(Value::as_u64).map(|v| v as usize);
     match store.exploration_cancel(&id, &principal, &exp_id, run_id, slot) {
@@ -5079,7 +5125,10 @@ async fn post_exploration_retry(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let principal = exploration_http_principal(&headers);
+    let principal = match resolve_exploration_http_principal(&store, &headers) {
+        Ok(p) => p,
+        Err(err) => return err,
+    };
     let Some(run_id) = body.get("runId").and_then(Value::as_str) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing runId." })));
     };
@@ -5098,7 +5147,10 @@ async fn post_exploration_favorite(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let principal = exploration_http_principal(&headers);
+    let principal = match resolve_exploration_http_principal(&store, &headers) {
+        Ok(p) => p,
+        Err(err) => return err,
+    };
     let Some(candidate_id) = body.get("candidateId").and_then(Value::as_str) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing candidateId." })));
     };
@@ -5115,7 +5167,10 @@ async fn post_exploration_promote(
     headers: HeaderMap,
     Json(mut req): Json<crate::exploration::PromoteCandidateRequest>,
 ) -> impl IntoResponse {
-    let principal = exploration_http_principal(&headers);
+    let principal = match resolve_exploration_http_principal(&store, &headers) {
+        Ok(p) => p,
+        Err(err) => return err,
+    };
     req.exploration_id = exp_id;
     match store.exploration_promote(&id, &principal, &principal, req) {
         Ok(receipt) => (StatusCode::OK, Json(serde_json::to_value(&receipt).unwrap_or_default())),
@@ -5126,7 +5181,11 @@ async fn post_exploration_promote(
 async fn get_exploration_taste(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
+    if let Err(err) = resolve_exploration_http_principal(&store, &headers) {
+        return err;
+    }
     match store.exploration_get_taste(&id) {
         Ok(taste) => (StatusCode::OK, Json(serde_json::to_value(&taste).unwrap_or_default())),
         Err(e) => map_exploration_http_err(e),
@@ -5136,18 +5195,53 @@ async fn get_exploration_taste(
 async fn post_exploration_approve_taste(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(delta): Json<crate::exploration::TasteDelta>,
 ) -> impl IntoResponse {
+    if let Err(err) = resolve_exploration_http_principal(&store, &headers) {
+        return err;
+    }
     match store.exploration_approve_taste(&id, &delta) {
         Ok(taste) => (StatusCode::OK, Json(serde_json::to_value(&taste).unwrap_or_default())),
         Err(e) => map_exploration_http_err(e),
     }
 }
 
+async fn post_exploration_register_remote(
+    State(store): State<Arc<SessionStore>>,
+    Path(_id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    if let Err(err) = resolve_exploration_http_principal(&store, &headers) {
+        return err;
+    }
+    let Some(endpoint) = body.get("endpointUrl").and_then(Value::as_str) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing endpointUrl." })));
+    };
+    let bearer = body
+        .get("bearerToken")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let ctx = store.exploration_describe_context(vec![]);
+    match crate::exploration::RemoteCreativeEngine::connect(endpoint, bearer, &ctx).await {
+        Ok(engine) => {
+            let offer = crate::exploration::CreativeEngine::describe(&engine, &ctx);
+            store.exploration().registry().register(Arc::new(engine));
+            (StatusCode::OK, Json(json!({ "ok": true, "offer": offer })))
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+    }
+}
+
 async fn get_exploration_artifact(
     State(store): State<Arc<SessionStore>>,
     Path((id, digest)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(err) = resolve_exploration_http_principal(&store, &headers) {
+        return err.into_response();
+    }
     match store.exploration_get_artifact(&id, &digest) {
         Ok((media_type, bytes)) => (
             StatusCode::OK,

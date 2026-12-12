@@ -125,6 +125,33 @@
       "expected": { "kind": "exitFollowMode" }
     },
     {
+      "name": "shortcuts_modal_closes_without_clearing_canvas_selection",
+      "correctedOracle": true,
+      "ctx": {
+        "shortcutsOpen": true,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "closeShortcutsModal" }
+    },
+    {
+      "name": "history_prepared_dismisses_before_exiting_history_mode",
+      "ctx": {
+        "historyActive": true,
+        "historyPrepared": true,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "dismissHistoryPrepared" }
+    },
+    {
+      "name": "history_mode_exits_before_touching_selection",
+      "ctx": {
+        "historyActive": true,
+        "historyPrepared": false,
+        "selectionCount": 1
+      },
+      "expected": { "kind": "exitHistoryMode" }
+    },
+    {
       "name": "noop_when_idle_and_empty",
       "ctx": {},
       "expected": { "kind": "noop" }

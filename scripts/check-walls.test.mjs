@@ -229,3 +229,16 @@ test('wall 5b keeps libs/a2ui host-agnostic, React-free in protocol/store, and S
   assert.match(run.output, /wall 5 .*libs\/a2ui\/src\/store\.ts:.*host-agnostic/, run.output);
   assert.match(run.output, /wall 5 .*libs\/a2ui\/src\/react\.tsx:.*react-dom\/server/, run.output);
 });
+
+test('wall 15c/15d keeps dotwork-designer-core pure zero-I/O, isolated from dotwork-wasm, and DotworkDesigner WebKit-free', () => {
+  const run = check({
+    'libs/rust/dotwork-designer-core/Cargo.toml': '[dependencies]\ndotwork-server.workspace = true\ntokio = "1"\n',
+    'libs/rust/dotwork-designer-core/src/bad.rs': 'use std::fs;\nuse wgpu::Device;\n',
+    'libs/rust/dotwork-designer-wasm/Cargo.toml': '[dependencies]\ndotwork-player-ffi.workspace = true\n',
+    'libs/rust/dotwork-wasm/Cargo.toml': '[dependencies]\ndotwork-designer-core.workspace = true\n',
+    'libs/swift/Sources/DotworkDesigner/BadWebView.swift': 'import WebKit\nlet w: WKWebView? = nil\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.equal((run.output.match(/wall 15/g) ?? []).length, 7, run.output);
+  assert.match(run.output, /wall 15 .*BadWebView\.swift.*WebKit/, run.output);
+});

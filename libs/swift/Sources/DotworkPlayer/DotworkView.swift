@@ -80,10 +80,18 @@ public struct DotworkView: View {
         return copy
     }
 
+    public func param(_ id: String, _ value: Color) -> DotworkView {
+        param(id, dotworkColorToHex(value))
+    }
+
     public func role(_ role: String, _ hex: String) -> DotworkView {
         var copy = self
         copy.roles[role] = hex
         return copy
+    }
+
+    public func role(_ role: String, _ color: Color) -> DotworkView {
+        self.role(role, dotworkColorToHex(color))
     }
 
     public func scene(_ id: String, spring: DotworkSpring = .smooth) -> DotworkView {
@@ -104,6 +112,14 @@ public struct DotworkView: View {
         var copy = self
         copy.drivers[id] = value
         return copy
+    }
+
+    public func driver(_ id: String, _ value: CGFloat) -> DotworkView {
+        driver(id, Double(value))
+    }
+
+    public func driver(_ id: String, _ value: Int) -> DotworkView {
+        driver(id, Double(value))
     }
 
     public func fireCue(_ id: String, nonce: Int) -> DotworkView {
@@ -222,7 +238,7 @@ private final class BundleRouteCache: ObservableObject {
     private var cachedBundle: DotworkBundle?
 
     func loadedBundle(for source: DotworkView.Source) -> DotworkBundle? {
-        if cachedSource == source {
+        if cachedSource == source, let cachedBundle {
             return cachedBundle
         }
         let loaded: DotworkBundle?
@@ -234,8 +250,10 @@ private final class BundleRouteCache: ObservableObject {
         case let .data(data):
             loaded = try? DotworkBundle(data: data)
         }
-        cachedSource = source
-        cachedBundle = loaded
+        if let loaded {
+            cachedSource = source
+            cachedBundle = loaded
+        }
         return loaded
     }
 }
@@ -274,6 +292,34 @@ private struct DotworkRoutedView: View {
 
 // MARK: - Portable GPU Native Metal + JSC Host View
 
+private func dotworkColorToHex(_ color: Color) -> String {
+    #if os(iOS)
+    let ui = UIColor(color)
+    var r: CGFloat = 0
+    var g: CGFloat = 0
+    var b: CGFloat = 0
+    var a: CGFloat = 1
+    if ui.getRed(&r, green: &g, blue: &b, alpha: &a) {
+        let ri = max(0, min(255, Int(round(r * 255))))
+        let gi = max(0, min(255, Int(round(g * 255))))
+        let bi = max(0, min(255, Int(round(b * 255))))
+        return String(format: "#%02x%02x%02x", ri, gi, bi)
+    }
+    return "#6366f1"
+    #elseif os(macOS)
+    let ns = NSColor(color)
+    if let srgb = ns.usingColorSpace(.sRGB) {
+        let ri = max(0, min(255, Int(round(srgb.redComponent * 255))))
+        let gi = max(0, min(255, Int(round(srgb.greenComponent * 255))))
+        let bi = max(0, min(255, Int(round(srgb.blueComponent * 255))))
+        return String(format: "#%02x%02x%02x", ri, gi, bi)
+    }
+    return "#6366f1"
+    #else
+    return "#6366f1"
+    #endif
+}
+
 private func dotworkValueToJSONObject(_ value: DotworkValue) -> Any {
     switch value {
     case .null: return NSNull()
@@ -286,11 +332,17 @@ private func dotworkValueToJSONObject(_ value: DotworkValue) -> Any {
 }
 
 private func encodePortableGpuDocJSON(
+    spec: DotworkPortableGpuBundleSpec,
     config: DotworkViewConfig,
     pendingCue: String?
 ) -> String {
     var payload: [String: Any] = [:]
-    var paramsDict: [String: Any] = [:]
+    if let initialData = spec.initialSceneJSON,
+       let baseObj = try? JSONSerialization.jsonObject(with: initialData) as? [String: Any] {
+        payload = baseObj
+    }
+
+    var paramsDict = (payload["params"] as? [String: Any]) ?? [:]
     for (k, v) in config.params {
         paramsDict[k] = dotworkValueToJSONObject(v)
     }
@@ -300,12 +352,37 @@ private func encodePortableGpuDocJSON(
             payload[k] = v
         }
     }
-    if !config.drivers.isEmpty {
-        payload["drivers"] = config.drivers
+
+    var driversDict = (payload["drivers"] as? [String: Double]) ?? [:]
+    for (k, v) in config.drivers {
+        driversDict[k] = v
     }
+    for (k, v) in config.params {
+        if case .number(let num) = v, driversDict[k] == nil {
+            driversDict[k] = num
+        }
+    }
+    if !driversDict.isEmpty {
+        payload["drivers"] = driversDict
+    }
+
     if !config.roles.isEmpty {
         payload["roles"] = config.roles
+        var tokensDict = (payload["tokens"] as? [String: Any]) ?? [:]
+        for (k, hex) in config.roles {
+            tokensDict[k] = hex
+        }
+        payload["tokens"] = tokensDict
     }
+
+    var variantsDict = (payload["variants"] as? [String: Any]) ?? [:]
+    if let calm = config.calm {
+        variantsDict["calm"] = calm
+    }
+    if !variantsDict.isEmpty {
+        payload["variants"] = variantsDict
+    }
+
     if let sceneId = config.sceneId {
         payload["sceneId"] = sceneId
     }
@@ -339,6 +416,7 @@ private struct DotworkPortableGpuRepresentable: UIViewRepresentable {
 private final class DotworkPortableGpuHostUIView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    private let spec: DotworkPortableGpuBundleSpec
     private var renderer: DotworkPortableGpuRenderer?
     private var scriptHost: DotworkGpuScriptHost?
     private var displayLink: CADisplayLink?
@@ -348,6 +426,7 @@ private final class DotworkPortableGpuHostUIView: UIView {
     private var pendingCueId: String?
 
     init(spec: DotworkPortableGpuBundleSpec) {
+        self.spec = spec
         super.init(frame: .zero)
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
@@ -388,6 +467,9 @@ private final class DotworkPortableGpuHostUIView: UIView {
         let scale = min(window?.screen.scale ?? UIScreen.main.scale, 2.0)
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
+        if !playing || scriptHost?.latestReadyFrame() == nil {
+            drawStaticFrame()
+        }
     }
 
     func apply(config: DotworkViewConfig) {
@@ -399,6 +481,49 @@ private final class DotworkPortableGpuHostUIView: UIView {
         playing = config.playing
         ensureDisplayLink()
         displayLink?.isPaused = !playing
+        if !playing {
+            drawStaticFrame()
+        }
+    }
+
+    private func forwardTouches(_ touches: Set<UITouch>, phase: String) {
+        guard let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
+        let scale = Double(metalLayer.contentsScale)
+        let samples: [DotworkPointerSample] = touches.map { touch in
+            let pt = touch.location(in: self)
+            let pressure = touch.maximumPossibleForce > 0
+                ? Double(touch.force / touch.maximumPossibleForce)
+                : 0.5
+            return DotworkPointerSample(
+                x: Double(pt.x) * scale,
+                y: Double(pt.y) * scale,
+                pressure: max(0.05, min(1.0, pressure)),
+                phase: phase
+            )
+        }
+        if !samples.isEmpty {
+            scriptHost.pushPointerSamples(samples)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        forwardTouches(touches, phase: "began")
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        forwardTouches(touches, phase: "moved")
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        forwardTouches(touches, phase: "ended")
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        forwardTouches(touches, phase: "ended")
     }
 
     private final class WeakDisplayLinkTarget: NSObject {
@@ -427,11 +552,36 @@ private final class DotworkPortableGpuHostUIView: UIView {
         displayLink = link
     }
 
+    private func drawStaticFrame() {
+        guard let renderer, let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
+        let w = Double(metalLayer.drawableSize.width)
+        let h = Double(metalLayer.drawableSize.height)
+        let docJSON = latestConfig.map { encodePortableGpuDocJSON(spec: spec, config: $0, pendingCue: pendingCueId) } ?? "{}"
+        pendingCueId = nil
+        guard let ready = scriptHost.stepSync(docJSON: docJSON, width: w, height: h, dpr: Double(metalLayer.contentsScale)),
+              let drawable = metalLayer.nextDrawable(),
+              let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
+        var frameU: [Float] = [Float(w), Float(h), Float(ready.time), Float(scriptHost.fixedStepSecs)]
+        let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
+        let paramsData = ready.uniforms.withUnsafeBytes { Data($0) }
+        if (try? renderer.encodeFrame(
+            into: cmd,
+            target: drawable.texture,
+            frameUniforms: frameData,
+            paramsUniforms: paramsData,
+            instanceBytes: ready.instanceBytes,
+            instanceCount: ready.instanceCount
+        )) != nil {
+            cmd.present(drawable)
+            cmd.commit()
+        }
+    }
+
     @objc private func tick() {
         guard playing, let renderer, let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
         let w = Double(metalLayer.drawableSize.width)
         let h = Double(metalLayer.drawableSize.height)
-        let docJSON = latestConfig.map { encodePortableGpuDocJSON(config: $0, pendingCue: pendingCueId) } ?? "{}"
+        let docJSON = latestConfig.map { encodePortableGpuDocJSON(spec: spec, config: $0, pendingCue: pendingCueId) } ?? "{}"
         pendingCueId = nil
         scriptHost.scheduleStepAsync(docJSON: docJSON, width: w, height: h, dpr: Double(metalLayer.contentsScale))
         guard let ready = scriptHost.latestReadyFrame(),
@@ -472,6 +622,7 @@ private struct DotworkPortableGpuRepresentable: NSViewRepresentable {
 @MainActor
 private final class DotworkPortableGpuHostNSView: NSView {
     private let metalLayer = CAMetalLayer()
+    private let spec: DotworkPortableGpuBundleSpec
     private var renderer: DotworkPortableGpuRenderer?
     private var scriptHost: DotworkGpuScriptHost?
     private var timer: Timer?
@@ -479,8 +630,10 @@ private final class DotworkPortableGpuHostNSView: NSView {
     private var latestConfig: DotworkViewConfig?
     private var lastCueNonce: Int = -1
     private var pendingCueId: String?
+    private var pointerTrackingArea: NSTrackingArea?
 
     init(spec: DotworkPortableGpuBundleSpec) {
+        self.spec = spec
         super.init(frame: .zero)
         wantsLayer = true
         metalLayer.pixelFormat = .bgra8Unorm
@@ -520,6 +673,51 @@ private final class DotworkPortableGpuHostNSView: NSView {
         let scale = min(window?.backingScaleFactor ?? 2.0, 2.0)
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
+        if !playing || scriptHost?.latestReadyFrame() == nil {
+            drawStaticFrame()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = pointerTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        pointerTrackingArea = area
+    }
+
+    private func forwardPointer(_ event: NSEvent, phase: String) {
+        guard let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let scale = Double(metalLayer.contentsScale)
+        let x = Double(pt.x) * scale
+        let y = Double(bounds.height - pt.y) * scale
+        let pressure = event.pressure > 0 ? Double(event.pressure) : 0.5
+        scriptHost.pushPointerSamples([
+            DotworkPointerSample(x: x, y: y, pressure: max(0.05, min(1.0, pressure)), phase: phase)
+        ])
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        forwardPointer(event, phase: "began")
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        super.mouseDragged(with: event)
+        forwardPointer(event, phase: "moved")
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        forwardPointer(event, phase: "ended")
     }
 
     func apply(config: DotworkViewConfig) {
@@ -533,6 +731,7 @@ private final class DotworkPortableGpuHostNSView: NSView {
             ensureTimer()
         } else if !playing {
             stopTimer()
+            drawStaticFrame()
         }
     }
 
@@ -554,11 +753,36 @@ private final class DotworkPortableGpuHostNSView: NSView {
         }
     }
 
+    private func drawStaticFrame() {
+        guard let renderer, let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
+        let w = Double(metalLayer.drawableSize.width)
+        let h = Double(metalLayer.drawableSize.height)
+        let docJSON = latestConfig.map { encodePortableGpuDocJSON(spec: spec, config: $0, pendingCue: pendingCueId) } ?? "{}"
+        pendingCueId = nil
+        guard let ready = scriptHost.stepSync(docJSON: docJSON, width: w, height: h, dpr: Double(metalLayer.contentsScale)),
+              let drawable = metalLayer.nextDrawable(),
+              let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
+        var frameU: [Float] = [Float(w), Float(h), Float(ready.time), Float(scriptHost.fixedStepSecs)]
+        let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
+        let paramsData = ready.uniforms.withUnsafeBytes { Data($0) }
+        if (try? renderer.encodeFrame(
+            into: cmd,
+            target: drawable.texture,
+            frameUniforms: frameData,
+            paramsUniforms: paramsData,
+            instanceBytes: ready.instanceBytes,
+            instanceCount: ready.instanceCount
+        )) != nil {
+            cmd.present(drawable)
+            cmd.commit()
+        }
+    }
+
     private func drawOneFrame() {
         guard playing, let renderer, let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
         let w = Double(metalLayer.drawableSize.width)
         let h = Double(metalLayer.drawableSize.height)
-        let docJSON = latestConfig.map { encodePortableGpuDocJSON(config: $0, pendingCue: pendingCueId) } ?? "{}"
+        let docJSON = latestConfig.map { encodePortableGpuDocJSON(spec: spec, config: $0, pendingCue: pendingCueId) } ?? "{}"
         pendingCueId = nil
         scriptHost.scheduleStepAsync(docJSON: docJSON, width: w, height: h, dpr: Double(metalLayer.contentsScale))
         guard let ready = scriptHost.latestReadyFrame(),
@@ -728,7 +952,7 @@ private final class DotworkBrushworkMetalUIView: UIView {
                 width: w,
                 height: h,
                 sceneId: cfg?.sceneId,
-                storyboard: cfg?.drivers["storyboard"],
+                storyboard: cfg?.drivers["storyboard"] ?? cfg?.drivers["scroll"],
                 calm: cfg?.calm ?? false
             ) { instRaw, instCount, paramsRaw, _, _ in
                 (try? renderer.encodeFrame(
@@ -915,7 +1139,7 @@ private final class DotworkBrushworkMetalNSView: NSView {
                 width: w,
                 height: h,
                 sceneId: cfg?.sceneId,
-                storyboard: cfg?.drivers["storyboard"],
+                storyboard: cfg?.drivers["storyboard"] ?? cfg?.drivers["scroll"],
                 calm: cfg?.calm ?? false
             ) { instRaw, instCount, paramsRaw, _, _ in
                 (try? renderer.encodeFrame(

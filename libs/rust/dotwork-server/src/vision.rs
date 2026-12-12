@@ -165,7 +165,7 @@ impl VisionProvider for AutoVisionProvider {
                 return self.run_qwen(op, image_bytes).await;
             }
             if self.coreml_ready() {
-                return self.run_macos_coreml(image_bytes).await;
+                return self.run_macos_coreml(op, image_bytes).await;
             }
             if self.qwen_ready() {
                 return self.run_qwen(op, image_bytes).await;
@@ -176,10 +176,14 @@ impl VisionProvider for AutoVisionProvider {
 }
 
 impl AutoVisionProvider {
-    async fn run_macos_coreml(&self, image_bytes: &[u8]) -> Result<VisionResult, String> {
+    async fn run_macos_coreml(
+        &self,
+        op: VisionOp,
+        image_bytes: &[u8],
+    ) -> Result<VisionResult, String> {
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = image_bytes;
+            let _ = (op, image_bytes);
             Err("CoreML Vision is only available on macOS.".to_string())
         }
 
@@ -202,14 +206,21 @@ impl AutoVisionProvider {
             let in_path = td.join("input.png");
             let mask_path = td.join("mask.png");
             let cutout_path = td.join("cutout.png");
+            let layers_dir = td.join("layers");
             tokio::fs::write(&in_path, image_bytes)
                 .await
                 .map_err(|e| format!("write input image: {e}"))?;
 
-            let output = tokio::process::Command::new(&bin)
-                .arg(&in_path)
-                .arg(&mask_path)
-                .arg(&cutout_path)
+            let mut cmd = tokio::process::Command::new(&bin);
+            cmd.arg(&in_path).arg(&mask_path).arg(&cutout_path);
+            if op == VisionOp::Decompose {
+                tokio::fs::create_dir_all(&layers_dir)
+                    .await
+                    .map_err(|e| format!("create layers dir: {e}"))?;
+                cmd.arg(&layers_dir);
+            }
+
+            let output = cmd
                 .output()
                 .await
                 .map_err(|e| format!("run CoreML Vision helper: {e}"))?;
@@ -222,19 +233,57 @@ impl AutoVisionProvider {
 
             let mask_png = tokio::fs::read(&mask_path).await.ok();
             let cutout_png = tokio::fs::read(&cutout_path).await.ok();
+
+            let mut layers = Vec::new();
+            if op == VisionOp::Decompose {
+                if let Ok(bg_bytes) = tokio::fs::read(layers_dir.join("background.png")).await {
+                    if !bg_bytes.is_empty() {
+                        layers.push(VisionLayerOutput {
+                            id: "layer-backdrop".to_string(),
+                            label: "Atmosphere Backdrop".to_string(),
+                            mime_type: "image/png".to_string(),
+                            bytes: bg_bytes,
+                        });
+                    }
+                }
+                let mut instance_files: Vec<(String, PathBuf)> = Vec::new();
+                if let Ok(mut rd) = tokio::fs::read_dir(&layers_dir).await {
+                    while let Ok(Some(entry)) = rd.next_entry().await {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if name.starts_with("instance-") && name.ends_with(".png") {
+                            instance_files.push((name, entry.path()));
+                        }
+                    }
+                }
+                instance_files.sort_by(|a, b| a.0.cmp(&b.0));
+                for (i, (_name, path)) in instance_files.into_iter().enumerate() {
+                    if let Ok(bytes) = tokio::fs::read(&path).await {
+                        if !bytes.is_empty() {
+                            layers.push(VisionLayerOutput {
+                                id: format!("layer-instance-{}", i + 1),
+                                label: format!("Foreground Subject {}", i + 1),
+                                mime_type: "image/png".to_string(),
+                                bytes,
+                            });
+                        }
+                    }
+                }
+            }
+
             let _ = tokio::fs::remove_dir_all(&td).await;
 
-            if mask_png.is_none() && cutout_png.is_none() {
+            if mask_png.is_none() && cutout_png.is_none() && layers.is_empty() {
                 return Err("CoreML Vision produced no mask or cutout output.".to_string());
             }
-            let mut layers = Vec::new();
-            if let Some(ref c) = cutout_png {
-                layers.push(VisionLayerOutput {
-                    id: "foreground".to_string(),
-                    label: "Foreground Subject".to_string(),
-                    mime_type: "image/png".to_string(),
-                    bytes: c.clone(),
-                });
+            if layers.is_empty() {
+                if let Some(ref c) = cutout_png {
+                    layers.push(VisionLayerOutput {
+                        id: "foreground".to_string(),
+                        label: "Foreground Subject".to_string(),
+                        mime_type: "image/png".to_string(),
+                        bytes: c.clone(),
+                    });
+                }
             }
             Ok(VisionResult {
                 provider: "macos-coreml-vision".to_string(),
@@ -383,7 +432,7 @@ fn detect_macos_vision_helper() -> Option<PathBuf> {
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        let cached = PathBuf::from(home).join("Library/Caches/Dotwork/vision-cutout-v2");
+        let cached = PathBuf::from(home).join("Library/Caches/Dotwork/vision-decompose-v4");
         if cached.is_file() {
             return Some(cached);
         }
@@ -404,41 +453,194 @@ async fn ensure_compiled_macos_vision_helper() -> Result<PathBuf, String> {
 import Foundation
 import Vision
 import CoreImage
+import CoreVideo
 
 guard CommandLine.arguments.count >= 4 else {
-    fputs("Usage: vision-cutout <input> <mask.png> <cutout.png>\n", stderr)
+    fputs("Usage: vision-decompose <input> <mask.png> <cutout.png> [layers_dir]\n", stderr)
     exit(2)
 }
 let inURL = URL(fileURLWithPath: CommandLine.arguments[1])
 let maskURL = URL(fileURLWithPath: CommandLine.arguments[2])
 let cutoutURL = URL(fileURLWithPath: CommandLine.arguments[3])
+let layersDirURL: URL? = CommandLine.arguments.count >= 5
+    ? URL(fileURLWithPath: CommandLine.arguments[4], isDirectory: true)
+    : nil
 
 guard let orig = CIImage(contentsOf: inURL) else {
     fputs("Could not open input image\n", stderr)
     exit(1)
 }
+
+func measureMask(_ buf: CVPixelBuffer) -> (area: Int, bottomY: Double) {
+    CVPixelBufferLockBaseAddress(buf, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buf, .readOnly) }
+    let w = CVPixelBufferGetWidth(buf)
+    let h = CVPixelBufferGetHeight(buf)
+    let bpr = CVPixelBufferGetBytesPerRow(buf)
+    guard let base = CVPixelBufferGetBaseAddress(buf), w > 0, h > 0 else {
+        return (0, 0.5)
+    }
+    let fmt = CVPixelBufferGetPixelFormatType(buf)
+    var count = 0
+    var maxY = 0
+    let step = max(1, min(w, h) / 160)
+    if fmt == kCVPixelFormatType_OneComponent32Float {
+        for y in stride(from: 0, to: h, by: step) {
+            let row = base.advanced(by: y * bpr).assumingMemoryBound(to: Float32.self)
+            for x in stride(from: 0, to: w, by: step) {
+                if row[x] > 0.35 {
+                    count += 1
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+    } else if fmt == kCVPixelFormatType_OneComponent8 {
+        for y in stride(from: 0, to: h, by: step) {
+            let row = base.advanced(by: y * bpr).assumingMemoryBound(to: UInt8.self)
+            for x in stride(from: 0, to: w, by: step) {
+                if row[x] > 90 {
+                    count += 1
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+    } else {
+        return (100, 0.5)
+    }
+    return (count, Double(maxY) / Double(max(1, h)))
+}
+
+func writeBackgroundPlate(_ orig: CIImage, combinedMask: CIImage, to url: URL, ctx: CIContext, cs: CGColorSpace) throws {
+    // Slightly dilate foreground mask by 3px so dark subject outlines don't ring the inpainted backdrop
+    let dilatedMask = combinedMask
+        .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 3.0])
+        .cropped(to: orig.extent)
+    let invMask = dilatedMask.applyingFilter("CIColorInvert").cropped(to: orig.extent)
+    let bgClean = orig.applyingFilter("CIBlendWithMask", parameters: [
+        kCIInputBackgroundImageKey: CIImage.empty(),
+        kCIInputMaskImageKey: invMask,
+    ]).cropped(to: orig.extent)
+    let diag = max(orig.extent.width, orig.extent.height)
+    let softAmbient = orig
+        .clampedToExtent()
+        .applyingGaussianBlur(sigma: max(18.0, diag * 0.06))
+        .cropped(to: orig.extent)
+    let bgSpreadXL = bgClean
+        .applyingGaussianBlur(sigma: max(16.0, diag * 0.042))
+        .cropped(to: orig.extent)
+    let bgSpreadLarge = bgClean
+        .applyingGaussianBlur(sigma: max(8.0, diag * 0.020))
+        .cropped(to: orig.extent)
+    let bgSpreadMid = bgClean
+        .applyingGaussianBlur(sigma: max(3.5, diag * 0.008))
+        .cropped(to: orig.extent)
+    let bgPlate = bgClean
+        .composited(over: bgSpreadMid
+            .composited(over: bgSpreadLarge
+                .composited(over: bgSpreadXL
+                    .composited(over: softAmbient))))
+        .cropped(to: orig.extent)
+    try ctx.writePNGRepresentation(of: bgPlate, to: url, format: .RGBA8, colorSpace: cs)
+}
+
+let ctx = CIContext()
+let cs = CGColorSpaceCreateDeviceRGB()
 let handler = VNImageRequestHandler(ciImage: orig, options: [:])
-let req = VNGenerateForegroundInstanceMaskRequest()
+let instReq = VNGenerateForegroundInstanceMaskRequest()
+
 do {
-    try handler.perform([req])
-    guard let obs = req.results?.first else {
-        fputs("No foreground subject detected\n", stderr)
+    try handler.perform([instReq])
+    if let obs = instReq.results?.first, !obs.allInstances.isEmpty {
+        let maskBuf = try obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler)
+        let maskImg = CIImage(cvPixelBuffer: maskBuf).cropped(to: orig.extent)
+        try ctx.writePNGRepresentation(of: maskImg, to: maskURL, format: .RGBA8, colorSpace: cs)
+        let cutout = orig.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: CIImage.empty(),
+            kCIInputMaskImageKey: maskImg,
+        ]).cropped(to: orig.extent)
+        try ctx.writePNGRepresentation(of: cutout, to: cutoutURL, format: .RGBA8, colorSpace: cs)
+
+        if let dir = layersDirURL {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try writeBackgroundPlate(orig, combinedMask: maskImg, to: dir.appendingPathComponent("background.png"), ctx: ctx, cs: cs)
+
+            var instances: [(id: Int, area: Int, bottomY: Double, image: CIImage)] = []
+            for inst in obs.allInstances {
+                if let instBuf = try? obs.generateScaledMaskForImage(
+                    forInstances: IndexSet(integer: inst),
+                    from: handler
+                ) {
+                    let stats = measureMask(instBuf)
+                    if stats.area < 12 { continue }
+                    let instMask = CIImage(cvPixelBuffer: instBuf).cropped(to: orig.extent)
+                    let instCutout = orig.applyingFilter("CIBlendWithMask", parameters: [
+                        kCIInputBackgroundImageKey: CIImage.empty(),
+                        kCIInputMaskImageKey: instMask,
+                    ]).cropped(to: orig.extent)
+                    instances.append((id: inst, area: stats.area, bottomY: stats.bottomY, image: instCutout))
+                }
+            }
+            let topInstances = instances
+                .sorted { $0.area > $1.area }
+                .prefix(6)
+                .sorted { $0.bottomY < $1.bottomY }
+            for (i, item) in topInstances.enumerated() {
+                let fname = String(format: "instance-%02d.png", i + 1)
+                try ctx.writePNGRepresentation(
+                    of: item.image,
+                    to: dir.appendingPathComponent(fname),
+                    format: .RGBA8,
+                    colorSpace: cs
+                )
+            }
+        }
+        exit(0)
+    }
+
+    // Fallback for soft painterly full-bleed landscapes where foreground-instance detection returns
+    // zero hard instances: use Apple Vision's neural objectness saliency heatmap!
+    let salReq = VNGenerateObjectnessBasedSaliencyImageRequest()
+    try handler.perform([salReq])
+    guard let salObs = salReq.results?.first else {
+        fputs("No foreground subject or salient region detected\n", stderr)
         exit(1)
     }
-    let maskBuf = try obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler)
-    let maskImg = CIImage(cvPixelBuffer: maskBuf).cropped(to: orig.extent)
-    let ctx = CIContext()
-    let cs = CGColorSpaceCreateDeviceRGB()
+    let rawSal = CIImage(cvPixelBuffer: salObs.pixelBuffer)
+    let sx = orig.extent.width / max(1.0, rawSal.extent.width)
+    let sy = orig.extent.height / max(1.0, rawSal.extent.height)
+    let scaledSal = rawSal
+        .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        .cropped(to: orig.extent)
+    // Crisp soft-edged neural mask from objectness saliency (contrast boost around 0.42)
+    let maskImg = scaledSal
+        .applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 4.5, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 4.5, y: 0, z: 0, w: 0),
+            "inputBVector": CIVector(x: 4.5, y: 0, z: 0, w: 0),
+            "inputBiasVector": CIVector(x: -1.6, y: -1.6, z: -1.6, w: 0),
+        ])
+        .applyingFilter("CIColorClamp")
+        .cropped(to: orig.extent)
     try ctx.writePNGRepresentation(of: maskImg, to: maskURL, format: .RGBA8, colorSpace: cs)
     let cutout = orig.applyingFilter("CIBlendWithMask", parameters: [
         kCIInputBackgroundImageKey: CIImage.empty(),
         kCIInputMaskImageKey: maskImg,
     ]).cropped(to: orig.extent)
     try ctx.writePNGRepresentation(of: cutout, to: cutoutURL, format: .RGBA8, colorSpace: cs)
+    if let dir = layersDirURL {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try writeBackgroundPlate(orig, combinedMask: maskImg, to: dir.appendingPathComponent("background.png"), ctx: ctx, cs: cs)
+        try ctx.writePNGRepresentation(
+            of: cutout,
+            to: dir.appendingPathComponent("instance-01.png"),
+            format: .RGBA8,
+            colorSpace: cs
+        )
+    }
 } catch {
     fputs("Vision error: \(error)\n", stderr)
     exit(1)
 }
 "#;
-    crate::native_preview::compile_cached_swift_helper("vision-cutout-v2", CODE, &[]).await
+    crate::native_preview::compile_cached_swift_helper("vision-decompose-v4", CODE, &[]).await
 }

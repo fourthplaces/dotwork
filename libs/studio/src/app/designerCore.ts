@@ -4,14 +4,27 @@
 // reducers and Node/Vite/Tauri/Worker callers never face an async boot race.
 // Zero side effects, zero DOM, zero StageHost references.
 
-import type { CanvasToolEvent, CanvasToolState, NodeRef } from '@dotwork/stage-protocol';
+import type {
+  CanvasToolEvent,
+  CanvasToolState,
+  EngineControlSpec,
+  NodeRef,
+  StartExplorationRequest,
+} from '@dotwork/stage-protocol';
 import {
+  buildExplorationStartRequestJson,
   decideEscapeJson,
+  formatShortcutLabel as formatShortcutLabelWasm,
   initSync,
+  searchQuickFindJson,
+  selectExplorationControlsJson,
+  transitionEditSessionJson,
+  transitionExplorationJson,
+  transitionKeymapJson,
   transitionSelectionJson,
   transitionToolJson,
   validateHitFenceJson,
-} from '../../wasm/pkg-designer-core/designer_core_wasm.js';
+} from '../../wasm/pkg-designer-core/designer_core_wasm_sync.js';
 import { DESIGNER_CORE_WASM_BASE64 } from '../../wasm/pkg-designer-core/designer_core_wasm_inline.js';
 import type { DotworkState } from './state.ts';
 import type { EditingScope, SelectionState } from '../domains/selection/state.ts';
@@ -40,6 +53,9 @@ export function ensureDesignerCoreReady(): void {
 
 export type EscapeContext = {
   activeGesture?: boolean;
+  shortcutsOpen?: boolean;
+  historyActive?: boolean;
+  historyPrepared?: boolean;
   modalDoodle?: boolean;
   modalNewProject?: boolean;
   placingComment?: boolean;
@@ -74,6 +90,9 @@ export type SelectionUnwindAction =
 
 export type EscapeDecision =
   | { kind: 'cancelActiveGesture' }
+  | { kind: 'closeShortcutsModal' }
+  | { kind: 'dismissHistoryPrepared' }
+  | { kind: 'exitHistoryMode' }
   | { kind: 'closeBlockingModal' }
   | { kind: 'exitCommentPlacement' }
   | { kind: 'exitPreviewMode' }
@@ -141,12 +160,24 @@ export type CoreSelectionTransitionResult = {
   unwindAction?: SelectionUnwindAction;
 };
 
-export function buildEscapeContext(state: DotworkState): EscapeContext {
+export type ShellEscapeFlags = {
+  shortcutsOpen?: boolean;
+  historyActive?: boolean;
+  historyPrepared?: boolean;
+};
+
+export function buildEscapeContext(
+  state: DotworkState,
+  shell?: ShellEscapeFlags,
+): EscapeContext {
   const sel = state.selection;
   const top = sel.scopeStack[sel.scopeStack.length - 1];
   const selectionCount = sel.entityIds.length > 0 ? sel.entityIds.length : sel.entityId ? 1 : 0;
   return {
     activeGesture: false,
+    shortcutsOpen: Boolean(shell?.shortcutsOpen),
+    historyActive: Boolean(shell?.historyActive),
+    historyPrepared: Boolean(shell?.historyPrepared),
     modalDoodle: Boolean(state.modals.doodle),
     modalNewProject: Boolean(state.modals.newProject),
     placingComment: Boolean(state.canvas.placingComment),
@@ -203,4 +234,249 @@ export function transitionToolCore(
 export function validateHitFenceCore(expected: HitFence, incoming: HitFence): boolean {
   ensureDesignerCoreReady();
   return validateHitFenceJson(JSON.stringify(expected), JSON.stringify(incoming));
+}
+
+// --- Phase 2A: Portable EditSession ---
+
+export type ActiveEditSession = {
+  editId: string;
+  txGroupId: string;
+  docGeneration: number;
+  surfaceId: string;
+  target: NodeRef;
+  originValues: Record<string, unknown>;
+  previewValues: Record<string, unknown>;
+  previewCount: number;
+  dirty: boolean;
+};
+
+export type EditSessionState = {
+  active: ActiveEditSession | null;
+  nextSeq: number;
+};
+
+export type EditSessionEvent =
+  | {
+      type: 'begin';
+      docGeneration: number;
+      surfaceId: string;
+      target: NodeRef;
+      originValues?: Record<string, unknown>;
+      txGroupId?: string | null;
+    }
+  | {
+      type: 'preview';
+      editId: string;
+      docGeneration: number;
+      values: Record<string, unknown>;
+    }
+  | {
+      type: 'commit';
+      editId: string;
+      docGeneration: number;
+    }
+  | {
+      type: 'cancel';
+      editId?: string | null;
+    }
+  | {
+      type: 'documentChanged';
+      docGeneration: number;
+    }
+  | {
+      type: 'targetDeleted';
+      targetId: string;
+    };
+
+export type EditSessionEffect =
+  | {
+      kind: 'applyHostOverride';
+      editId: string;
+      surfaceId: string;
+      target: NodeRef;
+      values: Record<string, unknown>;
+    }
+  | {
+      kind: 'revertHostOverride';
+      editId: string;
+      surfaceId: string;
+      target: NodeRef;
+    }
+  | {
+      kind: 'releaseHostOverride';
+      editId: string;
+      surfaceId: string;
+      target: NodeRef;
+    }
+  | {
+      kind: 'commitWorkspaceTransaction';
+      editId: string;
+      txGroupId: string;
+      docGeneration: number;
+      surfaceId: string;
+      target: NodeRef;
+      originValues: Record<string, unknown>;
+      committedValues: Record<string, unknown>;
+    };
+
+export type EditSessionTransitionResult = {
+  state: EditSessionState;
+  changed: boolean;
+  effects: EditSessionEffect[];
+};
+
+export function createInitialEditSessionState(): EditSessionState {
+  return { active: null, nextSeq: 0 };
+}
+
+export function transitionEditSessionCore(
+  current: EditSessionState,
+  event: EditSessionEvent,
+): EditSessionTransitionResult {
+  ensureDesignerCoreReady();
+  return JSON.parse(
+    transitionEditSessionJson(JSON.stringify(current), JSON.stringify(event)),
+  ) as EditSessionTransitionResult;
+}
+
+// --- Phase 2B: Portable Command Eligibility, Keymap & QuickFind ---
+
+export type CoreCommandWhen =
+  | 'global'
+  | 'workspace'
+  | 'canvas'
+  | 'selection.entity'
+  | 'panel.chat'
+  | 'panel.design';
+
+export type CoreCommandEnv = {
+  inWorkspace?: boolean;
+  inPreview?: boolean;
+  modalDoodle?: boolean;
+  modalNewProject?: boolean;
+  hasSelectedEntity?: boolean;
+  rightPanelOpen?: boolean;
+  rightPanelTab?: string;
+};
+
+export type CoreCommandBindingDescriptor = {
+  id: string;
+  shortcut: string;
+  aliases?: string[];
+  when: CoreCommandWhen;
+  hold?: boolean;
+};
+
+export type CoreKeyEventInput = {
+  key: string;
+  code?: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  repeat?: boolean;
+  isTyping?: boolean;
+};
+
+export type CoreKeymapEvent =
+  | { type: 'keyDown'; event: CoreKeyEventInput }
+  | { type: 'keyUp'; event: CoreKeyEventInput }
+  | { type: 'windowBlur' };
+
+export type CoreKeymapDecision =
+  | { kind: 'noop' }
+  | { kind: 'execute'; commandId: string }
+  | { kind: 'holdBegin'; commandId: string }
+  | { kind: 'holdRepeatConsumed'; commandId: string }
+  | { kind: 'holdRelease'; commandIds: string[] };
+
+export type CoreKeymapTransitionResult = {
+  activeHolds: string[];
+  decision: CoreKeymapDecision;
+};
+
+export type CoreQuickFindItem = {
+  id: string;
+  kind: 'component' | 'file' | 'folder' | 'token' | 'command';
+  name: string;
+  path: string;
+  subtitle?: string;
+  tokenValue?: string;
+  description?: string;
+  keywords?: readonly string[];
+  buckets?: readonly string[];
+};
+
+export type CoreQuickFindScoredHit = {
+  id: string;
+  score: number;
+  matchedBucketLabel?: string;
+};
+
+export function formatShortcutLabelCore(shortcut: string, isMac = true, hold = false): string {
+  ensureDesignerCoreReady();
+  return formatShortcutLabelWasm(shortcut, isMac, hold);
+}
+
+export function transitionKeymapCore(
+  activeHolds: readonly string[],
+  commands: readonly CoreCommandBindingDescriptor[],
+  env: CoreCommandEnv,
+  event: CoreKeymapEvent,
+): CoreKeymapTransitionResult {
+  ensureDesignerCoreReady();
+  return JSON.parse(
+    transitionKeymapJson(
+      JSON.stringify(activeHolds),
+      JSON.stringify(commands),
+      JSON.stringify(env),
+      JSON.stringify(event),
+    ),
+  ) as CoreKeymapTransitionResult;
+}
+
+export function searchQuickFindCore(
+  items: readonly CoreQuickFindItem[],
+  rawQuery: string,
+): CoreQuickFindScoredHit[] {
+  ensureDesignerCoreReady();
+  return JSON.parse(
+    searchQuickFindJson(JSON.stringify(items), rawQuery),
+  ) as CoreQuickFindScoredHit[];
+}
+
+// --- Creative Exploration: Shared Rust Core (100% Web <-> Apple Swift Parity) ---
+
+export function transitionExplorationCore<TState, TEvent>(
+  state: TState,
+  event: TEvent,
+): TState {
+  ensureDesignerCoreReady();
+  return JSON.parse(
+    transitionExplorationJson(JSON.stringify(state), JSON.stringify(event)),
+  ) as TState;
+}
+
+export function selectExplorationControlsCore<TState>(state: TState): {
+  live: EngineControlSpec[];
+  reroll: EngineControlSpec[];
+} {
+  ensureDesignerCoreReady();
+  return JSON.parse(selectExplorationControlsJson(JSON.stringify(state))) as {
+    live: EngineControlSpec[];
+    reroll: EngineControlSpec[];
+  };
+}
+
+export function buildExplorationStartRequestCore<TState, TOptions>(
+  state: TState,
+  options?: TOptions,
+): StartExplorationRequest | null {
+  ensureDesignerCoreReady();
+  return JSON.parse(
+    buildExplorationStartRequestJson(
+      JSON.stringify(state),
+      options ? JSON.stringify(options) : '',
+    ),
+  ) as StartExplorationRequest | null;
 }

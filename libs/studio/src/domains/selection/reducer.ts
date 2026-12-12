@@ -17,6 +17,7 @@ import {
   type CoreSelectionEvent,
   type EscapeDecision,
 } from '../../app/designerCore.ts';
+import { assignReconciled } from '../../app/reconcile.ts';
 import type { EditingScope, SelectionState } from './state.ts';
 import {
   buildSelectionNodeRef,
@@ -169,24 +170,20 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
-function applySelectionStatePatch(target: SelectionState, next: SelectionState): void {
+function applySelectionStatePatch(
+  target: SelectionState,
+  prev: SelectionState,
+  next: SelectionState,
+): void {
   if (target.entityId !== next.entityId) target.entityId = next.entityId;
   if (!sameStringArray(target.entityIds, next.entityIds)) target.entityIds = next.entityIds;
-  if (JSON.stringify(target.selectedRef) !== JSON.stringify(next.selectedRef)) {
-    target.selectedRef = next.selectedRef;
-  }
-  if (JSON.stringify(target.marqueeOrigin) !== JSON.stringify(next.marqueeOrigin)) {
-    target.marqueeOrigin = next.marqueeOrigin;
-  }
-  if (JSON.stringify(target.scopeStack) !== JSON.stringify(next.scopeStack)) {
-    target.scopeStack = next.scopeStack;
-  }
+  assignReconciled(target, prev, 'selectedRef', next.selectedRef);
+  assignReconciled(target, prev, 'marqueeOrigin', next.marqueeOrigin);
+  assignReconciled(target, prev, 'scopeStack', next.scopeStack);
   if (target.focusedEntityId !== next.focusedEntityId) target.focusedEntityId = next.focusedEntityId;
   if (target.hoveredEntityId !== next.hoveredEntityId) target.hoveredEntityId = next.hoveredEntityId;
   if (target.pinId !== next.pinId) target.pinId = next.pinId;
-  if (JSON.stringify(target.draftPin) !== JSON.stringify(next.draftPin)) {
-    target.draftPin = next.draftPin;
-  }
+  assignReconciled(target, prev, 'draftPin', next.draftPin);
 }
 
 function runCoreSelection(
@@ -197,7 +194,7 @@ function runCoreSelection(
 ): void {
   const res = transitionSelectionCore(prev.selection, coreEvent, ctx);
   if (!res.changed) return;
-  applySelectionStatePatch(draft.selection, res.state);
+  applySelectionStatePatch(draft.selection, prev.selection, res.state);
 }
 
 function buildFlatMarqueeEntities(draft: DotworkState): MarqueeEntityCandidate[] {

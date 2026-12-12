@@ -17,15 +17,15 @@ use crate::designer::VisionImageInput;
 use crate::dotproj::PcEntrypoint;
 use crate::exploration::{
     ArtifactRef, ArtifactRole, CandidateDocPatch, CancellationSignal, CapImageFuture,
-    CapInferenceFuture, CapVisionFuture, DescribeContext, EngineEvent, ExecutionBudget,
-    ExplorationService, ExplorationSnapshot, HostCapabilities, PreparedRun,
+    CapInferenceFuture, CapVisionFuture, CreativeEngine, DescribeContext, EngineEvent,
+    ExecutionBudget, ExplorationService, ExplorationSnapshot, HostCapabilities, PreparedRun,
     PromoteCandidateRequest, PromoteReceipt, StartExplorationAck, StartExplorationRequest,
     TasteDelta, TasteSnapshot, VisionGuarantees, WorkspaceBaseSnapshot,
 };
 use crate::history_engine::BeatKind;
-use crate::vision::{VisionOp, VisionResult};
+use crate::vision::VisionOp;
 use crate::workspace_reactors::WorkspaceChangeReason;
-use crate::workspace_store::{DocOp, RetentionPolicy, WorkspaceTransaction};
+use crate::workspace_store::{DocOp, RetentionPolicy, WorkspaceReader, WorkspaceTransaction};
 
 use super::SessionStore;
 
@@ -35,14 +35,15 @@ pub const EXPLORATION_TAKE_PREFIX: &str = "explore/";
 
 fn vision_guarantees_from_caps(caps: &crate::vision::VisionCapabilities) -> VisionGuarantees {
     let provider_lower = caps.provider.to_ascii_lowercase();
-    let supports_independent_layers = caps.qwen_available || provider_lower.contains("qwen");
+    let supports_independent_layers =
+        caps.qwen_available || caps.coreml_available || provider_lower.contains("qwen");
     let has_decompose = caps.ops.iter().any(|op| op == "decompose");
     let has_cutout = caps.ops.iter().any(|op| op == "cutout") || caps.coreml_available;
     VisionGuarantees {
         subject_cutout: caps.ready && (has_cutout || has_decompose),
         layer_decomposition: caps.ready && has_decompose,
         max_layers: if supports_independent_layers {
-            6
+            7
         } else if caps.ready && has_cutout {
             2
         } else {
@@ -94,6 +95,16 @@ impl HostCapabilities for SessionCapabilitiesHost {
         ))
     }
 
+    fn read_candidate(
+        &self,
+        candidate_id: &str,
+        revision: u32,
+    ) -> Result<crate::exploration::Candidate, String> {
+        self.store
+            .exploration
+            .get_candidate_revision(&self.exploration_id, candidate_id, revision)
+    }
+
     fn write_artifact(
         &self,
         bytes: &[u8],
@@ -133,7 +144,11 @@ impl HostCapabilities for SessionCapabilitiesHost {
 
     fn has_image_generation(&self) -> bool {
         let caps = self.store.designer.capabilities();
-        caps.ready && caps.has_gemini
+        caps.ready
+            && (caps.has_gemini
+                || caps.has_anthropic
+                || caps.provider == "claude-cli"
+                || caps.provider == "codex-cli")
     }
 
     fn generate_image<'a>(
@@ -155,11 +170,36 @@ impl HostCapabilities for SessionCapabilitiesHost {
     fn validate_pc_draft(&self, pc_files: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
         let mut errors = Vec::new();
         for (path, source) in pc_files {
-            if let Err(err) = paperclip::parse(source) {
+            if let Err(err) = paperclip::parse_document(source, path) {
                 errors.push(format!("{path}: {err}"));
             }
         }
         Ok(errors)
+    }
+
+    fn has_capture(&self) -> bool {
+        true
+    }
+
+    fn capture_html_preview<'a>(
+        &'a self,
+        html: &'a str,
+        width: u32,
+        height: u32,
+    ) -> crate::exploration::CapCaptureFuture<'a> {
+        let pool = Arc::clone(&self.store.cdp_pool);
+        let html_owned = html.to_string();
+        Box::pin(async move {
+            use base64::engine::general_purpose::STANDARD as B64;
+            use base64::Engine as _;
+            let data_url = format!("data:text/html;base64,{}", B64.encode(html_owned.as_bytes()));
+            let req = crate::cdp_pool::CdpRenderRequest::new(data_url, width, height, false);
+            let res = pool
+                .render(&req)
+                .await?
+                .ok_or_else(|| "Headless Chrome CDP unavailable for visual capture.".to_string())?;
+            Ok(res.png_bytes)
+        })
     }
 
     fn cancellation(&self) -> CancellationSignal {
@@ -238,12 +278,36 @@ impl SessionStore {
         }
     }
 
+    /// Auto-discover any custom `engines/*/schema.json` in `workspace_id` and register a
+    /// [`SchemaAgentCreativeEngine`] into the registry if not already registered.
+    fn sync_workspace_custom_creative_engines(&self, workspace_id: &str) {
+        let engine_files = {
+            let guard = self.sessions.read();
+            guard
+                .get(workspace_id)
+                .map(|s| s.workspace.text_map_under("engines/"))
+                .unwrap_or_default()
+        };
+        for (rel, content) in engine_files {
+            if !rel.ends_with("schema.json") {
+                continue;
+            }
+            if let Ok(engine) = crate::exploration::SchemaAgentCreativeEngine::from_schema_json(&content) {
+                let tid = engine.target_id().to_string();
+                if self.exploration.registry().get(&tid).is_none() {
+                    self.exploration.registry().register(Arc::new(engine));
+                }
+            }
+        }
+    }
+
     /// Negotiate available creative engines, host service guarantees, and client playback profiles.
     pub fn exploration_describe(
         &self,
         workspace_id: &str,
         client_output_profiles: Vec<String>,
     ) -> Result<Value, String> {
+        self.sync_workspace_custom_creative_engines(workspace_id);
         let (rev, active_target) = {
             let guard = self.sessions.read();
             let s = guard
@@ -300,7 +364,10 @@ impl SessionStore {
         revision: u32,
         patch: &CandidateDocPatch,
     ) -> Option<String> {
-        if patch.pc_files.is_empty() && patch.asset_digests.is_empty() {
+        if patch.pc_files.is_empty()
+            && patch.extra_text_files.is_empty()
+            && patch.asset_digests.is_empty()
+        {
             return None;
         }
         let mut tx = WorkspaceTransaction::new(
@@ -319,6 +386,16 @@ impl SessionStore {
                 media_type: Some("text/x-paperclip".to_string()),
                 retention: Some(RetentionPolicy::Versioned),
             });
+        }
+        for (path, content) in &patch.extra_text_files {
+            if let Some(norm) = normalize_extra_workspace_path(path) {
+                tx.ops.push(DocOp::PutText {
+                    path: norm,
+                    content: content.clone(),
+                    media_type: None,
+                    retention: Some(RetentionPolicy::Versioned),
+                });
+            }
         }
         for (asset_path, digest) in &patch.asset_digests {
             if let Some(art) = self.exploration.artifacts().get(workspace_id, digest) {
@@ -340,7 +417,7 @@ impl SessionStore {
             return None;
         }
         if history
-            .commit_tx_on(&take_ref, tx, BeatKind::AiApply, true, None, Vec::new(), None)
+            .commit_tx_on(&take_ref, tx, BeatKind::AiTurn, true, None, Vec::new(), None)
             .is_err()
         {
             return None;
@@ -348,19 +425,20 @@ impl SessionStore {
         Some(take_ref)
     }
 
-    fn spawn_prepared_run(self: &Arc<Self>, workspace_id: String, prepared: PreparedRun) {
-        let store = Arc::clone(self);
+    fn spawn_prepared_run(&self, workspace_id: String, prepared: PreparedRun) {
+        let Some(store) = self.self_weak.upgrade() else {
+            return;
+        };
         let exploration_id = prepared.ack.exploration_id.clone();
         let run_id = prepared.ack.run_id.clone();
         let generation = prepared.ack.generation;
         let attempt = prepared.attempt;
-        let engine = prepared.engine;
-        let request = prepared.request;
+        let tasks = prepared.tasks;
         let cancellation = prepared.cancellation;
         let budget = prepared.budget;
 
         tokio::spawn(async move {
-            let host = SessionCapabilitiesHost {
+            let host = Arc::new(SessionCapabilitiesHost {
                 store: Arc::clone(&store),
                 workspace_id,
                 exploration_id: exploration_id.clone(),
@@ -369,30 +447,37 @@ impl SessionStore {
                 attempt,
                 cancellation: cancellation.clone(),
                 budget,
-            };
+            });
 
-            let res = engine.explore(&request, &host).await;
-            if let Err(err) = res {
-                let slot = request.target_slot.unwrap_or(0);
-                host.emit(EngineEvent::Failed {
-                    slot,
-                    code: "engine_error".to_string(),
-                    message: err,
-                    retryable: true,
-                });
-            }
+            let futs = tasks.into_iter().map(|task| {
+                let host = Arc::clone(&host);
+                async move {
+                    let res = task.engine.explore(&task.request, host.as_ref()).await;
+                    if let Err(err) = res {
+                        let slot = task.request.target_slot.unwrap_or(0);
+                        host.emit(EngineEvent::Failed {
+                            slot,
+                            code: "engine_error".to_string(),
+                            message: err,
+                            retryable: true,
+                        });
+                    }
+                }
+            });
+            futures_util::future::join_all(futs).await;
             host.emit(EngineEvent::Complete);
         });
     }
 
     /// Non-blocking `exploration.start`: allocates `N` slots, spawns background execution, and
-    /// immediately returns [`StartExplorationAck`] without blocking the WS/HTTP handler.
+    /// immediately returns [`StartExplorationAck`] without blocking the WS/HTTP/MCP handler.
     pub fn exploration_start(
-        self: &Arc<Self>,
+        &self,
         workspace_id: &str,
         principal_id: &str,
         req: StartExplorationRequest,
     ) -> Result<StartExplorationAck, String> {
+        self.sync_workspace_custom_creative_engines(workspace_id);
         let base_ws = self.workspace_base_snapshot(workspace_id)?;
         let describe_ctx = self.exploration_describe_context(req.output_profiles.clone());
         match self
@@ -411,7 +496,7 @@ impl SessionStore {
     /// Non-blocking single-slot `exploration.retry`: regenerates ONLY `slot` without touching
     /// healthy sibling slots.
     pub fn exploration_retry(
-        self: &Arc<Self>,
+        &self,
         workspace_id: &str,
         principal_id: &str,
         exploration_id: &str,
@@ -590,6 +675,19 @@ impl SessionStore {
                     retention: Some(RetentionPolicy::Versioned),
                 });
             }
+            for (path, content) in &patch.extra_text_files {
+                let Some(norm) = normalize_extra_workspace_path(path) else {
+                    return Err(format!(
+                        "Refused promotion: invalid workspace file path \"{path}\"."
+                    ));
+                };
+                tx.ops.push(DocOp::PutText {
+                    path: norm,
+                    content: content.clone(),
+                    media_type: None,
+                    retention: Some(RetentionPolicy::Versioned),
+                });
+            }
             for (asset_path, media_type, bytes) in resolved_assets {
                 let clean = asset_path.trim_start_matches('/').trim_start_matches("assets/");
                 tx.ops.push(DocOp::PutBlob {
@@ -632,14 +730,14 @@ impl SessionStore {
             let report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
-                WorkspaceChangeReason::TransactionCommit,
+                WorkspaceChangeReason::Commit,
             );
             let tree = s.workspace.history().live_tree_sha256().to_string();
             (s.rev, tree, report.events)
         };
 
-        for (ev_type, payload) in reactor_events {
-            self.emit(workspace_id, &ev_type, committed_rev, payload);
+        for ev in reactor_events {
+            self.emit(workspace_id, &ev.event_type, committed_rev, ev.payload);
         }
 
         let receipt = self
@@ -649,5 +747,25 @@ impl SessionStore {
             self.emit(workspace_id, "exploration_promoted", committed_rev, payload);
         }
         Ok(receipt)
+    }
+}
+
+/// Validates and normalizes additional workspace text paths emitted by multi-file creative engines
+/// (e.g. `shaders/flow.wgsl`, `code/behavior.ts`, `engines/liquid/engine.ts`).
+/// Rejects path traversal and restricts writes strictly to safe workspace namespaces.
+fn normalize_extra_workspace_path(raw: &str) -> Option<String> {
+    let clean = raw.trim().trim_start_matches('/').trim_start_matches("./");
+    if clean.is_empty() || clean.contains("..") || clean.contains('\\') {
+        return None;
+    }
+    if clean.starts_with("pc/")
+        || clean.starts_with("code/")
+        || clean.starts_with("shaders/")
+        || clean.starts_with("engines/")
+        || clean.starts_with("assets/")
+    {
+        Some(clean.to_string())
+    } else {
+        None
     }
 }

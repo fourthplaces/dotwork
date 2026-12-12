@@ -253,6 +253,26 @@ for (const f of all) {
       }
     }
   }
+  // Wall 20b: Creative Exploration core (`protocol.rs`, `artifacts.rs`, `service.rs`) and shared
+  // client/core exploration modules (Rust core, Web Studio slice, Apple Swift client) must stay
+  // 100% engine-agnostic and Studio/SessionStore-free (zero bidirectional leakage).
+  if (
+    /^libs\/rust\/dotwork-server\/src\/exploration\/(protocol|artifacts|service)\.rs$/.test(f.rel) ||
+    f.rel === 'libs/rust/dotwork-designer-core/src/exploration.rs' ||
+    f.rel === 'libs/studio/src/domains/exploration/index.ts' ||
+    f.rel === 'libs/swift/Sources/DotworkDesigner/DotworkExplorationClient.swift'
+  ) {
+    const coreLeak = f.code.match(
+      /\bSessionStore\b|crate::sessions\b|["'](?:dotwork\/brushwork|dotwork\/skin|custom\/lottie|custom\/doodle-3d)["']/,
+    );
+    if (coreLeak) {
+      fail(
+        20,
+        f,
+        `exploration core/client leaks workspace or concrete engine identity (${coreLeak[0]}); keep exploration protocol, service, core, Studio slice, and Swift client 100% engine-agnostic`,
+      );
+    }
+  }
   // Wall 13: shared libraries cannot depend on any designer, even in build code.
   // Wall 14: a designer can use shared libs and its own UI, never another designer.
   // Wall 15: libs/rust/dotwork-core stays pure & zero-I/O (no studio/wgpu/fs/net/process).
@@ -347,10 +367,34 @@ for (const f of all) {
       }
     }
   }
-  if (f.rel === 'libs/rust/dotwork-designer-wasm/Cargo.toml') {
+  if (f.rel === 'libs/rust/dotwork-designer-wasm/Cargo.toml' || f.rel === 'libs/rust/dotwork-designer-ffi/Cargo.toml') {
     for (const bad of ['dotwork-player-ffi', 'dotwork-server', 'dotwork-compiler', 'wgpu', 'tokio']) {
       if (new RegExp(`^\\s*${bad}\\b`, 'm').test(f.text)) {
-        fail(15, f, `dotwork-designer-wasm depends on ${bad} (must wrap dotwork-designer-core only)`);
+        fail(15, f, `${f.rel} depends on ${bad} (must wrap dotwork-designer-core only)`);
+      }
+    }
+  }
+  // Wall 15d: Swift `DotworkDesigner` & `DotworkNativeDesigner` stay 100% pure SwiftUI + Metal (zero WebKit;
+  // WebKit lives in isolated DotworkDesignerWebSurface), and `DotworkDesignerView.swift` stays pure `UI = f(state)`.
+  if (
+    (f.rel.startsWith('libs/swift/Sources/DotworkDesigner/') ||
+      f.rel.startsWith('libs/swift/Sources/DotworkNativeDesigner/')) &&
+    f.rel.endsWith('.swift')
+  ) {
+    if (/\bimport\b[^\n]*\bWebKit\b/.test(f.code)) {
+      fail(15, f, 'DotworkDesigner imports WebKit (must stay pure SwiftUI + Metal; WebKit lives in isolated DotworkDesignerWebSurface)');
+    }
+    if (
+      f.rel === 'libs/swift/Sources/DotworkDesigner/DotworkDesignerView.swift' ||
+      f.rel === 'libs/swift/Sources/DotworkDesigner/NativeStudioReducer.swift'
+    ) {
+      for (const bad of ['Metal', 'MetalKit', 'CDotworkDesignerFFI', 'CDotworkPlayerFFI']) {
+        if (new RegExp(`\\bimport\\b[^\\n]*\\b${bad}\\b`).test(f.code)) {
+          fail(15, f, `${f.rel} imports ${bad} (pure UI/reducer layer must not touch Metal or raw FFI directly)`);
+        }
+      }
+      if (f.rel === 'libs/swift/Sources/DotworkDesigner/NativeStudioReducer.swift' && /\bBrushworkAuthoringAdapter\b/.test(f.code)) {
+        fail(15, f, 'NativeStudioReducer references BrushworkAuthoringAdapter (surface adapter belongs strictly in SideEffectEngine)');
       }
     }
   }

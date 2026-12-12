@@ -1059,17 +1059,17 @@ pub fn compile_portable_gpu_pass(
     })
 }
 
-/// Compiles a complete `portable-gpu` custom engine directory (`schema.json` + `engine.ts` +
-/// `passes/*.wgsl`) into a self-contained `.dotwork` bundle JSON artifact (`runtimeClass: "portable-gpu"`)
-/// executable directly on Apple Metal + `JavaScriptCore`, WebGPU, and WebGL2.
-pub fn compile_portable_gpu_engine_dir(
-    engine_dir: &std::path::Path,
+/// Compiles an in-memory map of files for a `portable-gpu` custom engine (`schema.json`,
+/// `engine.ts` / `engine.js` + local modules, and `passes/*.wgsl`) into a self-contained `.dotwork`
+/// bundle JSON artifact (`runtimeClass: "portable-gpu"`) executable directly on Apple Metal +
+/// `JavaScriptCore`, WebGPU, and WebGL2.
+pub fn compile_portable_gpu_engine_files(
+    files: &BTreeMap<String, String>,
 ) -> Result<serde_json::Value, Vec<PortableGpuDiagnostic>> {
-    let schema_path = engine_dir.join("schema.json");
-    let schema_raw = std::fs::read_to_string(&schema_path).map_err(|e| {
+    let schema_raw = files.get("schema.json").cloned().ok_or_else(|| {
         vec![PortableGpuDiagnostic {
             code: "portable_gpu.missing_schema".to_string(),
-            message: format!("Failed to read {}: {e}", schema_path.display()),
+            message: "Missing `schema.json` in portable-gpu engine files.".to_string(),
             file: "schema.json".to_string(),
             line: 1,
             col: 1,
@@ -1114,6 +1114,11 @@ pub fn compile_portable_gpu_engine_dir(
         .and_then(|v| v.as_str())
         .unwrap_or(&engine_id)
         .to_string();
+    let max_instances = schema_val
+        .get("maxInstances")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.clamp(1, 65_536) as usize)
+        .unwrap_or(1024);
 
     let mut instance_fields: Vec<InstanceFieldSpec> = Vec::new();
     if let Some(arr) = schema_val.get("instanceLayout").and_then(|v| v.as_array()) {
@@ -1133,25 +1138,26 @@ pub fn compile_portable_gpu_engine_dir(
     }
 
     // Discover passes/*.wgsl deterministically (non-present passes sorted first, present.wgsl last).
-    let passes_dir = engine_dir.join("passes");
-    let mut wgsl_files: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&passes_dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("wgsl") {
-                wgsl_files.push(p);
+    let mut wgsl_entries: Vec<(String, String, String)> = Vec::new();
+    for (rel, content) in files {
+        let norm = rel.trim_start_matches("./");
+        if let Some(rest) = norm.strip_prefix("passes/") {
+            if let Some(stem) = rest.strip_suffix(".wgsl") {
+                if !stem.contains('/') && !stem.is_empty() {
+                    wgsl_entries.push((stem.to_string(), norm.to_string(), content.clone()));
+                }
             }
         }
     }
-    wgsl_files.sort_by(|a, b| {
-        let a_present = a.file_stem().and_then(|s| s.to_str()) == Some("present");
-        let b_present = b.file_stem().and_then(|s| s.to_str()) == Some("present");
-        a_present.cmp(&b_present).then_with(|| a.cmp(b))
+    wgsl_entries.sort_by(|a, b| {
+        let a_present = a.0 == "present";
+        let b_present = b.0 == "present";
+        a_present.cmp(&b_present).then_with(|| a.1.cmp(&b.1))
     });
-    if wgsl_files.is_empty() {
+    if wgsl_entries.is_empty() {
         return Err(vec![PortableGpuDiagnostic {
             code: "portable_gpu.missing_passes".to_string(),
-            message: format!("No `.wgsl` shader passes found under {}.", passes_dir.display()),
+            message: "No `.wgsl` shader passes found under `passes/`.".to_string(),
             file: "passes/".to_string(),
             line: 1,
             col: 1,
@@ -1159,25 +1165,9 @@ pub fn compile_portable_gpu_engine_dir(
         }]);
     }
 
-    let mut compiled_passes = Vec::with_capacity(wgsl_files.len());
+    let mut compiled_passes = Vec::with_capacity(wgsl_entries.len());
     let mut compiled_layout: Option<CompiledInstanceLayout> = None;
-    for path in &wgsl_files {
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("pass")
-            .to_string();
-        let rel = format!("passes/{stem}.wgsl");
-        let wgsl_source = std::fs::read_to_string(path).map_err(|e| {
-            vec![PortableGpuDiagnostic {
-                code: "portable_gpu.io".to_string(),
-                message: format!("Failed to read {rel}: {e}"),
-                file: rel.clone(),
-                line: 1,
-                col: 1,
-                fix_recipe: "Ensure the pass WGSL file is readable UTF-8.".to_string(),
-            }]
-        })?;
+    for (stem, rel, wgsl_source) in wgsl_entries {
         let is_present = stem == "present";
         let req = PortableGpuPassRequest {
             id: stem,
@@ -1213,27 +1203,29 @@ pub fn compile_portable_gpu_engine_dir(
         compiled_passes.push(compiled);
     }
 
-    // Bundle `engine.ts` in-process via `oxc` as a zero-DOM `PortableGpuEngine` IIFE script.
+    // Bundle `engine.ts` (or `engine.js`) in-process via `oxc` as a zero-DOM `PortableGpuEngine` IIFE script.
     let mut code_files = BTreeMap::new();
-    code_files.insert("schema.json".to_string(), schema_raw);
-    if let Ok(rd) = std::fs::read_dir(engine_dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_file() {
-                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-                if matches!(ext, "ts" | "tsx" | "js" | "mjs" | "json") {
-                    if let (Some(name), Ok(content)) =
-                        (p.file_name().and_then(|n| n.to_str()), std::fs::read_to_string(&p))
-                    {
-                        code_files.insert(name.to_string(), content);
-                    }
-                }
-            }
+    for (rel, content) in files {
+        let norm = rel.trim_start_matches("./");
+        let ext = std::path::Path::new(norm)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        if matches!(ext, "ts" | "tsx" | "js" | "mjs" | "json") {
+            code_files.insert(norm.to_string(), content.clone());
         }
     }
+    code_files.insert("schema.json".to_string(), schema_raw);
+    let entry_file = if code_files.contains_key("engine.ts") {
+        "engine.ts"
+    } else if code_files.contains_key("engine.js") {
+        "engine.js"
+    } else {
+        "engine.ts"
+    };
     let bundled = crate::code_bundler::bundle_code_entry(
         &code_files,
-        "engine.ts",
+        entry_file,
         crate::code_bundler::BundleTarget::PortableGpuEngine,
     );
     if !bundled.ok {
@@ -1243,7 +1235,7 @@ pub fn compile_portable_gpu_engine_dir(
             .map(|d| PortableGpuDiagnostic {
                 code: "portable_gpu.script_bundle".to_string(),
                 message: d.message,
-                file: d.file.unwrap_or_else(|| "engine.ts".to_string()),
+                file: d.file.unwrap_or_else(|| entry_file.to_string()),
                 line: d.line.unwrap_or(1),
                 col: d.column.unwrap_or(1),
                 fix_recipe: "Fix the TypeScript/JavaScript error in engine.ts.".to_string(),
@@ -1269,7 +1261,7 @@ pub fn compile_portable_gpu_engine_dir(
         "title": title,
         "portableGpu": {
             "profile": PORTABLE_GPU_PROFILE_VERSION,
-            "maxInstances": 1024,
+            "maxInstances": max_instances,
             "strideBytes": stride_bytes,
             "fixedStepSecs": 1.0 / 60.0,
             "seed": 42,
@@ -1287,6 +1279,126 @@ pub fn compile_portable_gpu_engine_dir(
     }))
 }
 
+/// Attaches a lowered `.pc` generic-engine scene (`nodes`, `tokens`, `params`) onto a compiled
+/// `portable-gpu` `.dotwork` bundle JSON so Apple Metal (`DotworkView`) renders the authored
+/// Paperclip scene nodes & tokens directly (with live `.role(...)` / `.param(...)` / `.driver(...)`
+/// overrides layered on top at runtime).
+pub fn attach_portable_gpu_scene(
+    bundle: &mut serde_json::Value,
+    generic_payload: &serde_json::Value,
+    component_name: Option<&str>,
+) {
+    let mut nodes: Vec<serde_json::Value> = Vec::new();
+    let mut params = serde_json::Map::new();
+    if let Some(comps) = generic_payload.get("components").and_then(|v| v.as_array()) {
+        let chosen = component_name
+            .and_then(|want| {
+                comps
+                    .iter()
+                    .find(|c| c.get("name").and_then(|v| v.as_str()) == Some(want))
+            })
+            .or_else(|| {
+                comps
+                    .iter()
+                    .find(|c| c.get("isPublic").and_then(|v| v.as_bool()) == Some(true))
+            })
+            .or_else(|| comps.first());
+        if let Some(comp) = chosen {
+            if let Some(root) = comp.get("root") {
+                if !root.is_null() {
+                    nodes.push(root.clone());
+                }
+            }
+            if let Some(p_obj) = comp.get("props").and_then(|v| v.as_object()) {
+                for (k, v) in p_obj {
+                    if !v.is_null() {
+                        params.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+    }
+    if nodes.is_empty() {
+        if let Some(frames) = generic_payload.get("frames").and_then(|v| v.as_array()) {
+            nodes.extend(frames.iter().cloned());
+        }
+    }
+    let tokens = generic_payload
+        .get("tokens")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let scene = serde_json::json!({
+        "nodes": nodes,
+        "tokens": tokens,
+        "params": params,
+        "drivers": {},
+        "variants": {},
+    });
+    if let Some(pg) = bundle
+        .get_mut("portableGpu")
+        .and_then(|v| v.as_object_mut())
+    {
+        pg.insert("scene".to_string(), scene);
+    }
+}
+
+/// Compiles a complete `portable-gpu` custom engine directory (`schema.json` + `engine.ts` +
+/// nested helper `.ts`/`.js`/`.json` modules + `passes/*.wgsl`) into a self-contained `.dotwork`
+/// bundle JSON artifact (`runtimeClass: "portable-gpu"`) executable directly on Apple Metal +
+/// `JavaScriptCore`, WebGPU, and WebGL2.
+pub fn compile_portable_gpu_engine_dir(
+    engine_dir: &std::path::Path,
+) -> Result<serde_json::Value, Vec<PortableGpuDiagnostic>> {
+    fn collect_recursive(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        files: &mut BTreeMap<String, String>,
+    ) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') || matches!(name, "node_modules" | "dist" | "target") {
+                continue;
+            }
+            if p.is_dir() {
+                collect_recursive(root, &p, files);
+            } else if p.is_file() {
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if matches!(ext, "ts" | "tsx" | "js" | "mjs" | "json" | "wgsl") {
+                    if let (Ok(rel), Ok(content)) =
+                        (p.strip_prefix(root), std::fs::read_to_string(&p))
+                    {
+                        let key = rel.to_string_lossy().replace('\\', "/");
+                        files.insert(key, content);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut files = BTreeMap::new();
+    let schema_path = engine_dir.join("schema.json");
+    let schema_raw = std::fs::read_to_string(&schema_path).map_err(|e| {
+        vec![PortableGpuDiagnostic {
+            code: "portable_gpu.missing_schema".to_string(),
+            message: format!("Failed to read {}: {e}", schema_path.display()),
+            file: "schema.json".to_string(),
+            line: 1,
+            col: 1,
+            fix_recipe: "Create a valid `schema.json` with `\"runtime\": \"portable-gpu\"`.".to_string(),
+        }]
+    })?;
+    collect_recursive(engine_dir, engine_dir, &mut files);
+    files.insert("schema.json".to_string(), schema_raw);
+
+    compile_portable_gpu_engine_files(&files)
+}
+
 /// Canonical single-source WGSL shaders for `dotwork/brushwork` instanced brushstrokes.
 pub const BRUSHWORK_STROKES_WGSL: &str = include_str!("brushwork_strokes.wgsl");
 pub const BRUSHWORK_PRESENT_WGSL: &str = include_str!("brushwork_present.wgsl");
@@ -1294,7 +1406,18 @@ pub const BRUSHWORK_MAX_INSTANCES: usize = 65_536;
 
 /// Compiles the canonical Brushwork WGSL pipeline (`brushwork_strokes.wgsl` + `brushwork_present.wgsl`)
 /// through Naga into Apple Metal (MSL 2.4), WebGPU (WGSL), and WebGL2 (GLSL ES 3.00) in one build step.
+///
+/// Memoized via `OnceLock` because both WGSL inputs and layout descriptors are compile-time constants:
+/// subsequent Brushwork rolls and craft variants skip redundant Naga shader compilation completely.
 pub fn compile_brushwork_portable_gpu() -> Result<serde_json::Value, Vec<PortableGpuDiagnostic>> {
+    static CACHED: std::sync::OnceLock<Result<serde_json::Value, Vec<PortableGpuDiagnostic>>> =
+        std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| compile_brushwork_portable_gpu_uncached())
+        .clone()
+}
+
+fn compile_brushwork_portable_gpu_uncached() -> Result<serde_json::Value, Vec<PortableGpuDiagnostic>> {
     let instance_fields = vec![
         InstanceFieldSpec {
             name: "p0".to_string(),
@@ -1423,5 +1546,56 @@ struct Frame { res: vec2<f32>, time: f32, dt: f32 };
         assert!(passes[0]["glslEs300Vs"].as_str().unwrap().contains("#version 300 es"));
         assert!(passes[0]["glslEs300Fs"].as_str().unwrap().contains("#version 300 es"));
         assert!(passes[0]["wgsl"].as_str().unwrap().contains("fn vs_main"));
+    }
+
+    #[test]
+    fn example_watercolor_and_marker_portable_gpu_engines_compile_for_apple_metal() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .expect("repo root");
+
+        for (slug, expected_id, expected_stride) in [
+            ("watercolor-sim", "custom/watercolor", 20usize),
+            ("marker", "custom/marker", 72usize),
+        ] {
+            let dir = repo_root
+                .join("examples")
+                .join("paperclip")
+                .join("engines")
+                .join(slug);
+            let mut bundle = compile_portable_gpu_engine_dir(&dir)
+                .unwrap_or_else(|e| panic!("compile {slug}: {e:?}"));
+            assert_eq!(bundle["runtimeClass"], "portable-gpu");
+            assert_eq!(bundle["id"], expected_id);
+            assert_eq!(
+                bundle["portableGpu"]["strideBytes"],
+                serde_json::json!(expected_stride)
+            );
+            let passes = bundle["portableGpu"]["passes"].as_array().expect("passes");
+            assert!(passes.len() >= 2, "{slug} should have render + present passes");
+            for pass in passes {
+                let msl = pass["metalMsl"].as_str().expect("metalMsl");
+                assert!(msl.contains("vs_main") && msl.contains("fs_main"));
+            }
+            let script = bundle["scripts"][0]["source"].as_str().expect("engine.js");
+            assert!(script.contains("__dotworkGpuEngine"), "{slug} IIFE missing global");
+
+            let fake_generic = serde_json::json!({
+                "tokens": { "accent": "#52ffd8" },
+                "components": [{
+                    "name": "Demo",
+                    "isPublic": true,
+                    "props": { "wetness": 0.8 },
+                    "root": { "tag": "Paper", "args": { "tint": "#f5f0e6" }, "children": [] }
+                }]
+            });
+            attach_portable_gpu_scene(&mut bundle, &fake_generic, Some("Demo"));
+            assert_eq!(bundle["portableGpu"]["scene"]["tokens"]["accent"], "#52ffd8");
+            assert_eq!(bundle["portableGpu"]["scene"]["nodes"][0]["tag"], "Paper");
+            assert_eq!(bundle["portableGpu"]["scene"]["params"]["wetness"], 0.8);
+        }
     }
 }

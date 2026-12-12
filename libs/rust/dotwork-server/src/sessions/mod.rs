@@ -645,6 +645,7 @@ struct ActiveShotgunRun {
 }
 
 pub struct SessionStore {
+    self_weak: std::sync::Weak<SessionStore>,
     sessions: RwLock<HashMap<String, Session>>,
     next_id: AtomicU64,
     next_seq: AtomicU64,
@@ -698,7 +699,8 @@ impl SessionStore {
     ) -> Arc<Self> {
         let (events, _) = broadcast::channel(1024);
         let (volatile_events, _) = broadcast::channel(256);
-        Arc::new(Self {
+        Arc::new_cyclic(|weak| Self {
+            self_weak: weak.clone(),
             sessions: RwLock::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             next_seq: AtomicU64::new(1),
@@ -707,7 +709,11 @@ impl SessionStore {
             designer,
             vision,
             synthesizers: Arc::new(crate::synthesis::SynthesisRegistry::with_builtins()),
-            exploration: Arc::new(crate::exploration::ExplorationService::default()),
+            exploration: {
+                let registry = Arc::new(crate::exploration::CreativeEngineRegistry::new());
+                crate::exploration::register_default_creative_engines(&registry);
+                Arc::new(crate::exploration::ExplorationService::new(registry))
+            },
             reactors: Arc::new(WorkspaceReactorRegistry::with_builtins()),
             live_bridge: shared_live_bridge(),
             fallback_renderer,

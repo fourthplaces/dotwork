@@ -138,6 +138,38 @@ const float *dotwork_brushwork_params_ptr(
     size_t *out_float_count
 );
 
+typedef struct DotworkBrushworkEntityBounds {
+    uint32_t entity_index;
+    uint32_t visible;
+    float min_x;
+    float min_y;
+    float max_x;
+    float max_y;
+    float depth;
+    float presence;
+} DotworkBrushworkEntityBounds;
+
+char *dotwork_brushwork_entities_json(const DotworkBrushworkHandle *handle);
+const DotworkBrushworkEntityBounds *dotwork_brushwork_entity_bounds_ptr(
+    const DotworkBrushworkHandle *handle,
+    size_t *out_count
+);
+int32_t dotwork_brushwork_set_entity_override(
+    DotworkBrushworkHandle *handle,
+    size_t entity_index,
+    float scale_mul,
+    float alpha_mul,
+    float offset_x,
+    float offset_y
+);
+int32_t dotwork_brushwork_clear_entity_override(
+    DotworkBrushworkHandle *handle,
+    size_t entity_index
+);
+void dotwork_brushwork_clear_all_entity_overrides(
+    DotworkBrushworkHandle *handle
+);
+
 #ifdef __cplusplus
 }
 #endif

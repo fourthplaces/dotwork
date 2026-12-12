@@ -697,6 +697,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotwork-designer-ffi"
+version = "0.1.0"
+dependencies = [
+ "dotwork-designer-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dotwork-designer-wasm"
 version = "0.1.0"
 dependencies = [
@@ -766,6 +775,7 @@ dependencies = [
  "base64 0.22.1",
  "collab-guard",
  "dotwork-compiler",
+ "dotwork-designer-core",
  "dotwork-mcp-schema",
  "dotwork-paperclip",
  "dotwork-player-ffi",

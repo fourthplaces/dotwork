@@ -1372,12 +1372,13 @@ fn emit_swiftui_mounted_resources(
     use dotwork_runtime::schema::Platform;
 
     let mut emitted_any = false;
+    let mut cached_paintings: Option<serde_json::Map<String, Value>> = None;
     for (file, doc) in &graph.documents {
         if file == &graph.entry {
             continue;
         }
         let child_target = doc.effective_target();
-        if !matches!(child_target, "dotwork/brushwork" | "dotwork/skin" | "custom/lottie") {
+        if matches!(child_target, "any" | "html" | "swiftui" | "compose") {
             continue;
         }
         let stem = Path::new(file)
@@ -1428,7 +1429,15 @@ fn emit_swiftui_mounted_resources(
                     emitted_any = true;
                     continue;
                 }
-                match dotwork_paperclip::lower_book(&child_graph, None) {
+                let paintings = cached_paintings.get_or_insert_with(|| {
+                    dotwork_paperclip::load_brushwork_paintings(Some(project_root), None)
+                });
+                let lowered = if paintings.is_empty() {
+                    dotwork_paperclip::lower_book(&child_graph, None)
+                } else {
+                    dotwork_paperclip::lower_book_with_paintings(&child_graph, None, paintings)
+                };
+                match lowered {
                     Ok(book) => {
                         let build_opts = BuildOptions {
                             platforms: vec![Platform::Ios],
@@ -1531,7 +1540,38 @@ fn emit_swiftui_mounted_resources(
                     Err(e) => compile_errors.push(format!("{file} (skin lower): {e}")),
                 }
             }
-            _ => {}
+            other => {
+                let out_path = resources_dir.join(format!("{stem}.dotwork"));
+                match dotwork_paperclip::compile_portable_gpu_pc_bundle(
+                    &child_graph,
+                    other,
+                    None,
+                    Some(project_root),
+                    None,
+                ) {
+                    Ok(Some(bytes)) => {
+                        if !emitted_paths.insert(out_path.clone()) {
+                            emitted_any = true;
+                            continue;
+                        }
+                        record_bytes_artifact(
+                            &out_path,
+                            &bytes,
+                            target_name,
+                            "dotwork_apple_bundle",
+                            check_only,
+                            emitted_reports,
+                            drifted,
+                            compile_errors,
+                        );
+                        emitted_any = true;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        compile_errors.push(format!("{file} (portable-gpu apple bundle): {e}"));
+                    }
+                }
+            }
         }
     }
     emitted_any

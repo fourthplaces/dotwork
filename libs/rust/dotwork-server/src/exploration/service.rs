@@ -6,6 +6,7 @@
 //! `prepare_promote`, `record_promote`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use super::artifacts::ExplorationArtifactStore;
 use super::protocol::{
     BranchTurn, Candidate, CandidateDocPatch, CandidateRef, CancellationSignal, CreativeEngine,
     DescribeContext, EngineEvent, EngineOffer, ExecutionBudget, ExplorationEventEnvelope,
-    ExploreFidelity, ExploreIntent, ExploreRequest, ExploreSteering, HostCapabilities, InputRef,
+    ExploreFidelity, ExploreIntent, ExploreRequest, ExploreSteering, InputRef, InteractionMode,
     TasteDelta, TasteSnapshot, EXPLORATION_PROTOCOL_VERSION,
 };
 
@@ -90,13 +91,21 @@ pub struct ExplorationRunRecord {
     pub run_id: String,
     pub generation: u64,
     pub target_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_targets: Vec<String>,
     pub intent: ExploreIntent,
     pub fidelity: ExploreFidelity,
+    #[serde(default)]
+    pub interaction_mode: InteractionMode,
     pub count: usize,
     pub nonce: String,
     pub steering: ExploreSteering,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpretation_override: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clarifier_answers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<CandidateRef>,
     #[serde(default)]
@@ -121,18 +130,26 @@ pub struct PromoteReceipt {
 }
 
 /// Request accepted by [`ExplorationService::prepare_start`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartExplorationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exploration_id: Option<String>,
     pub target_id: String,
+    /// Optional per-slot engine targets for cross-medium exploration galleries (e.g.
+    /// `["dotwork/brushwork", "html", "custom/lottie"]` in one unified exploration tree).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_targets: Vec<String>,
     #[serde(default)]
     pub inputs: Vec<InputRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<CandidateRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpretation_override: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clarifier_answers: BTreeMap<String, String>,
     #[serde(default)]
     pub count: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,6 +158,8 @@ pub struct StartExplorationRequest {
     pub intent: ExploreIntent,
     #[serde(default)]
     pub fidelity: ExploreFidelity,
+    #[serde(default)]
+    pub interaction_mode: InteractionMode,
     #[serde(default)]
     pub steering: ExploreSteering,
     #[serde(default)]
@@ -197,7 +216,7 @@ pub struct ExplorationSnapshot {
 }
 
 /// Request to promote an immutable candidate revision onto live project state.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromoteCandidateRequest {
     pub exploration_id: String,
@@ -224,17 +243,24 @@ pub struct WorkspaceBaseSnapshot {
     pub pc_files: BTreeMap<String, String>,
 }
 
+/// One executable engine leg inside a [`PreparedRun`] (1 leg for single-engine runs, or K legs
+/// for heterogeneous cross-medium galleries via `slot_targets`).
+pub struct PreparedEngineTask {
+    pub engine: Arc<dyn CreativeEngine>,
+    pub request: ExploreRequest,
+}
+
 /// Prepared background execution plan returned by [`ExplorationService::prepare_start`] or `prepare_retry`.
 pub struct PreparedRun {
     pub ack: StartExplorationAck,
-    pub engine: Arc<dyn CreativeEngine>,
-    pub request: ExploreRequest,
+    pub tasks: Vec<PreparedEngineTask>,
     pub attempt: u32,
     pub cancellation: CancellationSignal,
     pub budget: ExecutionBudget,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ExplorationRecord {
     exploration_id: String,
     workspace_id: String,
@@ -249,7 +275,8 @@ struct ExplorationRecord {
     next_sequence: u64,
     runs: Vec<ExplorationRunRecord>,
     candidates: BTreeMap<String, Vec<Candidate>>,
-    doc_patches: BTreeMap<(String, u32), CandidateDocPatch>,
+    /// Keyed as `"<candidateId>@<revision>"` so JSON serialization is lossless across restarts.
+    doc_patches: BTreeMap<String, CandidateDocPatch>,
     turns: Vec<BranchTurn>,
     favorites: Vec<String>,
     promotions: Vec<PromoteReceipt>,
@@ -258,14 +285,37 @@ struct ExplorationRecord {
     promote_idempotency: HashMap<String, (String, PromoteReceipt)>,
 }
 
+fn patch_key(candidate_id: &str, revision: u32) -> String {
+    format!("{candidate_id}@{revision}")
+}
+
+fn safe_disk_name(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "default".to_string()
+    } else {
+        clean
+    }
+}
+
 const MAX_STORED_EVENTS_PER_EXPLORATION: usize = 512;
 
-/// Host-owned exploration coordinator.
+/// Host-owned exploration coordinator with optional durable disk persistence.
 pub struct ExplorationService {
     registry: Arc<CreativeEngineRegistry>,
     artifacts: Arc<ExplorationArtifactStore>,
     explorations: RwLock<HashMap<String, ExplorationRecord>>,
     workspace_taste: RwLock<HashMap<String, TasteSnapshot>>,
+    persist_root: RwLock<Option<PathBuf>>,
     active_cancels: Mutex<HashMap<(String, u64), CancellationSignal>>,
     slot_cancels: Mutex<HashMap<(String, String, usize), CancellationSignal>>,
     next_exp_id: AtomicU64,
@@ -280,15 +330,141 @@ impl Default for ExplorationService {
 
 impl ExplorationService {
     pub fn new(registry: Arc<CreativeEngineRegistry>) -> Self {
-        Self {
+        let env_root = std::env::var("DOTWORK_EXPLORATION_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let svc = Self {
             registry,
             artifacts: Arc::new(ExplorationArtifactStore::new()),
             explorations: RwLock::new(HashMap::new()),
             workspace_taste: RwLock::new(HashMap::new()),
+            persist_root: RwLock::new(None),
             active_cancels: Mutex::new(HashMap::new()),
             slot_cancels: Mutex::new(HashMap::new()),
             next_exp_id: AtomicU64::new(1),
             next_run_id: AtomicU64::new(1),
+        };
+        if let Some(root) = env_root {
+            svc.set_persist_root(Some(root));
+        }
+        svc
+    }
+
+    /// Enable (or disable) durable disk persistence for explorations, Taste Memory, and CAS blobs.
+    /// Automatically hydrates any previously persisted records & bumps ID counters past them.
+    pub fn set_persist_root(&self, root: Option<PathBuf>) {
+        self.artifacts.set_persist_root(root.clone());
+        *self.persist_root.write() = root.clone();
+        if let Some(dir) = root {
+            self.hydrate_from_disk(&dir);
+        }
+    }
+
+    fn hydrate_from_disk(&self, root: &PathBuf) {
+        let exp_dir = root.join("explorations");
+        if let Ok(entries) = std::fs::read_dir(&exp_dir) {
+            let mut max_exp = 0u64;
+            let mut max_run = 0u64;
+            let mut loaded = HashMap::new();
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&p) {
+                    if let Ok(rec) = serde_json::from_slice::<ExplorationRecord>(&bytes) {
+                        if let Some(n) = rec
+                            .exploration_id
+                            .strip_prefix("exp-")
+                            .and_then(|s| s.parse::<u64>().ok())
+                        {
+                            max_exp = max_exp.max(n);
+                        }
+                        for run in &rec.runs {
+                            if let Some(n) = run
+                                .run_id
+                                .strip_prefix("run-")
+                                .and_then(|s| s.parse::<u64>().ok())
+                            {
+                                max_run = max_run.max(n);
+                            }
+                        }
+                        loaded.insert(rec.exploration_id.clone(), rec);
+                    }
+                }
+            }
+            if !loaded.is_empty() {
+                self.explorations.write().extend(loaded);
+                self.next_exp_id.fetch_max(max_exp + 1, Ordering::Relaxed);
+                self.next_run_id.fetch_max(max_run + 1, Ordering::Relaxed);
+            }
+        }
+
+        let taste_dir = root.join("taste");
+        if let Ok(entries) = std::fs::read_dir(&taste_dir) {
+            let mut loaded_taste = HashMap::new();
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&p) {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                        if let (Some(ws), Ok(snap)) = (
+                            v.get("workspaceId").and_then(Value::as_str),
+                            serde_json::from_value::<TasteSnapshot>(
+                                v.get("taste").cloned().unwrap_or(Value::Null),
+                            ),
+                        ) {
+                            loaded_taste.insert(ws.to_string(), snap);
+                        }
+                    }
+                }
+            }
+            if !loaded_taste.is_empty() {
+                self.workspace_taste.write().extend(loaded_taste);
+            }
+        }
+    }
+
+    fn persist_record(&self, rec: &ExplorationRecord) {
+        let Some(root) = self.persist_root.read().clone() else {
+            return;
+        };
+        let dir = root.join("explorations");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let fname = format!("{}.json", safe_disk_name(&rec.exploration_id));
+        let path = dir.join(&fname);
+        let tmp = dir.join(format!("{fname}.tmp"));
+        if let Ok(bytes) = serde_json::to_vec(rec) {
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    fn persist_taste(&self, workspace_id: &str, snap: &TasteSnapshot) {
+        let Some(root) = self.persist_root.read().clone() else {
+            return;
+        };
+        let dir = root.join("taste");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let fname = format!("{}.json", safe_disk_name(workspace_id));
+        let path = dir.join(&fname);
+        let tmp = dir.join(format!("{fname}.tmp"));
+        if let Ok(bytes) = serde_json::to_vec(&json!({
+            "workspaceId": workspace_id,
+            "taste": snap,
+        })) {
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
         }
     }
 
@@ -333,7 +509,10 @@ impl ExplorationService {
         if let Some(patch) = delta.summary_patch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             entry.summary = patch.to_string();
         }
-        entry.clone()
+        let out = entry.clone();
+        drop(guard);
+        self.persist_taste(workspace_id, &out);
+        out
     }
 
     fn request_digest<T: Serialize>(value: &T) -> String {
@@ -352,6 +531,27 @@ impl ExplorationService {
         Ok(())
     }
 
+    pub fn get_candidate_revision(
+        &self,
+        exploration_id: &str,
+        candidate_id: &str,
+        revision: u32,
+    ) -> Result<Candidate, String> {
+        let guard = self.explorations.read();
+        let rec = guard
+            .get(exploration_id)
+            .ok_or_else(|| format!("Exploration \"{exploration_id}\" not found."))?;
+        rec.candidates
+            .get(candidate_id)
+            .and_then(|revs| revs.iter().find(|c| c.revision == revision))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "Candidate \"{candidate_id}@{revision}\" not found in exploration \"{exploration_id}\"."
+                )
+            })
+    }
+
     /// Validate, enforce idempotency, allocate `N` slots, fence superseded generations, and return
     /// either an immediate idempotent replay (`Ok(Err(ack))`) or a [`PreparedRun`] ready to spawn.
     pub fn prepare_start(
@@ -362,35 +562,58 @@ impl ExplorationService {
         describe_ctx: &DescribeContext,
         req: StartExplorationRequest,
     ) -> Result<Result<PreparedRun, StartExplorationAck>, String> {
-        let engine = self
-            .registry
-            .get(&req.target_id)
-            .ok_or_else(|| format!("Unknown creative engine target \"{}\".", req.target_id))?;
-        let offer = engine.describe(describe_ctx);
-        if offer.availability == super::protocol::EngineAvailability::Unavailable {
-            return Err(format!(
-                "Creative engine \"{}\" is currently unavailable.",
-                req.target_id
-            ));
-        }
-
-        let count = req.count.unwrap_or(offer.count.default);
-        if count < offer.count.min || count > offer.count.max {
-            return Err(format!(
-                "Requested option count {count} is out of bounds ({}..={}) for \"{}\".",
-                offer.count.min, offer.count.max, req.target_id
-            ));
-        }
+        let is_cross_engine = !req.slot_targets.is_empty();
+        let mut resolved_slot_engines: Vec<Arc<dyn CreativeEngine>> = Vec::new();
+        let (primary_engine, count, default_output_profiles) = if is_cross_engine {
+            for tid in &req.slot_targets {
+                let eng = self
+                    .registry
+                    .get(tid)
+                    .ok_or_else(|| format!("Unknown creative engine target \"{tid}\"."))?;
+                let off = eng.describe(describe_ctx);
+                if off.availability == super::protocol::EngineAvailability::Unavailable {
+                    return Err(format!("Creative engine \"{tid}\" is currently unavailable."));
+                }
+                resolved_slot_engines.push(eng);
+            }
+            let first = Arc::clone(&resolved_slot_engines[0]);
+            let profiles = first.describe(describe_ctx).output_profiles;
+            (first, resolved_slot_engines.len(), profiles)
+        } else {
+            let engine = self
+                .registry
+                .get(&req.target_id)
+                .ok_or_else(|| format!("Unknown creative engine target \"{}\".", req.target_id))?;
+            let offer = engine.describe(describe_ctx);
+            if offer.availability == super::protocol::EngineAvailability::Unavailable {
+                return Err(format!(
+                    "Creative engine \"{}\" is currently unavailable.",
+                    req.target_id
+                ));
+            }
+            let count = req.count.unwrap_or(offer.count.default);
+            if count < offer.count.min || count > offer.count.max {
+                return Err(format!(
+                    "Requested option count {count} is out of bounds ({}..={}) for \"{}\".",
+                    offer.count.min, offer.count.max, req.target_id
+                ));
+            }
+            (engine, count, offer.output_profiles)
+        };
 
         let req_digest = Self::request_digest(&json!({
             "explorationId": req.exploration_id,
             "targetId": req.target_id,
+            "slotTargets": req.slot_targets,
             "inputs": req.inputs,
             "base": req.base,
             "instruction": req.instruction,
+            "interpretationOverride": req.interpretation_override,
+            "clarifierAnswers": req.clarifier_answers,
             "count": count,
             "intent": req.intent,
             "fidelity": req.fidelity,
+            "interactionMode": req.interaction_mode,
             "steering": req.steering,
             "controls": req.controls,
             "outputProfiles": req.output_profiles,
@@ -553,7 +776,7 @@ impl ExplorationService {
         };
 
         let output_profiles = if req.output_profiles.is_empty() {
-            offer.output_profiles.clone()
+            default_output_profiles
         } else {
             req.output_profiles.clone()
         };
@@ -562,12 +785,16 @@ impl ExplorationService {
             run_id: run_id.clone(),
             generation,
             target_id: req.target_id.clone(),
+            slot_targets: req.slot_targets.clone(),
             intent: req.intent,
             fidelity: req.fidelity,
+            interaction_mode: req.interaction_mode,
             count,
             nonce: nonce.clone(),
             steering: req.steering.clone(),
             instruction: req.instruction.clone(),
+            interpretation_override: req.interpretation_override.clone(),
+            clarifier_answers: req.clarifier_answers.clone(),
             base: resolved_base.clone(),
             controls: req.controls.clone(),
             output_profiles: output_profiles.clone(),
@@ -597,13 +824,14 @@ impl ExplorationService {
             rec.start_idempotency
                 .insert(key.to_string(), (req_digest, ack.clone()));
         }
+        self.persist_record(rec);
 
         let cancellation = CancellationSignal::new();
         self.active_cancels
             .lock()
             .insert((exploration_id.clone(), generation), cancellation.clone());
 
-        let explore_req = ExploreRequest {
+        let base_explore_req = ExploreRequest {
             inputs: effective_inputs,
             base: resolved_base,
             instruction: req.instruction,
@@ -613,17 +841,40 @@ impl ExplorationService {
             nonce,
             intent: req.intent,
             fidelity: req.fidelity,
+            interaction_mode: req.interaction_mode,
             steering: req.steering,
             controls: req.controls,
             output_profiles,
+            interpretation_override: req.interpretation_override,
+            clarifier_answers: req.clarifier_answers,
             target_slot: None,
             base_pc_files: rec.base_pc_files.clone(),
         };
 
+        let tasks = if is_cross_engine {
+            resolved_slot_engines
+                .into_iter()
+                .enumerate()
+                .map(|(slot_idx, eng)| {
+                    let mut slot_req = base_explore_req.clone();
+                    slot_req.count = 1;
+                    slot_req.target_slot = Some(slot_idx);
+                    PreparedEngineTask {
+                        engine: eng,
+                        request: slot_req,
+                    }
+                })
+                .collect()
+        } else {
+            vec![PreparedEngineTask {
+                engine: primary_engine,
+                request: base_explore_req,
+            }]
+        };
+
         Ok(Ok(PreparedRun {
             ack,
-            engine,
-            request: explore_req,
+            tasks,
             attempt: 1,
             cancellation,
             budget: ExecutionBudget::default(),
@@ -662,14 +913,23 @@ impl ExplorationService {
         slot_rec.error_code = None;
         slot_rec.error_message = None;
         let attempt = slot_rec.attempt;
-        let target_id = run.target_id.clone();
+        // Preserve per-slot target in heterogeneous cross-engine galleries on retry!
+        let target_id = run
+            .slot_targets
+            .get(slot)
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| run.target_id.clone());
         let generation = run.generation;
         let intent = run.intent;
         let fidelity = run.fidelity;
-        let count = run.count;
+        let interaction_mode = run.interaction_mode;
+        let count = if !run.slot_targets.is_empty() { 1 } else { run.count };
         let nonce = format!("{}-retry-s{slot}-a{attempt}", run.nonce);
         let steering = run.steering.clone();
         let instruction = run.instruction.clone();
+        let interpretation_override = run.interpretation_override.clone();
+        let clarifier_answers = run.clarifier_answers.clone();
         let base = run.base.clone();
         let controls = run.controls.clone();
         let output_profiles = run.output_profiles.clone();
@@ -713,17 +973,22 @@ impl ExplorationService {
             nonce,
             intent,
             fidelity,
+            interaction_mode,
             steering,
             controls,
             output_profiles,
+            interpretation_override,
+            clarifier_answers,
             target_slot: Some(slot),
             base_pc_files: rec.base_pc_files.clone(),
         };
 
         Ok(PreparedRun {
             ack,
-            engine,
-            request: explore_req,
+            tasks: vec![PreparedEngineTask {
+                engine,
+                request: explore_req,
+            }],
             attempt,
             cancellation,
             budget: ExecutionBudget::default(),
@@ -875,7 +1140,7 @@ impl ExplorationService {
 
                 if let Some(patch) = doc_patch {
                     rec.doc_patches
-                        .insert((candidate.id.clone(), candidate.revision), patch.clone());
+                        .insert(patch_key(&candidate.id, candidate.revision), patch.clone());
                     persisted_patch = Some((candidate.id.clone(), candidate.revision, patch));
                 }
 
@@ -953,6 +1218,16 @@ impl ExplorationService {
         if rec.events.len() > MAX_STORED_EVENTS_PER_EXPLORATION {
             let excess = rec.events.len() - MAX_STORED_EVENTS_PER_EXPLORATION;
             rec.events.drain(0..excess);
+        }
+        let should_persist = matches!(
+            env.event,
+            EngineEvent::Candidate { .. }
+                | EngineEvent::Failed { .. }
+                | EngineEvent::Complete
+                | EngineEvent::Reflection { .. }
+        );
+        if should_persist {
+            self.persist_record(rec);
         }
         Some((env, persisted_patch))
     }
@@ -1046,6 +1321,7 @@ impl ExplorationService {
         } else {
             rec.favorites.retain(|c| c != candidate_id);
         }
+        self.persist_record(rec);
         Ok(rec.favorites.clone())
     }
 
@@ -1115,7 +1391,7 @@ impl ExplorationService {
 
         let patch = rec
             .doc_patches
-            .get(&(req.candidate_id.clone(), req.candidate_revision))
+            .get(&patch_key(&req.candidate_id, req.candidate_revision))
             .cloned()
             .ok_or_else(|| {
                 format!(
@@ -1150,6 +1426,7 @@ impl ExplorationService {
                 rec.promote_idempotency
                     .insert(key.to_string(), (req_digest, receipt.clone()));
             }
+            self.persist_record(rec);
         }
         receipt
     }

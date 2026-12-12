@@ -1418,9 +1418,14 @@ export function createMainStageHost(
       redoStack: [],
     };
     surfaces.set(id, slot);
-    const el = pendingElements.get(id) ?? opts.initialCanvas ?? null;
+    const pendingKey = pendingElements.has(id)
+      ? id
+      : surfaces.size === 1 && pendingElements.has('main')
+        ? 'main'
+        : null;
+    const el = (pendingKey ? pendingElements.get(pendingKey) : null) ?? opts.initialCanvas ?? null;
     if (el) {
-      pendingElements.delete(id);
+      if (pendingKey) pendingElements.delete(pendingKey);
       slot.canvas = el;
       if (compiled) {
         mountCompiledOntoSurface(slot);
@@ -1480,6 +1485,9 @@ export function createMainStageHost(
     delete compileBook.roleDefaults;
     delete compileBook.tokenBindings;
     delete compileBook.transparent;
+    delete compileBook.assetBlobs;
+    delete compileBook.width;
+    delete compileBook.height;
 
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
     const nextCompileSig = JSON.stringify({
@@ -2315,7 +2323,9 @@ export function createMainStageHost(
       emitBoard();
     },
     attachCanvasElement(canvasId, el) {
-      const slot = surfaces.get(canvasId);
+      const slot =
+        surfaces.get(canvasId) ??
+        (canvasId === 'main' ? getActiveSurface() : undefined);
       if (!el) {
         pendingElements.delete(canvasId);
         if (slot) detachSurfacePainter(slot);

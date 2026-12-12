@@ -1,0 +1,117 @@
+{
+  "description": "Shared behavioral fixtures for Phase 2B Command Eligibility, Shortcut Formatting, Keymap/Hold Dispatch, and QuickFind Semantic Ranking.",
+  "formatCases": [
+    { "shortcut": "Mod+=", "isMac": true, "hold": false, "expected": "⌘+" },
+    { "shortcut": "Mod+Shift+Z", "isMac": false, "hold": false, "expected": "Ctrl+Shift+Z" },
+    { "shortcut": "I", "isMac": true, "hold": true, "expected": "Hold I" },
+    { "shortcut": "Backspace", "isMac": true, "hold": false, "expected": "⌫" },
+    { "shortcut": "Backspace", "isMac": false, "hold": false, "expected": "Bksp" }
+  ],
+  "commands": [
+    { "id": "view.zoom_in", "shortcut": "Mod+=", "aliases": ["Mod++", "+", "="], "when": "canvas", "hold": false },
+    { "id": "edit.undo", "shortcut": "Mod+Z", "aliases": [], "when": "canvas", "hold": false },
+    { "id": "edit.duplicate_selected", "shortcut": "Mod+D", "aliases": [], "when": "selection.entity", "hold": false },
+    { "id": "layer.isolate_hold", "shortcut": "I", "aliases": [], "when": "selection.entity", "hold": true },
+    { "id": "global.quick_find", "shortcut": "Mod+/", "aliases": [], "when": "global", "hold": false }
+  ],
+  "keymapTraces": [
+    {
+      "name": "selection_specificity_typing_guard_and_spring_loaded_hold",
+      "steps": [
+        {
+          "env": { "inWorkspace": true, "hasSelectedEntity": false },
+          "event": { "type": "keyDown", "event": { "key": "d", "code": "KeyD", "metaKey": true } },
+          "expectDecisionKind": "noop",
+          "expectActiveHolds": []
+        },
+        {
+          "env": { "inWorkspace": true, "hasSelectedEntity": true },
+          "event": { "type": "keyDown", "event": { "key": "d", "code": "KeyD", "metaKey": true } },
+          "expectDecisionKind": "execute",
+          "expectCommandId": "edit.duplicate_selected",
+          "expectActiveHolds": []
+        },
+        {
+          "env": { "inWorkspace": true, "hasSelectedEntity": true },
+          "event": { "type": "keyDown", "event": { "key": "z", "code": "KeyZ", "metaKey": true, "isTyping": true } },
+          "expectDecisionKind": "noop",
+          "expectActiveHolds": []
+        },
+        {
+          "env": { "inWorkspace": true, "hasSelectedEntity": true },
+          "event": { "type": "keyDown", "event": { "key": "/", "code": "Slash", "metaKey": true, "isTyping": true } },
+          "expectDecisionKind": "execute",
+          "expectCommandId": "global.quick_find",
+          "expectActiveHolds": []
+        },
+        {
+          "env": { "inWorkspace": true, "hasSelectedEntity": true },
+          "event": { "type": "keyDown", "event": { "key": "i", "code": "KeyI" } },
+          "expectDecisionKind": "holdBegin",
+          "expectCommandId": "layer.isolate_hold",
+          "expectActiveHolds": ["layer.isolate_hold"]
+        },
+        {
+          "env": { "inWorkspace": true, "hasSelectedEntity": true },
+          "event": { "type": "keyDown", "event": { "key": "i", "code": "KeyI", "repeat": true } },
+          "expectDecisionKind": "holdRepeatConsumed",
+          "expectCommandId": "layer.isolate_hold",
+          "expectActiveHolds": ["layer.isolate_hold"]
+        },
+        {
+          "env": { "inWorkspace": true, "hasSelectedEntity": true },
+          "event": { "type": "keyUp", "event": { "key": "i", "code": "KeyI" } },
+          "expectDecisionKind": "holdRelease",
+          "expectActiveHolds": []
+        }
+      ]
+    }
+  ],
+  "quickFindItems": [
+    {
+      "id": "cmd.a11y_scrim",
+      "kind": "command",
+      "name": "Scrim Readability Guard",
+      "path": "Commands",
+      "keywords": ["a11y", "scrim", "contrast"]
+    },
+    {
+      "id": "cmd.a11y_focus",
+      "kind": "command",
+      "name": "Focus Ring Check",
+      "path": "Commands",
+      "keywords": ["a11y", "focus", "keyboard"]
+    },
+    {
+      "id": "tok.radius_md",
+      "kind": "token",
+      "name": "radiusMd",
+      "path": "tokens.pc",
+      "tokenValue": "8px"
+    },
+    {
+      "id": "tok.a11y_direct",
+      "kind": "token",
+      "name": "a11y",
+      "path": "tokens.pc",
+      "tokenValue": "#ffffff"
+    }
+  ],
+  "quickFindQueries": [
+    {
+      "query": "a11y scrim",
+      "expectTopId": "cmd.a11y_scrim",
+      "expectCount": 1
+    },
+    {
+      "query": "properties radius",
+      "expectTopId": "tok.radius_md",
+      "expectCount": 1
+    },
+    {
+      "query": "a11y",
+      "expectTopId": "tok.a11y_direct",
+      "expectMinCount": 3
+    }
+  ]
+}

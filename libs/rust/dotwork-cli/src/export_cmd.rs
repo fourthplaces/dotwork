@@ -90,7 +90,16 @@ pub fn load_or_compile_bundle(
         let options = BuildOptions { platforms, ..BuildOptions::default() };
 
         if target == "dotwork/brushwork" {
-            let lowered = dotwork_paperclip::lower_book(&graph, None).map_err(|e| {
+            let paintings = dotwork_paperclip::load_brushwork_paintings(
+                dir.parent().filter(|p| p.join("assets").is_dir()).or(Some(dir)),
+                None,
+            );
+            let lowered = if paintings.is_empty() {
+                dotwork_paperclip::lower_book(&graph, None)
+            } else {
+                dotwork_paperclip::lower_book_with_paintings(&graph, None, &paintings)
+            }
+            .map_err(|e| {
                 format!("failed to lower {} as dotwork/brushwork: {e}", input_path.display())
             })?;
             let stem = input_path
@@ -325,6 +334,35 @@ fn execute_react_export(args: &ExportArgs) -> Result<Value, String> {
             );
             let bundle_file = format!("{child_stem}.dotwork");
             if compiled_bundles.contains(&bundle_file) {
+                continue;
+            }
+            let child_target = graph
+                .documents
+                .get(&source_file)
+                .map(|d| d.effective_target())
+                .unwrap_or("");
+            if !matches!(child_target, "dotwork/brushwork" | "dotwork/skin") {
+                let child_graph = paperclip::PcGraph {
+                    entry: source_file.clone(),
+                    documents: graph.documents.clone(),
+                    resolved_imports: graph.resolved_imports.clone(),
+                    resolved_import_targets: graph.resolved_import_targets.clone(),
+                    file_packages: graph.file_packages.clone(),
+                    file_module_ids: graph.file_module_ids.clone(),
+                };
+                if let Some(bytes) = dotwork_paperclip::compile_portable_gpu_pc_bundle(
+                    &child_graph,
+                    child_target,
+                    Some(&component_name),
+                    input_path.parent(),
+                    None,
+                )? {
+                    let out_bundle = args.to.join(&bundle_file);
+                    write_atomic(&out_bundle, &bytes)
+                        .map_err(|e| format!("write {}: {e}", out_bundle.display()))?;
+                    compiled_bundles.push(bundle_file.clone());
+                    written_files.push(bundle_file);
+                }
                 continue;
             }
             let packed = load_or_compile_bundle(
@@ -913,16 +951,15 @@ fn execute_swiftui_export(args: &ExportArgs) -> Result<Value, String> {
 
     let res_rel_dir = format!("Sources/{}/Resources", app.app_name);
     let res_abs_dir = args.to.join(&res_rel_dir);
+    let project_paintings =
+        dotwork_paperclip::load_brushwork_paintings(Some(&project_root), None);
 
     for (file, doc) in &graph.documents {
         if file == &graph.entry {
             continue;
         }
         let child_target = doc.effective_target();
-        if !matches!(
-            child_target,
-            "dotwork/brushwork" | "dotwork/skin" | "custom/lottie"
-        ) {
+        if matches!(child_target, "any" | "html" | "swiftui" | "compose") {
             continue;
         }
         let child_path = PathBuf::from(file);
@@ -932,19 +969,19 @@ fn execute_swiftui_export(args: &ExportArgs) -> Result<Value, String> {
                 .and_then(OsStr::to_str)
                 .unwrap_or("asset"),
         );
-        std::fs::create_dir_all(&res_abs_dir)
-            .map_err(|e| format!("create resources dir {}: {e}", res_abs_dir.display()))?;
+        let child_graph = paperclip::PcGraph {
+            entry: file.clone(),
+            documents: graph.documents.clone(),
+            resolved_imports: graph.resolved_imports.clone(),
+            resolved_import_targets: graph.resolved_import_targets.clone(),
+            file_packages: graph.file_packages.clone(),
+            file_module_ids: graph.file_module_ids.clone(),
+        };
 
         match child_target {
             "custom/lottie" => {
-                let child_graph = paperclip::PcGraph {
-                    entry: file.clone(),
-                    documents: graph.documents.clone(),
-                    resolved_imports: graph.resolved_imports.clone(),
-                    resolved_import_targets: graph.resolved_import_targets.clone(),
-                    file_packages: graph.file_packages.clone(),
-                    file_module_ids: graph.file_module_ids.clone(),
-                };
+                std::fs::create_dir_all(&res_abs_dir)
+                    .map_err(|e| format!("create resources dir {}: {e}", res_abs_dir.display()))?;
                 let baked = dotwork_paperclip::bake_lottie_json(
                     &child_graph,
                     &dotwork_paperclip::LottieBakeOptions {
@@ -962,21 +999,31 @@ fn execute_swiftui_export(args: &ExportArgs) -> Result<Value, String> {
                 baked_lotties.push(baked.filename);
                 written_files.push(rel_file);
             }
-            "dotwork/brushwork" | "dotwork/skin" => {
+            "dotwork/brushwork" => {
                 let bundle_name = format!("{stem}.dotwork");
                 if compiled_bundles.contains(&bundle_name) {
                     continue;
                 }
-                let packed = load_or_compile_bundle(
-                    &child_path,
-                    vec![Platform::Ios],
-                    args.spices.as_deref(),
-                    &args.remix,
-                )?;
+                std::fs::create_dir_all(&res_abs_dir)
+                    .map_err(|e| format!("create resources dir {}: {e}", res_abs_dir.display()))?;
+                let lowered = if project_paintings.is_empty() {
+                    dotwork_paperclip::lower_book(&child_graph, None)
+                } else {
+                    dotwork_paperclip::lower_book_with_paintings(
+                        &child_graph,
+                        None,
+                        &project_paintings,
+                    )
+                }
+                .map_err(|e| format!("failed to lower {file} as dotwork/brushwork: {e}"))?;
+                let build_opts = BuildOptions {
+                    platforms: vec![Platform::Ios],
+                    ..BuildOptions::default()
+                };
+                let packed = bundle_for_book(&lowered, &stem, &build_opts)
+                    .map_err(|e| format!("brushwork bundle build failed for {file}: {e}"))?;
                 let rel_file = format!("{res_rel_dir}/{bundle_name}");
-                let container = if matches!(args.container, Container::Auto)
-                    && child_target == "dotwork/brushwork"
-                {
+                let container = if matches!(args.container, Container::Auto) {
                     Container::Zip
                 } else {
                     args.container
@@ -987,7 +1034,48 @@ fn execute_swiftui_export(args: &ExportArgs) -> Result<Value, String> {
                 compiled_bundles.push(bundle_name);
                 written_files.push(rel_file);
             }
-            _ => {}
+            "dotwork/skin" => {
+                let bundle_name = format!("{stem}.dotwork");
+                if compiled_bundles.contains(&bundle_name) {
+                    continue;
+                }
+                std::fs::create_dir_all(&res_abs_dir)
+                    .map_err(|e| format!("create resources dir {}: {e}", res_abs_dir.display()))?;
+                let packed = load_or_compile_bundle(
+                    &child_path,
+                    vec![Platform::Ios],
+                    args.spices.as_deref(),
+                    &args.remix,
+                )?;
+                let rel_file = format!("{res_rel_dir}/{bundle_name}");
+                packed
+                    .write_file(&args.to.join(&rel_file), args.container)
+                    .map_err(|e| format!("write {rel_file}: {e}"))?;
+                compiled_bundles.push(bundle_name);
+                written_files.push(rel_file);
+            }
+            other => {
+                let bundle_name = format!("{stem}.dotwork");
+                if compiled_bundles.contains(&bundle_name) {
+                    continue;
+                }
+                if let Some(bytes) = dotwork_paperclip::compile_portable_gpu_pc_bundle(
+                    &child_graph,
+                    other,
+                    None,
+                    Some(&project_root),
+                    None,
+                )? {
+                    std::fs::create_dir_all(&res_abs_dir).map_err(|e| {
+                        format!("create resources dir {}: {e}", res_abs_dir.display())
+                    })?;
+                    let rel_file = format!("{res_rel_dir}/{bundle_name}");
+                    write_atomic(&args.to.join(&rel_file), &bytes)
+                        .map_err(|e| format!("write {rel_file}: {e}"))?;
+                    compiled_bundles.push(bundle_name);
+                    written_files.push(rel_file);
+                }
+            }
         }
     }
 
@@ -1452,5 +1540,157 @@ public component HomeScreen {
             .path()
             .join(format!("Sources/{app_name}/Resources/alien-orb.dotwork"));
         assert!(bundle_path.is_file());
+    }
+
+    #[test]
+    fn swiftui_export_bundles_brushwork_paintings_and_portable_gpu_custom_engines() {
+        let lottie_schema =
+            include_str!("../../../../examples/paperclip/engines/lottie/schema.json");
+        let wc_schema =
+            include_str!("../../../../examples/paperclip/engines/watercolor-sim/schema.json");
+        let wc_engine =
+            include_str!("../../../../examples/paperclip/engines/watercolor-sim/engine.ts");
+        let wc_wash =
+            include_str!("../../../../examples/paperclip/engines/watercolor-sim/passes/wash.wgsl");
+        let wc_present =
+            include_str!("../../../../examples/paperclip/engines/watercolor-sim/passes/present.wgsl");
+
+        let src_dir = tempfile::tempdir().expect("src tempdir");
+        let out_dir = tempfile::tempdir().expect("out tempdir");
+
+        std::fs::create_dir_all(src_dir.path().join("engines/lottie")).unwrap();
+        std::fs::create_dir_all(src_dir.path().join("engines/watercolor-sim/passes")).unwrap();
+        std::fs::create_dir_all(src_dir.path().join("assets/paintings")).unwrap();
+        std::fs::create_dir_all(src_dir.path().join("lottie")).unwrap();
+        std::fs::create_dir_all(src_dir.path().join("brushwork")).unwrap();
+        std::fs::create_dir_all(src_dir.path().join("watercolor")).unwrap();
+
+        std::fs::write(src_dir.path().join("engines/lottie/schema.json"), lottie_schema).unwrap();
+        std::fs::write(
+            src_dir.path().join("engines/watercolor-sim/schema.json"),
+            wc_schema,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("engines/watercolor-sim/engine.ts"),
+            wc_engine,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("engines/watercolor-sim/passes/wash.wgsl"),
+            wc_wash,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("engines/watercolor-sim/passes/present.wgsl"),
+            wc_present,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("assets/paintings/orb-dots.json"),
+            r##"{"dots":[{"x":0.5,"y":0.5,"r":0.1,"c":"#52ffd8"}]}"##,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("tokens.pc"),
+            "public token accent = #52ffd8\npublic token ground = #0b1020\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("lottie/pulse.pc"),
+            r#"target custom/lottie
+import "../tokens.pc" as theme
+public component Pulse {
+  render Lottie comp(src: "procedural", width: 64, height: 64, fps: 60, duration: 1.0) {
+    Ellipse core(x: 32, y: 32, width: 24, height: 24, fill: var(theme.accent), motion: "pulse")
+  }
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("brushwork/orb.pc"),
+            r#"target dotwork/brushwork
+import "../tokens.pc" as theme
+public component Orb {
+  render Book b(ground: var(theme.ground)) {
+    Entity orb(shape: "sphere", color: var(theme.accent))
+    Scene idle {
+      Hold orb(at: 0.5 0.5, size: 0.4)
+    }
+  }
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.path().join("watercolor/lagoon.pc"),
+            r##"target custom/watercolor
+import "../tokens.pc" as theme
+public component Lagoon {
+  render Paper sheet(tint: "#f5f0e6", wetness: 0.72) {
+    Wash bloom(color: var(theme.accent), x: 0.5, y: 0.5, radius: 0.25, opacity: 0.48)
+  }
+}
+"##,
+        )
+        .unwrap();
+        let app_pc = src_dir.path().join("app.pc");
+        std::fs::write(
+            &app_pc,
+            r##"target swiftui
+import "./tokens.pc" as theme
+import "./lottie/pulse.pc" as lottie
+import "./brushwork/orb.pc" as bw
+import "./watercolor/lagoon.pc" as wc
+
+public component ShowcaseScreen {
+  render VStack {
+    lottie.Pulse dot(playing: true)
+    bw.Orb orb(accentRole: var(theme.accent), scene: "idle", playing: true, storyboard: 0.4)
+    wc.Lagoon wash(accentRole: var(theme.accent), wetness: 0.8)
+  }
+}
+"##,
+        )
+        .unwrap();
+
+        let args = ExportArgs {
+            inputs: vec![app_pc],
+            target: "swiftui".to_string(),
+            to: out_dir.path().to_path_buf(),
+            title: None,
+            name: None,
+            player_js: None,
+            spices: None,
+            container: Container::Auto,
+            remix: Remix::default(),
+        };
+        let summary = execute_export(&args).expect("all-engines swiftui export succeeds");
+        assert_eq!(summary["ok"], true);
+        let app_name = summary["appName"].as_str().unwrap();
+        let res_dir = out_dir.path().join(format!("Sources/{app_name}/Resources"));
+        assert!(res_dir.join("pulse.json").is_file());
+        assert!(res_dir.join("orb.dotwork").is_file());
+        assert!(res_dir.join("lagoon.dotwork").is_file());
+
+        let lagoon_val: Value =
+            serde_json::from_str(&std::fs::read_to_string(res_dir.join("lagoon.dotwork")).unwrap())
+                .unwrap();
+        assert_eq!(lagoon_val["runtimeClass"], "portable-gpu");
+        assert_eq!(lagoon_val["portableGpu"]["scene"]["nodes"][0]["tag"], "Paper");
+        assert!(lagoon_val["portableGpu"]["passes"][0]["metalMsl"]
+            .as_str()
+            .unwrap()
+            .contains("vs_main"));
+
+        // Verify Brushwork bundle hydrated `orb-dots` from `assets/paintings/orb-dots.json`!
+        let packed_orb = PackedBundle::read_file(&res_dir.join("orb.dotwork"))
+            .expect("read exported brushwork bundle");
+        let orb_json = serde_json::to_string(&packed_orb.bundle).unwrap();
+        assert!(
+            orb_json.contains("orb-dots"),
+            "Brushwork bundle must hydrate sampled paintings from assets/paintings/*.json"
+        );
     }
 }

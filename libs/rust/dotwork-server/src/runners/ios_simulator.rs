@@ -25,7 +25,7 @@ use crate::native_preview::{
     NativePreviewResult,
 };
 
-const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v5";
+const IOS_SIM_HARNESS_VERSION: &str = "dw-ios-sim-v7";
 /// Fixed bundle ID serialized per UDID by `sim_device_lock` so CoreSimulator never accumulates
 /// hundreds of orphaned preview apps across iterative `.pc` edits.
 const IOS_SIM_BUNDLE_ID: &str = "com.fourthplaces.dotwork.preview";
@@ -453,10 +453,36 @@ public struct DotworkView: View {
         return copy
     }
 
+    public func role(_ name: String, _ color: Color) -> DotworkView {
+        var copy = self
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        if ui.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            copy.roles[name] = String(format: "#%02x%02x%02x", Int(round(r * 255)), Int(round(g * 255)), Int(round(b * 255)))
+        }
+        return copy
+    }
+
     public func scene(_ name: String) -> DotworkView {
         var copy = self
         copy.sceneName = name
         return copy
+    }
+
+    public func playing(_ enabled: Bool) -> DotworkView {
+        self
+    }
+
+    public func driver(_ name: String, _ value: Double) -> DotworkView {
+        self
+    }
+
+    public func driver(_ name: String, _ value: CGFloat) -> DotworkView {
+        self
+    }
+
+    public func driver(_ name: String, _ value: Int) -> DotworkView {
+        self
     }
 
     public func calm(_ enabled: Bool?) -> DotworkView {
@@ -919,7 +945,9 @@ pub fn compile_ios_simulator_app(
         })?;
     }
 
-    // Materialize referenced workspace assets safely inside `.app/DotworkAssets/`.
+    // Materialize referenced workspace assets safely inside `.app/DotworkAssets/`
+    // (and also place top-level `.dotwork` / `.json` mounted resources directly in `.app/` so
+    // `Bundle.main.url(forResource:withExtension:)` finds them automatically!).
     if !req.asset_files.is_empty() {
         let assets_root = tmp_app.join("DotworkAssets");
         for (rel, bytes) in &req.asset_files {
@@ -932,6 +960,9 @@ pub fn compile_ios_simulator_app(
                 let _ = std::fs::create_dir_all(parent);
             }
             let _ = std::fs::write(&dst, bytes);
+            if !clean.contains('/') && (clean.ends_with(".dotwork") || clean.ends_with(".json")) {
+                let _ = std::fs::write(tmp_app.join(clean), bytes);
+            }
         }
     }
 

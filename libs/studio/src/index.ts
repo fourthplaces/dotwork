@@ -39,6 +39,22 @@ export {
 
 export { DotworkSessionClient } from './session/client.ts';
 export {
+  initialExplorationUiState,
+  reduceExplorationUiState,
+  selectActiveChatControls,
+  selectActiveCheckpointOffers,
+  selectActiveOffer,
+  selectBuildStartRequest,
+  selectCandidateHasPendingUpgrade,
+  selectFocusedCandidate,
+  type ExplorationCandidateTrack,
+  type ExplorationClarifierState,
+  type ExplorationReflectionState,
+  type ExplorationTasteProposalState,
+  type ExplorationUiEvent,
+  type ExplorationUiState,
+} from './domains/exploration/index.ts';
+export {
   buildDeepLink,
   buildFocusUrl,
   encodeAttentionParams,

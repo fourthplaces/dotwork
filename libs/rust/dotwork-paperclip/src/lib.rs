@@ -19,6 +19,7 @@ pub mod book;
 pub mod engine;
 pub mod kit;
 pub mod lottie;
+pub mod portable_gpu;
 pub mod scaffold;
 pub mod schema;
 pub mod skin;
@@ -48,6 +49,10 @@ pub use kit::{
 pub use lottie::{
     bake_lottie_json, parse_svg_path_to_lottie_bezier, BakedLottieAsset, LottieBakeOptions,
     LottieColorSlotSpec, LottiePlaybackSpec,
+};
+pub use portable_gpu::{
+    compile_portable_gpu_pc_bundle, discover_portable_gpu_engine_files, hydrate_book_paintings,
+    load_brushwork_paintings,
 };
 pub use scaffold::{
     app_starters, component_name_from_title, find_app_starter, sanitize_slug, scaffold_app_files,

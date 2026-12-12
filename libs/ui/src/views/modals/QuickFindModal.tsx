@@ -104,6 +104,8 @@ export interface QuickFindModalProps {
   renderCommandPreview?: (item: QuickFindItem, query: string) => React.ReactNode;
   /** Optional `⌘,` shortcut handler that opens Spotlight directly onto `AI Standards`. */
   onOpenSettingsShortcut?: () => void;
+  /** Optional portable ranking engine (e.g. Rust `dotwork-designer-core` WASM `searchQuickFindCore`). */
+  searchItems?: (items: readonly QuickFindItem[], query: string) => QuickFindItem[];
 }
 
 function isCssColor(value?: string): boolean {
@@ -464,6 +466,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
     onAskAi,
     renderCommandPreview,
     onOpenSettingsShortcut,
+    searchItems,
   } = props;
 
   const [query, setQuery] = useState(initialQuery);
@@ -480,10 +483,15 @@ export function QuickFindModal(props: QuickFindModalProps) {
     onClose();
   }, [onClose]);
 
-  const searchIndex = useMemo(() => buildQuickFindIndex(items), [items]);
+  const searchIndex = useMemo(
+    () => (searchItems ? null : buildQuickFindIndex(items)),
+    [items, searchItems],
+  );
 
   const sections = useMemo(() => {
-    const scored = searchQuickFindIndex(searchIndex, query).map((entry) => entry.item);
+    const scored = searchItems
+      ? searchItems(items, query)
+      : searchQuickFindIndex(searchIndex!, query).map((entry) => entry.item);
 
     const commands = scored.filter((i) => i.kind === 'command').slice(0, query.trim() ? 10 : 4);
     const components = scored.filter((i) => i.kind === 'component').slice(0, 14);
@@ -504,7 +512,7 @@ export function QuickFindModal(props: QuickFindModalProps) {
       out.push({ id: 'commands', title: 'AI STANDARDS & COMMANDS', items: commands });
     }
     return out;
-  }, [query, searchIndex]);
+  }, [items, query, searchIndex, searchItems]);
 
   const flatItems = useMemo(() => sections.flatMap((s) => s.items), [sections]);
 

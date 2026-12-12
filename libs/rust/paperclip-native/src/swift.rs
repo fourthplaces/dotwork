@@ -2324,8 +2324,15 @@ impl<'a> SwiftCtx<'a> {
                     let safe_stem = escape_swift_str(bundle_stem);
                     out.push_str(&format!("{pad}DotworkView(\"{safe_stem}\")"));
                     for (k, v) in &el.args {
+                        if matches!(k.as_str(), "id" | "class" | "className" | "mode") {
+                            continue;
+                        }
                         let safe_k = escape_swift_str(k);
                         match k.as_str() {
+                            "playing" => {
+                                let p_expr = self.swift_prop_or_expr(file, comp, v, None);
+                                out.push_str(&format!("\n{pad}.playing({p_expr})"));
+                            }
                             "calm" => {
                                 let c_expr = self.swift_prop_or_expr(file, comp, v, None);
                                 out.push_str(&format!("\n{pad}.calm({c_expr})"));
@@ -2338,10 +2345,29 @@ impl<'a> SwiftCtx<'a> {
                                 let fb = self.swift_prop_or_expr(file, comp, v, None);
                                 out.push_str(&format!("\n{pad}.fallback({fb})"));
                             }
-                            "accentRole" | "groundRole" => {
-                                let role_name = if k == "accentRole" { "accent" } else { "ground" };
-                                let hex_expr = self.swift_prop_or_expr(file, comp, v, None);
-                                out.push_str(&format!("\n{pad}.role(\"{role_name}\", {hex_expr})"));
+                            "storyboard" => {
+                                let dv = self.swift_prop_or_expr(file, comp, v, None);
+                                out.push_str(&format!("\n{pad}.driver(\"storyboard\", {dv})"));
+                            }
+                            other if other.ends_with("Role") && other.len() > 4 => {
+                                let role_name = escape_swift_str(&other[..other.len() - 4]);
+                                let color_or_hex = self.swift_prop_or_expr(file, comp, v, None);
+                                out.push_str(&format!("\n{pad}.role(\"{role_name}\", {color_or_hex})"));
+                            }
+                            other
+                                if other.starts_with("driver")
+                                    && other.len() > 6
+                                    && other.as_bytes()[6].is_ascii_uppercase() =>
+                            {
+                                let rest = &other[6..];
+                                let mut chars = rest.chars();
+                                let driver_name = match chars.next() {
+                                    Some(first) => format!("{}{}", first.to_ascii_lowercase(), chars.as_str()),
+                                    None => rest.to_string(),
+                                };
+                                let safe_driver = escape_swift_str(&driver_name);
+                                let dv = self.swift_prop_or_expr(file, comp, v, None);
+                                out.push_str(&format!("\n{pad}.driver(\"{safe_driver}\", {dv})"));
                             }
                             _ => match v {
                                 Expr::Bool(b) => {
@@ -5354,6 +5380,13 @@ impl<'a> SwiftCtx<'a> {
     ) -> String {
         // Preserve symbolic token references (`var(theme.space04)` -> `ThemeTokens.space04` or `@Environment` `_pcEnvTheme.space04`)!
         if let Expr::Var(path) | Expr::Reference(path) = expr {
+            let wrap_if_insets = |sym: String| -> String {
+                if matches!(ty, Some(TypeExpr::Primitive { primitive: PrimitiveType::Insets })) {
+                    format!("EdgeInsets(top: {sym}, leading: {sym}, bottom: {sym}, trailing: {sym})")
+                } else {
+                    sym
+                }
+            };
             if let Some((tok_file, tok)) = self.graph.resolve_token(file, path) {
                 let tail_key = if path.segments.len() >= 3 {
                     path.segments[1..].join(".")
@@ -5374,7 +5407,7 @@ impl<'a> SwiftCtx<'a> {
                             .or_else(|| env_info.fields.get(&last_key))
                             .or_else(|| env_info.fields.get(&tok.name))
                         {
-                            return format!("{}.{field}", env_info.var_name);
+                            return wrap_if_insets(format!("{}.{field}", env_info.var_name));
                         }
                     }
                 }
@@ -5384,7 +5417,7 @@ impl<'a> SwiftCtx<'a> {
                     .or_else(|| self.token_refs.get(&(tok_file.clone(), last_key)))
                     .or_else(|| self.token_refs.get(&(tok_file, tok.name.clone())))
                 {
-                    return swift_ref.clone();
+                    return wrap_if_insets(swift_ref.clone());
                 }
             }
         }
@@ -5594,6 +5627,23 @@ impl<'a> SwiftCtx<'a> {
                     if let Some(n) = expr.as_f64() {
                         return format!("CGFloat({})", format_num(n));
                     }
+                    let resolved = self.graph.resolve_expr(file, expr);
+                    if let Some(n) = resolved.as_f64() {
+                        return format!("CGFloat({})", format_num(n));
+                    }
+                    // Never emit a Swift String literal where a CGFloat length is required
+                    // (e.g. CSS `calc(...)` or percentage expressions in HTML-authored .pc files).
+                    if let Some(raw) = resolved.as_str_like() {
+                        let digits: String = raw
+                            .trim_start_matches(|c: char| !c.is_ascii_digit() && c != '-' && c != '.')
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+                            .collect();
+                        if let Ok(n) = digits.parse::<f64>() {
+                            return format!("CGFloat({})", format_num(n));
+                        }
+                    }
+                    return "CGFloat(0)".to_string();
                 }
                 PrimitiveType::Int | PrimitiveType::Seed => {
                     if let Some(n) = expr.as_f64() {
@@ -7945,6 +7995,52 @@ public component Screen {
         assert!(
             more_idx < label_idx,
             "SwiftUI Overrides(...) must emit `moreBtn` before `btnLabel` to match init parameter order:\n{call_slice}"
+        );
+    }
+
+    #[test]
+    fn swiftui_wraps_scalar_padding_token_in_edge_insets_and_keeps_calc_lengths_numeric() {
+        let tokens = r#"
+target html
+public token space6 14px
+public token panelW 256px
+"#;
+        let panel = r#"
+target html
+import "./tokens.pc" as t
+
+public component Panel {
+  render div root {
+    style {
+      padding: t.space6
+      width: calc(100% - 24px)
+      height: 100%
+    }
+    text "Panel"
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default()
+            .with_file("tokens.pc", tokens)
+            .with_file("panel.pc", panel);
+        let graph = PcGraph::load("panel.pc", &loader).expect("load panel.pc");
+        let out = compile_swiftui_with_options(
+            &graph,
+            &SwiftUiOptions {
+                emit_previews: false,
+                ..Default::default()
+            },
+        )
+        .expect("compile html-mode panel.pc to swiftui");
+        assert!(
+            out.swift.contains("EdgeInsets(top: "),
+            "expected scalar padding token wrapped in EdgeInsets:\n{}",
+            out.swift
+        );
+        assert!(
+            !out.swift.contains("\"calc("),
+            "calc(...) length must lower to CGFloat, never a String literal:\n{}",
+            out.swift
         );
     }
 }

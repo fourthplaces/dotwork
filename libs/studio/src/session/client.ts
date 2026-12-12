@@ -1681,6 +1681,196 @@ export class DotworkSessionClient {
     return createFeedbackLiveView(`${this.liveEndpoint}/feedback`, this.http);
   }
 
+  /** Derive the authenticated content-addressed URL for an exploration artifact digest. */
+  explorationArtifactUrl(digest: string): string {
+    return `${this.endpoint}/explorations/artifacts/${encodeURIComponent(digest)}`;
+  }
+
+  /** Negotiate available CreativeEngines, raised Chat knobs, and host capability guarantees. */
+  async describeExplorations(outputProfiles: string[] = []): Promise<{
+    protocolVersion: number;
+    workspaceId: string;
+    rev: number;
+    activeTarget: string;
+    taste: import('@dotwork/stage-protocol').ExplorationTasteSnapshot;
+    engines: import('@dotwork/stage-protocol').EngineOffer[];
+  }> {
+    const qs = outputProfiles.length > 0 ? `?profiles=${encodeURIComponent(outputProfiles.join(','))}` : '';
+    const res = await this.http(`${this.endpoint}/explorations/describe${qs}`);
+    const body = (await res.json()) as { error?: string } & Record<string, unknown>;
+    if (!res.ok) throw new Error(body.error ?? `Failed to describe explorations (${res.status})`);
+    return body as never;
+  }
+
+  /** Non-blocking start/roll/branch/continue on any registered CreativeEngine. */
+  async startExploration(
+    req: import('@dotwork/stage-protocol').StartExplorationRequest,
+  ): Promise<import('@dotwork/stage-protocol').StartExplorationAck> {
+    const res = await this.http(`${this.endpoint}/explorations/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    const body = (await res.json()) as { error?: string } & Record<string, unknown>;
+    if (!res.ok) throw new Error(body.error ?? `Failed to start exploration (${res.status})`);
+    return body as unknown as import('@dotwork/stage-protocol').StartExplorationAck;
+  }
+
+  /** Fetch durable exploration snapshot + missed events after `afterSequence` (reconnect safe). */
+  async getExploration(explorationId: string, afterSequence?: number): Promise<Record<string, unknown>> {
+    const qs = afterSequence != null ? `?afterSequence=${encodeURIComponent(String(afterSequence))}` : '';
+    const res = await this.http(
+      `${this.endpoint}/explorations/${encodeURIComponent(explorationId)}${qs}`,
+    );
+    const body = (await res.json()) as { error?: string } & Record<string, unknown>;
+    if (!res.ok) throw new Error(body.error ?? `Failed to get exploration (${res.status})`);
+    return body;
+  }
+
+  /** Retry a single failed slot without touching healthy siblings. */
+  async retryExplorationSlot(
+    explorationId: string,
+    runId: string,
+    slot: number,
+  ): Promise<import('@dotwork/stage-protocol').StartExplorationAck> {
+    const res = await this.http(
+      `${this.endpoint}/explorations/${encodeURIComponent(explorationId)}/retry`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runId, slot }),
+      },
+    );
+    const body = (await res.json()) as { error?: string } & Record<string, unknown>;
+    if (!res.ok) throw new Error(body.error ?? `Failed to retry slot (${res.status})`);
+    return body as unknown as import('@dotwork/stage-protocol').StartExplorationAck;
+  }
+
+  /** Cancel an active exploration run or specific slot while preserving completed revisions. */
+  async cancelExploration(explorationId: string, runId?: string, slot?: number): Promise<boolean> {
+    const res = await this.http(
+      `${this.endpoint}/explorations/${encodeURIComponent(explorationId)}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(runId ? { runId } : {}),
+          ...(slot != null ? { slot } : {}),
+        }),
+      },
+    );
+    const body = (await res.json()) as { cancelled?: boolean; error?: string };
+    if (!res.ok) throw new Error(body.error ?? `Failed to cancel exploration (${res.status})`);
+    return Boolean(body.cancelled);
+  }
+
+  /** Favorite/unfavorite a candidate inside an exploration tree. */
+  async favoriteExplorationCandidate(
+    explorationId: string,
+    candidateId: string,
+    favorited = true,
+  ): Promise<string[]> {
+    const res = await this.http(
+      `${this.endpoint}/explorations/${encodeURIComponent(explorationId)}/favorite`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ candidateId, favorited }),
+      },
+    );
+    const body = (await res.json()) as { favorites?: string[]; error?: string };
+    if (!res.ok) throw new Error(body.error ?? `Failed to update favorite (${res.status})`);
+    return body.favorites ?? [];
+  }
+
+  /** Atomically promote one immutable candidate revision onto the live workspace (1-click Undo). */
+  async promoteExplorationCandidate(
+    req: import('@dotwork/stage-protocol').PromoteCandidateRequest,
+  ): Promise<import('@dotwork/stage-protocol').PromoteReceipt> {
+    const res = await this.http(
+      `${this.endpoint}/explorations/${encodeURIComponent(req.explorationId)}/promote`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+      },
+    );
+    const body = (await res.json()) as { error?: string } & Record<string, unknown>;
+    if (!res.ok) throw new Error(body.error ?? `Failed to promote candidate (${res.status})`);
+    return body as unknown as import('@dotwork/stage-protocol').PromoteReceipt;
+  }
+
+  private readonly explorationArtifactCache = new Map<string, Uint8Array>();
+  private readonly explorationArtifactInFlight = new Map<string, Promise<Uint8Array>>();
+  private explorationArtifactCacheBytes = 0;
+
+  /** Synchronous O(1) lookup for already-prefetched immutable CAS exploration artifacts. */
+  getCachedExplorationArtifact(digest: string): Uint8Array | undefined {
+    const hit = this.explorationArtifactCache.get(digest);
+    if (!hit) return undefined;
+    // Refresh LRU order
+    this.explorationArtifactCache.delete(digest);
+    this.explorationArtifactCache.set(digest, hit);
+    return hit;
+  }
+
+  /** Coalesced fetch + bounded LRU cache (64 MB) so switching options swaps in < 1 ms. */
+  async fetchExplorationArtifactBytes(digest: string): Promise<Uint8Array> {
+    const hit = this.getCachedExplorationArtifact(digest);
+    if (hit) return hit;
+
+    const running = this.explorationArtifactInFlight.get(digest);
+    if (running) return running;
+
+    const task = (async () => {
+      const res = await this.http(
+        `${this.endpoint}/explorations/artifacts/${encodeURIComponent(digest)}`,
+      );
+      if (!res.ok) {
+        throw new Error(`Failed to fetch exploration artifact ${digest} (${res.status})`);
+      }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      this.explorationArtifactCache.set(digest, bytes);
+      this.explorationArtifactCacheBytes += bytes.byteLength;
+      const MAX_BYTES = 64 * 1024 * 1024;
+      while (this.explorationArtifactCacheBytes > MAX_BYTES && this.explorationArtifactCache.size > 1) {
+        const oldestKey = this.explorationArtifactCache.keys().next().value;
+        if (!oldestKey) break;
+        const oldest = this.explorationArtifactCache.get(oldestKey);
+        this.explorationArtifactCache.delete(oldestKey);
+        if (oldest) this.explorationArtifactCacheBytes -= oldest.byteLength;
+      }
+      return bytes;
+    })().finally(() => {
+      this.explorationArtifactInFlight.delete(digest);
+    });
+
+    this.explorationArtifactInFlight.set(digest, task);
+    return task;
+  }
+
+  /** Fire-and-forget warm prefetch as streaming candidate events arrive. */
+  warmExplorationArtifact(digest: string): void {
+    if (this.explorationArtifactCache.has(digest) || this.explorationArtifactInFlight.has(digest)) {
+      return;
+    }
+    void this.fetchExplorationArtifactBytes(digest).catch(() => {});
+  }
+
+  /** Approve a human-reviewed Taste Memory delta for this workspace. */
+  async approveExplorationTaste(
+    delta: import('@dotwork/stage-protocol').ExplorationTasteDelta,
+  ): Promise<import('@dotwork/stage-protocol').ExplorationTasteSnapshot> {
+    const res = await this.http(`${this.endpoint}/explorations/taste`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(delta),
+    });
+    const body = (await res.json()) as { error?: string } & Record<string, unknown>;
+    if (!res.ok) throw new Error(body.error ?? `Failed to approve taste update (${res.status})`);
+    return body as unknown as import('@dotwork/stage-protocol').ExplorationTasteSnapshot;
+  }
+
   /** Subscribe to live session events over SSE (auto-cleans up on returned unsubscribe). */
   subscribe(onEvent: (event: StudioEvent) => void): () => void {
     if (typeof EventSource === 'undefined') {

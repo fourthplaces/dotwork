@@ -529,7 +529,23 @@ public struct DotworkView: View {{
         return copy
     }}
 
+    public func role(_ name: String, _ color: Color) -> DotworkView {{
+        var copy = self
+        copy.roleColors[name] = color
+        return copy
+    }}
+
+    public func param(_ name: String, _ value: Color) -> DotworkView {{
+        var copy = self
+        copy.roleColors[name] = value
+        return copy
+    }}
+
     public func param<T>(_ name: String, _ value: T) -> DotworkView {{ self }}
+    public func driver(_ name: String, _ value: Double) -> DotworkView {{ self }}
+    public func driver(_ name: String, _ value: CGFloat) -> DotworkView {{ self }}
+    public func driver(_ name: String, _ value: Int) -> DotworkView {{ self }}
+    public func playing(_ enabled: Bool) -> DotworkView {{ self }}
     public func scene(_ name: String) -> DotworkView {{ self }}
 
     public func fallback(_ tier: String?) -> DotworkView {{
@@ -546,15 +562,38 @@ public struct DotworkView: View {{
 
     public var body: some View {{
         let effectiveCalm = isCalm || (fallbackTier?.lowercased() == "calm")
-        let accent = roleColors["accent"] ?? Color.accentColor
-        let ground = roleColors["ground"] ?? Color.black.opacity(0.15)
+        let info = Self.inspectBundle(named: bundleName)
+        let accent = roleColors["accent"] ?? info?.accent ?? Color.accentColor
+        let ground = roleColors["ground"] ?? info?.ground ?? Color.black.opacity(0.18)
+        let label = info.map {{ "\($0.title) · \($0.engine)" }} ?? "\(bundleName) · Metal"
         ZStack {{
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(LinearGradient(colors: [ground, accent.opacity(effectiveCalm ? 0.35 : 0.65), ground], startPoint: .topLeading, endPoint: .bottomTrailing))
-            Text("\(bundleName) · Metal")
+                .fill(LinearGradient(colors: [ground, accent.opacity(effectiveCalm ? 0.28 : 0.55), ground], startPoint: .topLeading, endPoint: .bottomTrailing))
+            Text(label)
                 .font(.caption.monospaced())
-                .foregroundStyle(.primary.opacity(0.85))
+                .foregroundStyle(.primary.opacity(0.88))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
         }}
+    }}
+
+    private static func inspectBundle(named name: String) -> (engine: String, title: String, ground: Color?, accent: Color?)? {{
+        let base = name.hasSuffix(".dotwork") ? String(name.dropLast(".dotwork".count)) : name
+        guard let dir = ProcessInfo.processInfo.environment["DOTWORK_PREVIEW_RESOURCES_DIR"], !dir.isEmpty else {{ return nil }}
+        let url = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("\(base).dotwork")
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else {{ return nil }}
+        if data.first == 0x7B, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {{
+            let rc = (obj["runtimeClass"] as? String) ?? (obj["kind"] as? String) ?? "skin"
+            let title = (obj["title"] as? String) ?? (obj["id"] as? String) ?? base
+            let eng = rc == "portable-gpu" ? "Metal GPU" : (rc == "brushwork" ? "Brushwork Metal" : "Skin Metal")
+            return (eng, title, nil, nil)
+        }}
+        if data.count >= 4, data[0] == 0x50, data[1] == 0x4B {{
+            let isBw = data.range(of: Data("brushwork".utf8)) != nil
+            return (isBw ? "Brushwork Metal" : "Metal Bundle", base, nil, nil)
+        }}
+        return nil
     }}
 
     private static func parseHex(_ raw: String) -> Color {{
@@ -1021,7 +1060,7 @@ pub fn render_swiftui_native_preview(
             &dispatch_components,
         );
         let module_key = crate::dotproj::sha256_hex(
-            format!("v5-bin|{companion_fp}|{source}").as_bytes(),
+            format!("v7-bin|{companion_fp}|{source}").as_bytes(),
         );
 
         // Compile ONE shared content-addressed preview binary per rendered harness source
@@ -1160,6 +1199,7 @@ pub fn render_swiftui_native_preview(
         };
         if !req.asset_files.is_empty() {
             run_cmd.env("DOTWORK_ASSETS_DIR", &assets_dir);
+            run_cmd.env("DOTWORK_PREVIEW_RESOURCES_DIR", &assets_dir);
         }
         run_cmd
             .arg(&req.component)
