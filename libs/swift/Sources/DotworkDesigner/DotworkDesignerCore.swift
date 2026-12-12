@@ -667,6 +667,31 @@ public enum DotworkDesignerCore {
         return try JSONDecoder().decode(EditSessionTransitionResult.self, from: Data(outJSON.utf8))
     }
 
+    // MARK: - Seam 2: Strongly-Typed Workspace Shell (workspace.rs)
+
+    /// Raw FFI: `stateJSON` may be partial (`{}` = Rust `WorkspaceState::default()`).
+    public static func transitionWorkspaceJSON(
+        stateJSON: String,
+        eventJSON: String
+    ) throws -> String {
+        try stateJSON.withCString { cState in
+            try eventJSON.withCString { cEvent in
+                try takeString(dotwork_designer_transition_workspace_json(cState, cEvent))
+            }
+        }
+    }
+
+    public static func transitionWorkspace(
+        current: DesignerWorkspaceState,
+        event: DesignerWorkspaceEvent
+    ) throws -> DesignerWorkspaceResult {
+        let encoder = JSONEncoder()
+        let stateStr = String(decoding: try encoder.encode(current), as: UTF8.self)
+        let eventStr = String(decoding: try encoder.encode(event), as: UTF8.self)
+        let outJSON = try transitionWorkspaceJSON(stateJSON: stateStr, eventJSON: eventStr)
+        return try JSONDecoder().decode(DesignerWorkspaceResult.self, from: Data(outJSON.utf8))
+    }
+
     // MARK: - Phase 2B: Strongly-Typed Command Eligibility, Keymap & QuickFind
 
     public static func formatShortcutLabel(

@@ -358,7 +358,7 @@ export function createStageGeometryChannel(
         return afterScope.replace(/\./g, '/').replace(/@\d+(?=\/|$)/g, '');
       };
 
-      const extractCurInstancePath = (): string[] | null => {
+      const extractCurInstancePath = (): readonly string[] | null => {
         const sel = request.currentSelection;
         if (!sel) return null;
         if (sel.instancePath && sel.instancePath.length > 0) return sel.instancePath;

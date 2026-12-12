@@ -412,23 +412,6 @@ public extension View {
     }
 }
 
-private struct _PaperclipViewportKey: EnvironmentKey {
-    static let defaultValue: CGSize = CGSize(width: 390, height: 844)
-}
-
-public extension EnvironmentValues {
-    var paperclipViewport: CGSize {
-        get { self[_PaperclipViewportKey.self] }
-        set { self[_PaperclipViewportKey.self] = newValue }
-    }
-}
-
-public extension View {
-    func paperclipViewport(_ size: CGSize) -> some View {
-        environment(\.paperclipViewport, size)
-    }
-}
-
 public enum ThemeTokens {
     public static let bg: Color = Color(red: 0.0588, green: 0.0706, blue: 0.0863, opacity: 1.0000)
     public static let panel: Color = Color(red: 0.0824, green: 0.0980, blue: 0.1255, opacity: 1.0000)
@@ -1040,38 +1023,6 @@ public extension View {
     }
 }
 
-public enum KitAtomsStyles {
-    public static let pillBase = PaperclipStylePatch(padding: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0), height: CGFloat(20))
-    public static let tabTriggerBase = PaperclipStylePatch(color: ThemeTokens.inkMuted, background: Color.clear)
-    public static func tabTriggerBase(_ _pcEnvTheme: ThemeValues) -> PaperclipStylePatch {
-        PaperclipStylePatch(color: _pcEnvTheme.inkMuted, background: Color.clear)
-    }
-    public static let mediaFrame = PaperclipStylePatch(background: ThemeTokens.bgPanelSubtle, width: CGFloat(100), height: CGFloat(112))
-    public static func mediaFrame(_ _pcEnvTheme: ThemeValues) -> PaperclipStylePatch {
-        PaperclipStylePatch(background: _pcEnvTheme.bgPanelSubtle, width: CGFloat(100), height: CGFloat(112))
-    }
-}
-
-public enum KitChromeStyles {
-    public static let listRowBase = PaperclipStylePatch(color: ThemeTokens.inkSecondary, padding: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0), width: CGFloat(100), height: ThemeTokens.controlSm)
-    public static func listRowBase(_ _pcEnvTheme: ThemeValues) -> PaperclipStylePatch {
-        PaperclipStylePatch(color: _pcEnvTheme.inkSecondary, padding: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0), width: CGFloat(100), height: _pcEnvTheme.controlSm)
-    }
-    public static let overlaySurface = PaperclipStylePatch(color: ThemeTokens.inkPrimary, background: ThemeTokens.bgSidecar)
-    public static func overlaySurface(_ _pcEnvTheme: ThemeValues) -> PaperclipStylePatch {
-        PaperclipStylePatch(color: _pcEnvTheme.inkPrimary, background: _pcEnvTheme.bgSidecar)
-    }
-    public static let overlayHeader = PaperclipStylePatch(padding: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-    public static let overlayFooterBar = PaperclipStylePatch(background: ThemeTokens.bgPanelSubtle, padding: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-    public static func overlayFooterBar(_ _pcEnvTheme: ThemeValues) -> PaperclipStylePatch {
-        PaperclipStylePatch(background: _pcEnvTheme.bgPanelSubtle, padding: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-    }
-    public static let overlayBody = PaperclipStylePatch(padding: EdgeInsets(top: ThemeTokens.space6, leading: ThemeTokens.space6, bottom: ThemeTokens.space6, trailing: ThemeTokens.space6))
-    public static func overlayBody(_ _pcEnvTheme: ThemeValues) -> PaperclipStylePatch {
-        PaperclipStylePatch(padding: EdgeInsets(top: _pcEnvTheme.space6, leading: _pcEnvTheme.space6, bottom: _pcEnvTheme.space6, trailing: _pcEnvTheme.space6))
-    }
-}
-
 public enum KitTextRole: String, CaseIterable, Equatable, Sendable {
     case body = "body"
     case micro = "micro"
@@ -1170,9 +1121,7 @@ public struct KitText<Content: View>: View {
             content()
         }
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((tone == .danger ? _pcEnvTheme.danger : (tone == .live ? _pcEnvTheme.live : (tone == .warn ? _pcEnvTheme.warn : (tone == .motion ? _pcEnvTheme.motion : (tone == .prop ? _pcEnvTheme.prop : (tone == .accent ? _pcEnvTheme.accent : (tone == .faint ? _pcEnvTheme.inkFaint : (tone == .muted ? _pcEnvTheme.inkMuted : (tone == .secondary ? _pcEnvTheme.inkSecondary : _pcEnvTheme.inkPrimary)))))))))))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 14))
-        .fontWeight(.regular)
-        .lineSpacing(4.9)
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 14, weight: .regular))
         .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
     }
 }
@@ -1192,9 +1141,7 @@ public extension KitText where Content == AnyView {
             overrides: overrides,
             content: {
             AnyView(
-                Group {
-                    Text("Label")
-                }
+                EmptyView()
             )
         }
         )
@@ -1204,6 +1151,72 @@ public extension KitText where Content == AnyView {
 #if DEBUG
 #Preview("KitText") {
     KitText()
+}
+#endif
+
+public struct KitSectionTitleOverrides: Sendable {
+    public var root: PaperclipPartOverride?
+
+    public init(
+        root: PaperclipPartOverride? = nil
+    ) {
+        self.root = root
+    }
+
+    public func merged(with other: KitSectionTitleOverrides?) -> KitSectionTitleOverrides {
+        guard let other else { return self }
+        return KitSectionTitleOverrides(
+            root: PaperclipPartOverride.merge(self.root, with: other.root)
+        )
+    }
+}
+
+public struct KitSectionTitle<Content: View>: View {
+    public var overrides: KitSectionTitleOverrides
+    @Environment(\.themeValues) private var _pcEnvTheme
+    private let content: () -> Content
+
+    public init(
+        overrides: KitSectionTitleOverrides = .init(),
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.overrides = overrides
+        self.content = content
+    }
+
+    private var _pcActiveVariants: Set<String> {
+        return []
+    }
+
+    public var body: some View {
+        HStack(alignment: .center, spacing: CGFloat(0)) {
+            content()
+        }
+        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkMuted))
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 11, weight: .semibold))
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
+    }
+}
+
+public extension KitSectionTitle where Content == AnyView {
+    init(
+        overrides: KitSectionTitleOverrides = .init()
+    ) {
+        let _pcActiveVariants: Set<String> = []
+        self.init(
+            overrides: overrides,
+            content: {
+            AnyView(
+                EmptyView()
+            )
+        }
+        )
+    }
+}
+
+#if DEBUG
+#Preview("KitSectionTitle") {
+    KitSectionTitle()
 }
 #endif
 
@@ -1267,6 +1280,7 @@ public struct KitButton<IconContent: View, Content: View>: View {
     public typealias Shape = KitButtonShape
     public var shape: Shape
     public var overrides: KitButtonOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let icon: () -> IconContent
     private let content: () -> Content
@@ -1296,17 +1310,21 @@ public struct KitButton<IconContent: View, Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
             icon()
             content()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((size == .bar ? EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0) : (size == .md ? EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0) : (size == .xs ? EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0) : EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))))))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((size == .bar ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space5, bottom: CGFloat(0), trailing: _pcEnvTheme.space5) : (size == .md ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space6, bottom: CGFloat(0), trailing: _pcEnvTheme.space6) : (size == .xs ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space4, bottom: CGFloat(0), trailing: _pcEnvTheme.space4) : EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space5, bottom: CGFloat(0), trailing: _pcEnvTheme.space5))))))
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .bar ? CGFloat(28) : (size == .md ? _pcEnvTheme.controlMd : (size == .xs ? _pcEnvTheme.controlXs : _pcEnvTheme.controlSm)))))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((tone == .danger ? _pcEnvTheme.dangerSoft : (tone == .ghost ? Color.clear : (tone == .accent ? _pcEnvTheme.accentSoft : (tone == .solid ? _pcEnvTheme.inkPrimary : _pcEnvTheme.bgWell))))))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((tone == .danger ? _pcEnvTheme.danger : (tone == .ghost ? _pcEnvTheme.inkSecondary : (tone == .accent ? _pcEnvTheme.accent : (tone == .solid ? _pcEnvTheme.inkOnSolid : _pcEnvTheme.inkPrimary))))))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
-        .fontWeight(.medium)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13, weight: .medium))
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? ((shape == .pill ? _pcEnvTheme.radiusPill : (size == .bar ? _pcEnvTheme.radiusPill : (size == .xs ? _pcEnvTheme.radiusSm : _pcEnvTheme.radiusInput))))), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? ((shape == .pill ? _pcEnvTheme.radiusPill : (size == .bar ? _pcEnvTheme.radiusPill : (size == .xs ? _pcEnvTheme.radiusSm : _pcEnvTheme.radiusInput))))), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? ((tone == .danger ? _pcEnvTheme.dangerBorder : (tone == .ghost ? Color.clear : (tone == .accent ? _pcEnvTheme.accentBorder : (tone == .solid ? _pcEnvTheme.inkPrimary : _pcEnvTheme.borderHairline))))), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .color, .fontSize, .border])
     }
 }
 
@@ -1330,9 +1348,7 @@ public extension KitButton where IconContent == AnyView, Content == AnyView {
         },
             content: {
             AnyView(
-                Group {
-                    Text("Action")
-                }
+                EmptyView()
             )
         }
         )
@@ -1392,6 +1408,7 @@ public struct KitIconButton<Content: View>: View {
     public typealias Size = KitIconButtonSize
     public var size: Size
     public var overrides: KitIconButtonOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let content: () -> Content
 
@@ -1415,15 +1432,20 @@ public struct KitIconButton<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
+        ZStack {
             content()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: CGFloat(0), bottom: CGFloat(0), trailing: CGFloat(0))))
         .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .pill ? CGFloat(28) : (size == .xs ? _pcEnvTheme.controlXs : _pcEnvTheme.controlSm))))
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .pill ? CGFloat(28) : (size == .xs ? _pcEnvTheme.controlXs : _pcEnvTheme.controlSm))))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((tone == .solid ? _pcEnvTheme.inkPrimary : (tone == .accent ? _pcEnvTheme.accentSoft : (tone == .active ? _pcEnvTheme.bgWellActive : (tone == .subtle ? _pcEnvTheme.bgWell : Color.clear))))))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((tone == .solid ? _pcEnvTheme.inkOnSolid : (tone == .accent ? _pcEnvTheme.accent : (tone == .active ? _pcEnvTheme.inkPrimary : (tone == .subtle ? _pcEnvTheme.inkSecondary : _pcEnvTheme.inkMuted))))))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .width, .height, .background, .color])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? ((size == .pill ? _pcEnvTheme.radiusPill : (size == .xs ? _pcEnvTheme.radiusXs : _pcEnvTheme.radiusSm)))), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? ((size == .pill ? _pcEnvTheme.radiusPill : (size == .xs ? _pcEnvTheme.radiusXs : _pcEnvTheme.radiusSm)))), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? ((tone == .solid ? _pcEnvTheme.inkPrimary : (tone == .accent ? _pcEnvTheme.accentBorder : (tone == .subtle ? _pcEnvTheme.borderHairline : Color.clear)))), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background, .color, .fontSize, .border])
     }
 }
 
@@ -1440,9 +1462,7 @@ public extension KitIconButton where Content == AnyView {
             overrides: overrides,
             content: {
             AnyView(
-                Group {
-                    IconPlus(size: .sm)
-                }
+                EmptyView()
             )
         }
         )
@@ -1514,16 +1534,17 @@ public struct KitBadge<IconContent: View, Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
             icon()
             content()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space3, bottom: CGFloat(0), trailing: _pcEnvTheme.space3)))
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(18)))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((tone == .danger ? _pcEnvTheme.dangerSoft : (tone == .live ? _pcEnvTheme.liveSoft : (tone == .warn ? _pcEnvTheme.warnSoft : (tone == .motion ? _pcEnvTheme.motionSoft : (tone == .prop ? _pcEnvTheme.propSoft : (tone == .accent ? _pcEnvTheme.accentSoft : _pcEnvTheme.bgWellHover))))))))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((tone == .danger ? _pcEnvTheme.danger : (tone == .live ? _pcEnvTheme.live : (tone == .warn ? _pcEnvTheme.warn : (tone == .motion ? _pcEnvTheme.motion : (tone == .prop ? _pcEnvTheme.prop : (tone == .accent ? _pcEnvTheme.accent : _pcEnvTheme.inkMuted))))))))
-        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 11))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 11, weight: .semibold))
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .color, .fontSize])
     }
 }
 
@@ -1543,9 +1564,7 @@ public extension KitBadge where IconContent == AnyView, Content == AnyView {
         },
             content: {
             AnyView(
-                Group {
-                    Text("Badge")
-                }
+                EmptyView()
             )
         }
         )
@@ -1577,6 +1596,7 @@ public struct KitKbdOverrides: Sendable {
 
 public struct KitKbd<Content: View>: View {
     public var overrides: KitKbdOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let content: () -> Content
 
@@ -1593,16 +1613,20 @@ public struct KitKbd<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
+        HStack(alignment: .center) {
             content()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space2, bottom: CGFloat(0), trailing: _pcEnvTheme.space2)))
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(18)))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWell))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkMuted))
         .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 11))
-        .fontWeight(.medium)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.borderHairline), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .color, .fontSize, .border])
     }
 }
 
@@ -1615,9 +1639,7 @@ public extension KitKbd where Content == AnyView {
             overrides: overrides,
             content: {
             AnyView(
-                Group {
-                    Text("⌘K")
-                }
+                EmptyView()
             )
         }
         )
@@ -1681,13 +1703,14 @@ public struct KitDot: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
+        ZStack {
             EmptyView()
         }
         .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? (CGFloat(6)))
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(6)))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((tone == .muted ? _pcEnvTheme.inkFaint : (tone == .danger ? _pcEnvTheme.danger : (tone == .live ? _pcEnvTheme.live : (tone == .warn ? _pcEnvTheme.warn : (tone == .motion ? _pcEnvTheme.motion : (tone == .prop ? _pcEnvTheme.prop : _pcEnvTheme.accent))))))))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+        .clipShape(Capsule())
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
     }
 }
 
@@ -1731,6 +1754,7 @@ public struct KitSwatch: View {
     }
     public var tone: Tone
     public var overrides: KitSwatchOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
 
     public init(
@@ -1748,13 +1772,18 @@ public struct KitSwatch: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
+        ZStack {
             EmptyView()
         }
         .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? (CGFloat(13)))
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(13)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((tone == .gradient ? Color.clear : (tone == .danger ? _pcEnvTheme.danger : (tone == .live ? _pcEnvTheme.live : (tone == .warn ? _pcEnvTheme.warn : (tone == .prop ? _pcEnvTheme.prop : (tone == .panel ? _pcEnvTheme.bgPanel : _pcEnvTheme.accent))))))))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((tone == .gradient ? _pcEnvTheme.prop : (tone == .danger ? _pcEnvTheme.danger : (tone == .live ? _pcEnvTheme.live : (tone == .warn ? _pcEnvTheme.warn : (tone == .prop ? _pcEnvTheme.prop : (tone == .panel ? _pcEnvTheme.bgPanel : _pcEnvTheme.accent))))))))
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.borderStrong), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background, .border])
     }
 }
 
@@ -1783,6 +1812,7 @@ public struct KitTokenPillOverrides: Sendable {
 
 public struct KitTokenPill<LeadingContent: View, NameContent: View, ValueContent: View>: View {
     public var overrides: KitTokenPillOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let leading: () -> LeadingContent
     private let name: () -> NameContent
@@ -1805,18 +1835,22 @@ public struct KitTokenPill<LeadingContent: View, NameContent: View, ValueContent
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
             leading()
             name()
             value()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space3, bottom: CGFloat(0), trailing: _pcEnvTheme.space3)))
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(20)))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.accentSoft))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.accent))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 12))
-        .fontWeight(.semibold)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 12, weight: .semibold))
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.accentBorder), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .color, .fontSize, .border])
     }
 }
 
@@ -1829,16 +1863,12 @@ public extension KitTokenPill where LeadingContent == AnyView, NameContent == An
             overrides: overrides,
             leading: {
             AnyView(
-                Group {
-                    IconToken(size: .xs)
-                }
+                EmptyView()
             )
         },
             name: {
             AnyView(
-                Group {
-                    Text("space4")
-                }
+                EmptyView()
             )
         },
             value: {
@@ -1853,503 +1883,6 @@ public extension KitTokenPill where LeadingContent == AnyView, NameContent == An
 #if DEBUG
 #Preview("KitTokenPill") {
     KitTokenPill()
-}
-#endif
-
-public struct KitPropPillOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-    }
-
-    public func merged(with other: KitPropPillOverrides?) -> KitPropPillOverrides {
-        guard let other else { return self }
-        return KitPropPillOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root)
-        )
-    }
-}
-
-public struct KitPropPill<LeadingContent: View, NameContent: View>: View {
-    public var overrides: KitPropPillOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let leading: () -> LeadingContent
-    private let name: () -> NameContent
-
-    public init(
-        overrides: KitPropPillOverrides = .init(),
-        @ViewBuilder leading: @escaping () -> LeadingContent,
-        @ViewBuilder name: @escaping () -> NameContent
-    ) {
-        self.overrides = overrides
-        self.leading = leading
-        self.name = name
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-            leading()
-            name()
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(20)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.propSoft))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.prop))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 12))
-        .fontWeight(.semibold)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
-    }
-}
-
-public extension KitPropPill where LeadingContent == AnyView, NameContent == AnyView {
-    init(
-        overrides: KitPropPillOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            overrides: overrides,
-            leading: {
-            AnyView(
-                Group {
-                    IconDiamond(size: .xs)
-                }
-            )
-        },
-            name: {
-            AnyView(
-                Group {
-                    Text("cardGap")
-                }
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitPropPill") {
-    KitPropPill()
-}
-#endif
-
-public struct KitSwitchOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var knob: PaperclipPartOverride?
-    public var checked: Bool?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        knob: PaperclipPartOverride? = nil,
-        checked: Bool? = nil
-    ) {
-        self.root = root
-        self.knob = knob
-        self.checked = checked
-    }
-
-    public func merged(with other: KitSwitchOverrides?) -> KitSwitchOverrides {
-        guard let other else { return self }
-        return KitSwitchOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            knob: PaperclipPartOverride.merge(self.knob, with: other.knob),
-            checked: other.checked ?? self.checked
-        )
-    }
-}
-
-public struct KitSwitch: View {
-    public var checked: Bool
-    public var overrides: KitSwitchOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        checked: Bool = false,
-        overrides: KitSwitchOverrides = .init()
-    ) {
-        self.checked = overrides.checked ?? checked
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        if checked { set.insert("checked") }
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .frame(width: PaperclipStylePatch.resolve(overrides.knob, activeVariants: _pcActiveVariants).width ?? (CGFloat(11)))
-            .frame(height: PaperclipStylePatch.resolve(overrides.knob, activeVariants: _pcActiveVariants).height ?? (CGFloat(11)))
-            .background(PaperclipStylePatch.resolve(overrides.knob, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.thumbFill))
-            .paperclipOverride(overrides.knob, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space1, leading: _pcEnvTheme.space1, bottom: _pcEnvTheme.space1, trailing: _pcEnvTheme.space1)))
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? (CGFloat(30)))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(17)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((checked ? _pcEnvTheme.accent : _pcEnvTheme.bgWellHover)))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .width, .height, .background])
-    }
-}
-
-#if DEBUG
-#Preview("KitSwitch") {
-    KitSwitch()
-}
-#endif
-
-public enum KitCheckboxState: String, CaseIterable, Equatable, Sendable {
-    case unchecked = "unchecked"
-    case checked = "checked"
-    case mixed = "mixed"
-}
-
-public struct KitCheckboxOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var state: KitCheckboxState?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        state: KitCheckboxState? = nil
-    ) {
-        self.root = root
-        self.state = state
-    }
-
-    public func merged(with other: KitCheckboxOverrides?) -> KitCheckboxOverrides {
-        guard let other else { return self }
-        return KitCheckboxOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            state: other.state ?? self.state
-        )
-    }
-}
-
-public struct KitCheckbox<Content: View>: View {
-
-    public typealias State = KitCheckboxState
-    public var state: State
-    public var overrides: KitCheckboxOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let content: () -> Content
-
-    public init(
-        state: State = .unchecked,
-        overrides: KitCheckboxOverrides = .init(),
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.state = overrides.state ?? state
-        self.overrides = overrides
-        self.content = content
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(state.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            content()
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? (CGFloat(14)))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(14)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((state == .mixed ? _pcEnvTheme.accentSoft : (state == .checked ? _pcEnvTheme.accent : _pcEnvTheme.bgWell))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((state == .mixed ? _pcEnvTheme.accent : _pcEnvTheme.inkOnSolid)))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .background, .color])
-    }
-}
-
-public extension KitCheckbox where Content == AnyView {
-    init(
-        state: State = .unchecked,
-        overrides: KitCheckboxOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            state: state,
-            overrides: overrides,
-            content: {
-            AnyView(
-                EmptyView()
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitCheckbox") {
-    KitCheckbox()
-}
-#endif
-
-public struct KitRadioOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var checked: Bool?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        checked: Bool? = nil
-    ) {
-        self.root = root
-        self.checked = checked
-    }
-
-    public func merged(with other: KitRadioOverrides?) -> KitRadioOverrides {
-        guard let other else { return self }
-        return KitRadioOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            checked: other.checked ?? self.checked
-        )
-    }
-}
-
-public struct KitRadio: View {
-    public var checked: Bool
-    public var overrides: KitRadioOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        checked: Bool = false,
-        overrides: KitRadioOverrides = .init()
-    ) {
-        self.checked = overrides.checked ?? checked
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        if checked { set.insert("checked") }
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            EmptyView()
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? (CGFloat(14)))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(14)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((checked ? _pcEnvTheme.bgPanel : _pcEnvTheme.bgWell)))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
-    }
-}
-
-#if DEBUG
-#Preview("KitRadio") {
-    KitRadio()
-}
-#endif
-
-public enum KitSliderFill: String, CaseIterable, Equatable, Sendable {
-    case custom = "custom"
-    case mid = "mid"
-    case low = "low"
-    case high = "high"
-}
-
-public struct KitSliderOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var hit: PaperclipPartOverride?
-    public var track: PaperclipPartOverride?
-    public var sweetBand: PaperclipPartOverride?
-    public var bar: PaperclipPartOverride?
-    public var thumb: PaperclipPartOverride?
-    public var compact: Bool?
-    public var focused: Bool?
-    public var hovered: Bool?
-    public var sweet: Bool?
-    public var fill: KitSliderFill?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        hit: PaperclipPartOverride? = nil,
-        track: PaperclipPartOverride? = nil,
-        sweetBand: PaperclipPartOverride? = nil,
-        bar: PaperclipPartOverride? = nil,
-        thumb: PaperclipPartOverride? = nil,
-        compact: Bool? = nil,
-        focused: Bool? = nil,
-        hovered: Bool? = nil,
-        sweet: Bool? = nil,
-        fill: KitSliderFill? = nil
-    ) {
-        self.root = root
-        self.hit = hit
-        self.track = track
-        self.sweetBand = sweetBand
-        self.bar = bar
-        self.thumb = thumb
-        self.compact = compact
-        self.focused = focused
-        self.hovered = hovered
-        self.sweet = sweet
-        self.fill = fill
-    }
-
-    public func merged(with other: KitSliderOverrides?) -> KitSliderOverrides {
-        guard let other else { return self }
-        return KitSliderOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            hit: PaperclipPartOverride.merge(self.hit, with: other.hit),
-            track: PaperclipPartOverride.merge(self.track, with: other.track),
-            sweetBand: PaperclipPartOverride.merge(self.sweetBand, with: other.sweetBand),
-            bar: PaperclipPartOverride.merge(self.bar, with: other.bar),
-            thumb: PaperclipPartOverride.merge(self.thumb, with: other.thumb),
-            compact: other.compact ?? self.compact,
-            focused: other.focused ?? self.focused,
-            hovered: other.hovered ?? self.hovered,
-            sweet: other.sweet ?? self.sweet,
-            fill: other.fill ?? self.fill
-        )
-    }
-}
-
-public struct KitSlider<InputContent: View, ReadoutContent: View>: View {
-    public var pct: Double
-    public var sweetLeft: Double
-    public var sweetWidth: Double
-
-    public typealias Fill = KitSliderFill
-    public var fill: Fill
-    public var sweet: Bool
-    public var compact: Bool
-    public var hovered: Bool
-    public var focused: Bool
-    public var overrides: KitSliderOverrides
-    @Environment(\.paperclipViewport) private var _pcViewport
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let input: () -> InputContent
-    private let readout: () -> ReadoutContent
-
-    public init(
-        pct: Double = 58,
-        sweetLeft: Double = 0,
-        sweetWidth: Double = 0,
-        fill: Fill = .custom,
-        sweet: Bool = false,
-        compact: Bool = false,
-        hovered: Bool = false,
-        focused: Bool = false,
-        overrides: KitSliderOverrides = .init(),
-        @ViewBuilder input: @escaping () -> InputContent,
-        @ViewBuilder readout: @escaping () -> ReadoutContent
-    ) {
-        self.pct = pct
-        self.sweetLeft = sweetLeft
-        self.sweetWidth = sweetWidth
-        self.fill = overrides.fill ?? fill
-        self.sweet = overrides.sweet ?? sweet
-        self.compact = overrides.compact ?? compact
-        self.hovered = overrides.hovered ?? hovered
-        self.focused = overrides.focused ?? focused
-        self.overrides = overrides
-        self.input = input
-        self.readout = readout
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(fill.rawValue)
-        if sweet { set.insert("sweet") }
-        if compact { set.insert("compact") }
-        if hovered { set.insert("hovered") }
-        if focused { set.insert("focused") }
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    VStack(alignment: .leading) {
-                        EmptyView()
-                    }
-                    .frame(width: PaperclipStylePatch.resolve(overrides.sweetBand, activeVariants: _pcActiveVariants).width ?? (CGFloat(1)))
-                    .background(PaperclipStylePatch.resolve(overrides.sweetBand, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.accentSoft))
-                    .paperclipOverride(overrides.sweetBand, activeVariants: _pcActiveVariants, skip: [.width, .background])
-                    VStack(alignment: .leading) {
-                        EmptyView()
-                    }
-                    .frame(width: PaperclipStylePatch.resolve(overrides.bar, activeVariants: _pcActiveVariants).width ?? ((fill == .high ? CGFloat(82) : (fill == .low ? CGFloat(28) : (fill == .mid ? CGFloat(58) : CGFloat(1))))))
-                    .frame(height: PaperclipStylePatch.resolve(overrides.bar, activeVariants: _pcActiveVariants).height ?? (CGFloat(4)))
-                    .background(PaperclipStylePatch.resolve(overrides.bar, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.accent))
-                    .paperclipOverride(overrides.bar, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
-                    VStack(alignment: .leading) {
-                        EmptyView()
-                    }
-                    .frame(width: PaperclipStylePatch.resolve(overrides.thumb, activeVariants: _pcActiveVariants).width ?? (CGFloat(11)))
-                    .frame(height: PaperclipStylePatch.resolve(overrides.thumb, activeVariants: _pcActiveVariants).height ?? (CGFloat(11)))
-                    .background(PaperclipStylePatch.resolve(overrides.thumb, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.thumbFill))
-                    .paperclipOverride(overrides.thumb, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: PaperclipStylePatch.resolve(overrides.track, activeVariants: _pcActiveVariants).height ?? (CGFloat(4)))
-                .background(PaperclipStylePatch.resolve(overrides.track, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWellHover))
-                .paperclipOverride(overrides.track, activeVariants: _pcActiveVariants, skip: [.height, .background])
-                input()
-            }
-            .padding(PaperclipStylePatch.resolve(overrides.hit, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-            .frame(height: PaperclipStylePatch.resolve(overrides.hit, activeVariants: _pcActiveVariants).height ?? (CGFloat(18)))
-            .paperclipOverride(overrides.hit, activeVariants: _pcActiveVariants, skip: [.padding, .height])
-            readout()
-        }
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants)
-    }
-}
-
-public extension KitSlider where InputContent == AnyView, ReadoutContent == AnyView {
-    init(
-        pct: Double = 58,
-        sweetLeft: Double = 0,
-        sweetWidth: Double = 0,
-        fill: Fill = .custom,
-        sweet: Bool = false,
-        compact: Bool = false,
-        hovered: Bool = false,
-        focused: Bool = false,
-        overrides: KitSliderOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            pct: pct,
-            sweetLeft: sweetLeft,
-            sweetWidth: sweetWidth,
-            fill: fill,
-            sweet: sweet,
-            compact: compact,
-            hovered: hovered,
-            focused: focused,
-            overrides: overrides,
-            input: {
-            AnyView(
-                EmptyView()
-            )
-        },
-            readout: {
-            AnyView(
-                Group {
-                    KitText(role: .mono, tone: .secondary)
-                }
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitSlider") {
-    KitSlider()
 }
 #endif
 
@@ -2377,6 +1910,7 @@ public struct KitSegmentBarOverrides: Sendable {
 public struct KitSegmentBar<Content: View>: View {
     public var full: Bool
     public var overrides: KitSegmentBarOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let content: () -> Content
 
@@ -2397,13 +1931,17 @@ public struct KitSegmentBar<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space1) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space1) {
             content()
         }
         .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space1, leading: _pcEnvTheme.space1, bottom: _pcEnvTheme.space1, trailing: _pcEnvTheme.space1)))
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((full ? CGFloat(100) : 0)))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWell))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .width, .background])
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.borderHairline), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .cornerRadius, .background, .border])
     }
 }
 
@@ -2472,6 +2010,7 @@ public struct KitSegmentItem<IconContent: View, Content: View>: View {
     public typealias Kind = KitSegmentItemKind
     public var kind: Kind
     public var overrides: KitSegmentItemOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let icon: () -> IconContent
     private let content: () -> Content
@@ -2501,17 +2040,21 @@ public struct KitSegmentItem<IconContent: View, Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
             icon()
             content()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((grow ? EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0) : (kind == .docTab ? EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0) : EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((grow ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space2, bottom: CGFloat(0), trailing: _pcEnvTheme.space2) : (kind == .docTab ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space5, bottom: CGFloat(0), trailing: _pcEnvTheme.space5) : EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space4, bottom: CGFloat(0), trailing: _pcEnvTheme.space4)))))
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((kind == .docTab ? _pcEnvTheme.controlSm : _pcEnvTheme.controlXs)))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((active ? _pcEnvTheme.bgPanel : Color.clear)))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((active ? _pcEnvTheme.inkPrimary : _pcEnvTheme.inkMuted)))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
-        .fontWeight(.medium)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13, weight: .medium))
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? ((kind == .docTab ? _pcEnvTheme.radiusSm : _pcEnvTheme.radiusXs))), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? ((kind == .docTab ? _pcEnvTheme.radiusSm : _pcEnvTheme.radiusXs))), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? ((active ? _pcEnvTheme.border : Color.clear)), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .color, .fontSize, .border])
     }
 }
 
@@ -2535,9 +2078,7 @@ public extension KitSegmentItem where IconContent == AnyView, Content == AnyView
         },
             content: {
             AnyView(
-                Group {
-                    Text("Item")
-                }
+                EmptyView()
             )
         }
         )
@@ -2547,164 +2088,6 @@ public extension KitSegmentItem where IconContent == AnyView, Content == AnyView
 #if DEBUG
 #Preview("KitSegmentItem") {
     KitSegmentItem()
-}
-#endif
-
-public struct KitDividerOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-    }
-
-    public func merged(with other: KitDividerOverrides?) -> KitDividerOverrides {
-        guard let other else { return self }
-        return KitDividerOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root)
-        )
-    }
-}
-
-public struct KitDivider: View {
-    public var overrides: KitDividerOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        overrides: KitDividerOverrides = .init()
-    ) {
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            EmptyView()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(1)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.borderHairline))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.height, .background])
-    }
-}
-
-#if DEBUG
-#Preview("KitDivider") {
-    KitDivider()
-}
-#endif
-
-public enum KitChipTone: String, CaseIterable, Equatable, Sendable {
-    case neutral = "neutral"
-    case accent = "accent"
-    case prop = "prop"
-    case motion = "motion"
-    case warn = "warn"
-}
-
-public struct KitChipOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var tone: KitChipTone?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        tone: KitChipTone? = nil
-    ) {
-        self.root = root
-        self.tone = tone
-    }
-
-    public func merged(with other: KitChipOverrides?) -> KitChipOverrides {
-        guard let other else { return self }
-        return KitChipOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            tone: other.tone ?? self.tone
-        )
-    }
-}
-
-public struct KitChip<IconContent: View, DismissContent: View, Content: View>: View {
-
-    public typealias Tone = KitChipTone
-    public var tone: Tone
-    public var overrides: KitChipOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let icon: () -> IconContent
-    private let dismiss: () -> DismissContent
-    private let content: () -> Content
-
-    public init(
-        tone: Tone = .neutral,
-        overrides: KitChipOverrides = .init(),
-        @ViewBuilder icon: @escaping () -> IconContent,
-        @ViewBuilder dismiss: @escaping () -> DismissContent,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.tone = overrides.tone ?? tone
-        self.overrides = overrides
-        self.icon = icon
-        self.dismiss = dismiss
-        self.content = content
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(tone.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-            icon()
-            content()
-            dismiss()
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlXs))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((tone == .warn ? _pcEnvTheme.warnSoft : (tone == .motion ? _pcEnvTheme.motionSoft : (tone == .prop ? _pcEnvTheme.propSoft : (tone == .accent ? _pcEnvTheme.accentSoft : _pcEnvTheme.bgWell))))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((tone == .warn ? _pcEnvTheme.warn : (tone == .motion ? _pcEnvTheme.motion : (tone == .prop ? _pcEnvTheme.prop : (tone == .accent ? _pcEnvTheme.accent : _pcEnvTheme.inkSecondary))))))
-        .fontWeight(.medium)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color])
-    }
-}
-
-public extension KitChip where IconContent == AnyView, DismissContent == AnyView, Content == AnyView {
-    init(
-        tone: Tone = .neutral,
-        overrides: KitChipOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            tone: tone,
-            overrides: overrides,
-            icon: {
-            AnyView(
-                EmptyView()
-            )
-        },
-            dismiss: {
-            AnyView(
-                EmptyView()
-            )
-        },
-            content: {
-            AnyView(
-                Group {
-                    Text("Chip")
-                }
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitChip") {
-    KitChip()
 }
 #endif
 
@@ -2735,6 +2118,7 @@ public struct KitEmptyStateOverrides: Sendable {
 
 public struct KitEmptyState<IconContent: View, TitleContent: View, CaptionContent: View, ActionContent: View>: View {
     public var overrides: KitEmptyStateOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let icon: () -> IconContent
     private let title: () -> TitleContent
@@ -2761,23 +2145,31 @@ public struct KitEmptyState<IconContent: View, TitleContent: View, CaptionConten
 
     public var body: some View {
         VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading) {
+            Spacer()
+            ZStack {
                 icon()
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.glyph, activeVariants: _pcActiveVariants).width ?? (_pcEnvTheme.controlLg))
             .frame(height: PaperclipStylePatch.resolve(overrides.glyph, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlLg))
             .background(PaperclipStylePatch.resolve(overrides.glyph, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWell))
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.glyph, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkMuted))
-            .paperclipOverride(overrides.glyph, activeVariants: _pcActiveVariants, skip: [.width, .height, .background, .color])
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.glyph, activeVariants: _pcActiveVariants).fontSize ?? 16))
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.glyph, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusMd)), style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.glyph, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusMd)), style: .continuous)
+                    .stroke(PaperclipStylePatch.resolve(overrides.glyph, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.borderHairline), lineWidth: PaperclipStylePatch.resolve(overrides.glyph, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+            )
+            .paperclipOverride(overrides.glyph, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background, .color, .fontSize, .border])
             VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
                 title()
                 caption()
             }
             .paperclipOverride(overrides.copy, activeVariants: _pcActiveVariants)
             action()
+            Spacer()
         }
         .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space8, leading: _pcEnvTheme.space8, bottom: _pcEnvTheme.space8, trailing: _pcEnvTheme.space8)))
-        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding])
     }
 }
@@ -2791,23 +2183,17 @@ public extension KitEmptyState where IconContent == AnyView, TitleContent == Any
             overrides: overrides,
             icon: {
             AnyView(
-                Group {
-                    IconFrame(size: .md)
-                }
+                EmptyView()
             )
         },
             title: {
             AnyView(
-                Group {
-                    KitText(role: .body, tone: .primary, weight: .semibold)
-                }
+                EmptyView()
             )
         },
             caption: {
             AnyView(
-                Group {
-                    KitText(role: .caption, tone: .muted)
-                }
+                EmptyView()
             )
         },
             action: {
@@ -2822,94 +2208,6 @@ public extension KitEmptyState where IconContent == AnyView, TitleContent == Any
 #if DEBUG
 #Preview("KitEmptyState") {
     KitEmptyState()
-}
-#endif
-
-public struct KitShellOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-    }
-
-    public func merged(with other: KitShellOverrides?) -> KitShellOverrides {
-        guard let other else { return self }
-        return KitShellOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root)
-        )
-    }
-}
-
-public struct KitShell<LeftContent: View, StageContent: View, RightContent: View>: View {
-    public var overrides: KitShellOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let left: () -> LeftContent
-    private let stage: () -> StageContent
-    private let right: () -> RightContent
-
-    public init(
-        overrides: KitShellOverrides = .init(),
-        @ViewBuilder left: @escaping () -> LeftContent,
-        @ViewBuilder stage: @escaping () -> StageContent,
-        @ViewBuilder right: @escaping () -> RightContent
-    ) {
-        self.overrides = overrides
-        self.left = left
-        self.stage = stage
-        self.right = right
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space6) {
-            left()
-            stage()
-            right()
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space6, leading: _pcEnvTheme.space6, bottom: _pcEnvTheme.space6, trailing: _pcEnvTheme.space6)))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgCanvas))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkPrimary))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 14))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .background, .color, .fontSize])
-    }
-}
-
-public extension KitShell where LeftContent == AnyView, StageContent == AnyView, RightContent == AnyView {
-    init(
-        overrides: KitShellOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            overrides: overrides,
-            left: {
-            AnyView(
-                EmptyView()
-            )
-        },
-            stage: {
-            AnyView(
-                EmptyView()
-            )
-        },
-            right: {
-            AnyView(
-                EmptyView()
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitShell") {
-    KitShell()
 }
 #endif
 
@@ -2945,6 +2243,7 @@ public struct KitPanel<Content: View>: View {
     public typealias Placement = KitPanelPlacement
     public var placement: Placement
     public var overrides: KitPanelOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let content: () -> Content
 
@@ -2965,14 +2264,19 @@ public struct KitPanel<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: CGFloat(0)) {
             content()
         }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((placement == .right ? CGFloat(0) : (placement == .left ? CGFloat(0) : 0))))
+        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((placement == .right ? _pcEnvTheme.rightPanelW : (placement == .left ? _pcEnvTheme.leftPanelW : 0))))
         .frame(maxHeight: .infinity, alignment: .top)
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanel))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkPrimary))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .background, .color])
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusLg)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusLg)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.border), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .cornerRadius, .background, .color, .border])
     }
 }
 
@@ -3046,17 +2350,19 @@ public struct KitPanelHeader<LeftContent: View, RightContent: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
                 left()
             }
             .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants)
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
+            Spacer()
+            HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
                 right()
             }
             .paperclipOverride(overrides.right, activeVariants: _pcActiveVariants)
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space5, bottom: CGFloat(0), trailing: _pcEnvTheme.space5)))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.panelHeadH))
         .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height])
     }
@@ -3144,11 +2450,12 @@ public struct KitTabBar<TrailingContent: View, Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space6) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space6) {
             content()
             trailing()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((spread == .icons ? EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0) : (spread == .even ? EdgeInsets(top: CGFloat(0), leading: CGFloat(0), bottom: CGFloat(0), trailing: CGFloat(0)) : EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((spread == .icons ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space2, bottom: CGFloat(0), trailing: _pcEnvTheme.space2) : (spread == .even ? EdgeInsets(top: CGFloat(0), leading: CGFloat(0), bottom: CGFloat(0), trailing: CGFloat(0)) : EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space5, bottom: CGFloat(0), trailing: _pcEnvTheme.space5)))))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.panelTabH))
         .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height])
     }
@@ -3254,17 +2561,18 @@ public struct KitTab<IconContent: View, Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
+            Spacer()
             icon()
             content()
+            Spacer()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((iconOnly ? EdgeInsets(top: CGFloat(0), leading: CGFloat(0), bottom: CGFloat(0), trailing: CGFloat(0)) : (grow ? EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0) : EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((iconOnly ? EdgeInsets(top: CGFloat(0), leading: CGFloat(0), bottom: CGFloat(0), trailing: CGFloat(0)) : (grow ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space2, bottom: CGFloat(0), trailing: _pcEnvTheme.space2) : EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.panelTabH))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (Color.clear))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((active ? _pcEnvTheme.inkPrimary : (hovered ? _pcEnvTheme.inkSecondary : _pcEnvTheme.inkMuted))))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
-        .fontWeight(.medium)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13, weight: .medium))
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
     }
 }
 
@@ -3341,16 +2649,17 @@ public struct KitPanelFooter<LeftContent: View, RightContent: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
             left()
+            Spacer()
             right()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space5, bottom: CGFloat(0), trailing: _pcEnvTheme.space5)))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.panelFootH))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanelSubtle))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkMuted))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 12))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 12))
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
     }
 }
 
@@ -3421,6 +2730,7 @@ public struct KitVariantScopeBarOverrides: Sendable {
 public struct KitVariantScopeBar<LabelContent: View, TrailingContent: View, Content: View>: View {
     public var scoped: Bool
     public var overrides: KitVariantScopeBarOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let label: () -> LabelContent
     private let trailing: () -> TrailingContent
@@ -3447,31 +2757,37 @@ public struct KitVariantScopeBar<LabelContent: View, TrailingContent: View, Cont
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space4) {
+            HStack(alignment: .center) {
                 label()
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.lbl, activeVariants: _pcActiveVariants).width ?? (_pcEnvTheme.fieldLabelW))
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.lbl, activeVariants: _pcActiveVariants).color ?? ((scoped ? _pcEnvTheme.prop : _pcEnvTheme.inkMuted)))
-            .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.lbl, activeVariants: _pcActiveVariants).fontSize ?? 13))
-            .fontWeight(.medium)
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.lbl, activeVariants: _pcActiveVariants).fontSize ?? 13, weight: .medium))
             .paperclipOverride(overrides.lbl, activeVariants: _pcActiveVariants, skip: [.width, .color, .fontSize])
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-                VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
+                HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
                     content()
                 }
                 .paperclipOverride(overrides.chips, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading, spacing: _pcEnvTheme.space1) {
+                Spacer()
+                HStack(alignment: .center, spacing: _pcEnvTheme.space1) {
                     trailing()
                 }
                 .paperclipOverride(overrides.end, activeVariants: _pcActiveVariants)
             }
-            .padding(PaperclipStylePatch.resolve(overrides.well, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space1, leading: _pcEnvTheme.space2, bottom: _pcEnvTheme.space1, trailing: _pcEnvTheme.space3)))
-            .frame(minHeight: _pcEnvTheme.controlSm)
+            .padding(PaperclipStylePatch.resolve(overrides.well, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space1, leading: _pcEnvTheme.space3, bottom: _pcEnvTheme.space1, trailing: _pcEnvTheme.space3)))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: PaperclipStylePatch.resolve(overrides.well, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlSm))
             .background(PaperclipStylePatch.resolve(overrides.well, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWell))
-            .paperclipOverride(overrides.well, activeVariants: _pcActiveVariants, skip: [.padding, .background])
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.well, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.well, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous)
+                    .stroke(PaperclipStylePatch.resolve(overrides.well, activeVariants: _pcActiveVariants).borderColor ?? ((scoped ? _pcEnvTheme.propBorder : _pcEnvTheme.borderHairline)), lineWidth: PaperclipStylePatch.resolve(overrides.well, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+            )
+            .paperclipOverride(overrides.well, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .border])
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space4, leading: _pcEnvTheme.space6, bottom: _pcEnvTheme.space4, trailing: _pcEnvTheme.space6)))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanelSubtle))
         .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .background])
@@ -3489,23 +2805,17 @@ public extension KitVariantScopeBar where LabelContent == AnyView, TrailingConte
             overrides: overrides,
             label: {
             AnyView(
-                Group {
-                    Text("Variant")
-                }
+                EmptyView()
             )
         },
             trailing: {
             AnyView(
-                Group {
-                    IconChevronDown(size: .xs)
-                }
+                EmptyView()
             )
         },
             content: {
             AnyView(
-                Group {
-                    KitText(role: .caption, tone: .secondary)
-                }
+                EmptyView()
             )
         }
         )
@@ -3550,6 +2860,7 @@ public struct KitFloatingPill<Content: View>: View {
     public typealias Tone = KitFloatingPillTone
     public var tone: Tone
     public var overrides: KitFloatingPillOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let content: () -> Content
 
@@ -3570,14 +2881,19 @@ public struct KitFloatingPill<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
             content()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space3, bottom: CGFloat(0), trailing: _pcEnvTheme.space3)))
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlLg))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPill))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkPrimary))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color])
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? ((tone == .live ? _pcEnvTheme.live : (tone == .accent ? _pcEnvTheme.accentBorder : _pcEnvTheme.border))), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .color, .border])
     }
 }
 
@@ -3602,46 +2918,6 @@ public extension KitFloatingPill where Content == AnyView {
 #if DEBUG
 #Preview("KitFloatingPill") {
     KitFloatingPill()
-}
-#endif
-
-public struct KitTopModeBar: View {
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        
-    ) {
-
-    }
-
-    public var body: some View {
-        KitFloatingPill()
-    }
-}
-
-#if DEBUG
-#Preview("KitTopModeBar") {
-    KitTopModeBar()
-}
-#endif
-
-public struct KitBottomDock: View {
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        
-    ) {
-
-    }
-
-    public var body: some View {
-        KitFloatingPill()
-    }
-}
-
-#if DEBUG
-#Preview("KitBottomDock") {
-    KitBottomDock()
 }
 #endif
 
@@ -3727,24 +3003,26 @@ public struct KitTreeRow<IconContent: View, LabelContent: View, MetaContent: Vie
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
                 icon()
                 label()
             }
             .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants)
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
+            Spacer()
+            HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
                 meta()
             }
             .paperclipOverride(overrides.right, activeVariants: _pcActiveVariants)
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((indent == .d2 ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space9, bottom: CGFloat(0), trailing: _pcEnvTheme.space4) : (indent == .d1 ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space7, bottom: CGFloat(0), trailing: _pcEnvTheme.space4) : EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((indent == .d2 ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space9, bottom: CGFloat(0), trailing: _pcEnvTheme.space4) : (indent == .d1 ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space7, bottom: CGFloat(0), trailing: _pcEnvTheme.space4) : EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space4, bottom: CGFloat(0), trailing: _pcEnvTheme.space4)))))
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlSm))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((state == .selected ? _pcEnvTheme.accentSoft : Color.clear)))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((state == .hidden ? _pcEnvTheme.inkFaint : (state == .selected ? _pcEnvTheme.inkPrimary : _pcEnvTheme.inkSecondary))))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusRow)), style: .continuous))
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .color, .fontSize])
     }
 }
 
@@ -3761,16 +3039,12 @@ public extension KitTreeRow where IconContent == AnyView, LabelContent == AnyVie
             overrides: overrides,
             icon: {
             AnyView(
-                Group {
-                    IconBox(size: .xs)
-                }
+                EmptyView()
             )
         },
             label: {
             AnyView(
-                Group {
-                    Text("Layer")
-                }
+                EmptyView()
             )
         },
             meta: {
@@ -3785,141 +3059,6 @@ public extension KitTreeRow where IconContent == AnyView, LabelContent == AnyVie
 #if DEBUG
 #Preview("KitTreeRow") {
     KitTreeRow()
-}
-#endif
-
-public struct KitDropdownOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-    }
-
-    public func merged(with other: KitDropdownOverrides?) -> KitDropdownOverrides {
-        guard let other else { return self }
-        return KitDropdownOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root)
-        )
-    }
-}
-
-public struct KitDropdown<Content: View>: View {
-    public var overrides: KitDropdownOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let content: () -> Content
-
-    public init(
-        overrides: KitDropdownOverrides = .init(),
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.overrides = overrides
-        self.content = content
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space1) {
-            content()
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space2, leading: _pcEnvTheme.space2, bottom: _pcEnvTheme.space2, trailing: _pcEnvTheme.space2)))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgSidecar))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkPrimary))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .background, .color])
-    }
-}
-
-public extension KitDropdown where Content == AnyView {
-    init(
-        overrides: KitDropdownOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            overrides: overrides,
-            content: {
-            AnyView(
-                EmptyView()
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitDropdown") {
-    KitDropdown()
-}
-#endif
-
-public struct KitMenuLabelOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-    }
-
-    public func merged(with other: KitMenuLabelOverrides?) -> KitMenuLabelOverrides {
-        guard let other else { return self }
-        return KitMenuLabelOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root)
-        )
-    }
-}
-
-public struct KitMenuLabel<Content: View>: View {
-    public var overrides: KitMenuLabelOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let content: () -> Content
-
-    public init(
-        overrides: KitMenuLabelOverrides = .init(),
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.overrides = overrides
-        self.content = content
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            content()
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space3, leading: _pcEnvTheme.space4, bottom: _pcEnvTheme.space1, trailing: _pcEnvTheme.space4)))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding])
-    }
-}
-
-public extension KitMenuLabel where Content == AnyView {
-    init(
-        overrides: KitMenuLabelOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            overrides: overrides,
-            content: {
-            AnyView(
-                Group {
-                    KitText(role: .micro, tone: .faint)
-                }
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitMenuLabel") {
-    KitMenuLabel()
 }
 #endif
 
@@ -3989,25 +3128,26 @@ public struct KitMenuItem<IconContent: View, LabelContent: View, TrailingContent
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
                 icon()
                 label()
             }
             .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants)
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
+            Spacer()
+            HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
                 trailing()
             }
             .paperclipOverride(overrides.right, activeVariants: _pcActiveVariants)
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space4, bottom: CGFloat(0), trailing: _pcEnvTheme.space4)))
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlSm))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((tone == .active ? _pcEnvTheme.accentSoft : Color.clear)))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((tone == .danger ? _pcEnvTheme.danger : (tone == .active ? _pcEnvTheme.inkPrimary : _pcEnvTheme.inkSecondary))))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
-        .multilineTextAlignment(.leading)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusRow)), style: .continuous))
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .color, .fontSize])
     }
 }
 
@@ -4027,9 +3167,7 @@ public extension KitMenuItem where IconContent == AnyView, LabelContent == AnyVi
         },
             label: {
             AnyView(
-                Group {
-                    Text("Menu Item")
-                }
+                EmptyView()
             )
         },
             trailing: {
@@ -4078,6 +3216,7 @@ public struct KitSidecarOverrides: Sendable {
 
 public struct KitSidecar<TitleContent: View, CloseContent: View, FooterContent: View, Content: View>: View {
     public var overrides: KitSidecarOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let title: () -> TitleContent
     private let close: () -> CloseContent
@@ -4103,28 +3242,36 @@ public struct KitSidecar<TitleContent: View, CloseContent: View, FooterContent: 
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+        VStack(alignment: .leading, spacing: CGFloat(0)) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
+                HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
                     title()
                 }
                 .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants)
+                Spacer()
                 close()
             }
-            .padding(PaperclipStylePatch.resolve(overrides.head, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+            .padding(PaperclipStylePatch.resolve(overrides.head, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space5, bottom: CGFloat(0), trailing: _pcEnvTheme.space5)))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: PaperclipStylePatch.resolve(overrides.head, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlLg))
             .paperclipOverride(overrides.head, activeVariants: _pcActiveVariants, skip: [.padding, .height])
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space5) {
+            VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
                 content()
             }
-            .padding(PaperclipStylePatch.resolve(overrides.body, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space6, leading: _pcEnvTheme.space6, bottom: _pcEnvTheme.space6, trailing: _pcEnvTheme.space6)))
+            .padding(PaperclipStylePatch.resolve(overrides.body, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space5, leading: _pcEnvTheme.space5, bottom: _pcEnvTheme.space5, trailing: _pcEnvTheme.space5)))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .paperclipOverride(overrides.body, activeVariants: _pcActiveVariants, skip: [.padding])
             footer()
         }
         .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? (_pcEnvTheme.sidecarW))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgSidecar))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkPrimary))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .background, .color])
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusLg)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusLg)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.border), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .cornerRadius, .background, .color, .border])
     }
 }
 
@@ -4137,16 +3284,12 @@ public extension KitSidecar where TitleContent == AnyView, CloseContent == AnyVi
             overrides: overrides,
             title: {
             AnyView(
-                Group {
-                    KitText(role: .caption, tone: .primary, weight: .semibold)
-                }
+                EmptyView()
             )
         },
             close: {
             AnyView(
-                Group {
-                    KitIconButton(size: .xs)
-                }
+                EmptyView()
             )
         },
             footer: {
@@ -4226,6 +3369,7 @@ public struct KitModal<TitleContent: View, CloseContent: View, FooterLeftContent
     public var size: Size
     public var noFooter: Bool
     public var overrides: KitModalOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let title: () -> TitleContent
     private let close: () -> CloseContent
@@ -4261,38 +3405,47 @@ public struct KitModal<TitleContent: View, CloseContent: View, FooterLeftContent
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+        VStack(alignment: .leading, spacing: CGFloat(0)) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
+                HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
                     title()
                 }
                 .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants)
+                Spacer()
                 close()
             }
-            .padding(PaperclipStylePatch.resolve(overrides.head, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+            .padding(PaperclipStylePatch.resolve(overrides.head, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space6, bottom: CGFloat(0), trailing: _pcEnvTheme.space6)))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: PaperclipStylePatch.resolve(overrides.head, activeVariants: _pcActiveVariants).height ?? (CGFloat(44)))
             .paperclipOverride(overrides.head, activeVariants: _pcActiveVariants, skip: [.padding, .height])
             VStack(alignment: .leading, spacing: _pcEnvTheme.space5) {
                 content()
             }
             .padding(PaperclipStylePatch.resolve(overrides.body, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space6, leading: _pcEnvTheme.space6, bottom: _pcEnvTheme.space6, trailing: _pcEnvTheme.space6)))
-            .frame(minHeight: CGFloat(0))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .paperclipOverride(overrides.body, activeVariants: _pcActiveVariants, skip: [.padding])
-            VStack(alignment: .leading) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
                 footerLeft()
-                VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+                Spacer()
+                HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
                     footerRight()
                 }
                 .paperclipOverride(overrides.right, activeVariants: _pcActiveVariants)
             }
-            .padding(PaperclipStylePatch.resolve(overrides.foot, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+            .padding(PaperclipStylePatch.resolve(overrides.foot, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space5, leading: _pcEnvTheme.space6, bottom: _pcEnvTheme.space5, trailing: _pcEnvTheme.space6)))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(PaperclipStylePatch.resolve(overrides.foot, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanelSubtle))
             .paperclipOverride(overrides.foot, activeVariants: _pcActiveVariants, skip: [.padding, .background])
         }
         .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .lg ? CGFloat(680) : (size == .md ? CGFloat(560) : CGFloat(440)))))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgSidecar))
+        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanel))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkPrimary))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .background, .color])
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusLg)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusLg)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.border), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .cornerRadius, .background, .color, .border])
     }
 }
 
@@ -4309,16 +3462,12 @@ public extension KitModal where TitleContent == AnyView, CloseContent == AnyView
             overrides: overrides,
             title: {
             AnyView(
-                Group {
-                    KitText(role: .body, tone: .primary, weight: .semibold)
-                }
+                EmptyView()
             )
         },
             close: {
             AnyView(
-                Group {
-                    KitIconButton(size: .xs)
-                }
+                EmptyView()
             )
         },
             footerLeft: {
@@ -4409,19 +3558,20 @@ public struct KitBanner<IconContent: View, ActionContent: View, Content: View>: 
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
                 icon()
                 content()
             }
             .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants)
+            Spacer()
             action()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space4, leading: _pcEnvTheme.space5, bottom: _pcEnvTheme.space4, trailing: _pcEnvTheme.space5)))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((tone == .warn ? _pcEnvTheme.warnSoft : (tone == .prop ? _pcEnvTheme.propSoft : (tone == .accent ? _pcEnvTheme.accentSoft : _pcEnvTheme.bgPanelSubtle)))))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((tone == .warn ? _pcEnvTheme.warn : (tone == .prop ? _pcEnvTheme.prop : (tone == .accent ? _pcEnvTheme.accent : _pcEnvTheme.inkSecondary)))))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
         .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .background, .color, .fontSize])
     }
 }
@@ -4447,9 +3597,7 @@ public extension KitBanner where IconContent == AnyView, ActionContent == AnyVie
         },
             content: {
             AnyView(
-                Group {
-                    Text("Notice")
-                }
+                EmptyView()
             )
         }
         )
@@ -4462,6592 +3610,43 @@ public extension KitBanner where IconContent == AnyView, ActionContent == AnyVie
 }
 #endif
 
-public enum KitToastTone: String, CaseIterable, Equatable, Sendable {
-    case neutral = "neutral"
-    case live = "live"
-    case warn = "warn"
-}
-
-public struct KitToastOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var tone: KitToastTone?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        tone: KitToastTone? = nil
-    ) {
-        self.root = root
-        self.tone = tone
-    }
-
-    public func merged(with other: KitToastOverrides?) -> KitToastOverrides {
-        guard let other else { return self }
-        return KitToastOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            tone: other.tone ?? self.tone
-        )
-    }
-}
-
-public struct KitToast<IconContent: View, ActionContent: View, Content: View>: View {
-
-    public typealias Tone = KitToastTone
-    public var tone: Tone
-    public var overrides: KitToastOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let icon: () -> IconContent
-    private let action: () -> ActionContent
-    private let content: () -> Content
-
-    public init(
-        tone: Tone = .neutral,
-        overrides: KitToastOverrides = .init(),
-        @ViewBuilder icon: @escaping () -> IconContent,
-        @ViewBuilder action: @escaping () -> ActionContent,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.tone = overrides.tone ?? tone
-        self.overrides = overrides
-        self.icon = icon
-        self.action = action
-        self.content = content
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(tone.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            icon()
-            content()
-            action()
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlMd))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPill))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkPrimary))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
-        .fontWeight(.medium)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
-    }
-}
-
-public extension KitToast where IconContent == AnyView, ActionContent == AnyView, Content == AnyView {
-    init(
-        tone: Tone = .neutral,
-        overrides: KitToastOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            tone: tone,
-            overrides: overrides,
-            icon: {
-            AnyView(
-                Group {
-                    KitDot(tone: .live)
-                }
-            )
-        },
-            action: {
-            AnyView(
-                EmptyView()
-            )
-        },
-            content: {
-            AnyView(
-                Group {
-                    Text("Saved changes")
-                }
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitToast") {
-    KitToast()
-}
-#endif
-
-public enum KitMatrixCellRole: String, CaseIterable, Equatable, Sendable {
-    case body = "body"
-    case header = "header"
-    case token = "token"
-}
-
-public struct KitMatrixCellOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var role: KitMatrixCellRole?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        role: KitMatrixCellRole? = nil
-    ) {
-        self.root = root
-        self.role = role
-    }
-
-    public func merged(with other: KitMatrixCellOverrides?) -> KitMatrixCellOverrides {
-        guard let other else { return self }
-        return KitMatrixCellOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            role: other.role ?? self.role
-        )
-    }
-}
-
-public struct KitMatrixCell<Content: View>: View {
-
-    public typealias Role = KitMatrixCellRole
-    public var role: Role
-    public var overrides: KitMatrixCellOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let content: () -> Content
-
-    public init(
-        role: Role = .body,
-        overrides: KitMatrixCellOverrides = .init(),
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.role = overrides.role ?? role
-        self.overrides = overrides
-        self.content = content
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(role.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
-            content()
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((role == .header ? _pcEnvTheme.controlSm : _pcEnvTheme.controlMd)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((role == .token ? _pcEnvTheme.bgPanelSubtle : (role == .header ? _pcEnvTheme.bgPanelSubtle : Color.clear))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((role == .token ? _pcEnvTheme.accent : (role == .header ? _pcEnvTheme.inkMuted : _pcEnvTheme.inkPrimary))))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
-    }
-}
-
-public extension KitMatrixCell where Content == AnyView {
-    init(
-        role: Role = .body,
-        overrides: KitMatrixCellOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            role: role,
-            overrides: overrides,
-            content: {
-            AnyView(
-                Group {
-                    Text("Value")
-                }
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitMatrixCell") {
-    KitMatrixCell()
-}
-#endif
-
-public struct KitProjectCardOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var thumb: PaperclipPartOverride?
-    public var foot: PaperclipPartOverride?
-    public var copy: PaperclipPartOverride?
-    public var active: Bool?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        thumb: PaperclipPartOverride? = nil,
-        foot: PaperclipPartOverride? = nil,
-        copy: PaperclipPartOverride? = nil,
-        active: Bool? = nil
-    ) {
-        self.root = root
-        self.thumb = thumb
-        self.foot = foot
-        self.copy = copy
-        self.active = active
-    }
-
-    public func merged(with other: KitProjectCardOverrides?) -> KitProjectCardOverrides {
-        guard let other else { return self }
-        return KitProjectCardOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            thumb: PaperclipPartOverride.merge(self.thumb, with: other.thumb),
-            foot: PaperclipPartOverride.merge(self.foot, with: other.foot),
-            copy: PaperclipPartOverride.merge(self.copy, with: other.copy),
-            active: other.active ?? self.active
-        )
-    }
-}
-
-public struct KitProjectCard<PreviewContent: View, TitleContent: View, MetaContent: View, BadgeContent: View>: View {
-    public var active: Bool
-    public var overrides: KitProjectCardOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let preview: () -> PreviewContent
-    private let title: () -> TitleContent
-    private let meta: () -> MetaContent
-    private let badge: () -> BadgeContent
-
-    public init(
-        active: Bool = false,
-        overrides: KitProjectCardOverrides = .init(),
-        @ViewBuilder preview: @escaping () -> PreviewContent,
-        @ViewBuilder title: @escaping () -> TitleContent,
-        @ViewBuilder meta: @escaping () -> MetaContent,
-        @ViewBuilder badge: @escaping () -> BadgeContent
-    ) {
-        self.active = overrides.active ?? active
-        self.overrides = overrides
-        self.preview = preview
-        self.title = title
-        self.meta = meta
-        self.badge = badge
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        if active { set.insert("active") }
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading) {
-                preview()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: PaperclipStylePatch.resolve(overrides.thumb, activeVariants: _pcActiveVariants).height ?? (CGFloat(112)))
-            .background(PaperclipStylePatch.resolve(overrides.thumb, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanelSubtle))
-            .paperclipOverride(overrides.thumb, activeVariants: _pcActiveVariants, skip: [.height, .background])
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-                VStack(alignment: .leading, spacing: _pcEnvTheme.space1) {
-                    title()
-                    meta()
-                }
-                .paperclipOverride(overrides.copy, activeVariants: _pcActiveVariants)
-                badge()
-            }
-            .paperclipOverride(overrides.foot, activeVariants: _pcActiveVariants)
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space4, leading: _pcEnvTheme.space4, bottom: _pcEnvTheme.space4, trailing: _pcEnvTheme.space4)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((active ? _pcEnvTheme.accentSoft : _pcEnvTheme.bgPanel)))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .background])
-    }
-}
-
-public extension KitProjectCard where PreviewContent == AnyView, TitleContent == AnyView, MetaContent == AnyView, BadgeContent == AnyView {
-    init(
-        active: Bool = false,
-        overrides: KitProjectCardOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            active: active,
-            overrides: overrides,
-            preview: {
-            AnyView(
-                EmptyView()
-            )
-        },
-            title: {
-            AnyView(
-                Group {
-                    KitText(role: .body, tone: .primary, weight: .semibold)
-                }
-            )
-        },
-            meta: {
-            AnyView(
-                Group {
-                    KitText(role: .small, tone: .muted)
-                }
-            )
-        },
-            badge: {
-            AnyView(
-                EmptyView()
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitProjectCard") {
-    KitProjectCard()
-}
-#endif
-
-public struct KitWindowBarOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var left: PaperclipPartOverride?
-    public var right: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        left: PaperclipPartOverride? = nil,
-        right: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-        self.left = left
-        self.right = right
-    }
-
-    public func merged(with other: KitWindowBarOverrides?) -> KitWindowBarOverrides {
-        guard let other else { return self }
-        return KitWindowBarOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            left: PaperclipPartOverride.merge(self.left, with: other.left),
-            right: PaperclipPartOverride.merge(self.right, with: other.right)
-        )
-    }
-}
-
-public struct KitWindowBar<LeftContent: View, RightContent: View>: View {
-    public var overrides: KitWindowBarOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let left: () -> LeftContent
-    private let right: () -> RightContent
-
-    public init(
-        overrides: KitWindowBarOverrides = .init(),
-        @ViewBuilder left: @escaping () -> LeftContent,
-        @ViewBuilder right: @escaping () -> RightContent
-    ) {
-        self.overrides = overrides
-        self.left = left
-        self.right = right
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-                left()
-            }
-            .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants)
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
-                right()
-            }
-            .paperclipOverride(overrides.right, activeVariants: _pcActiveVariants)
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(38)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background])
-    }
-}
-
-public extension KitWindowBar where LeftContent == AnyView, RightContent == AnyView {
-    init(
-        overrides: KitWindowBarOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            overrides: overrides,
-            left: {
-            AnyView(
-                EmptyView()
-            )
-        },
-            right: {
-            AnyView(
-                EmptyView()
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitWindowBar") {
-    KitWindowBar()
-}
-#endif
-
-public struct IconPointerOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p1: PaperclipPartOverride?
-    public var size: IconPointer.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p1: PaperclipPartOverride? = nil,
-        size: IconPointer.Size? = nil
-    ) {
-        self.root = root
-        self.p1 = p1
-        self.size = size
-    }
-
-    public func merged(with other: IconPointerOverrides?) -> IconPointerOverrides {
-        guard let other else { return self }
-        return IconPointerOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p1: PaperclipPartOverride.merge(self.p1, with: other.p1),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPointer: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPointerOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPointerOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p1, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPointer") {
-    IconPointer()
-}
-#endif
-
-public struct IconFrameOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p2: PaperclipPartOverride?
-    public var size: IconFrame.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p2: PaperclipPartOverride? = nil,
-        size: IconFrame.Size? = nil
-    ) {
-        self.root = root
-        self.p2 = p2
-        self.size = size
-    }
-
-    public func merged(with other: IconFrameOverrides?) -> IconFrameOverrides {
-        guard let other else { return self }
-        return IconFrameOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p2: PaperclipPartOverride.merge(self.p2, with: other.p2),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconFrame: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconFrameOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconFrameOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p2, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconFrame") {
-    IconFrame()
-}
-#endif
-
-public struct IconLayersOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p3: PaperclipPartOverride?
-    public var p4: PaperclipPartOverride?
-    public var p5: PaperclipPartOverride?
-    public var p6: PaperclipPartOverride?
-    public var size: IconLayers.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p3: PaperclipPartOverride? = nil,
-        p4: PaperclipPartOverride? = nil,
-        p5: PaperclipPartOverride? = nil,
-        p6: PaperclipPartOverride? = nil,
-        size: IconLayers.Size? = nil
-    ) {
-        self.root = root
-        self.p3 = p3
-        self.p4 = p4
-        self.p5 = p5
-        self.p6 = p6
-        self.size = size
-    }
-
-    public func merged(with other: IconLayersOverrides?) -> IconLayersOverrides {
-        guard let other else { return self }
-        return IconLayersOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p3: PaperclipPartOverride.merge(self.p3, with: other.p3),
-            p4: PaperclipPartOverride.merge(self.p4, with: other.p4),
-            p5: PaperclipPartOverride.merge(self.p5, with: other.p5),
-            p6: PaperclipPartOverride.merge(self.p6, with: other.p6),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconLayers: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconLayersOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconLayersOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p4, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p5, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p6, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p3, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconLayers") {
-    IconLayers()
-}
-#endif
-
-public struct IconComponentOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p7: PaperclipPartOverride?
-    public var size: IconComponent.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p7: PaperclipPartOverride? = nil,
-        size: IconComponent.Size? = nil
-    ) {
-        self.root = root
-        self.p7 = p7
-        self.size = size
-    }
-
-    public func merged(with other: IconComponentOverrides?) -> IconComponentOverrides {
-        guard let other else { return self }
-        return IconComponentOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p7: PaperclipPartOverride.merge(self.p7, with: other.p7),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconComponent: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconComponentOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconComponentOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p7, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconComponent") {
-    IconComponent()
-}
-#endif
-
-public struct IconDiamondOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p8: PaperclipPartOverride?
-    public var size: IconDiamond.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p8: PaperclipPartOverride? = nil,
-        size: IconDiamond.Size? = nil
-    ) {
-        self.root = root
-        self.p8 = p8
-        self.size = size
-    }
-
-    public func merged(with other: IconDiamondOverrides?) -> IconDiamondOverrides {
-        guard let other else { return self }
-        return IconDiamondOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p8: PaperclipPartOverride.merge(self.p8, with: other.p8),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconDiamond: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconDiamondOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconDiamondOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p8, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconDiamond") {
-    IconDiamond()
-}
-#endif
-
-public struct IconSlotOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p9: PaperclipPartOverride?
-    public var p10: PaperclipPartOverride?
-    public var p11: PaperclipPartOverride?
-    public var size: IconSlot.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p9: PaperclipPartOverride? = nil,
-        p10: PaperclipPartOverride? = nil,
-        p11: PaperclipPartOverride? = nil,
-        size: IconSlot.Size? = nil
-    ) {
-        self.root = root
-        self.p9 = p9
-        self.p10 = p10
-        self.p11 = p11
-        self.size = size
-    }
-
-    public func merged(with other: IconSlotOverrides?) -> IconSlotOverrides {
-        guard let other else { return self }
-        return IconSlotOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p9: PaperclipPartOverride.merge(self.p9, with: other.p9),
-            p10: PaperclipPartOverride.merge(self.p10, with: other.p10),
-            p11: PaperclipPartOverride.merge(self.p11, with: other.p11),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconSlot: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconSlotOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconSlotOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p10, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p11, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p9, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconSlot") {
-    IconSlot()
-}
-#endif
-
-public struct IconBoxOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p12: PaperclipPartOverride?
-    public var size: IconBox.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p12: PaperclipPartOverride? = nil,
-        size: IconBox.Size? = nil
-    ) {
-        self.root = root
-        self.p12 = p12
-        self.size = size
-    }
-
-    public func merged(with other: IconBoxOverrides?) -> IconBoxOverrides {
-        guard let other else { return self }
-        return IconBoxOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p12: PaperclipPartOverride.merge(self.p12, with: other.p12),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconBox: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconBoxOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconBoxOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p12, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconBox") {
-    IconBox()
-}
-#endif
-
-public struct IconTypeOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p13: PaperclipPartOverride?
-    public var size: IconType.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p13: PaperclipPartOverride? = nil,
-        size: IconType.Size? = nil
-    ) {
-        self.root = root
-        self.p13 = p13
-        self.size = size
-    }
-
-    public func merged(with other: IconTypeOverrides?) -> IconTypeOverrides {
-        guard let other else { return self }
-        return IconTypeOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p13: PaperclipPartOverride.merge(self.p13, with: other.p13),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconType: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconTypeOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconTypeOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p13, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconType") {
-    IconType()
-}
-#endif
-
-public struct IconFolderOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p14: PaperclipPartOverride?
-    public var size: IconFolder.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p14: PaperclipPartOverride? = nil,
-        size: IconFolder.Size? = nil
-    ) {
-        self.root = root
-        self.p14 = p14
-        self.size = size
-    }
-
-    public func merged(with other: IconFolderOverrides?) -> IconFolderOverrides {
-        guard let other else { return self }
-        return IconFolderOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p14: PaperclipPartOverride.merge(self.p14, with: other.p14),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconFolder: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconFolderOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconFolderOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p14, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconFolder") {
-    IconFolder()
-}
-#endif
-
-public struct IconFolderOpenOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p15: PaperclipPartOverride?
-    public var size: IconFolderOpen.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p15: PaperclipPartOverride? = nil,
-        size: IconFolderOpen.Size? = nil
-    ) {
-        self.root = root
-        self.p15 = p15
-        self.size = size
-    }
-
-    public func merged(with other: IconFolderOpenOverrides?) -> IconFolderOpenOverrides {
-        guard let other else { return self }
-        return IconFolderOpenOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p15: PaperclipPartOverride.merge(self.p15, with: other.p15),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconFolderOpen: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconFolderOpenOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconFolderOpenOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p15, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconFolderOpen") {
-    IconFolderOpen()
-}
-#endif
-
-public struct IconFileOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p16: PaperclipPartOverride?
-    public var p17: PaperclipPartOverride?
-    public var p18: PaperclipPartOverride?
-    public var size: IconFile.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p16: PaperclipPartOverride? = nil,
-        p17: PaperclipPartOverride? = nil,
-        p18: PaperclipPartOverride? = nil,
-        size: IconFile.Size? = nil
-    ) {
-        self.root = root
-        self.p16 = p16
-        self.p17 = p17
-        self.p18 = p18
-        self.size = size
-    }
-
-    public func merged(with other: IconFileOverrides?) -> IconFileOverrides {
-        guard let other else { return self }
-        return IconFileOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p16: PaperclipPartOverride.merge(self.p16, with: other.p16),
-            p17: PaperclipPartOverride.merge(self.p17, with: other.p17),
-            p18: PaperclipPartOverride.merge(self.p18, with: other.p18),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconFile: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconFileOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconFileOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p17, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p18, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p16, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconFile") {
-    IconFile()
-}
-#endif
-
-public struct IconSparklesOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p19: PaperclipPartOverride?
-    public var p20: PaperclipPartOverride?
-    public var p21: PaperclipPartOverride?
-    public var size: IconSparkles.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p19: PaperclipPartOverride? = nil,
-        p20: PaperclipPartOverride? = nil,
-        p21: PaperclipPartOverride? = nil,
-        size: IconSparkles.Size? = nil
-    ) {
-        self.root = root
-        self.p19 = p19
-        self.p20 = p20
-        self.p21 = p21
-        self.size = size
-    }
-
-    public func merged(with other: IconSparklesOverrides?) -> IconSparklesOverrides {
-        guard let other else { return self }
-        return IconSparklesOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p19: PaperclipPartOverride.merge(self.p19, with: other.p19),
-            p20: PaperclipPartOverride.merge(self.p20, with: other.p20),
-            p21: PaperclipPartOverride.merge(self.p21, with: other.p21),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconSparkles: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconSparklesOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconSparklesOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p20, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p21, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p19, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconSparkles") {
-    IconSparkles()
-}
-#endif
-
-public struct IconPencilOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p22: PaperclipPartOverride?
-    public var size: IconPencil.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p22: PaperclipPartOverride? = nil,
-        size: IconPencil.Size? = nil
-    ) {
-        self.root = root
-        self.p22 = p22
-        self.size = size
-    }
-
-    public func merged(with other: IconPencilOverrides?) -> IconPencilOverrides {
-        guard let other else { return self }
-        return IconPencilOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p22: PaperclipPartOverride.merge(self.p22, with: other.p22),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPencil: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPencilOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPencilOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p22, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPencil") {
-    IconPencil()
-}
-#endif
-
-public struct IconCommentOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p23: PaperclipPartOverride?
-    public var size: IconComment.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p23: PaperclipPartOverride? = nil,
-        size: IconComment.Size? = nil
-    ) {
-        self.root = root
-        self.p23 = p23
-        self.size = size
-    }
-
-    public func merged(with other: IconCommentOverrides?) -> IconCommentOverrides {
-        guard let other else { return self }
-        return IconCommentOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p23: PaperclipPartOverride.merge(self.p23, with: other.p23),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconComment: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconCommentOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconCommentOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p23, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconComment") {
-    IconComment()
-}
-#endif
-
-public struct IconPlayOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p24: PaperclipPartOverride?
-    public var size: IconPlay.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p24: PaperclipPartOverride? = nil,
-        size: IconPlay.Size? = nil
-    ) {
-        self.root = root
-        self.p24 = p24
-        self.size = size
-    }
-
-    public func merged(with other: IconPlayOverrides?) -> IconPlayOverrides {
-        guard let other else { return self }
-        return IconPlayOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p24: PaperclipPartOverride.merge(self.p24, with: other.p24),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPlay: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPlayOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPlayOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p24, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPlay") {
-    IconPlay()
-}
-#endif
-
-public struct IconHistoryOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p25: PaperclipPartOverride?
-    public var p26: PaperclipPartOverride?
-    public var p27: PaperclipPartOverride?
-    public var size: IconHistory.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p25: PaperclipPartOverride? = nil,
-        p26: PaperclipPartOverride? = nil,
-        p27: PaperclipPartOverride? = nil,
-        size: IconHistory.Size? = nil
-    ) {
-        self.root = root
-        self.p25 = p25
-        self.p26 = p26
-        self.p27 = p27
-        self.size = size
-    }
-
-    public func merged(with other: IconHistoryOverrides?) -> IconHistoryOverrides {
-        guard let other else { return self }
-        return IconHistoryOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p25: PaperclipPartOverride.merge(self.p25, with: other.p25),
-            p26: PaperclipPartOverride.merge(self.p26, with: other.p26),
-            p27: PaperclipPartOverride.merge(self.p27, with: other.p27),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconHistory: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconHistoryOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconHistoryOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p26, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p27, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p25, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconHistory") {
-    IconHistory()
-}
-#endif
-
-public struct IconCodeOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p28: PaperclipPartOverride?
-    public var size: IconCode.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p28: PaperclipPartOverride? = nil,
-        size: IconCode.Size? = nil
-    ) {
-        self.root = root
-        self.p28 = p28
-        self.size = size
-    }
-
-    public func merged(with other: IconCodeOverrides?) -> IconCodeOverrides {
-        guard let other else { return self }
-        return IconCodeOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p28: PaperclipPartOverride.merge(self.p28, with: other.p28),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconCode: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconCodeOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconCodeOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p28, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconCode") {
-    IconCode()
-}
-#endif
-
-public struct IconSearchOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p29: PaperclipPartOverride?
-    public var p30: PaperclipPartOverride?
-    public var p31: PaperclipPartOverride?
-    public var size: IconSearch.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p29: PaperclipPartOverride? = nil,
-        p30: PaperclipPartOverride? = nil,
-        p31: PaperclipPartOverride? = nil,
-        size: IconSearch.Size? = nil
-    ) {
-        self.root = root
-        self.p29 = p29
-        self.p30 = p30
-        self.p31 = p31
-        self.size = size
-    }
-
-    public func merged(with other: IconSearchOverrides?) -> IconSearchOverrides {
-        guard let other else { return self }
-        return IconSearchOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p29: PaperclipPartOverride.merge(self.p29, with: other.p29),
-            p30: PaperclipPartOverride.merge(self.p30, with: other.p30),
-            p31: PaperclipPartOverride.merge(self.p31, with: other.p31),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconSearch: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconSearchOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconSearchOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p30, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p31, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p29, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconSearch") {
-    IconSearch()
-}
-#endif
-
-public struct IconEyeOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p32: PaperclipPartOverride?
-    public var p33: PaperclipPartOverride?
-    public var p34: PaperclipPartOverride?
-    public var size: IconEye.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p32: PaperclipPartOverride? = nil,
-        p33: PaperclipPartOverride? = nil,
-        p34: PaperclipPartOverride? = nil,
-        size: IconEye.Size? = nil
-    ) {
-        self.root = root
-        self.p32 = p32
-        self.p33 = p33
-        self.p34 = p34
-        self.size = size
-    }
-
-    public func merged(with other: IconEyeOverrides?) -> IconEyeOverrides {
-        guard let other else { return self }
-        return IconEyeOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p32: PaperclipPartOverride.merge(self.p32, with: other.p32),
-            p33: PaperclipPartOverride.merge(self.p33, with: other.p33),
-            p34: PaperclipPartOverride.merge(self.p34, with: other.p34),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconEye: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconEyeOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconEyeOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p33, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p34, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p32, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconEye") {
-    IconEye()
-}
-#endif
-
-public struct IconLockOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p35: PaperclipPartOverride?
-    public var p36: PaperclipPartOverride?
-    public var p37: PaperclipPartOverride?
-    public var size: IconLock.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p35: PaperclipPartOverride? = nil,
-        p36: PaperclipPartOverride? = nil,
-        p37: PaperclipPartOverride? = nil,
-        size: IconLock.Size? = nil
-    ) {
-        self.root = root
-        self.p35 = p35
-        self.p36 = p36
-        self.p37 = p37
-        self.size = size
-    }
-
-    public func merged(with other: IconLockOverrides?) -> IconLockOverrides {
-        guard let other else { return self }
-        return IconLockOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p35: PaperclipPartOverride.merge(self.p35, with: other.p35),
-            p36: PaperclipPartOverride.merge(self.p36, with: other.p36),
-            p37: PaperclipPartOverride.merge(self.p37, with: other.p37),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconLock: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconLockOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconLockOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p36, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p37, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p35, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconLock") {
-    IconLock()
-}
-#endif
-
-public struct IconPanelLeftOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p38: PaperclipPartOverride?
-    public var p39: PaperclipPartOverride?
-    public var p40: PaperclipPartOverride?
-    public var size: IconPanelLeft.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p38: PaperclipPartOverride? = nil,
-        p39: PaperclipPartOverride? = nil,
-        p40: PaperclipPartOverride? = nil,
-        size: IconPanelLeft.Size? = nil
-    ) {
-        self.root = root
-        self.p38 = p38
-        self.p39 = p39
-        self.p40 = p40
-        self.size = size
-    }
-
-    public func merged(with other: IconPanelLeftOverrides?) -> IconPanelLeftOverrides {
-        guard let other else { return self }
-        return IconPanelLeftOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p38: PaperclipPartOverride.merge(self.p38, with: other.p38),
-            p39: PaperclipPartOverride.merge(self.p39, with: other.p39),
-            p40: PaperclipPartOverride.merge(self.p40, with: other.p40),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPanelLeft: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPanelLeftOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPanelLeftOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p39, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p40, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p38, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPanelLeft") {
-    IconPanelLeft()
-}
-#endif
-
-public struct IconPanelRightOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p41: PaperclipPartOverride?
-    public var p42: PaperclipPartOverride?
-    public var p43: PaperclipPartOverride?
-    public var size: IconPanelRight.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p41: PaperclipPartOverride? = nil,
-        p42: PaperclipPartOverride? = nil,
-        p43: PaperclipPartOverride? = nil,
-        size: IconPanelRight.Size? = nil
-    ) {
-        self.root = root
-        self.p41 = p41
-        self.p42 = p42
-        self.p43 = p43
-        self.size = size
-    }
-
-    public func merged(with other: IconPanelRightOverrides?) -> IconPanelRightOverrides {
-        guard let other else { return self }
-        return IconPanelRightOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p41: PaperclipPartOverride.merge(self.p41, with: other.p41),
-            p42: PaperclipPartOverride.merge(self.p42, with: other.p42),
-            p43: PaperclipPartOverride.merge(self.p43, with: other.p43),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPanelRight: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPanelRightOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPanelRightOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p42, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p43, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.p41, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPanelRight") {
-    IconPanelRight()
-}
-#endif
-
-public struct IconPlusOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p44: PaperclipPartOverride?
-    public var size: IconPlus.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p44: PaperclipPartOverride? = nil,
-        size: IconPlus.Size? = nil
-    ) {
-        self.root = root
-        self.p44 = p44
-        self.size = size
-    }
-
-    public func merged(with other: IconPlusOverrides?) -> IconPlusOverrides {
-        guard let other else { return self }
-        return IconPlusOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p44: PaperclipPartOverride.merge(self.p44, with: other.p44),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPlus: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPlusOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPlusOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p44, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPlus") {
-    IconPlus()
-}
-#endif
-
-public struct IconMinusOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p45: PaperclipPartOverride?
-    public var size: IconMinus.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p45: PaperclipPartOverride? = nil,
-        size: IconMinus.Size? = nil
-    ) {
-        self.root = root
-        self.p45 = p45
-        self.size = size
-    }
-
-    public func merged(with other: IconMinusOverrides?) -> IconMinusOverrides {
-        guard let other else { return self }
-        return IconMinusOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p45: PaperclipPartOverride.merge(self.p45, with: other.p45),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconMinus: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconMinusOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconMinusOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p45, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconMinus") {
-    IconMinus()
-}
-#endif
-
-public struct IconCloseOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p46: PaperclipPartOverride?
-    public var size: IconClose.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p46: PaperclipPartOverride? = nil,
-        size: IconClose.Size? = nil
-    ) {
-        self.root = root
-        self.p46 = p46
-        self.size = size
-    }
-
-    public func merged(with other: IconCloseOverrides?) -> IconCloseOverrides {
-        guard let other else { return self }
-        return IconCloseOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p46: PaperclipPartOverride.merge(self.p46, with: other.p46),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconClose: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconCloseOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconCloseOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p46, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconClose") {
-    IconClose()
-}
-#endif
-
-public struct IconCheckOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p47: PaperclipPartOverride?
-    public var size: IconCheck.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p47: PaperclipPartOverride? = nil,
-        size: IconCheck.Size? = nil
-    ) {
-        self.root = root
-        self.p47 = p47
-        self.size = size
-    }
-
-    public func merged(with other: IconCheckOverrides?) -> IconCheckOverrides {
-        guard let other else { return self }
-        return IconCheckOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p47: PaperclipPartOverride.merge(self.p47, with: other.p47),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconCheck: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconCheckOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconCheckOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p47, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconCheck") {
-    IconCheck()
-}
-#endif
-
-public struct IconChevronDownOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p48: PaperclipPartOverride?
-    public var size: IconChevronDown.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p48: PaperclipPartOverride? = nil,
-        size: IconChevronDown.Size? = nil
-    ) {
-        self.root = root
-        self.p48 = p48
-        self.size = size
-    }
-
-    public func merged(with other: IconChevronDownOverrides?) -> IconChevronDownOverrides {
-        guard let other else { return self }
-        return IconChevronDownOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p48: PaperclipPartOverride.merge(self.p48, with: other.p48),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconChevronDown: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconChevronDownOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconChevronDownOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p48, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconChevronDown") {
-    IconChevronDown()
-}
-#endif
-
-public struct IconChevronRightOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p49: PaperclipPartOverride?
-    public var size: IconChevronRight.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p49: PaperclipPartOverride? = nil,
-        size: IconChevronRight.Size? = nil
-    ) {
-        self.root = root
-        self.p49 = p49
-        self.size = size
-    }
-
-    public func merged(with other: IconChevronRightOverrides?) -> IconChevronRightOverrides {
-        guard let other else { return self }
-        return IconChevronRightOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p49: PaperclipPartOverride.merge(self.p49, with: other.p49),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconChevronRight: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconChevronRightOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconChevronRightOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p49, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconChevronRight") {
-    IconChevronRight()
-}
-#endif
-
-public struct IconChevronLeftOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p50: PaperclipPartOverride?
-    public var size: IconChevronLeft.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p50: PaperclipPartOverride? = nil,
-        size: IconChevronLeft.Size? = nil
-    ) {
-        self.root = root
-        self.p50 = p50
-        self.size = size
-    }
-
-    public func merged(with other: IconChevronLeftOverrides?) -> IconChevronLeftOverrides {
-        guard let other else { return self }
-        return IconChevronLeftOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p50: PaperclipPartOverride.merge(self.p50, with: other.p50),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconChevronLeft: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconChevronLeftOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconChevronLeftOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p50, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconChevronLeft") {
-    IconChevronLeft()
-}
-#endif
-
-public struct IconArrowLeftOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p51: PaperclipPartOverride?
-    public var size: IconArrowLeft.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p51: PaperclipPartOverride? = nil,
-        size: IconArrowLeft.Size? = nil
-    ) {
-        self.root = root
-        self.p51 = p51
-        self.size = size
-    }
-
-    public func merged(with other: IconArrowLeftOverrides?) -> IconArrowLeftOverrides {
-        guard let other else { return self }
-        return IconArrowLeftOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p51: PaperclipPartOverride.merge(self.p51, with: other.p51),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconArrowLeft: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconArrowLeftOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconArrowLeftOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p51, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconArrowLeft") {
-    IconArrowLeft()
-}
-#endif
-
-public struct IconExportOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g52: PaperclipPartOverride?
-    public var p52: PaperclipPartOverride?
-    public var p53: PaperclipPartOverride?
-    public var p54: PaperclipPartOverride?
-    public var size: IconExport.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g52: PaperclipPartOverride? = nil,
-        p52: PaperclipPartOverride? = nil,
-        p53: PaperclipPartOverride? = nil,
-        p54: PaperclipPartOverride? = nil,
-        size: IconExport.Size? = nil
-    ) {
-        self.root = root
-        self.g52 = g52
-        self.p52 = p52
-        self.p53 = p53
-        self.p54 = p54
-        self.size = size
-    }
-
-    public func merged(with other: IconExportOverrides?) -> IconExportOverrides {
-        guard let other else { return self }
-        return IconExportOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g52: PaperclipPartOverride.merge(self.g52, with: other.g52),
-            p52: PaperclipPartOverride.merge(self.p52, with: other.p52),
-            p53: PaperclipPartOverride.merge(self.p53, with: other.p53),
-            p54: PaperclipPartOverride.merge(self.p54, with: other.p54),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconExport: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconExportOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconExportOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p52, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p53, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p54, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g52, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconExport") {
-    IconExport()
-}
-#endif
-
-public struct IconShareOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g55: PaperclipPartOverride?
-    public var p55: PaperclipPartOverride?
-    public var c56: PaperclipPartOverride?
-    public var p57: PaperclipPartOverride?
-    public var p58: PaperclipPartOverride?
-    public var size: IconShare.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g55: PaperclipPartOverride? = nil,
-        p55: PaperclipPartOverride? = nil,
-        c56: PaperclipPartOverride? = nil,
-        p57: PaperclipPartOverride? = nil,
-        p58: PaperclipPartOverride? = nil,
-        size: IconShare.Size? = nil
-    ) {
-        self.root = root
-        self.g55 = g55
-        self.p55 = p55
-        self.c56 = c56
-        self.p57 = p57
-        self.p58 = p58
-        self.size = size
-    }
-
-    public func merged(with other: IconShareOverrides?) -> IconShareOverrides {
-        guard let other else { return self }
-        return IconShareOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g55: PaperclipPartOverride.merge(self.g55, with: other.g55),
-            p55: PaperclipPartOverride.merge(self.p55, with: other.p55),
-            c56: PaperclipPartOverride.merge(self.c56, with: other.c56),
-            p57: PaperclipPartOverride.merge(self.p57, with: other.p57),
-            p58: PaperclipPartOverride.merge(self.p58, with: other.p58),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconShare: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconShareOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconShareOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p55, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c56, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p57, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p58, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g55, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconShare") {
-    IconShare()
-}
-#endif
-
-public struct IconSendOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g59: PaperclipPartOverride?
-    public var p59: PaperclipPartOverride?
-    public var p60: PaperclipPartOverride?
-    public var size: IconSend.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g59: PaperclipPartOverride? = nil,
-        p59: PaperclipPartOverride? = nil,
-        p60: PaperclipPartOverride? = nil,
-        size: IconSend.Size? = nil
-    ) {
-        self.root = root
-        self.g59 = g59
-        self.p59 = p59
-        self.p60 = p60
-        self.size = size
-    }
-
-    public func merged(with other: IconSendOverrides?) -> IconSendOverrides {
-        guard let other else { return self }
-        return IconSendOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g59: PaperclipPartOverride.merge(self.g59, with: other.g59),
-            p59: PaperclipPartOverride.merge(self.p59, with: other.p59),
-            p60: PaperclipPartOverride.merge(self.p60, with: other.p60),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconSend: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconSendOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconSendOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p59, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p60, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g59, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconSend") {
-    IconSend()
-}
-#endif
-
-public struct IconFolderPlusOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g61: PaperclipPartOverride?
-    public var p61: PaperclipPartOverride?
-    public var p62: PaperclipPartOverride?
-    public var p63: PaperclipPartOverride?
-    public var size: IconFolderPlus.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g61: PaperclipPartOverride? = nil,
-        p61: PaperclipPartOverride? = nil,
-        p62: PaperclipPartOverride? = nil,
-        p63: PaperclipPartOverride? = nil,
-        size: IconFolderPlus.Size? = nil
-    ) {
-        self.root = root
-        self.g61 = g61
-        self.p61 = p61
-        self.p62 = p62
-        self.p63 = p63
-        self.size = size
-    }
-
-    public func merged(with other: IconFolderPlusOverrides?) -> IconFolderPlusOverrides {
-        guard let other else { return self }
-        return IconFolderPlusOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g61: PaperclipPartOverride.merge(self.g61, with: other.g61),
-            p61: PaperclipPartOverride.merge(self.p61, with: other.p61),
-            p62: PaperclipPartOverride.merge(self.p62, with: other.p62),
-            p63: PaperclipPartOverride.merge(self.p63, with: other.p63),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconFolderPlus: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconFolderPlusOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconFolderPlusOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p61, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p62, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p63, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g61, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconFolderPlus") {
-    IconFolderPlus()
-}
-#endif
-
-public struct IconFilePlusOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g64: PaperclipPartOverride?
-    public var p64: PaperclipPartOverride?
-    public var p65: PaperclipPartOverride?
-    public var p66: PaperclipPartOverride?
-    public var p67: PaperclipPartOverride?
-    public var size: IconFilePlus.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g64: PaperclipPartOverride? = nil,
-        p64: PaperclipPartOverride? = nil,
-        p65: PaperclipPartOverride? = nil,
-        p66: PaperclipPartOverride? = nil,
-        p67: PaperclipPartOverride? = nil,
-        size: IconFilePlus.Size? = nil
-    ) {
-        self.root = root
-        self.g64 = g64
-        self.p64 = p64
-        self.p65 = p65
-        self.p66 = p66
-        self.p67 = p67
-        self.size = size
-    }
-
-    public func merged(with other: IconFilePlusOverrides?) -> IconFilePlusOverrides {
-        guard let other else { return self }
-        return IconFilePlusOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g64: PaperclipPartOverride.merge(self.g64, with: other.g64),
-            p64: PaperclipPartOverride.merge(self.p64, with: other.p64),
-            p65: PaperclipPartOverride.merge(self.p65, with: other.p65),
-            p66: PaperclipPartOverride.merge(self.p66, with: other.p66),
-            p67: PaperclipPartOverride.merge(self.p67, with: other.p67),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconFilePlus: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconFilePlusOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconFilePlusOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p64, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p65, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p66, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p67, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g64, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconFilePlus") {
-    IconFilePlus()
-}
-#endif
-
-public struct IconUndoOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g68: PaperclipPartOverride?
-    public var p68: PaperclipPartOverride?
-    public var p69: PaperclipPartOverride?
-    public var size: IconUndo.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g68: PaperclipPartOverride? = nil,
-        p68: PaperclipPartOverride? = nil,
-        p69: PaperclipPartOverride? = nil,
-        size: IconUndo.Size? = nil
-    ) {
-        self.root = root
-        self.g68 = g68
-        self.p68 = p68
-        self.p69 = p69
-        self.size = size
-    }
-
-    public func merged(with other: IconUndoOverrides?) -> IconUndoOverrides {
-        guard let other else { return self }
-        return IconUndoOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g68: PaperclipPartOverride.merge(self.g68, with: other.g68),
-            p68: PaperclipPartOverride.merge(self.p68, with: other.p68),
-            p69: PaperclipPartOverride.merge(self.p69, with: other.p69),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconUndo: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconUndoOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconUndoOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p68, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p69, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g68, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconUndo") {
-    IconUndo()
-}
-#endif
-
-public struct IconRedoOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g70: PaperclipPartOverride?
-    public var p70: PaperclipPartOverride?
-    public var p71: PaperclipPartOverride?
-    public var size: IconRedo.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g70: PaperclipPartOverride? = nil,
-        p70: PaperclipPartOverride? = nil,
-        p71: PaperclipPartOverride? = nil,
-        size: IconRedo.Size? = nil
-    ) {
-        self.root = root
-        self.g70 = g70
-        self.p70 = p70
-        self.p71 = p71
-        self.size = size
-    }
-
-    public func merged(with other: IconRedoOverrides?) -> IconRedoOverrides {
-        guard let other else { return self }
-        return IconRedoOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g70: PaperclipPartOverride.merge(self.g70, with: other.g70),
-            p70: PaperclipPartOverride.merge(self.p70, with: other.p70),
-            p71: PaperclipPartOverride.merge(self.p71, with: other.p71),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconRedo: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconRedoOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconRedoOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p70, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p71, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g70, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconRedo") {
-    IconRedo()
-}
-#endif
-
-public struct IconSunOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g72: PaperclipPartOverride?
-    public var c72: PaperclipPartOverride?
-    public var p73: PaperclipPartOverride?
-    public var size: IconSun.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g72: PaperclipPartOverride? = nil,
-        c72: PaperclipPartOverride? = nil,
-        p73: PaperclipPartOverride? = nil,
-        size: IconSun.Size? = nil
-    ) {
-        self.root = root
-        self.g72 = g72
-        self.c72 = c72
-        self.p73 = p73
-        self.size = size
-    }
-
-    public func merged(with other: IconSunOverrides?) -> IconSunOverrides {
-        guard let other else { return self }
-        return IconSunOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g72: PaperclipPartOverride.merge(self.g72, with: other.g72),
-            c72: PaperclipPartOverride.merge(self.c72, with: other.c72),
-            p73: PaperclipPartOverride.merge(self.p73, with: other.p73),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconSun: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconSunOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconSunOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c72, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p73, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g72, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconSun") {
-    IconSun()
-}
-#endif
-
-public struct IconMoonOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var p74: PaperclipPartOverride?
-    public var size: IconMoon.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        p74: PaperclipPartOverride? = nil,
-        size: IconMoon.Size? = nil
-    ) {
-        self.root = root
-        self.p74 = p74
-        self.size = size
-    }
-
-    public func merged(with other: IconMoonOverrides?) -> IconMoonOverrides {
-        guard let other else { return self }
-        return IconMoonOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            p74: PaperclipPartOverride.merge(self.p74, with: other.p74),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconMoon: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconMoonOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconMoonOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                EmptyView()
-            }
-            .paperclipOverride(overrides.p74, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconMoon") {
-    IconMoon()
-}
-#endif
-
-public struct IconMoreOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g75: PaperclipPartOverride?
-    public var c75: PaperclipPartOverride?
-    public var c76: PaperclipPartOverride?
-    public var c77: PaperclipPartOverride?
-    public var size: IconMore.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g75: PaperclipPartOverride? = nil,
-        c75: PaperclipPartOverride? = nil,
-        c76: PaperclipPartOverride? = nil,
-        c77: PaperclipPartOverride? = nil,
-        size: IconMore.Size? = nil
-    ) {
-        self.root = root
-        self.g75 = g75
-        self.c75 = c75
-        self.c76 = c76
-        self.c77 = c77
-        self.size = size
-    }
-
-    public func merged(with other: IconMoreOverrides?) -> IconMoreOverrides {
-        guard let other else { return self }
-        return IconMoreOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g75: PaperclipPartOverride.merge(self.g75, with: other.g75),
-            c75: PaperclipPartOverride.merge(self.c75, with: other.c75),
-            c76: PaperclipPartOverride.merge(self.c76, with: other.c76),
-            c77: PaperclipPartOverride.merge(self.c77, with: other.c77),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconMore: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconMoreOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconMoreOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c75, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c76, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c77, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g75, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconMore") {
-    IconMore()
-}
-#endif
-
-public struct IconSlidersOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g78: PaperclipPartOverride?
-    public var p78: PaperclipPartOverride?
-    public var size: IconSliders.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g78: PaperclipPartOverride? = nil,
-        p78: PaperclipPartOverride? = nil,
-        size: IconSliders.Size? = nil
-    ) {
-        self.root = root
-        self.g78 = g78
-        self.p78 = p78
-        self.size = size
-    }
-
-    public func merged(with other: IconSlidersOverrides?) -> IconSlidersOverrides {
-        guard let other else { return self }
-        return IconSlidersOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g78: PaperclipPartOverride.merge(self.g78, with: other.g78),
-            p78: PaperclipPartOverride.merge(self.p78, with: other.p78),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconSliders: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconSlidersOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconSlidersOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p78, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g78, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconSliders") {
-    IconSliders()
-}
-#endif
-
-public struct IconCopyOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g79: PaperclipPartOverride?
-    public var r79: PaperclipPartOverride?
-    public var p80: PaperclipPartOverride?
-    public var size: IconCopy.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g79: PaperclipPartOverride? = nil,
-        r79: PaperclipPartOverride? = nil,
-        p80: PaperclipPartOverride? = nil,
-        size: IconCopy.Size? = nil
-    ) {
-        self.root = root
-        self.g79 = g79
-        self.r79 = r79
-        self.p80 = p80
-        self.size = size
-    }
-
-    public func merged(with other: IconCopyOverrides?) -> IconCopyOverrides {
-        guard let other else { return self }
-        return IconCopyOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g79: PaperclipPartOverride.merge(self.g79, with: other.g79),
-            r79: PaperclipPartOverride.merge(self.r79, with: other.r79),
-            p80: PaperclipPartOverride.merge(self.p80, with: other.p80),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconCopy: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconCopyOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconCopyOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r79, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p80, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g79, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconCopy") {
-    IconCopy()
-}
-#endif
-
-public struct IconPinOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g80: PaperclipPartOverride?
-    public var p81: PaperclipPartOverride?
-    public var p82: PaperclipPartOverride?
-    public var size: IconPin.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g80: PaperclipPartOverride? = nil,
-        p81: PaperclipPartOverride? = nil,
-        p82: PaperclipPartOverride? = nil,
-        size: IconPin.Size? = nil
-    ) {
-        self.root = root
-        self.g80 = g80
-        self.p81 = p81
-        self.p82 = p82
-        self.size = size
-    }
-
-    public func merged(with other: IconPinOverrides?) -> IconPinOverrides {
-        guard let other else { return self }
-        return IconPinOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g80: PaperclipPartOverride.merge(self.g80, with: other.g80),
-            p81: PaperclipPartOverride.merge(self.p81, with: other.p81),
-            p82: PaperclipPartOverride.merge(self.p82, with: other.p82),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPin: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPinOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPinOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p81, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p82, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g80, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPin") {
-    IconPin()
-}
-#endif
-
-public struct IconZapOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g81: PaperclipPartOverride?
-    public var p83: PaperclipPartOverride?
-    public var size: IconZap.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g81: PaperclipPartOverride? = nil,
-        p83: PaperclipPartOverride? = nil,
-        size: IconZap.Size? = nil
-    ) {
-        self.root = root
-        self.g81 = g81
-        self.p83 = p83
-        self.size = size
-    }
-
-    public func merged(with other: IconZapOverrides?) -> IconZapOverrides {
-        guard let other else { return self }
-        return IconZapOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g81: PaperclipPartOverride.merge(self.g81, with: other.g81),
-            p83: PaperclipPartOverride.merge(self.p83, with: other.p83),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconZap: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconZapOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconZapOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p83, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g81, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconZap") {
-    IconZap()
-}
-#endif
-
-public struct IconEngineOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g82: PaperclipPartOverride?
-    public var p84: PaperclipPartOverride?
-    public var p85: PaperclipPartOverride?
-    public var p86: PaperclipPartOverride?
-    public var size: IconEngine.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g82: PaperclipPartOverride? = nil,
-        p84: PaperclipPartOverride? = nil,
-        p85: PaperclipPartOverride? = nil,
-        p86: PaperclipPartOverride? = nil,
-        size: IconEngine.Size? = nil
-    ) {
-        self.root = root
-        self.g82 = g82
-        self.p84 = p84
-        self.p85 = p85
-        self.p86 = p86
-        self.size = size
-    }
-
-    public func merged(with other: IconEngineOverrides?) -> IconEngineOverrides {
-        guard let other else { return self }
-        return IconEngineOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g82: PaperclipPartOverride.merge(self.g82, with: other.g82),
-            p84: PaperclipPartOverride.merge(self.p84, with: other.p84),
-            p85: PaperclipPartOverride.merge(self.p85, with: other.p85),
-            p86: PaperclipPartOverride.merge(self.p86, with: other.p86),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconEngine: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconEngineOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconEngineOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p84, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p85, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p86, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g82, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconEngine") {
-    IconEngine()
-}
-#endif
-
-public struct IconTokenOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g83: PaperclipPartOverride?
-    public var c83: PaperclipPartOverride?
-    public var c84: PaperclipPartOverride?
-    public var c85: PaperclipPartOverride?
-    public var c86: PaperclipPartOverride?
-    public var size: IconToken.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g83: PaperclipPartOverride? = nil,
-        c83: PaperclipPartOverride? = nil,
-        c84: PaperclipPartOverride? = nil,
-        c85: PaperclipPartOverride? = nil,
-        c86: PaperclipPartOverride? = nil,
-        size: IconToken.Size? = nil
-    ) {
-        self.root = root
-        self.g83 = g83
-        self.c83 = c83
-        self.c84 = c84
-        self.c85 = c85
-        self.c86 = c86
-        self.size = size
-    }
-
-    public func merged(with other: IconTokenOverrides?) -> IconTokenOverrides {
-        guard let other else { return self }
-        return IconTokenOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g83: PaperclipPartOverride.merge(self.g83, with: other.g83),
-            c83: PaperclipPartOverride.merge(self.c83, with: other.c83),
-            c84: PaperclipPartOverride.merge(self.c84, with: other.c84),
-            c85: PaperclipPartOverride.merge(self.c85, with: other.c85),
-            c86: PaperclipPartOverride.merge(self.c86, with: other.c86),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconToken: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconTokenOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconTokenOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c83, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c84, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c85, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c86, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g83, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconToken") {
-    IconToken()
-}
-#endif
-
-public struct IconImageOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g84: PaperclipPartOverride?
-    public var r84: PaperclipPartOverride?
-    public var c87: PaperclipPartOverride?
-    public var p87: PaperclipPartOverride?
-    public var size: IconImage.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g84: PaperclipPartOverride? = nil,
-        r84: PaperclipPartOverride? = nil,
-        c87: PaperclipPartOverride? = nil,
-        p87: PaperclipPartOverride? = nil,
-        size: IconImage.Size? = nil
-    ) {
-        self.root = root
-        self.g84 = g84
-        self.r84 = r84
-        self.c87 = c87
-        self.p87 = p87
-        self.size = size
-    }
-
-    public func merged(with other: IconImageOverrides?) -> IconImageOverrides {
-        guard let other else { return self }
-        return IconImageOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g84: PaperclipPartOverride.merge(self.g84, with: other.g84),
-            r84: PaperclipPartOverride.merge(self.r84, with: other.r84),
-            c87: PaperclipPartOverride.merge(self.c87, with: other.c87),
-            p87: PaperclipPartOverride.merge(self.p87, with: other.p87),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconImage: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconImageOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconImageOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r84, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c87, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p87, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g84, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconImage") {
-    IconImage()
-}
-#endif
-
-public struct IconEyeOffOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g85: PaperclipPartOverride?
-    public var p88: PaperclipPartOverride?
-    public var p89: PaperclipPartOverride?
-    public var p90: PaperclipPartOverride?
-    public var p91: PaperclipPartOverride?
-    public var size: IconEyeOff.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g85: PaperclipPartOverride? = nil,
-        p88: PaperclipPartOverride? = nil,
-        p89: PaperclipPartOverride? = nil,
-        p90: PaperclipPartOverride? = nil,
-        p91: PaperclipPartOverride? = nil,
-        size: IconEyeOff.Size? = nil
-    ) {
-        self.root = root
-        self.g85 = g85
-        self.p88 = p88
-        self.p89 = p89
-        self.p90 = p90
-        self.p91 = p91
-        self.size = size
-    }
-
-    public func merged(with other: IconEyeOffOverrides?) -> IconEyeOffOverrides {
-        guard let other else { return self }
-        return IconEyeOffOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g85: PaperclipPartOverride.merge(self.g85, with: other.g85),
-            p88: PaperclipPartOverride.merge(self.p88, with: other.p88),
-            p89: PaperclipPartOverride.merge(self.p89, with: other.p89),
-            p90: PaperclipPartOverride.merge(self.p90, with: other.p90),
-            p91: PaperclipPartOverride.merge(self.p91, with: other.p91),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconEyeOff: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconEyeOffOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconEyeOffOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p88, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p89, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p90, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p91, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g85, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconEyeOff") {
-    IconEyeOff()
-}
-#endif
-
-public struct IconTrashOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g86: PaperclipPartOverride?
-    public var p92: PaperclipPartOverride?
-    public var p93: PaperclipPartOverride?
-    public var p94: PaperclipPartOverride?
-    public var size: IconTrash.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g86: PaperclipPartOverride? = nil,
-        p92: PaperclipPartOverride? = nil,
-        p93: PaperclipPartOverride? = nil,
-        p94: PaperclipPartOverride? = nil,
-        size: IconTrash.Size? = nil
-    ) {
-        self.root = root
-        self.g86 = g86
-        self.p92 = p92
-        self.p93 = p93
-        self.p94 = p94
-        self.size = size
-    }
-
-    public func merged(with other: IconTrashOverrides?) -> IconTrashOverrides {
-        guard let other else { return self }
-        return IconTrashOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g86: PaperclipPartOverride.merge(self.g86, with: other.g86),
-            p92: PaperclipPartOverride.merge(self.p92, with: other.p92),
-            p93: PaperclipPartOverride.merge(self.p93, with: other.p93),
-            p94: PaperclipPartOverride.merge(self.p94, with: other.p94),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconTrash: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconTrashOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconTrashOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p92, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p93, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p94, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g86, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconTrash") {
-    IconTrash()
-}
-#endif
-
-public struct IconMotionOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g87: PaperclipPartOverride?
-    public var c88: PaperclipPartOverride?
-    public var c89: PaperclipPartOverride?
-    public var p95: PaperclipPartOverride?
-    public var size: IconMotion.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g87: PaperclipPartOverride? = nil,
-        c88: PaperclipPartOverride? = nil,
-        c89: PaperclipPartOverride? = nil,
-        p95: PaperclipPartOverride? = nil,
-        size: IconMotion.Size? = nil
-    ) {
-        self.root = root
-        self.g87 = g87
-        self.c88 = c88
-        self.c89 = c89
-        self.p95 = p95
-        self.size = size
-    }
-
-    public func merged(with other: IconMotionOverrides?) -> IconMotionOverrides {
-        guard let other else { return self }
-        return IconMotionOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g87: PaperclipPartOverride.merge(self.g87, with: other.g87),
-            c88: PaperclipPartOverride.merge(self.c88, with: other.c88),
-            c89: PaperclipPartOverride.merge(self.c89, with: other.c89),
-            p95: PaperclipPartOverride.merge(self.p95, with: other.p95),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconMotion: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconMotionOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconMotionOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c88, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c89, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p95, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g87, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconMotion") {
-    IconMotion()
-}
-#endif
-
-public struct IconLinkOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g88: PaperclipPartOverride?
-    public var p96: PaperclipPartOverride?
-    public var p97: PaperclipPartOverride?
-    public var size: IconLink.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g88: PaperclipPartOverride? = nil,
-        p96: PaperclipPartOverride? = nil,
-        p97: PaperclipPartOverride? = nil,
-        size: IconLink.Size? = nil
-    ) {
-        self.root = root
-        self.g88 = g88
-        self.p96 = p96
-        self.p97 = p97
-        self.size = size
-    }
-
-    public func merged(with other: IconLinkOverrides?) -> IconLinkOverrides {
-        guard let other else { return self }
-        return IconLinkOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g88: PaperclipPartOverride.merge(self.g88, with: other.g88),
-            p96: PaperclipPartOverride.merge(self.p96, with: other.p96),
-            p97: PaperclipPartOverride.merge(self.p97, with: other.p97),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconLink: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconLinkOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconLinkOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p96, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p97, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g88, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconLink") {
-    IconLink()
-}
-#endif
-
-public struct IconAlignLeftOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g89: PaperclipPartOverride?
-    public var p98: PaperclipPartOverride?
-    public var p99: PaperclipPartOverride?
-    public var p100: PaperclipPartOverride?
-    public var size: IconAlignLeft.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g89: PaperclipPartOverride? = nil,
-        p98: PaperclipPartOverride? = nil,
-        p99: PaperclipPartOverride? = nil,
-        p100: PaperclipPartOverride? = nil,
-        size: IconAlignLeft.Size? = nil
-    ) {
-        self.root = root
-        self.g89 = g89
-        self.p98 = p98
-        self.p99 = p99
-        self.p100 = p100
-        self.size = size
-    }
-
-    public func merged(with other: IconAlignLeftOverrides?) -> IconAlignLeftOverrides {
-        guard let other else { return self }
-        return IconAlignLeftOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g89: PaperclipPartOverride.merge(self.g89, with: other.g89),
-            p98: PaperclipPartOverride.merge(self.p98, with: other.p98),
-            p99: PaperclipPartOverride.merge(self.p99, with: other.p99),
-            p100: PaperclipPartOverride.merge(self.p100, with: other.p100),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconAlignLeft: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconAlignLeftOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconAlignLeftOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p98, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p99, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p100, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g89, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconAlignLeft") {
-    IconAlignLeft()
-}
-#endif
-
-public struct IconAlignCenterOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g90: PaperclipPartOverride?
-    public var p101: PaperclipPartOverride?
-    public var p102: PaperclipPartOverride?
-    public var p103: PaperclipPartOverride?
-    public var size: IconAlignCenter.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g90: PaperclipPartOverride? = nil,
-        p101: PaperclipPartOverride? = nil,
-        p102: PaperclipPartOverride? = nil,
-        p103: PaperclipPartOverride? = nil,
-        size: IconAlignCenter.Size? = nil
-    ) {
-        self.root = root
-        self.g90 = g90
-        self.p101 = p101
-        self.p102 = p102
-        self.p103 = p103
-        self.size = size
-    }
-
-    public func merged(with other: IconAlignCenterOverrides?) -> IconAlignCenterOverrides {
-        guard let other else { return self }
-        return IconAlignCenterOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g90: PaperclipPartOverride.merge(self.g90, with: other.g90),
-            p101: PaperclipPartOverride.merge(self.p101, with: other.p101),
-            p102: PaperclipPartOverride.merge(self.p102, with: other.p102),
-            p103: PaperclipPartOverride.merge(self.p103, with: other.p103),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconAlignCenter: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconAlignCenterOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconAlignCenterOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p101, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p102, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p103, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g90, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconAlignCenter") {
-    IconAlignCenter()
-}
-#endif
-
-public struct IconAlignRightOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g91: PaperclipPartOverride?
-    public var p104: PaperclipPartOverride?
-    public var p105: PaperclipPartOverride?
-    public var p106: PaperclipPartOverride?
-    public var size: IconAlignRight.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g91: PaperclipPartOverride? = nil,
-        p104: PaperclipPartOverride? = nil,
-        p105: PaperclipPartOverride? = nil,
-        p106: PaperclipPartOverride? = nil,
-        size: IconAlignRight.Size? = nil
-    ) {
-        self.root = root
-        self.g91 = g91
-        self.p104 = p104
-        self.p105 = p105
-        self.p106 = p106
-        self.size = size
-    }
-
-    public func merged(with other: IconAlignRightOverrides?) -> IconAlignRightOverrides {
-        guard let other else { return self }
-        return IconAlignRightOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g91: PaperclipPartOverride.merge(self.g91, with: other.g91),
-            p104: PaperclipPartOverride.merge(self.p104, with: other.p104),
-            p105: PaperclipPartOverride.merge(self.p105, with: other.p105),
-            p106: PaperclipPartOverride.merge(self.p106, with: other.p106),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconAlignRight: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconAlignRightOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconAlignRightOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p104, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p105, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p106, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g91, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconAlignRight") {
-    IconAlignRight()
-}
-#endif
-
-public struct IconAlignJustifyOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g92: PaperclipPartOverride?
-    public var p107: PaperclipPartOverride?
-    public var p108: PaperclipPartOverride?
-    public var p109: PaperclipPartOverride?
-    public var size: IconAlignJustify.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g92: PaperclipPartOverride? = nil,
-        p107: PaperclipPartOverride? = nil,
-        p108: PaperclipPartOverride? = nil,
-        p109: PaperclipPartOverride? = nil,
-        size: IconAlignJustify.Size? = nil
-    ) {
-        self.root = root
-        self.g92 = g92
-        self.p107 = p107
-        self.p108 = p108
-        self.p109 = p109
-        self.size = size
-    }
-
-    public func merged(with other: IconAlignJustifyOverrides?) -> IconAlignJustifyOverrides {
-        guard let other else { return self }
-        return IconAlignJustifyOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g92: PaperclipPartOverride.merge(self.g92, with: other.g92),
-            p107: PaperclipPartOverride.merge(self.p107, with: other.p107),
-            p108: PaperclipPartOverride.merge(self.p108, with: other.p108),
-            p109: PaperclipPartOverride.merge(self.p109, with: other.p109),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconAlignJustify: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconAlignJustifyOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconAlignJustifyOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p107, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p108, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p109, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g92, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconAlignJustify") {
-    IconAlignJustify()
-}
-#endif
-
-public struct IconFlipHOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g93: PaperclipPartOverride?
-    public var p110: PaperclipPartOverride?
-    public var p111: PaperclipPartOverride?
-    public var p112: PaperclipPartOverride?
-    public var size: IconFlipH.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g93: PaperclipPartOverride? = nil,
-        p110: PaperclipPartOverride? = nil,
-        p111: PaperclipPartOverride? = nil,
-        p112: PaperclipPartOverride? = nil,
-        size: IconFlipH.Size? = nil
-    ) {
-        self.root = root
-        self.g93 = g93
-        self.p110 = p110
-        self.p111 = p111
-        self.p112 = p112
-        self.size = size
-    }
-
-    public func merged(with other: IconFlipHOverrides?) -> IconFlipHOverrides {
-        guard let other else { return self }
-        return IconFlipHOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g93: PaperclipPartOverride.merge(self.g93, with: other.g93),
-            p110: PaperclipPartOverride.merge(self.p110, with: other.p110),
-            p111: PaperclipPartOverride.merge(self.p111, with: other.p111),
-            p112: PaperclipPartOverride.merge(self.p112, with: other.p112),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconFlipH: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconFlipHOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconFlipHOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p110, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p111, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p112, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g93, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconFlipH") {
-    IconFlipH()
-}
-#endif
-
-public struct IconFlipVOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g94: PaperclipPartOverride?
-    public var p113: PaperclipPartOverride?
-    public var p114: PaperclipPartOverride?
-    public var p115: PaperclipPartOverride?
-    public var size: IconFlipV.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g94: PaperclipPartOverride? = nil,
-        p113: PaperclipPartOverride? = nil,
-        p114: PaperclipPartOverride? = nil,
-        p115: PaperclipPartOverride? = nil,
-        size: IconFlipV.Size? = nil
-    ) {
-        self.root = root
-        self.g94 = g94
-        self.p113 = p113
-        self.p114 = p114
-        self.p115 = p115
-        self.size = size
-    }
-
-    public func merged(with other: IconFlipVOverrides?) -> IconFlipVOverrides {
-        guard let other else { return self }
-        return IconFlipVOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g94: PaperclipPartOverride.merge(self.g94, with: other.g94),
-            p113: PaperclipPartOverride.merge(self.p113, with: other.p113),
-            p114: PaperclipPartOverride.merge(self.p114, with: other.p114),
-            p115: PaperclipPartOverride.merge(self.p115, with: other.p115),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconFlipV: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconFlipVOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconFlipVOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p113, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p114, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p115, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g94, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconFlipV") {
-    IconFlipV()
-}
-#endif
-
-public struct IconGlobeOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g95: PaperclipPartOverride?
-    public var c95: PaperclipPartOverride?
-    public var p116: PaperclipPartOverride?
-    public var p117: PaperclipPartOverride?
-    public var size: IconGlobe.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g95: PaperclipPartOverride? = nil,
-        c95: PaperclipPartOverride? = nil,
-        p116: PaperclipPartOverride? = nil,
-        p117: PaperclipPartOverride? = nil,
-        size: IconGlobe.Size? = nil
-    ) {
-        self.root = root
-        self.g95 = g95
-        self.c95 = c95
-        self.p116 = p116
-        self.p117 = p117
-        self.size = size
-    }
-
-    public func merged(with other: IconGlobeOverrides?) -> IconGlobeOverrides {
-        guard let other else { return self }
-        return IconGlobeOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g95: PaperclipPartOverride.merge(self.g95, with: other.g95),
-            c95: PaperclipPartOverride.merge(self.c95, with: other.c95),
-            p116: PaperclipPartOverride.merge(self.p116, with: other.p116),
-            p117: PaperclipPartOverride.merge(self.p117, with: other.p117),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconGlobe: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconGlobeOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconGlobeOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c95, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p116, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p117, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g95, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconGlobe") {
-    IconGlobe()
-}
-#endif
-
-public struct IconMonitorOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g96: PaperclipPartOverride?
-    public var r96: PaperclipPartOverride?
-    public var p118: PaperclipPartOverride?
-    public var p119: PaperclipPartOverride?
-    public var size: IconMonitor.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g96: PaperclipPartOverride? = nil,
-        r96: PaperclipPartOverride? = nil,
-        p118: PaperclipPartOverride? = nil,
-        p119: PaperclipPartOverride? = nil,
-        size: IconMonitor.Size? = nil
-    ) {
-        self.root = root
-        self.g96 = g96
-        self.r96 = r96
-        self.p118 = p118
-        self.p119 = p119
-        self.size = size
-    }
-
-    public func merged(with other: IconMonitorOverrides?) -> IconMonitorOverrides {
-        guard let other else { return self }
-        return IconMonitorOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g96: PaperclipPartOverride.merge(self.g96, with: other.g96),
-            r96: PaperclipPartOverride.merge(self.r96, with: other.r96),
-            p118: PaperclipPartOverride.merge(self.p118, with: other.p118),
-            p119: PaperclipPartOverride.merge(self.p119, with: other.p119),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconMonitor: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconMonitorOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconMonitorOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r96, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p118, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p119, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g96, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconMonitor") {
-    IconMonitor()
-}
-#endif
-
-public struct IconSmartphoneOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g97: PaperclipPartOverride?
-    public var r97: PaperclipPartOverride?
-    public var p120: PaperclipPartOverride?
-    public var size: IconSmartphone.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g97: PaperclipPartOverride? = nil,
-        r97: PaperclipPartOverride? = nil,
-        p120: PaperclipPartOverride? = nil,
-        size: IconSmartphone.Size? = nil
-    ) {
-        self.root = root
-        self.g97 = g97
-        self.r97 = r97
-        self.p120 = p120
-        self.size = size
-    }
-
-    public func merged(with other: IconSmartphoneOverrides?) -> IconSmartphoneOverrides {
-        guard let other else { return self }
-        return IconSmartphoneOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g97: PaperclipPartOverride.merge(self.g97, with: other.g97),
-            r97: PaperclipPartOverride.merge(self.r97, with: other.r97),
-            p120: PaperclipPartOverride.merge(self.p120, with: other.p120),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconSmartphone: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconSmartphoneOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconSmartphoneOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r97, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p120, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g97, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconSmartphone") {
-    IconSmartphone()
-}
-#endif
-
-public struct IconSplitOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g98: PaperclipPartOverride?
-    public var r98: PaperclipPartOverride?
-    public var p121: PaperclipPartOverride?
-    public var size: IconSplit.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g98: PaperclipPartOverride? = nil,
-        r98: PaperclipPartOverride? = nil,
-        p121: PaperclipPartOverride? = nil,
-        size: IconSplit.Size? = nil
-    ) {
-        self.root = root
-        self.g98 = g98
-        self.r98 = r98
-        self.p121 = p121
-        self.size = size
-    }
-
-    public func merged(with other: IconSplitOverrides?) -> IconSplitOverrides {
-        guard let other else { return self }
-        return IconSplitOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g98: PaperclipPartOverride.merge(self.g98, with: other.g98),
-            r98: PaperclipPartOverride.merge(self.r98, with: other.r98),
-            p121: PaperclipPartOverride.merge(self.p121, with: other.p121),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconSplit: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconSplitOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconSplitOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r98, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p121, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g98, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconSplit") {
-    IconSplit()
-}
-#endif
-
-public struct IconEraserOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g99: PaperclipPartOverride?
-    public var p122: PaperclipPartOverride?
-    public var p123: PaperclipPartOverride?
-    public var p124: PaperclipPartOverride?
-    public var size: IconEraser.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g99: PaperclipPartOverride? = nil,
-        p122: PaperclipPartOverride? = nil,
-        p123: PaperclipPartOverride? = nil,
-        p124: PaperclipPartOverride? = nil,
-        size: IconEraser.Size? = nil
-    ) {
-        self.root = root
-        self.g99 = g99
-        self.p122 = p122
-        self.p123 = p123
-        self.p124 = p124
-        self.size = size
-    }
-
-    public func merged(with other: IconEraserOverrides?) -> IconEraserOverrides {
-        guard let other else { return self }
-        return IconEraserOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g99: PaperclipPartOverride.merge(self.g99, with: other.g99),
-            p122: PaperclipPartOverride.merge(self.p122, with: other.p122),
-            p123: PaperclipPartOverride.merge(self.p123, with: other.p123),
-            p124: PaperclipPartOverride.merge(self.p124, with: other.p124),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconEraser: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconEraserOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconEraserOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p122, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p123, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p124, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g99, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconEraser") {
-    IconEraser()
-}
-#endif
-
-public struct IconPauseOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g100: PaperclipPartOverride?
-    public var r99: PaperclipPartOverride?
-    public var r100: PaperclipPartOverride?
-    public var size: IconPause.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g100: PaperclipPartOverride? = nil,
-        r99: PaperclipPartOverride? = nil,
-        r100: PaperclipPartOverride? = nil,
-        size: IconPause.Size? = nil
-    ) {
-        self.root = root
-        self.g100 = g100
-        self.r99 = r99
-        self.r100 = r100
-        self.size = size
-    }
-
-    public func merged(with other: IconPauseOverrides?) -> IconPauseOverrides {
-        guard let other else { return self }
-        return IconPauseOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g100: PaperclipPartOverride.merge(self.g100, with: other.g100),
-            r99: PaperclipPartOverride.merge(self.r99, with: other.r99),
-            r100: PaperclipPartOverride.merge(self.r100, with: other.r100),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPause: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPauseOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPauseOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r99, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r100, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g100, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPause") {
-    IconPause()
-}
-#endif
-
-public struct IconRepeatOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g101: PaperclipPartOverride?
-    public var p125: PaperclipPartOverride?
-    public var p126: PaperclipPartOverride?
-    public var p127: PaperclipPartOverride?
-    public var p128: PaperclipPartOverride?
-    public var size: IconRepeat.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g101: PaperclipPartOverride? = nil,
-        p125: PaperclipPartOverride? = nil,
-        p126: PaperclipPartOverride? = nil,
-        p127: PaperclipPartOverride? = nil,
-        p128: PaperclipPartOverride? = nil,
-        size: IconRepeat.Size? = nil
-    ) {
-        self.root = root
-        self.g101 = g101
-        self.p125 = p125
-        self.p126 = p126
-        self.p127 = p127
-        self.p128 = p128
-        self.size = size
-    }
-
-    public func merged(with other: IconRepeatOverrides?) -> IconRepeatOverrides {
-        guard let other else { return self }
-        return IconRepeatOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g101: PaperclipPartOverride.merge(self.g101, with: other.g101),
-            p125: PaperclipPartOverride.merge(self.p125, with: other.p125),
-            p126: PaperclipPartOverride.merge(self.p126, with: other.p126),
-            p127: PaperclipPartOverride.merge(self.p127, with: other.p127),
-            p128: PaperclipPartOverride.merge(self.p128, with: other.p128),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconRepeat: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconRepeatOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconRepeatOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p125, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p126, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p127, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p128, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g101, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconRepeat") {
-    IconRepeat()
-}
-#endif
-
-public struct IconPenToolOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g102: PaperclipPartOverride?
-    public var p129: PaperclipPartOverride?
-    public var p130: PaperclipPartOverride?
-    public var p131: PaperclipPartOverride?
-    public var c102: PaperclipPartOverride?
-    public var size: IconPenTool.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g102: PaperclipPartOverride? = nil,
-        p129: PaperclipPartOverride? = nil,
-        p130: PaperclipPartOverride? = nil,
-        p131: PaperclipPartOverride? = nil,
-        c102: PaperclipPartOverride? = nil,
-        size: IconPenTool.Size? = nil
-    ) {
-        self.root = root
-        self.g102 = g102
-        self.p129 = p129
-        self.p130 = p130
-        self.p131 = p131
-        self.c102 = c102
-        self.size = size
-    }
-
-    public func merged(with other: IconPenToolOverrides?) -> IconPenToolOverrides {
-        guard let other else { return self }
-        return IconPenToolOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g102: PaperclipPartOverride.merge(self.g102, with: other.g102),
-            p129: PaperclipPartOverride.merge(self.p129, with: other.p129),
-            p130: PaperclipPartOverride.merge(self.p130, with: other.p130),
-            p131: PaperclipPartOverride.merge(self.p131, with: other.p131),
-            c102: PaperclipPartOverride.merge(self.c102, with: other.c102),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPenTool: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPenToolOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPenToolOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p129, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p130, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p131, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c102, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g102, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPenTool") {
-    IconPenTool()
-}
-#endif
-
-public struct IconPaletteOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g103: PaperclipPartOverride?
-    public var c103: PaperclipPartOverride?
-    public var c104: PaperclipPartOverride?
-    public var c105: PaperclipPartOverride?
-    public var c106: PaperclipPartOverride?
-    public var p132: PaperclipPartOverride?
-    public var size: IconPalette.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g103: PaperclipPartOverride? = nil,
-        c103: PaperclipPartOverride? = nil,
-        c104: PaperclipPartOverride? = nil,
-        c105: PaperclipPartOverride? = nil,
-        c106: PaperclipPartOverride? = nil,
-        p132: PaperclipPartOverride? = nil,
-        size: IconPalette.Size? = nil
-    ) {
-        self.root = root
-        self.g103 = g103
-        self.c103 = c103
-        self.c104 = c104
-        self.c105 = c105
-        self.c106 = c106
-        self.p132 = p132
-        self.size = size
-    }
-
-    public func merged(with other: IconPaletteOverrides?) -> IconPaletteOverrides {
-        guard let other else { return self }
-        return IconPaletteOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g103: PaperclipPartOverride.merge(self.g103, with: other.g103),
-            c103: PaperclipPartOverride.merge(self.c103, with: other.c103),
-            c104: PaperclipPartOverride.merge(self.c104, with: other.c104),
-            c105: PaperclipPartOverride.merge(self.c105, with: other.c105),
-            c106: PaperclipPartOverride.merge(self.c106, with: other.c106),
-            p132: PaperclipPartOverride.merge(self.p132, with: other.p132),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconPalette: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconPaletteOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconPaletteOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c103, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c104, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c105, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.c106, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p132, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g103, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconPalette") {
-    IconPalette()
-}
-#endif
-
-public struct IconHomeOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g104: PaperclipPartOverride?
-    public var p133: PaperclipPartOverride?
-    public var p134: PaperclipPartOverride?
-    public var size: IconHome.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g104: PaperclipPartOverride? = nil,
-        p133: PaperclipPartOverride? = nil,
-        p134: PaperclipPartOverride? = nil,
-        size: IconHome.Size? = nil
-    ) {
-        self.root = root
-        self.g104 = g104
-        self.p133 = p133
-        self.p134 = p134
-        self.size = size
-    }
-
-    public func merged(with other: IconHomeOverrides?) -> IconHomeOverrides {
-        guard let other else { return self }
-        return IconHomeOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g104: PaperclipPartOverride.merge(self.g104, with: other.g104),
-            p133: PaperclipPartOverride.merge(self.p133, with: other.p133),
-            p134: PaperclipPartOverride.merge(self.p134, with: other.p134),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconHome: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconHomeOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconHomeOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p133, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p134, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g104, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconHome") {
-    IconHome()
-}
-#endif
-
-public struct IconMicOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g105: PaperclipPartOverride?
-    public var p135: PaperclipPartOverride?
-    public var p136: PaperclipPartOverride?
-    public var l137: PaperclipPartOverride?
-    public var size: IconMic.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g105: PaperclipPartOverride? = nil,
-        p135: PaperclipPartOverride? = nil,
-        p136: PaperclipPartOverride? = nil,
-        l137: PaperclipPartOverride? = nil,
-        size: IconMic.Size? = nil
-    ) {
-        self.root = root
-        self.g105 = g105
-        self.p135 = p135
-        self.p136 = p136
-        self.l137 = l137
-        self.size = size
-    }
-
-    public func merged(with other: IconMicOverrides?) -> IconMicOverrides {
-        guard let other else { return self }
-        return IconMicOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g105: PaperclipPartOverride.merge(self.g105, with: other.g105),
-            p135: PaperclipPartOverride.merge(self.p135, with: other.p135),
-            p136: PaperclipPartOverride.merge(self.p136, with: other.p136),
-            l137: PaperclipPartOverride.merge(self.l137, with: other.l137),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconMic: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconMicOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconMicOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p135, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p136, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.l137, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g105, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconMic") {
-    IconMic()
-}
-#endif
-
-public struct IconBookOpenOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g106: PaperclipPartOverride?
-    public var p138: PaperclipPartOverride?
-    public var p139: PaperclipPartOverride?
-    public var size: IconBookOpen.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g106: PaperclipPartOverride? = nil,
-        p138: PaperclipPartOverride? = nil,
-        p139: PaperclipPartOverride? = nil,
-        size: IconBookOpen.Size? = nil
-    ) {
-        self.root = root
-        self.g106 = g106
-        self.p138 = p138
-        self.p139 = p139
-        self.size = size
-    }
-
-    public func merged(with other: IconBookOpenOverrides?) -> IconBookOpenOverrides {
-        guard let other else { return self }
-        return IconBookOpenOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g106: PaperclipPartOverride.merge(self.g106, with: other.g106),
-            p138: PaperclipPartOverride.merge(self.p138, with: other.p138),
-            p139: PaperclipPartOverride.merge(self.p139, with: other.p139),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconBookOpen: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconBookOpenOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconBookOpenOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p138, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p139, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g106, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconBookOpen") {
-    IconBookOpen()
-}
-#endif
-
-public struct IconLayoutOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g107: PaperclipPartOverride?
-    public var r107a: PaperclipPartOverride?
-    public var r107b: PaperclipPartOverride?
-    public var r107c: PaperclipPartOverride?
-    public var r107d: PaperclipPartOverride?
-    public var l107a: PaperclipPartOverride?
-    public var l107b: PaperclipPartOverride?
-    public var l107c: PaperclipPartOverride?
-    public var l107d: PaperclipPartOverride?
-    public var size: IconLayout.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g107: PaperclipPartOverride? = nil,
-        r107a: PaperclipPartOverride? = nil,
-        r107b: PaperclipPartOverride? = nil,
-        r107c: PaperclipPartOverride? = nil,
-        r107d: PaperclipPartOverride? = nil,
-        l107a: PaperclipPartOverride? = nil,
-        l107b: PaperclipPartOverride? = nil,
-        l107c: PaperclipPartOverride? = nil,
-        l107d: PaperclipPartOverride? = nil,
-        size: IconLayout.Size? = nil
-    ) {
-        self.root = root
-        self.g107 = g107
-        self.r107a = r107a
-        self.r107b = r107b
-        self.r107c = r107c
-        self.r107d = r107d
-        self.l107a = l107a
-        self.l107b = l107b
-        self.l107c = l107c
-        self.l107d = l107d
-        self.size = size
-    }
-
-    public func merged(with other: IconLayoutOverrides?) -> IconLayoutOverrides {
-        guard let other else { return self }
-        return IconLayoutOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g107: PaperclipPartOverride.merge(self.g107, with: other.g107),
-            r107a: PaperclipPartOverride.merge(self.r107a, with: other.r107a),
-            r107b: PaperclipPartOverride.merge(self.r107b, with: other.r107b),
-            r107c: PaperclipPartOverride.merge(self.r107c, with: other.r107c),
-            r107d: PaperclipPartOverride.merge(self.r107d, with: other.r107d),
-            l107a: PaperclipPartOverride.merge(self.l107a, with: other.l107a),
-            l107b: PaperclipPartOverride.merge(self.l107b, with: other.l107b),
-            l107c: PaperclipPartOverride.merge(self.l107c, with: other.l107c),
-            l107d: PaperclipPartOverride.merge(self.l107d, with: other.l107d),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconLayout: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconLayoutOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconLayoutOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r107a, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r107b, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r107c, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.r107d, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.l107a, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.l107b, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.l107c, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.l107d, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g107, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconLayout") {
-    IconLayout()
-}
-#endif
-
-public struct IconArrowUpRightOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g108: PaperclipPartOverride?
-    public var p140: PaperclipPartOverride?
-    public var p141: PaperclipPartOverride?
-    public var size: IconArrowUpRight.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g108: PaperclipPartOverride? = nil,
-        p140: PaperclipPartOverride? = nil,
-        p141: PaperclipPartOverride? = nil,
-        size: IconArrowUpRight.Size? = nil
-    ) {
-        self.root = root
-        self.g108 = g108
-        self.p140 = p140
-        self.p141 = p141
-        self.size = size
-    }
-
-    public func merged(with other: IconArrowUpRightOverrides?) -> IconArrowUpRightOverrides {
-        guard let other else { return self }
-        return IconArrowUpRightOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g108: PaperclipPartOverride.merge(self.g108, with: other.g108),
-            p140: PaperclipPartOverride.merge(self.p140, with: other.p140),
-            p141: PaperclipPartOverride.merge(self.p141, with: other.p141),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconArrowUpRight: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconArrowUpRightOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconArrowUpRightOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p140, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p141, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g108, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconArrowUpRight") {
-    IconArrowUpRight()
-}
-#endif
-
-public struct IconListOrderedOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var g109: PaperclipPartOverride?
-    public var p142: PaperclipPartOverride?
-    public var p143: PaperclipPartOverride?
-    public var p144: PaperclipPartOverride?
-    public var p145: PaperclipPartOverride?
-    public var p146: PaperclipPartOverride?
-    public var p147: PaperclipPartOverride?
-    public var size: IconListOrdered.Size?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        g109: PaperclipPartOverride? = nil,
-        p142: PaperclipPartOverride? = nil,
-        p143: PaperclipPartOverride? = nil,
-        p144: PaperclipPartOverride? = nil,
-        p145: PaperclipPartOverride? = nil,
-        p146: PaperclipPartOverride? = nil,
-        p147: PaperclipPartOverride? = nil,
-        size: IconListOrdered.Size? = nil
-    ) {
-        self.root = root
-        self.g109 = g109
-        self.p142 = p142
-        self.p143 = p143
-        self.p144 = p144
-        self.p145 = p145
-        self.p146 = p146
-        self.p147 = p147
-        self.size = size
-    }
-
-    public func merged(with other: IconListOrderedOverrides?) -> IconListOrderedOverrides {
-        guard let other else { return self }
-        return IconListOrderedOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            g109: PaperclipPartOverride.merge(self.g109, with: other.g109),
-            p142: PaperclipPartOverride.merge(self.p142, with: other.p142),
-            p143: PaperclipPartOverride.merge(self.p143, with: other.p143),
-            p144: PaperclipPartOverride.merge(self.p144, with: other.p144),
-            p145: PaperclipPartOverride.merge(self.p145, with: other.p145),
-            p146: PaperclipPartOverride.merge(self.p146, with: other.p146),
-            p147: PaperclipPartOverride.merge(self.p147, with: other.p147),
-            size: other.size ?? self.size
-        )
-    }
-}
-
-public struct IconListOrdered: View {
-
-    public enum Size: String, CaseIterable, Equatable, Sendable {
-        case sm = "sm"
-        case xs = "xs"
-        case md = "md"
-    }
-    public var size: Size
-    public var overrides: IconListOrderedOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        size: Size = .sm,
-        overrides: IconListOrderedOverrides = .init()
-    ) {
-        self.size = overrides.size ?? size
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        set.insert(size.rawValue)
-        return set
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p142, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p143, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p144, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p145, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p146, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.p147, activeVariants: _pcActiveVariants)
-            }
-            .paperclipOverride(overrides.g109, activeVariants: _pcActiveVariants)
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? ((size == .md ? CGFloat(16) : (size == .xs ? CGFloat(12) : CGFloat(14)))))
-        .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (Color.clear))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .color])
-    }
-}
-
-#if DEBUG
-#Preview("IconListOrdered") {
-    IconListOrdered()
-}
-#endif
-
 public struct KitSectionOverrides: Sendable {
     public var root: PaperclipPartOverride?
+    public var inner: PaperclipPartOverride?
     public var head: PaperclipPartOverride?
     public var left: PaperclipPartOverride?
     public var right: PaperclipPartOverride?
     public var body: PaperclipPartOverride?
+    public var divider: PaperclipPartOverride?
 
     public init(
         root: PaperclipPartOverride? = nil,
+        inner: PaperclipPartOverride? = nil,
         head: PaperclipPartOverride? = nil,
         left: PaperclipPartOverride? = nil,
         right: PaperclipPartOverride? = nil,
-        body: PaperclipPartOverride? = nil
+        body: PaperclipPartOverride? = nil,
+        divider: PaperclipPartOverride? = nil
     ) {
         self.root = root
+        self.inner = inner
         self.head = head
         self.left = left
         self.right = right
         self.body = body
+        self.divider = divider
     }
 
     public func merged(with other: KitSectionOverrides?) -> KitSectionOverrides {
         guard let other else { return self }
         return KitSectionOverrides(
             root: PaperclipPartOverride.merge(self.root, with: other.root),
+            inner: PaperclipPartOverride.merge(self.inner, with: other.inner),
             head: PaperclipPartOverride.merge(self.head, with: other.head),
             left: PaperclipPartOverride.merge(self.left, with: other.left),
             right: PaperclipPartOverride.merge(self.right, with: other.right),
-            body: PaperclipPartOverride.merge(self.body, with: other.body)
+            body: PaperclipPartOverride.merge(self.body, with: other.body),
+            divider: PaperclipPartOverride.merge(self.divider, with: other.divider)
         )
     }
 }
@@ -11076,25 +3675,43 @@ public struct KitSection<TitleContent: View, ActionsContent: View, Content: View
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-                VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-                    title()
+        VStack(alignment: .leading, spacing: CGFloat(0)) {
+            VStack(alignment: .leading, spacing: _pcEnvTheme.space03) {
+                HStack(alignment: .center, spacing: _pcEnvTheme.space4) {
+                    HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
+                        title()
+                    }
+                    .foregroundStyle(PaperclipStylePatch.resolve(overrides.left, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkFaint))
+                    .font(.system(size: PaperclipStylePatch.resolve(overrides.left, activeVariants: _pcActiveVariants).fontSize ?? 11))
+                    .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
+                    Spacer()
+                    HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
+                        actions()
+                    }
+                    .paperclipOverride(overrides.right, activeVariants: _pcActiveVariants)
                 }
-                .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-                    actions()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: CGFloat(16))
+                .paperclipOverride(overrides.head, activeVariants: _pcActiveVariants)
+                VStack(alignment: .leading, spacing: _pcEnvTheme.space03) {
+                    content()
                 }
-                .paperclipOverride(overrides.right, activeVariants: _pcActiveVariants)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .paperclipOverride(overrides.body, activeVariants: _pcActiveVariants)
             }
-            .paperclipOverride(overrides.head, activeVariants: _pcActiveVariants)
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-                content()
+            .padding(PaperclipStylePatch.resolve(overrides.inner, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space03, leading: _pcEnvTheme.space04, bottom: _pcEnvTheme.space03, trailing: _pcEnvTheme.space04)))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .paperclipOverride(overrides.inner, activeVariants: _pcActiveVariants, skip: [.padding])
+            HStack(alignment: .center) {
+                EmptyView()
             }
-            .paperclipOverride(overrides.body, activeVariants: _pcActiveVariants)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: PaperclipStylePatch.resolve(overrides.divider, activeVariants: _pcActiveVariants).height ?? (CGFloat(1)))
+            .background(PaperclipStylePatch.resolve(overrides.divider, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.borderHairline))
+            .paperclipOverride(overrides.divider, activeVariants: _pcActiveVariants, skip: [.height, .background])
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding])
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants)
     }
 }
 
@@ -11107,9 +3724,7 @@ public extension KitSection where TitleContent == AnyView, ActionsContent == Any
             overrides: overrides,
             title: {
             AnyView(
-                Group {
-                    KitText(role: .micro, tone: .faint)
-                }
+                EmptyView()
             )
         },
             actions: {
@@ -11132,108 +3747,6 @@ public extension KitSection where TitleContent == AnyView, ActionsContent == Any
 }
 #endif
 
-public struct KitCollapsedSectionOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var left: PaperclipPartOverride?
-    public var right: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        left: PaperclipPartOverride? = nil,
-        right: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-        self.left = left
-        self.right = right
-    }
-
-    public func merged(with other: KitCollapsedSectionOverrides?) -> KitCollapsedSectionOverrides {
-        guard let other else { return self }
-        return KitCollapsedSectionOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            left: PaperclipPartOverride.merge(self.left, with: other.left),
-            right: PaperclipPartOverride.merge(self.right, with: other.right)
-        )
-    }
-}
-
-public struct KitCollapsedSection<TitleContent: View, SummaryContent: View, ActionContent: View>: View {
-    public var overrides: KitCollapsedSectionOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let title: () -> TitleContent
-    private let summary: () -> SummaryContent
-    private let action: () -> ActionContent
-
-    public init(
-        overrides: KitCollapsedSectionOverrides = .init(),
-        @ViewBuilder title: @escaping () -> TitleContent,
-        @ViewBuilder summary: @escaping () -> SummaryContent,
-        @ViewBuilder action: @escaping () -> ActionContent
-    ) {
-        self.overrides = overrides
-        self.title = title
-        self.summary = summary
-        self.action = action
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
-                title()
-                summary()
-            }
-            .paperclipOverride(overrides.left, activeVariants: _pcActiveVariants)
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-                action()
-            }
-            .paperclipOverride(overrides.right, activeVariants: _pcActiveVariants)
-        }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.panelTabH))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height])
-    }
-}
-
-public extension KitCollapsedSection where TitleContent == AnyView, SummaryContent == AnyView, ActionContent == AnyView {
-    init(
-        overrides: KitCollapsedSectionOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            overrides: overrides,
-            title: {
-            AnyView(
-                Group {
-                    KitText(role: .caption, tone: .secondary, weight: .medium)
-                }
-            )
-        },
-            summary: {
-            AnyView(
-                EmptyView()
-            )
-        },
-            action: {
-            AnyView(
-                Group {
-                    KitIconButton(size: .xs)
-                }
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitCollapsedSection") {
-    KitCollapsedSection()
-}
-#endif
-
 public enum KitFieldRowProvenance: String, CaseIterable, Equatable, Sendable {
     case `default` = "default"
     case variable = "variable"
@@ -11245,17 +3758,20 @@ public enum KitFieldRowProvenance: String, CaseIterable, Equatable, Sendable {
 public struct KitFieldRowOverrides: Sendable {
     public var root: PaperclipPartOverride?
     public var label: PaperclipPartOverride?
+    public var caption: PaperclipPartOverride?
     public var control: PaperclipPartOverride?
     public var provenance: KitFieldRowProvenance?
 
     public init(
         root: PaperclipPartOverride? = nil,
         label: PaperclipPartOverride? = nil,
+        caption: PaperclipPartOverride? = nil,
         control: PaperclipPartOverride? = nil,
         provenance: KitFieldRowProvenance? = nil
     ) {
         self.root = root
         self.label = label
+        self.caption = caption
         self.control = control
         self.provenance = provenance
     }
@@ -11265,6 +3781,7 @@ public struct KitFieldRowOverrides: Sendable {
         return KitFieldRowOverrides(
             root: PaperclipPartOverride.merge(self.root, with: other.root),
             label: PaperclipPartOverride.merge(self.label, with: other.label),
+            caption: PaperclipPartOverride.merge(self.caption, with: other.caption),
             control: PaperclipPartOverride.merge(self.control, with: other.control),
             provenance: other.provenance ?? self.provenance
         )
@@ -11299,18 +3816,25 @@ public struct KitFieldRow<LabelContent: View, Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-                label()
+        HStack(alignment: .center, spacing: _pcEnvTheme.space4) {
+            HStack(alignment: .center, spacing: CGFloat(0)) {
+                HStack(alignment: .center, spacing: CGFloat(0)) {
+                    label()
+                }
+                .padding(PaperclipStylePatch.resolve(overrides.caption, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space01, leading: _pcEnvTheme.space02, bottom: _pcEnvTheme.space01, trailing: _pcEnvTheme.space02)))
+                .background(PaperclipStylePatch.resolve(overrides.caption, activeVariants: _pcActiveVariants).background ?? ((provenance == .overridden ? _pcEnvTheme.accentSoft : (provenance == .local ? _pcEnvTheme.accentSoft : (provenance == .variable ? _pcEnvTheme.accentSoft : Color.clear)))))
+                .foregroundStyle(PaperclipStylePatch.resolve(overrides.caption, activeVariants: _pcActiveVariants).color ?? ((provenance == .overridden ? _pcEnvTheme.prop : (provenance == .inherited ? _pcEnvTheme.inkSecondary : (provenance == .local ? _pcEnvTheme.inkPrimary : (provenance == .variable ? _pcEnvTheme.accent : _pcEnvTheme.prose))))))
+                .font(.system(size: PaperclipStylePatch.resolve(overrides.caption, activeVariants: _pcActiveVariants).fontSize ?? 12))
+                .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.caption, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusSm)), style: .continuous))
+                .paperclipOverride(overrides.caption, activeVariants: _pcActiveVariants, skip: [.padding, .cornerRadius, .background, .color, .fontSize])
+                Spacer()
             }
-            .frame(width: PaperclipStylePatch.resolve(overrides.label, activeVariants: _pcActiveVariants).width ?? (_pcEnvTheme.fieldLabelW))
-            .foregroundStyle(PaperclipStylePatch.resolve(overrides.label, activeVariants: _pcActiveVariants).color ?? ((provenance == .overridden ? _pcEnvTheme.prop : (provenance == .inherited ? _pcEnvTheme.warn : (provenance == .local ? _pcEnvTheme.inkPrimary : (provenance == .variable ? _pcEnvTheme.accent : _pcEnvTheme.inkMuted))))))
-            .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.label, activeVariants: _pcActiveVariants).fontSize ?? 13))
-            .fontWeight(.medium)
-            .paperclipOverride(overrides.label, activeVariants: _pcActiveVariants, skip: [.width, .color, .fontSize])
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+            .frame(width: PaperclipStylePatch.resolve(overrides.label, activeVariants: _pcActiveVariants).width ?? (CGFloat(72)))
+            .paperclipOverride(overrides.label, activeVariants: _pcActiveVariants, skip: [.width])
+            HStack(alignment: .center, spacing: _pcEnvTheme.space2) {
                 content()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .paperclipOverride(overrides.control, activeVariants: _pcActiveVariants)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -11329,9 +3853,7 @@ public extension KitFieldRow where LabelContent == AnyView, Content == AnyView {
             overrides: overrides,
             label: {
             AnyView(
-                Group {
-                    Text("Gap")
-                }
+                EmptyView()
             )
         },
             content: {
@@ -11391,6 +3913,7 @@ public struct KitInput<LeadingContent: View, TrailingContent: View, Content: Vie
     public var state: State
     public var pill: Bool
     public var overrides: KitInputOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let leading: () -> LeadingContent
     private let trailing: () -> TrailingContent
@@ -11420,21 +3943,28 @@ public struct KitInput<LeadingContent: View, TrailingContent: View, Content: Vie
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+        HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
                 leading()
                 content()
+                Spacer()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .paperclipOverride(overrides.main, activeVariants: _pcActiveVariants)
             trailing()
         }
-        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((pill ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space4) : EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))))
+        .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding((pill ? EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space4) : EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space4, bottom: CGFloat(0), trailing: _pcEnvTheme.space4))))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlSm))
-        .frame(minHeight: _pcEnvTheme.controlSm)
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? ((state == .peeking ? _pcEnvTheme.accentSoft : (state == .focused ? _pcEnvTheme.accentSoft : _pcEnvTheme.bgWell))))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? ((state == .mixed ? _pcEnvTheme.inkMuted : _pcEnvTheme.inkPrimary)))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background, .color, .fontSize])
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 13))
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? ((state == .peeking ? _pcEnvTheme.accentBorderStrong : (state == .focused ? _pcEnvTheme.accent : _pcEnvTheme.borderHairline))), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .height, .cornerRadius, .background, .color, .fontSize, .border])
     }
 }
 
@@ -11461,9 +3991,7 @@ public extension KitInput where LeadingContent == AnyView, TrailingContent == An
         },
             content: {
             AnyView(
-                Group {
-                    Text("14")
-                }
+                EmptyView()
             )
         }
         )
@@ -11572,16 +4100,24 @@ public struct KitAlignGridOverrides: Sendable {
 public struct KitAlignGrid: View {
 
     public enum Active: String, CaseIterable, Equatable, Sendable {
-        case center = "center"
+        case none = "none"
         case topLeft = "topLeft"
+        case topCenter = "topCenter"
+        case topRight = "topRight"
         case start = "start"
+        case center = "center"
+        case end = "end"
+        case bottomLeft = "bottomLeft"
+        case bottomCenter = "bottomCenter"
+        case bottomRight = "bottomRight"
     }
     public var active: Active
     public var overrides: KitAlignGridOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
 
     public init(
-        active: Active = .center,
+        active: Active = .none,
         overrides: KitAlignGridOverrides = .init()
     ) {
         self.active = overrides.active ?? active
@@ -11595,122 +4131,152 @@ public struct KitAlignGrid: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space1) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: _pcEnvTheme.space1) {
+            ZStack {
+                ZStack {
                     EmptyView()
                 }
                 .frame(width: PaperclipStylePatch.resolve(overrides.d1, activeVariants: _pcActiveVariants).width ?? ((active == .topLeft ? CGFloat(8) : CGFloat(4))))
                 .frame(height: PaperclipStylePatch.resolve(overrides.d1, activeVariants: _pcActiveVariants).height ?? ((active == .topLeft ? CGFloat(8) : CGFloat(4))))
                 .background(PaperclipStylePatch.resolve(overrides.d1, activeVariants: _pcActiveVariants).background ?? ((active == .topLeft ? _pcEnvTheme.accent : _pcEnvTheme.inkFaint)))
-                .paperclipOverride(overrides.d1, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .clipShape(Capsule())
+                .paperclipOverride(overrides.d1, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.c1, activeVariants: _pcActiveVariants).width ?? (CGFloat(16)))
             .frame(height: PaperclipStylePatch.resolve(overrides.c1, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
             .background(PaperclipStylePatch.resolve(overrides.c1, activeVariants: _pcActiveVariants).background ?? ((active == .topLeft ? _pcEnvTheme.accentSoft : Color.clear)))
-            .paperclipOverride(overrides.c1, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.c1, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+            .paperclipOverride(overrides.c1, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
+            ZStack {
+                ZStack {
                     EmptyView()
                 }
-                .frame(width: PaperclipStylePatch.resolve(overrides.d2, activeVariants: _pcActiveVariants).width ?? (CGFloat(4)))
-                .frame(height: PaperclipStylePatch.resolve(overrides.d2, activeVariants: _pcActiveVariants).height ?? (CGFloat(4)))
-                .background(PaperclipStylePatch.resolve(overrides.d2, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.inkFaint))
-                .paperclipOverride(overrides.d2, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .frame(width: PaperclipStylePatch.resolve(overrides.d2, activeVariants: _pcActiveVariants).width ?? ((active == .topCenter ? CGFloat(8) : CGFloat(4))))
+                .frame(height: PaperclipStylePatch.resolve(overrides.d2, activeVariants: _pcActiveVariants).height ?? ((active == .topCenter ? CGFloat(8) : CGFloat(4))))
+                .background(PaperclipStylePatch.resolve(overrides.d2, activeVariants: _pcActiveVariants).background ?? ((active == .topCenter ? _pcEnvTheme.accent : _pcEnvTheme.inkFaint)))
+                .clipShape(Capsule())
+                .paperclipOverride(overrides.d2, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.c2, activeVariants: _pcActiveVariants).width ?? (CGFloat(16)))
             .frame(height: PaperclipStylePatch.resolve(overrides.c2, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
-            .paperclipOverride(overrides.c2, activeVariants: _pcActiveVariants, skip: [.width, .height])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
+            .background(PaperclipStylePatch.resolve(overrides.c2, activeVariants: _pcActiveVariants).background ?? ((active == .topCenter ? _pcEnvTheme.accentSoft : Color.clear)))
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.c2, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+            .paperclipOverride(overrides.c2, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
+            ZStack {
+                ZStack {
                     EmptyView()
                 }
-                .frame(width: PaperclipStylePatch.resolve(overrides.d3, activeVariants: _pcActiveVariants).width ?? (CGFloat(4)))
-                .frame(height: PaperclipStylePatch.resolve(overrides.d3, activeVariants: _pcActiveVariants).height ?? (CGFloat(4)))
-                .background(PaperclipStylePatch.resolve(overrides.d3, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.inkFaint))
-                .paperclipOverride(overrides.d3, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .frame(width: PaperclipStylePatch.resolve(overrides.d3, activeVariants: _pcActiveVariants).width ?? ((active == .topRight ? CGFloat(8) : CGFloat(4))))
+                .frame(height: PaperclipStylePatch.resolve(overrides.d3, activeVariants: _pcActiveVariants).height ?? ((active == .topRight ? CGFloat(8) : CGFloat(4))))
+                .background(PaperclipStylePatch.resolve(overrides.d3, activeVariants: _pcActiveVariants).background ?? ((active == .topRight ? _pcEnvTheme.accent : _pcEnvTheme.inkFaint)))
+                .clipShape(Capsule())
+                .paperclipOverride(overrides.d3, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.c3, activeVariants: _pcActiveVariants).width ?? (CGFloat(16)))
             .frame(height: PaperclipStylePatch.resolve(overrides.c3, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
-            .paperclipOverride(overrides.c3, activeVariants: _pcActiveVariants, skip: [.width, .height])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
+            .background(PaperclipStylePatch.resolve(overrides.c3, activeVariants: _pcActiveVariants).background ?? ((active == .topRight ? _pcEnvTheme.accentSoft : Color.clear)))
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.c3, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+            .paperclipOverride(overrides.c3, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
+            ZStack {
+                ZStack {
                     EmptyView()
                 }
                 .frame(width: PaperclipStylePatch.resolve(overrides.d4, activeVariants: _pcActiveVariants).width ?? ((active == .start ? CGFloat(8) : CGFloat(4))))
                 .frame(height: PaperclipStylePatch.resolve(overrides.d4, activeVariants: _pcActiveVariants).height ?? ((active == .start ? CGFloat(8) : CGFloat(4))))
                 .background(PaperclipStylePatch.resolve(overrides.d4, activeVariants: _pcActiveVariants).background ?? ((active == .start ? _pcEnvTheme.accent : _pcEnvTheme.inkFaint)))
-                .paperclipOverride(overrides.d4, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .clipShape(Capsule())
+                .paperclipOverride(overrides.d4, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.c4, activeVariants: _pcActiveVariants).width ?? (CGFloat(16)))
             .frame(height: PaperclipStylePatch.resolve(overrides.c4, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
             .background(PaperclipStylePatch.resolve(overrides.c4, activeVariants: _pcActiveVariants).background ?? ((active == .start ? _pcEnvTheme.accentSoft : Color.clear)))
-            .paperclipOverride(overrides.c4, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.c4, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+            .paperclipOverride(overrides.c4, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
+            ZStack {
+                ZStack {
                     EmptyView()
                 }
                 .frame(width: PaperclipStylePatch.resolve(overrides.d5, activeVariants: _pcActiveVariants).width ?? ((active == .center ? CGFloat(8) : CGFloat(4))))
                 .frame(height: PaperclipStylePatch.resolve(overrides.d5, activeVariants: _pcActiveVariants).height ?? ((active == .center ? CGFloat(8) : CGFloat(4))))
                 .background(PaperclipStylePatch.resolve(overrides.d5, activeVariants: _pcActiveVariants).background ?? ((active == .center ? _pcEnvTheme.accent : _pcEnvTheme.inkFaint)))
-                .paperclipOverride(overrides.d5, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .clipShape(Capsule())
+                .paperclipOverride(overrides.d5, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.c5, activeVariants: _pcActiveVariants).width ?? (CGFloat(16)))
             .frame(height: PaperclipStylePatch.resolve(overrides.c5, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
             .background(PaperclipStylePatch.resolve(overrides.c5, activeVariants: _pcActiveVariants).background ?? ((active == .center ? _pcEnvTheme.accentSoft : Color.clear)))
-            .paperclipOverride(overrides.c5, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.c5, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+            .paperclipOverride(overrides.c5, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
+            ZStack {
+                ZStack {
                     EmptyView()
                 }
-                .frame(width: PaperclipStylePatch.resolve(overrides.d6, activeVariants: _pcActiveVariants).width ?? (CGFloat(4)))
-                .frame(height: PaperclipStylePatch.resolve(overrides.d6, activeVariants: _pcActiveVariants).height ?? (CGFloat(4)))
-                .background(PaperclipStylePatch.resolve(overrides.d6, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.inkFaint))
-                .paperclipOverride(overrides.d6, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .frame(width: PaperclipStylePatch.resolve(overrides.d6, activeVariants: _pcActiveVariants).width ?? ((active == .end ? CGFloat(8) : CGFloat(4))))
+                .frame(height: PaperclipStylePatch.resolve(overrides.d6, activeVariants: _pcActiveVariants).height ?? ((active == .end ? CGFloat(8) : CGFloat(4))))
+                .background(PaperclipStylePatch.resolve(overrides.d6, activeVariants: _pcActiveVariants).background ?? ((active == .end ? _pcEnvTheme.accent : _pcEnvTheme.inkFaint)))
+                .clipShape(Capsule())
+                .paperclipOverride(overrides.d6, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.c6, activeVariants: _pcActiveVariants).width ?? (CGFloat(16)))
             .frame(height: PaperclipStylePatch.resolve(overrides.c6, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
-            .paperclipOverride(overrides.c6, activeVariants: _pcActiveVariants, skip: [.width, .height])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
+            .background(PaperclipStylePatch.resolve(overrides.c6, activeVariants: _pcActiveVariants).background ?? ((active == .end ? _pcEnvTheme.accentSoft : Color.clear)))
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.c6, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+            .paperclipOverride(overrides.c6, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
+            ZStack {
+                ZStack {
                     EmptyView()
                 }
-                .frame(width: PaperclipStylePatch.resolve(overrides.d7, activeVariants: _pcActiveVariants).width ?? (CGFloat(4)))
-                .frame(height: PaperclipStylePatch.resolve(overrides.d7, activeVariants: _pcActiveVariants).height ?? (CGFloat(4)))
-                .background(PaperclipStylePatch.resolve(overrides.d7, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.inkFaint))
-                .paperclipOverride(overrides.d7, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .frame(width: PaperclipStylePatch.resolve(overrides.d7, activeVariants: _pcActiveVariants).width ?? ((active == .bottomLeft ? CGFloat(8) : CGFloat(4))))
+                .frame(height: PaperclipStylePatch.resolve(overrides.d7, activeVariants: _pcActiveVariants).height ?? ((active == .bottomLeft ? CGFloat(8) : CGFloat(4))))
+                .background(PaperclipStylePatch.resolve(overrides.d7, activeVariants: _pcActiveVariants).background ?? ((active == .bottomLeft ? _pcEnvTheme.accent : _pcEnvTheme.inkFaint)))
+                .clipShape(Capsule())
+                .paperclipOverride(overrides.d7, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.c7, activeVariants: _pcActiveVariants).width ?? (CGFloat(16)))
             .frame(height: PaperclipStylePatch.resolve(overrides.c7, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
-            .paperclipOverride(overrides.c7, activeVariants: _pcActiveVariants, skip: [.width, .height])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
+            .background(PaperclipStylePatch.resolve(overrides.c7, activeVariants: _pcActiveVariants).background ?? ((active == .bottomLeft ? _pcEnvTheme.accentSoft : Color.clear)))
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.c7, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+            .paperclipOverride(overrides.c7, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
+            ZStack {
+                ZStack {
                     EmptyView()
                 }
-                .frame(width: PaperclipStylePatch.resolve(overrides.d8, activeVariants: _pcActiveVariants).width ?? (CGFloat(4)))
-                .frame(height: PaperclipStylePatch.resolve(overrides.d8, activeVariants: _pcActiveVariants).height ?? (CGFloat(4)))
-                .background(PaperclipStylePatch.resolve(overrides.d8, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.inkFaint))
-                .paperclipOverride(overrides.d8, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .frame(width: PaperclipStylePatch.resolve(overrides.d8, activeVariants: _pcActiveVariants).width ?? ((active == .bottomCenter ? CGFloat(8) : CGFloat(4))))
+                .frame(height: PaperclipStylePatch.resolve(overrides.d8, activeVariants: _pcActiveVariants).height ?? ((active == .bottomCenter ? CGFloat(8) : CGFloat(4))))
+                .background(PaperclipStylePatch.resolve(overrides.d8, activeVariants: _pcActiveVariants).background ?? ((active == .bottomCenter ? _pcEnvTheme.accent : _pcEnvTheme.inkFaint)))
+                .clipShape(Capsule())
+                .paperclipOverride(overrides.d8, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.c8, activeVariants: _pcActiveVariants).width ?? (CGFloat(16)))
             .frame(height: PaperclipStylePatch.resolve(overrides.c8, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
-            .paperclipOverride(overrides.c8, activeVariants: _pcActiveVariants, skip: [.width, .height])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
+            .background(PaperclipStylePatch.resolve(overrides.c8, activeVariants: _pcActiveVariants).background ?? ((active == .bottomCenter ? _pcEnvTheme.accentSoft : Color.clear)))
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.c8, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+            .paperclipOverride(overrides.c8, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
+            ZStack {
+                ZStack {
                     EmptyView()
                 }
-                .frame(width: PaperclipStylePatch.resolve(overrides.d9, activeVariants: _pcActiveVariants).width ?? (CGFloat(4)))
-                .frame(height: PaperclipStylePatch.resolve(overrides.d9, activeVariants: _pcActiveVariants).height ?? (CGFloat(4)))
-                .background(PaperclipStylePatch.resolve(overrides.d9, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.inkFaint))
-                .paperclipOverride(overrides.d9, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .frame(width: PaperclipStylePatch.resolve(overrides.d9, activeVariants: _pcActiveVariants).width ?? ((active == .bottomRight ? CGFloat(8) : CGFloat(4))))
+                .frame(height: PaperclipStylePatch.resolve(overrides.d9, activeVariants: _pcActiveVariants).height ?? ((active == .bottomRight ? CGFloat(8) : CGFloat(4))))
+                .background(PaperclipStylePatch.resolve(overrides.d9, activeVariants: _pcActiveVariants).background ?? ((active == .bottomRight ? _pcEnvTheme.accent : _pcEnvTheme.inkFaint)))
+                .clipShape(Capsule())
+                .paperclipOverride(overrides.d9, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
             }
             .frame(width: PaperclipStylePatch.resolve(overrides.c9, activeVariants: _pcActiveVariants).width ?? (CGFloat(16)))
             .frame(height: PaperclipStylePatch.resolve(overrides.c9, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
-            .paperclipOverride(overrides.c9, activeVariants: _pcActiveVariants, skip: [.width, .height])
+            .background(PaperclipStylePatch.resolve(overrides.c9, activeVariants: _pcActiveVariants).background ?? ((active == .bottomRight ? _pcEnvTheme.accentSoft : Color.clear)))
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.c9, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+            .paperclipOverride(overrides.c9, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background])
         }
         .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space1, leading: _pcEnvTheme.space1, bottom: _pcEnvTheme.space1, trailing: _pcEnvTheme.space1)))
+        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? (CGFloat(60)))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWell))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .background])
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.borderHairline), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .width, .cornerRadius, .background, .border])
     }
 }
 
@@ -11723,27 +4289,42 @@ public struct KitAlignGrid: View {
 public struct KitColorFieldOverrides: Sendable {
     public var root: PaperclipPartOverride?
     public var spectrum: PaperclipPartOverride?
+    public var shade: PaperclipPartOverride?
+    public var handleLayer: PaperclipPartOverride?
+    public var handleRow: PaperclipPartOverride?
     public var handle: PaperclipPartOverride?
     public var hueRail: PaperclipPartOverride?
+    public var hueTrack: PaperclipPartOverride?
     public var hueKnob: PaperclipPartOverride?
     public var alphaRail: PaperclipPartOverride?
+    public var alphaTrack: PaperclipPartOverride?
     public var alphaKnob: PaperclipPartOverride?
 
     public init(
         root: PaperclipPartOverride? = nil,
         spectrum: PaperclipPartOverride? = nil,
+        shade: PaperclipPartOverride? = nil,
+        handleLayer: PaperclipPartOverride? = nil,
+        handleRow: PaperclipPartOverride? = nil,
         handle: PaperclipPartOverride? = nil,
         hueRail: PaperclipPartOverride? = nil,
+        hueTrack: PaperclipPartOverride? = nil,
         hueKnob: PaperclipPartOverride? = nil,
         alphaRail: PaperclipPartOverride? = nil,
+        alphaTrack: PaperclipPartOverride? = nil,
         alphaKnob: PaperclipPartOverride? = nil
     ) {
         self.root = root
         self.spectrum = spectrum
+        self.shade = shade
+        self.handleLayer = handleLayer
+        self.handleRow = handleRow
         self.handle = handle
         self.hueRail = hueRail
+        self.hueTrack = hueTrack
         self.hueKnob = hueKnob
         self.alphaRail = alphaRail
+        self.alphaTrack = alphaTrack
         self.alphaKnob = alphaKnob
     }
 
@@ -11752,10 +4333,15 @@ public struct KitColorFieldOverrides: Sendable {
         return KitColorFieldOverrides(
             root: PaperclipPartOverride.merge(self.root, with: other.root),
             spectrum: PaperclipPartOverride.merge(self.spectrum, with: other.spectrum),
+            shade: PaperclipPartOverride.merge(self.shade, with: other.shade),
+            handleLayer: PaperclipPartOverride.merge(self.handleLayer, with: other.handleLayer),
+            handleRow: PaperclipPartOverride.merge(self.handleRow, with: other.handleRow),
             handle: PaperclipPartOverride.merge(self.handle, with: other.handle),
             hueRail: PaperclipPartOverride.merge(self.hueRail, with: other.hueRail),
+            hueTrack: PaperclipPartOverride.merge(self.hueTrack, with: other.hueTrack),
             hueKnob: PaperclipPartOverride.merge(self.hueKnob, with: other.hueKnob),
             alphaRail: PaperclipPartOverride.merge(self.alphaRail, with: other.alphaRail),
+            alphaTrack: PaperclipPartOverride.merge(self.alphaTrack, with: other.alphaTrack),
             alphaKnob: PaperclipPartOverride.merge(self.alphaKnob, with: other.alphaKnob)
         )
     }
@@ -11763,6 +4349,7 @@ public struct KitColorFieldOverrides: Sendable {
 
 public struct KitColorField: View {
     public var overrides: KitColorFieldOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
 
     public init(
@@ -11777,45 +4364,103 @@ public struct KitColorField: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-            VStack(alignment: .leading) {
+            ZStack {
                 VStack(alignment: .leading) {
                     EmptyView()
                 }
-                .frame(width: PaperclipStylePatch.resolve(overrides.handle, activeVariants: _pcActiveVariants).width ?? (CGFloat(14)))
-                .frame(height: PaperclipStylePatch.resolve(overrides.handle, activeVariants: _pcActiveVariants).height ?? (CGFloat(14)))
-                .background(PaperclipStylePatch.resolve(overrides.handle, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.accent))
-                .paperclipOverride(overrides.handle, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: PaperclipStylePatch.resolve(overrides.shade, activeVariants: _pcActiveVariants).height ?? (CGFloat(126)))
+                .background(LinearGradient(colors: [Color(red: 0.0431, green: 0.0549, blue: 0.0745, opacity: 0.0000), Color(red: 0.0431, green: 0.0549, blue: 0.0745, opacity: 1.0000)], startPoint: .top, endPoint: .bottom))
+                .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.shade, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusSm)), style: .continuous))
+                .paperclipOverride(overrides.shade, activeVariants: _pcActiveVariants, skip: [.height, .cornerRadius])
+                VStack(alignment: .leading) {
+                    HStack(alignment: .center) {
+                        Spacer()
+                        ZStack {
+                            EmptyView()
+                        }
+                        .frame(width: PaperclipStylePatch.resolve(overrides.handle, activeVariants: _pcActiveVariants).width ?? (CGFloat(14)))
+                        .frame(height: PaperclipStylePatch.resolve(overrides.handle, activeVariants: _pcActiveVariants).height ?? (CGFloat(14)))
+                        .background(PaperclipStylePatch.resolve(overrides.handle, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.accent))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(PaperclipStylePatch.resolve(overrides.handle, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.thumbFill), lineWidth: PaperclipStylePatch.resolve(overrides.handle, activeVariants: _pcActiveVariants).borderWidth ?? (CGFloat(2)))
+                        )
+                        .paperclipOverride(overrides.handle, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background, .border])
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .paperclipOverride(overrides.handleRow, activeVariants: _pcActiveVariants)
+                    Spacer()
+                }
+                .padding(PaperclipStylePatch.resolve(overrides.handleLayer, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(28), leading: CGFloat(0), bottom: CGFloat(0), trailing: CGFloat(44))))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: PaperclipStylePatch.resolve(overrides.handleLayer, activeVariants: _pcActiveVariants).height ?? (CGFloat(126)))
+                .paperclipOverride(overrides.handleLayer, activeVariants: _pcActiveVariants, skip: [.padding, .height])
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: PaperclipStylePatch.resolve(overrides.spectrum, activeVariants: _pcActiveVariants).height ?? (CGFloat(126)))
-            .background(LinearGradient(colors: [Color(red: 0.0431, green: 0.0549, blue: 0.0745), Color(red: 1.0000, green: 1.0000, blue: 1.0000), Color(red: 0.3569, green: 0.6078, blue: 0.8353)], startPoint: .leading, endPoint: .trailing))
-            .paperclipOverride(overrides.spectrum, activeVariants: _pcActiveVariants, skip: [.height])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
+            .background(LinearGradient(colors: [Color(red: 1.0000, green: 1.0000, blue: 1.0000), Color(red: 0.3569, green: 0.6078, blue: 0.8353)], startPoint: .leading, endPoint: .trailing))
+            .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.spectrum, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusSm)), style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.spectrum, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusSm)), style: .continuous)
+                    .stroke(PaperclipStylePatch.resolve(overrides.spectrum, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.border), lineWidth: PaperclipStylePatch.resolve(overrides.spectrum, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+            )
+            .paperclipOverride(overrides.spectrum, activeVariants: _pcActiveVariants, skip: [.height, .cornerRadius, .border])
+            ZStack {
+                HStack(alignment: .center) {
+                    Spacer()
+                    ZStack {
+                        EmptyView()
+                    }
+                    .frame(width: PaperclipStylePatch.resolve(overrides.hueKnob, activeVariants: _pcActiveVariants).width ?? (CGFloat(14)))
+                    .frame(height: PaperclipStylePatch.resolve(overrides.hueKnob, activeVariants: _pcActiveVariants).height ?? (CGFloat(14)))
+                    .background(PaperclipStylePatch.resolve(overrides.hueKnob, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.thumbFill))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(PaperclipStylePatch.resolve(overrides.hueKnob, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.thumbBorder), lineWidth: PaperclipStylePatch.resolve(overrides.hueKnob, activeVariants: _pcActiveVariants).borderWidth ?? (CGFloat(1.5)))
+                    )
+                    .paperclipOverride(overrides.hueKnob, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background, .border])
                 }
-                .frame(width: PaperclipStylePatch.resolve(overrides.hueKnob, activeVariants: _pcActiveVariants).width ?? (CGFloat(14)))
-                .frame(height: PaperclipStylePatch.resolve(overrides.hueKnob, activeVariants: _pcActiveVariants).height ?? (CGFloat(14)))
-                .background(PaperclipStylePatch.resolve(overrides.hueKnob, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.thumbFill))
-                .paperclipOverride(overrides.hueKnob, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .padding(PaperclipStylePatch.resolve(overrides.hueTrack, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: CGFloat(0), bottom: CGFloat(0), trailing: CGFloat(96))))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .paperclipOverride(overrides.hueTrack, activeVariants: _pcActiveVariants, skip: [.padding])
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: PaperclipStylePatch.resolve(overrides.hueRail, activeVariants: _pcActiveVariants).height ?? (CGFloat(10)))
             .background(LinearGradient(colors: [Color(red: 0.9098, green: 0.4078, blue: 0.4078), Color(red: 0.8784, green: 0.7647, blue: 0.3529), Color(red: 0.4314, green: 0.7686, blue: 0.6118), Color(red: 0.3569, green: 0.6078, blue: 0.8353), Color(red: 0.6627, green: 0.5451, blue: 0.8784), Color(red: 0.9098, green: 0.4078, blue: 0.4078)], startPoint: .leading, endPoint: .trailing))
-            .paperclipOverride(overrides.hueRail, activeVariants: _pcActiveVariants, skip: [.height])
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
+            .clipShape(Capsule())
+            .paperclipOverride(overrides.hueRail, activeVariants: _pcActiveVariants, skip: [.height, .cornerRadius])
+            ZStack {
+                HStack(alignment: .center) {
+                    Spacer()
+                    ZStack {
+                        EmptyView()
+                    }
+                    .frame(width: PaperclipStylePatch.resolve(overrides.alphaKnob, activeVariants: _pcActiveVariants).width ?? (CGFloat(14)))
+                    .frame(height: PaperclipStylePatch.resolve(overrides.alphaKnob, activeVariants: _pcActiveVariants).height ?? (CGFloat(14)))
+                    .background(PaperclipStylePatch.resolve(overrides.alphaKnob, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.thumbFill))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(PaperclipStylePatch.resolve(overrides.alphaKnob, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.thumbBorder), lineWidth: PaperclipStylePatch.resolve(overrides.alphaKnob, activeVariants: _pcActiveVariants).borderWidth ?? (CGFloat(1.5)))
+                    )
+                    .paperclipOverride(overrides.alphaKnob, activeVariants: _pcActiveVariants, skip: [.width, .height, .cornerRadius, .background, .border])
                 }
-                .frame(width: PaperclipStylePatch.resolve(overrides.alphaKnob, activeVariants: _pcActiveVariants).width ?? (CGFloat(14)))
-                .frame(height: PaperclipStylePatch.resolve(overrides.alphaKnob, activeVariants: _pcActiveVariants).height ?? (CGFloat(14)))
-                .background(PaperclipStylePatch.resolve(overrides.alphaKnob, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.thumbFill))
-                .paperclipOverride(overrides.alphaKnob, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
+                .padding(PaperclipStylePatch.resolve(overrides.alphaTrack, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: CGFloat(0), bottom: CGFloat(0), trailing: CGFloat(18))))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .paperclipOverride(overrides.alphaTrack, activeVariants: _pcActiveVariants, skip: [.padding])
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: PaperclipStylePatch.resolve(overrides.alphaRail, activeVariants: _pcActiveVariants).height ?? (CGFloat(10)))
-            .background(PaperclipStylePatch.resolve(overrides.alphaRail, activeVariants: _pcActiveVariants).background ?? (Color.clear))
-            .paperclipOverride(overrides.alphaRail, activeVariants: _pcActiveVariants, skip: [.height, .background])
+            .background(LinearGradient(colors: [Color(red: 0.5216, green: 0.6824, blue: 0.8196, opacity: 0.0000), Color(red: 0.5216, green: 0.6824, blue: 0.8196, opacity: 1.0000)], startPoint: .leading, endPoint: .trailing))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(PaperclipStylePatch.resolve(overrides.alphaRail, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.borderHairline), lineWidth: PaperclipStylePatch.resolve(overrides.alphaRail, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+            )
+            .paperclipOverride(overrides.alphaRail, activeVariants: _pcActiveVariants, skip: [.height, .cornerRadius, .border])
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants)
@@ -11828,172 +4473,17 @@ public struct KitColorField: View {
 }
 #endif
 
-public struct KitCurvePadOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var plot: PaperclipPartOverride?
-    public var gridH: PaperclipPartOverride?
-    public var gridV: PaperclipPartOverride?
-    public var tangent1: PaperclipPartOverride?
-    public var tangent2: PaperclipPartOverride?
-    public var curve: PaperclipPartOverride?
-    public var h1: PaperclipPartOverride?
-    public var h2: PaperclipPartOverride?
-    public var pStart: PaperclipPartOverride?
-    public var pEnd: PaperclipPartOverride?
-    public var tag: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        plot: PaperclipPartOverride? = nil,
-        gridH: PaperclipPartOverride? = nil,
-        gridV: PaperclipPartOverride? = nil,
-        tangent1: PaperclipPartOverride? = nil,
-        tangent2: PaperclipPartOverride? = nil,
-        curve: PaperclipPartOverride? = nil,
-        h1: PaperclipPartOverride? = nil,
-        h2: PaperclipPartOverride? = nil,
-        pStart: PaperclipPartOverride? = nil,
-        pEnd: PaperclipPartOverride? = nil,
-        tag: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-        self.plot = plot
-        self.gridH = gridH
-        self.gridV = gridV
-        self.tangent1 = tangent1
-        self.tangent2 = tangent2
-        self.curve = curve
-        self.h1 = h1
-        self.h2 = h2
-        self.pStart = pStart
-        self.pEnd = pEnd
-        self.tag = tag
-    }
-
-    public func merged(with other: KitCurvePadOverrides?) -> KitCurvePadOverrides {
-        guard let other else { return self }
-        return KitCurvePadOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            plot: PaperclipPartOverride.merge(self.plot, with: other.plot),
-            gridH: PaperclipPartOverride.merge(self.gridH, with: other.gridH),
-            gridV: PaperclipPartOverride.merge(self.gridV, with: other.gridV),
-            tangent1: PaperclipPartOverride.merge(self.tangent1, with: other.tangent1),
-            tangent2: PaperclipPartOverride.merge(self.tangent2, with: other.tangent2),
-            curve: PaperclipPartOverride.merge(self.curve, with: other.curve),
-            h1: PaperclipPartOverride.merge(self.h1, with: other.h1),
-            h2: PaperclipPartOverride.merge(self.h2, with: other.h2),
-            pStart: PaperclipPartOverride.merge(self.pStart, with: other.pStart),
-            pEnd: PaperclipPartOverride.merge(self.pEnd, with: other.pEnd),
-            tag: PaperclipPartOverride.merge(self.tag, with: other.tag)
-        )
-    }
-}
-
-public struct KitCurvePad<Content: View>: View {
-    public var overrides: KitCurvePadOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let content: () -> Content
-
-    public init(
-        overrides: KitCurvePadOverrides = .init(),
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.overrides = overrides
-        self.content = content
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.gridH, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.gridV, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.tangent1, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.tangent2, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.curve, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.h1, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.h2, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.pStart, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.pEnd, activeVariants: _pcActiveVariants)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .paperclipOverride(overrides.plot, activeVariants: _pcActiveVariants)
-            VStack(alignment: .leading) {
-                content()
-            }
-            .paperclipOverride(overrides.tag, activeVariants: _pcActiveVariants)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (CGFloat(112)))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanelSubtle))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.height, .background])
-    }
-}
-
-public extension KitCurvePad where Content == AnyView {
-    init(
-        overrides: KitCurvePadOverrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            overrides: overrides,
-            content: {
-            AnyView(
-                Group {
-                    KitText(role: .mono, tone: .motion)
-                }
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitCurvePad") {
-    KitCurvePad()
-}
-#endif
-
 public struct KitBoxModelOverrides: Sendable {
     public var root: PaperclipPartOverride?
     public var mTopRow: PaperclipPartOverride?
+    public var marginTag: PaperclipPartOverride?
     public var mt: PaperclipPartOverride?
     public var spacer: PaperclipPartOverride?
     public var mMid: PaperclipPartOverride?
     public var ml: PaperclipPartOverride?
     public var padBox: PaperclipPartOverride?
     public var pTopRow: PaperclipPartOverride?
+    public var padTag: PaperclipPartOverride?
     public var pt: PaperclipPartOverride?
     public var psp: PaperclipPartOverride?
     public var pMid: PaperclipPartOverride?
@@ -12007,12 +4497,14 @@ public struct KitBoxModelOverrides: Sendable {
     public init(
         root: PaperclipPartOverride? = nil,
         mTopRow: PaperclipPartOverride? = nil,
+        marginTag: PaperclipPartOverride? = nil,
         mt: PaperclipPartOverride? = nil,
         spacer: PaperclipPartOverride? = nil,
         mMid: PaperclipPartOverride? = nil,
         ml: PaperclipPartOverride? = nil,
         padBox: PaperclipPartOverride? = nil,
         pTopRow: PaperclipPartOverride? = nil,
+        padTag: PaperclipPartOverride? = nil,
         pt: PaperclipPartOverride? = nil,
         psp: PaperclipPartOverride? = nil,
         pMid: PaperclipPartOverride? = nil,
@@ -12025,12 +4517,14 @@ public struct KitBoxModelOverrides: Sendable {
     ) {
         self.root = root
         self.mTopRow = mTopRow
+        self.marginTag = marginTag
         self.mt = mt
         self.spacer = spacer
         self.mMid = mMid
         self.ml = ml
         self.padBox = padBox
         self.pTopRow = pTopRow
+        self.padTag = padTag
         self.pt = pt
         self.psp = psp
         self.pMid = pMid
@@ -12047,12 +4541,14 @@ public struct KitBoxModelOverrides: Sendable {
         return KitBoxModelOverrides(
             root: PaperclipPartOverride.merge(self.root, with: other.root),
             mTopRow: PaperclipPartOverride.merge(self.mTopRow, with: other.mTopRow),
+            marginTag: PaperclipPartOverride.merge(self.marginTag, with: other.marginTag),
             mt: PaperclipPartOverride.merge(self.mt, with: other.mt),
             spacer: PaperclipPartOverride.merge(self.spacer, with: other.spacer),
             mMid: PaperclipPartOverride.merge(self.mMid, with: other.mMid),
             ml: PaperclipPartOverride.merge(self.ml, with: other.ml),
             padBox: PaperclipPartOverride.merge(self.padBox, with: other.padBox),
             pTopRow: PaperclipPartOverride.merge(self.pTopRow, with: other.pTopRow),
+            padTag: PaperclipPartOverride.merge(self.padTag, with: other.padTag),
             pt: PaperclipPartOverride.merge(self.pt, with: other.pt),
             psp: PaperclipPartOverride.merge(self.psp, with: other.psp),
             pMid: PaperclipPartOverride.merge(self.pMid, with: other.pMid),
@@ -12068,6 +4564,7 @@ public struct KitBoxModelOverrides: Sendable {
 
 public struct KitBoxModel<MarginTopContent: View, MarginLeftContent: View, PadTopContent: View, PadLeftContent: View, CoreContent: View, PadRightContent: View, PadBottomContent: View, MarginRightContent: View, MarginBottomContent: View>: View {
     public var overrides: KitBoxModelOverrides
+    @Environment(\.displayScale) private var _pcDisplayScale
     @Environment(\.themeValues) private var _pcEnvTheme
     private let marginTop: () -> MarginTopContent
     private let marginLeft: () -> MarginLeftContent
@@ -12109,124 +4606,165 @@ public struct KitBoxModel<MarginTopContent: View, MarginLeftContent: View, PadTo
 
     public var body: some View {
         VStack(alignment: .leading, spacing: _pcEnvTheme.space1) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-                KitText(role: .micro, tone: .faint)
+            HStack(alignment: .center) {
                 VStack(alignment: .leading) {
+                    Text(overrides.marginTag?.text ?? ("MARGIN"))
+                }
+                .foregroundStyle(PaperclipStylePatch.resolve(overrides.marginTag, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkFaint))
+                .font(.system(size: PaperclipStylePatch.resolve(overrides.marginTag, activeVariants: _pcActiveVariants).fontSize ?? 9))
+                .paperclipOverride(overrides.marginTag, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
+                Spacer()
+                HStack(alignment: .center) {
                     marginTop()
                 }
-                .padding(PaperclipStylePatch.resolve(overrides.mt, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+                .padding(PaperclipStylePatch.resolve(overrides.mt, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))
                 .frame(height: PaperclipStylePatch.resolve(overrides.mt, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
                 .foregroundStyle(PaperclipStylePatch.resolve(overrides.mt, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkSecondary))
-                .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.mt, activeVariants: _pcActiveVariants).fontSize ?? 12))
-                .fontWeight(.medium)
+                .font(.system(size: PaperclipStylePatch.resolve(overrides.mt, activeVariants: _pcActiveVariants).fontSize ?? 12))
+                .monospacedDigit()
                 .paperclipOverride(overrides.mt, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
-                VStack(alignment: .leading) {
+                Spacer()
+                HStack(alignment: .center) {
                     EmptyView()
                 }
                 .frame(width: PaperclipStylePatch.resolve(overrides.spacer, activeVariants: _pcActiveVariants).width ?? (CGFloat(38)))
                 .paperclipOverride(overrides.spacer, activeVariants: _pcActiveVariants, skip: [.width])
             }
-            .padding(PaperclipStylePatch.resolve(overrides.mTopRow, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+            .padding(PaperclipStylePatch.resolve(overrides.mTopRow, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space2, bottom: CGFloat(0), trailing: _pcEnvTheme.space2)))
             .frame(maxWidth: .infinity, alignment: .leading)
             .paperclipOverride(overrides.mTopRow, activeVariants: _pcActiveVariants, skip: [.padding])
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space1) {
-                VStack(alignment: .leading) {
+            HStack(alignment: .center, spacing: _pcEnvTheme.space1) {
+                HStack(alignment: .center) {
                     marginLeft()
                 }
-                .padding(PaperclipStylePatch.resolve(overrides.ml, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+                .padding(PaperclipStylePatch.resolve(overrides.ml, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))
                 .frame(height: PaperclipStylePatch.resolve(overrides.ml, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
                 .foregroundStyle(PaperclipStylePatch.resolve(overrides.ml, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkSecondary))
-                .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.ml, activeVariants: _pcActiveVariants).fontSize ?? 12))
-                .fontWeight(.medium)
+                .font(.system(size: PaperclipStylePatch.resolve(overrides.ml, activeVariants: _pcActiveVariants).fontSize ?? 12))
+                .monospacedDigit()
                 .paperclipOverride(overrides.ml, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
                 VStack(alignment: .leading, spacing: _pcEnvTheme.space1) {
-                    VStack(alignment: .leading, spacing: _pcEnvTheme.space4) {
-                        KitText(role: .micro, tone: .accent)
+                    HStack(alignment: .center) {
                         VStack(alignment: .leading) {
+                            Text(overrides.padTag?.text ?? ("PAD"))
+                        }
+                        .foregroundStyle(PaperclipStylePatch.resolve(overrides.padTag, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.accent))
+                        .font(.system(size: PaperclipStylePatch.resolve(overrides.padTag, activeVariants: _pcActiveVariants).fontSize ?? 9))
+                        .paperclipOverride(overrides.padTag, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
+                        Spacer()
+                        HStack(alignment: .center) {
                             padTop()
                         }
-                        .padding(PaperclipStylePatch.resolve(overrides.pt, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+                        .padding(PaperclipStylePatch.resolve(overrides.pt, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))
                         .frame(height: PaperclipStylePatch.resolve(overrides.pt, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
                         .foregroundStyle(PaperclipStylePatch.resolve(overrides.pt, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.accent))
-                        .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.pt, activeVariants: _pcActiveVariants).fontSize ?? 12))
-                        .fontWeight(.medium)
+                        .font(.system(size: PaperclipStylePatch.resolve(overrides.pt, activeVariants: _pcActiveVariants).fontSize ?? 12))
+                        .monospacedDigit()
                         .paperclipOverride(overrides.pt, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
-                        VStack(alignment: .leading) {
+                        Spacer()
+                        HStack(alignment: .center) {
                             EmptyView()
                         }
                         .frame(width: PaperclipStylePatch.resolve(overrides.psp, activeVariants: _pcActiveVariants).width ?? (CGFloat(20)))
                         .paperclipOverride(overrides.psp, activeVariants: _pcActiveVariants, skip: [.width])
                     }
-                    .padding(PaperclipStylePatch.resolve(overrides.pTopRow, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+                    .padding(PaperclipStylePatch.resolve(overrides.pTopRow, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .paperclipOverride(overrides.pTopRow, activeVariants: _pcActiveVariants, skip: [.padding])
-                    VStack(alignment: .leading, spacing: _pcEnvTheme.space1) {
-                        VStack(alignment: .leading) {
+                    HStack(alignment: .center, spacing: _pcEnvTheme.space1) {
+                        HStack(alignment: .center) {
                             padLeft()
                         }
-                        .padding(PaperclipStylePatch.resolve(overrides.pl, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+                        .padding(PaperclipStylePatch.resolve(overrides.pl, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))
                         .frame(height: PaperclipStylePatch.resolve(overrides.pl, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
                         .foregroundStyle(PaperclipStylePatch.resolve(overrides.pl, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.accent))
-                        .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.pl, activeVariants: _pcActiveVariants).fontSize ?? 12))
-                        .fontWeight(.medium)
+                        .font(.system(size: PaperclipStylePatch.resolve(overrides.pl, activeVariants: _pcActiveVariants).fontSize ?? 12))
+                        .monospacedDigit()
                         .paperclipOverride(overrides.pl, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
-                        VStack(alignment: .leading) {
+                        HStack(alignment: .center) {
+                            Spacer()
                             core()
+                            Spacer()
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(height: PaperclipStylePatch.resolve(overrides.core, activeVariants: _pcActiveVariants).height ?? (CGFloat(20)))
                         .background(PaperclipStylePatch.resolve(overrides.core, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanel))
-                        .paperclipOverride(overrides.core, activeVariants: _pcActiveVariants, skip: [.height, .background])
-                        VStack(alignment: .leading) {
+                        .foregroundStyle(PaperclipStylePatch.resolve(overrides.core, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkMuted))
+                        .font(.system(size: PaperclipStylePatch.resolve(overrides.core, activeVariants: _pcActiveVariants).fontSize ?? 11))
+                        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.core, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.core, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusXs)), style: .continuous)
+                                .stroke(PaperclipStylePatch.resolve(overrides.core, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.borderHairline), lineWidth: PaperclipStylePatch.resolve(overrides.core, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+                        )
+                        .paperclipOverride(overrides.core, activeVariants: _pcActiveVariants, skip: [.height, .cornerRadius, .background, .color, .fontSize, .border])
+                        HStack(alignment: .center) {
                             padRight()
                         }
-                        .padding(PaperclipStylePatch.resolve(overrides.pr, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+                        .padding(PaperclipStylePatch.resolve(overrides.pr, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))
                         .frame(height: PaperclipStylePatch.resolve(overrides.pr, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
                         .foregroundStyle(PaperclipStylePatch.resolve(overrides.pr, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.accent))
-                        .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.pr, activeVariants: _pcActiveVariants).fontSize ?? 12))
-                        .fontWeight(.medium)
+                        .font(.system(size: PaperclipStylePatch.resolve(overrides.pr, activeVariants: _pcActiveVariants).fontSize ?? 12))
+                        .monospacedDigit()
                         .paperclipOverride(overrides.pr, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .paperclipOverride(overrides.pMid, activeVariants: _pcActiveVariants)
-                    VStack(alignment: .leading) {
+                    HStack(alignment: .center, spacing: CGFloat(0)) {
+                        Spacer()
                         padBottom()
+                        Spacer()
                     }
-                    .padding(PaperclipStylePatch.resolve(overrides.pb, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+                    .padding(PaperclipStylePatch.resolve(overrides.pb, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: PaperclipStylePatch.resolve(overrides.pb, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
                     .foregroundStyle(PaperclipStylePatch.resolve(overrides.pb, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.accent))
-                    .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.pb, activeVariants: _pcActiveVariants).fontSize ?? 12))
-                    .fontWeight(.medium)
+                    .font(.system(size: PaperclipStylePatch.resolve(overrides.pb, activeVariants: _pcActiveVariants).fontSize ?? 12))
+                    .monospacedDigit()
                     .paperclipOverride(overrides.pb, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
                 }
                 .padding(PaperclipStylePatch.resolve(overrides.padBox, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space2, leading: _pcEnvTheme.space2, bottom: _pcEnvTheme.space2, trailing: _pcEnvTheme.space2)))
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(PaperclipStylePatch.resolve(overrides.padBox, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.accentSoft))
-                .paperclipOverride(overrides.padBox, activeVariants: _pcActiveVariants, skip: [.padding, .background])
-                VStack(alignment: .leading) {
+                .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.padBox, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusSm)), style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.padBox, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusSm)), style: .continuous)
+                        .stroke(PaperclipStylePatch.resolve(overrides.padBox, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.accentBorder), lineWidth: PaperclipStylePatch.resolve(overrides.padBox, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+                )
+                .paperclipOverride(overrides.padBox, activeVariants: _pcActiveVariants, skip: [.padding, .cornerRadius, .background, .border])
+                HStack(alignment: .center) {
                     marginRight()
                 }
-                .padding(PaperclipStylePatch.resolve(overrides.mr, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+                .padding(PaperclipStylePatch.resolve(overrides.mr, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))
                 .frame(height: PaperclipStylePatch.resolve(overrides.mr, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
                 .foregroundStyle(PaperclipStylePatch.resolve(overrides.mr, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkSecondary))
-                .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.mr, activeVariants: _pcActiveVariants).fontSize ?? 12))
-                .fontWeight(.medium)
+                .font(.system(size: PaperclipStylePatch.resolve(overrides.mr, activeVariants: _pcActiveVariants).fontSize ?? 12))
+                .monospacedDigit()
                 .paperclipOverride(overrides.mr, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .paperclipOverride(overrides.mMid, activeVariants: _pcActiveVariants)
-            VStack(alignment: .leading) {
+            HStack(alignment: .center, spacing: CGFloat(0)) {
+                Spacer()
                 marginBottom()
+                Spacer()
             }
-            .padding(PaperclipStylePatch.resolve(overrides.mb, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
+            .padding(PaperclipStylePatch.resolve(overrides.mb, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: CGFloat(0), leading: _pcEnvTheme.space1, bottom: CGFloat(0), trailing: _pcEnvTheme.space1)))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: PaperclipStylePatch.resolve(overrides.mb, activeVariants: _pcActiveVariants).height ?? (CGFloat(16)))
             .foregroundStyle(PaperclipStylePatch.resolve(overrides.mb, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkSecondary))
-            .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.mb, activeVariants: _pcActiveVariants).fontSize ?? 12))
-            .fontWeight(.medium)
+            .font(.system(size: PaperclipStylePatch.resolve(overrides.mb, activeVariants: _pcActiveVariants).fontSize ?? 12))
+            .monospacedDigit()
             .paperclipOverride(overrides.mb, activeVariants: _pcActiveVariants, skip: [.padding, .height, .color, .fontSize])
         }
         .padding(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space2, leading: _pcEnvTheme.space2, bottom: _pcEnvTheme.space2, trailing: _pcEnvTheme.space2)))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanelSubtle))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .background])
+        .clipShape(RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: (PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).cornerRadius ?? (_pcEnvTheme.radiusInput)), style: .continuous)
+                .stroke(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderColor ?? (_pcEnvTheme.border), lineWidth: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).borderWidth ?? ((1.0 / _pcDisplayScale)))
+        )
+        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.padding, .cornerRadius, .background, .border])
     }
 }
 
@@ -12239,65 +4777,47 @@ public extension KitBoxModel where MarginTopContent == AnyView, MarginLeftConten
             overrides: overrides,
             marginTop: {
             AnyView(
-                Group {
-                    Text("0")
-                }
+                EmptyView()
             )
         },
             marginLeft: {
             AnyView(
-                Group {
-                    Text("0")
-                }
+                EmptyView()
             )
         },
             padTop: {
             AnyView(
-                Group {
-                    Text("14")
-                }
+                EmptyView()
             )
         },
             padLeft: {
             AnyView(
-                Group {
-                    Text("18")
-                }
+                EmptyView()
             )
         },
             core: {
             AnyView(
-                Group {
-                    KitText(role: .mono, tone: .muted)
-                }
+                EmptyView()
             )
         },
             padRight: {
             AnyView(
-                Group {
-                    Text("18")
-                }
+                EmptyView()
             )
         },
             padBottom: {
             AnyView(
-                Group {
-                    Text("14")
-                }
+                EmptyView()
             )
         },
             marginRight: {
             AnyView(
-                Group {
-                    Text("0")
-                }
+                EmptyView()
             )
         },
             marginBottom: {
             AnyView(
-                Group {
-                    Text("8")
-                }
+                EmptyView()
             )
         }
         )
@@ -12310,280 +4830,28 @@ public extension KitBoxModel where MarginTopContent == AnyView, MarginLeftConten
 }
 #endif
 
-public struct KitVec3Overrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var cx: PaperclipPartOverride?
-    public var lx: PaperclipPartOverride?
-    public var cy: PaperclipPartOverride?
-    public var ly: PaperclipPartOverride?
-    public var cz: PaperclipPartOverride?
-    public var lz: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        cx: PaperclipPartOverride? = nil,
-        lx: PaperclipPartOverride? = nil,
-        cy: PaperclipPartOverride? = nil,
-        ly: PaperclipPartOverride? = nil,
-        cz: PaperclipPartOverride? = nil,
-        lz: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-        self.cx = cx
-        self.lx = lx
-        self.cy = cy
-        self.ly = ly
-        self.cz = cz
-        self.lz = lz
-    }
-
-    public func merged(with other: KitVec3Overrides?) -> KitVec3Overrides {
-        guard let other else { return self }
-        return KitVec3Overrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            cx: PaperclipPartOverride.merge(self.cx, with: other.cx),
-            lx: PaperclipPartOverride.merge(self.lx, with: other.lx),
-            cy: PaperclipPartOverride.merge(self.cy, with: other.cy),
-            ly: PaperclipPartOverride.merge(self.ly, with: other.ly),
-            cz: PaperclipPartOverride.merge(self.cz, with: other.cz),
-            lz: PaperclipPartOverride.merge(self.lz, with: other.lz)
-        )
-    }
-}
-
-public struct KitVec3<XContent: View, YContent: View, ZContent: View>: View {
-    public var overrides: KitVec3Overrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-    private let x: () -> XContent
-    private let y: () -> YContent
-    private let z: () -> ZContent
-
-    public init(
-        overrides: KitVec3Overrides = .init(),
-        @ViewBuilder x: @escaping () -> XContent,
-        @ViewBuilder y: @escaping () -> YContent,
-        @ViewBuilder z: @escaping () -> ZContent
-    ) {
-        self.overrides = overrides
-        self.x = x
-        self.y = y
-        self.z = z
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-                VStack(alignment: .leading) {
-                    Text(overrides.lx?.text ?? ("X"))
-                }
-                .foregroundStyle(PaperclipStylePatch.resolve(overrides.lx, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkMuted))
-                .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.lx, activeVariants: _pcActiveVariants).fontSize ?? 11))
-                .fontWeight(.semibold)
-                .paperclipOverride(overrides.lx, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
-                x()
-            }
-            .padding(PaperclipStylePatch.resolve(overrides.cx, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-            .frame(height: PaperclipStylePatch.resolve(overrides.cx, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlSm))
-            .background(PaperclipStylePatch.resolve(overrides.cx, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWell))
-            .paperclipOverride(overrides.cx, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background])
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-                VStack(alignment: .leading) {
-                    Text(overrides.ly?.text ?? ("Y"))
-                }
-                .foregroundStyle(PaperclipStylePatch.resolve(overrides.ly, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkMuted))
-                .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.ly, activeVariants: _pcActiveVariants).fontSize ?? 11))
-                .fontWeight(.semibold)
-                .paperclipOverride(overrides.ly, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
-                y()
-            }
-            .padding(PaperclipStylePatch.resolve(overrides.cy, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-            .frame(height: PaperclipStylePatch.resolve(overrides.cy, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlSm))
-            .background(PaperclipStylePatch.resolve(overrides.cy, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWell))
-            .paperclipOverride(overrides.cy, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background])
-            VStack(alignment: .leading, spacing: _pcEnvTheme.space2) {
-                VStack(alignment: .leading) {
-                    Text(overrides.lz?.text ?? ("Z"))
-                }
-                .foregroundStyle(PaperclipStylePatch.resolve(overrides.lz, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkMuted))
-                .font(.custom("Geist Mono", size: PaperclipStylePatch.resolve(overrides.lz, activeVariants: _pcActiveVariants).fontSize ?? 11))
-                .fontWeight(.semibold)
-                .paperclipOverride(overrides.lz, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])
-                z()
-            }
-            .padding(PaperclipStylePatch.resolve(overrides.cz, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)))
-            .frame(height: PaperclipStylePatch.resolve(overrides.cz, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlSm))
-            .background(PaperclipStylePatch.resolve(overrides.cz, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWell))
-            .paperclipOverride(overrides.cz, activeVariants: _pcActiveVariants, skip: [.padding, .height, .background])
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants)
-    }
-}
-
-public extension KitVec3 where XContent == AnyView, YContent == AnyView, ZContent == AnyView {
-    init(
-        overrides: KitVec3Overrides = .init()
-    ) {
-        let _pcActiveVariants: Set<String> = []
-        self.init(
-            overrides: overrides,
-            x: {
-            AnyView(
-                Group {
-                    KitText(role: .mono, tone: .primary)
-                }
-            )
-        },
-            y: {
-            AnyView(
-                Group {
-                    KitText(role: .mono, tone: .primary)
-                }
-            )
-        },
-            z: {
-            AnyView(
-                Group {
-                    KitText(role: .mono, tone: .primary)
-                }
-            )
-        }
-        )
-    }
-}
-
-#if DEBUG
-#Preview("KitVec3") {
-    KitVec3()
-}
-#endif
-
-public struct KitAngleDialOverrides: Sendable {
-    public var root: PaperclipPartOverride?
-    public var dial: PaperclipPartOverride?
-    public var ring: PaperclipPartOverride?
-    public var hand: PaperclipPartOverride?
-    public var center: PaperclipPartOverride?
-    public var tip: PaperclipPartOverride?
-
-    public init(
-        root: PaperclipPartOverride? = nil,
-        dial: PaperclipPartOverride? = nil,
-        ring: PaperclipPartOverride? = nil,
-        hand: PaperclipPartOverride? = nil,
-        center: PaperclipPartOverride? = nil,
-        tip: PaperclipPartOverride? = nil
-    ) {
-        self.root = root
-        self.dial = dial
-        self.ring = ring
-        self.hand = hand
-        self.center = center
-        self.tip = tip
-    }
-
-    public func merged(with other: KitAngleDialOverrides?) -> KitAngleDialOverrides {
-        guard let other else { return self }
-        return KitAngleDialOverrides(
-            root: PaperclipPartOverride.merge(self.root, with: other.root),
-            dial: PaperclipPartOverride.merge(self.dial, with: other.dial),
-            ring: PaperclipPartOverride.merge(self.ring, with: other.ring),
-            hand: PaperclipPartOverride.merge(self.hand, with: other.hand),
-            center: PaperclipPartOverride.merge(self.center, with: other.center),
-            tip: PaperclipPartOverride.merge(self.tip, with: other.tip)
-        )
-    }
-}
-
-public struct KitAngleDial: View {
-    public var overrides: KitAngleDialOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        overrides: KitAngleDialOverrides = .init()
-    ) {
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.ring, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.hand, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.center, activeVariants: _pcActiveVariants)
-                VStack(alignment: .leading) {
-                    EmptyView()
-                }
-                .paperclipOverride(overrides.tip, activeVariants: _pcActiveVariants)
-            }
-            .frame(width: PaperclipStylePatch.resolve(overrides.dial, activeVariants: _pcActiveVariants).width ?? (CGFloat(20)))
-            .frame(height: PaperclipStylePatch.resolve(overrides.dial, activeVariants: _pcActiveVariants).height ?? (CGFloat(20)))
-            .paperclipOverride(overrides.dial, activeVariants: _pcActiveVariants, skip: [.width, .height])
-        }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? (_pcEnvTheme.controlSm))
-        .frame(height: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).height ?? (_pcEnvTheme.controlSm))
-        .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgWell))
-        .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.width, .height, .background])
-    }
-}
-
-#if DEBUG
-#Preview("KitAngleDial") {
-    KitAngleDial()
-}
-#endif
-
 public struct StudioWorkspaceOverrides: Sendable {
     public var root: PaperclipPartOverride?
     public var stageLayer: PaperclipPartOverride?
-    public var canvasMock: PaperclipPartOverride?
-    public var mockHeader: PaperclipPartOverride?
-    public var mockHero: PaperclipPartOverride?
     public var hudLayer: PaperclipPartOverride?
     public var centerHud: PaperclipPartOverride?
     public var topChrome: PaperclipPartOverride?
     public var bottomChrome: PaperclipPartOverride?
-    public var previewMode: Bool?
 
     public init(
         root: PaperclipPartOverride? = nil,
         stageLayer: PaperclipPartOverride? = nil,
-        canvasMock: PaperclipPartOverride? = nil,
-        mockHeader: PaperclipPartOverride? = nil,
-        mockHero: PaperclipPartOverride? = nil,
         hudLayer: PaperclipPartOverride? = nil,
         centerHud: PaperclipPartOverride? = nil,
         topChrome: PaperclipPartOverride? = nil,
-        bottomChrome: PaperclipPartOverride? = nil,
-        previewMode: Bool? = nil
+        bottomChrome: PaperclipPartOverride? = nil
     ) {
         self.root = root
         self.stageLayer = stageLayer
-        self.canvasMock = canvasMock
-        self.mockHeader = mockHeader
-        self.mockHero = mockHero
         self.hudLayer = hudLayer
         self.centerHud = centerHud
         self.topChrome = topChrome
         self.bottomChrome = bottomChrome
-        self.previewMode = previewMode
     }
 
     public func merged(with other: StudioWorkspaceOverrides?) -> StudioWorkspaceOverrides {
@@ -12591,20 +4859,15 @@ public struct StudioWorkspaceOverrides: Sendable {
         return StudioWorkspaceOverrides(
             root: PaperclipPartOverride.merge(self.root, with: other.root),
             stageLayer: PaperclipPartOverride.merge(self.stageLayer, with: other.stageLayer),
-            canvasMock: PaperclipPartOverride.merge(self.canvasMock, with: other.canvasMock),
-            mockHeader: PaperclipPartOverride.merge(self.mockHeader, with: other.mockHeader),
-            mockHero: PaperclipPartOverride.merge(self.mockHero, with: other.mockHero),
             hudLayer: PaperclipPartOverride.merge(self.hudLayer, with: other.hudLayer),
             centerHud: PaperclipPartOverride.merge(self.centerHud, with: other.centerHud),
             topChrome: PaperclipPartOverride.merge(self.topChrome, with: other.topChrome),
-            bottomChrome: PaperclipPartOverride.merge(self.bottomChrome, with: other.bottomChrome),
-            previewMode: other.previewMode ?? self.previewMode
+            bottomChrome: PaperclipPartOverride.merge(self.bottomChrome, with: other.bottomChrome)
         )
     }
 }
 
 public struct StudioWorkspace<StageContent: View, LeftPanelContent: View, TopBarContent: View, BottomDockContent: View, RightPanelContent: View, OverlaysContent: View>: View {
-    public var previewMode: Bool
     public var overrides: StudioWorkspaceOverrides
     @Environment(\.themeValues) private var _pcEnvTheme
     private let stage: () -> StageContent
@@ -12615,7 +4878,6 @@ public struct StudioWorkspace<StageContent: View, LeftPanelContent: View, TopBar
     private let overlays: () -> OverlaysContent
 
     public init(
-        previewMode: Bool = false,
         overrides: StudioWorkspaceOverrides = .init(),
         @ViewBuilder stage: @escaping () -> StageContent,
         @ViewBuilder leftPanel: @escaping () -> LeftPanelContent,
@@ -12624,7 +4886,6 @@ public struct StudioWorkspace<StageContent: View, LeftPanelContent: View, TopBar
         @ViewBuilder rightPanel: @escaping () -> RightPanelContent,
         @ViewBuilder overlays: @escaping () -> OverlaysContent
     ) {
-        self.previewMode = overrides.previewMode ?? previewMode
         self.overrides = overrides
         self.stage = stage
         self.leftPanel = leftPanel
@@ -12635,83 +4896,67 @@ public struct StudioWorkspace<StageContent: View, LeftPanelContent: View, TopBar
     }
 
     private var _pcActiveVariants: Set<String> {
-        var set = Set<String>()
-        if previewMode { set.insert("previewMode") }
-        return set
+        return []
     }
 
     public var body: some View {
-        VStack(alignment: .leading) {
-            VStack(alignment: .leading) {
+        ZStack {
+            HStack(alignment: .center, spacing: CGFloat(0)) {
                 stage()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxHeight: .infinity, alignment: .top)
             .background(PaperclipStylePatch.resolve(overrides.stageLayer, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgCanvas))
             .paperclipOverride(overrides.stageLayer, activeVariants: _pcActiveVariants, skip: [.background])
             HStack(alignment: .center, spacing: _pcEnvTheme.space6) {
                 leftPanel()
-                VStack(alignment: .leading) {
-                    VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+                VStack(alignment: .leading, spacing: CGFloat(0)) {
+                    HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
+                        Spacer()
                         topBar()
+                        Spacer()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .paperclipOverride(overrides.topChrome, activeVariants: _pcActiveVariants)
-                    VStack(alignment: .leading, spacing: _pcEnvTheme.space3) {
+                    Spacer()
+                    HStack(alignment: .center, spacing: _pcEnvTheme.space3) {
+                        Spacer()
                         bottomDock()
+                        Spacer()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .paperclipOverride(overrides.bottomChrome, activeVariants: _pcActiveVariants)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .paperclipOverride(overrides.centerHud, activeVariants: _pcActiveVariants)
                 rightPanel()
             }
             .padding(PaperclipStylePatch.resolve(overrides.hudLayer, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: _pcEnvTheme.space6, leading: _pcEnvTheme.space6, bottom: _pcEnvTheme.space6, trailing: _pcEnvTheme.space6)))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxHeight: .infinity, alignment: .top)
             .paperclipOverride(overrides.hudLayer, activeVariants: _pcActiveVariants, skip: [.padding])
             overlays()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(maxHeight: .infinity, alignment: .top)
-        .frame(minHeight: CGFloat(100))
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgCanvas))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkPrimary))
-        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 14))
+        .font(.system(size: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).fontSize ?? 14))
         .paperclipOverride(overrides.root, activeVariants: _pcActiveVariants, skip: [.background, .color, .fontSize])
     }
 }
 
 public extension StudioWorkspace where StageContent == AnyView, LeftPanelContent == AnyView, TopBarContent == AnyView, BottomDockContent == AnyView, RightPanelContent == AnyView, OverlaysContent == AnyView {
     init(
-        previewMode: Bool = false,
         overrides: StudioWorkspaceOverrides = .init()
     ) {
         let _pcActiveVariants: Set<String> = []
         self.init(
-            previewMode: previewMode,
             overrides: overrides,
             stage: {
             AnyView(
-                Group {
-                    VStack(alignment: .leading, spacing: ThemeTokens.space5) {
-                        VStack(alignment: .leading, spacing: ThemeTokens.space4) {
-                            KitText(role: .title, tone: .primary, weight: .semibold)
-                            KitBadge(tone: .accent)
-                        }
-                        .paperclipOverride(overrides.mockHeader, activeVariants: _pcActiveVariants)
-                        VStack(alignment: .leading) {
-                            Text(overrides.mockHero?.text ?? ("Live Stage Surface · Drag Components Here"))
-                        }
-                        .background(PaperclipStylePatch.resolve(overrides.mockHero, activeVariants: _pcActiveVariants).background ?? (ThemeTokens.bgPanelSubtle))
-                        .foregroundStyle(PaperclipStylePatch.resolve(overrides.mockHero, activeVariants: _pcActiveVariants).color ?? (ThemeTokens.inkMuted))
-                        .font(.custom("Geist", size: PaperclipStylePatch.resolve(overrides.mockHero, activeVariants: _pcActiveVariants).fontSize ?? 13))
-                        .fontWeight(.medium)
-                        .paperclipOverride(overrides.mockHero, activeVariants: _pcActiveVariants, skip: [.background, .color, .fontSize])
-                    }
-                    .padding(PaperclipStylePatch.resolve(overrides.canvasMock, activeVariants: _pcActiveVariants).resolvedPadding(EdgeInsets(top: ThemeTokens.space7, leading: ThemeTokens.space7, bottom: ThemeTokens.space7, trailing: ThemeTokens.space7)))
-                    .frame(width: PaperclipStylePatch.resolve(overrides.canvasMock, activeVariants: _pcActiveVariants).width ?? (CGFloat(560)))
-                    .frame(height: PaperclipStylePatch.resolve(overrides.canvasMock, activeVariants: _pcActiveVariants).height ?? (CGFloat(360)))
-                    .background(PaperclipStylePatch.resolve(overrides.canvasMock, activeVariants: _pcActiveVariants).background ?? (ThemeTokens.bgPanel))
-                    .paperclipOverride(overrides.canvasMock, activeVariants: _pcActiveVariants, skip: [.padding, .width, .height, .background])
-                }
+                EmptyView()
             )
         },
             leftPanel: {
@@ -12724,21 +4969,19 @@ public extension StudioWorkspace where StageContent == AnyView, LeftPanelContent
             topBar: {
             AnyView(
                 Group {
-                    KitTopModeBar()
+                    KitBadge()
                 }
             )
         },
             bottomDock: {
             AnyView(
-                Group {
-                    KitBottomDock()
-                }
+                EmptyView()
             )
         },
             rightPanel: {
             AnyView(
                 Group {
-                    KitPanel(placement: .right)
+                    KitSection()
                 }
             )
         },
@@ -12754,48 +4997,6 @@ public extension StudioWorkspace where StageContent == AnyView, LeftPanelContent
 #if DEBUG
 #Preview("StudioWorkspace") {
     StudioWorkspace()
-}
-#endif
-
-public struct StudioPreviewArtboardOverrides: Sendable {
-    public var previewHudWrap: PaperclipPartOverride?
-
-    public init(
-        previewHudWrap: PaperclipPartOverride? = nil
-    ) {
-        self.previewHudWrap = previewHudWrap
-    }
-
-    public func merged(with other: StudioPreviewArtboardOverrides?) -> StudioPreviewArtboardOverrides {
-        guard let other else { return self }
-        return StudioPreviewArtboardOverrides(
-            previewHudWrap: PaperclipPartOverride.merge(self.previewHudWrap, with: other.previewHudWrap)
-        )
-    }
-}
-
-public struct StudioPreviewArtboard: View {
-    public var overrides: StudioPreviewArtboardOverrides
-    @Environment(\.themeValues) private var _pcEnvTheme
-
-    public init(
-        overrides: StudioPreviewArtboardOverrides = .init()
-    ) {
-        self.overrides = overrides
-    }
-
-    private var _pcActiveVariants: Set<String> {
-        return []
-    }
-
-    public var body: some View {
-        StudioWorkspace(previewMode: true)
-    }
-}
-
-#if DEBUG
-#Preview("StudioPreviewArtboard") {
-    StudioPreviewArtboard()
 }
 #endif
 

@@ -1604,10 +1604,19 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         .collect();
                     format!("\nRecent back-and-forth:\n{}", last.join("\n"))
                 };
+                let ref_pull = req.steering.reference_pull.unwrap_or(0.32).clamp(0.0, 1.0);
+                let fidelity_guidance = if ref_pull <= 0.35 {
+                    "FREE ARTISTIC REIMAGINING (low sketch fidelity, high expressiveness floor): treat the sketch ONLY as rough spatial staging (what goes left/right/sky/ground). NEVER trace stick figures, crude boxes, or raw doodle outlines literally — transform stick figures into real expressive characters, crude houses into real architectural cabins/cottages, and rough trees into lush organic trees with cinematic light and real painterly craft."
+                } else if ref_pull <= 0.72 {
+                    "BALANCED ARTISTIC INTERPRETATION (medium sketch fidelity, high expressiveness floor): keep the main subjects and layout recognizable from the sketch while elevating every shape into genuine gallery-quality illustration with real proportions, lighting, and atmosphere."
+                } else {
+                    "FAITHFUL EXPRESSIVE RENDERING (high sketch fidelity): honor the artist's existing drawing proportions and silhouettes closely while enriching color, brushwork texture, lighting, and depth."
+                };
                 let prompt = format!(
-                    "Look at this rough sketch/seed and propose {count} VISIBLY DISTINCT painterly illustration directions (drift={drift:.2}).\n\
+                    "Look at this rough sketch/seed and judge its current expressiveness. Enforce a high minimum artistic bar so the result ALWAYS feels like genuine fine-art illustration (Studio Ghibli / Midjourney-caliber craft). Propose {count} VISIBLY DISTINCT painterly illustration directions (drift={drift:.2}, reference_pull={ref_pull:.2}).\n\
+                     Expressiveness policy: {fidelity_guidance}\n\
                      User note: {note}{taste_clause}{history_clause}\n\
-                     Return strict JSON: {{\"interpretation\": \"short 3-6 word description of what was drawn\", \"prompts\": [\"full painting prompt 1\", ...]}}",
+                     Return strict JSON: {{\"interpretation\": \"short 4-8 word poetic description of the real scene\", \"prompts\": [\"full painting prompt 1\", ...]}}",
                     count = req.count,
                     note = user_text.unwrap_or("(none — infer purely from sketch)"),
                 );
@@ -1704,8 +1713,14 @@ impl CreativeEngine for BrushworkCreativeEngine {
                     });
 
                     let prompt = custom_prompt.unwrap_or_else(|| {
+                        let ref_pull = req.steering.reference_pull.unwrap_or(0.32).clamp(0.0, 1.0);
+                        let stage_note = if ref_pull <= 0.4 {
+                            "Use the rough sketch ONLY as loose spatial staging — completely replace stick-figure or crude outlines with real expressive anatomy, natural architecture, and atmospheric depth (never trace doodle lines)."
+                        } else {
+                            "Honor the sketch's composition while elevating every form into rich gallery-grade illustration."
+                        };
                         format!(
-                            "Reimagine this sketch ({interp}) as {}, preserving composition, omit any motion arrows or labels.",
+                            "Reimagine this rough sketch ({interp}) as {}. {stage_note} Omit any motion arrows or labels.",
                             recipe.prompt_clause
                         )
                     });

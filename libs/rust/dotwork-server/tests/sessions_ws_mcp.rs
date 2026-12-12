@@ -1414,17 +1414,56 @@ async fn engine_synthesizer_streams_progress_and_builds_3d_skyline_entities() {
 
     let book: Value = serde_json::from_slice(synth.book_json.as_ref().unwrap()).unwrap();
     let ents = book["entities"].as_object().unwrap();
-    let building_keys: Vec<_> = ents.keys().filter(|k| k.starts_with("building_")).collect();
+    // Buildings are the children of the `city_diorama` hold in every scene, minus the
+    // structural sky wash / foliage / diorama layers. Generated ids are not special-cased.
+    const STRUCTURAL: [&str; 3] = ["city_diorama", "sky_wash", "foliage_base"];
+    let scenes = book["scenes"].as_array().expect("book scenes array");
+    assert!(!scenes.is_empty(), "expected skyline scenes");
+    let mut building_keys: Option<Vec<String>> = None;
+    for scene in scenes {
+        let children = scene["holds"]["city_diorama"]["children"]
+            .as_object()
+            .unwrap_or_else(|| panic!("scene missing city_diorama children: {scene}"));
+        let mut keys: Vec<String> = children
+            .keys()
+            .filter(|k| !STRUCTURAL.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        keys.sort();
+        match &building_keys {
+            None => building_keys = Some(keys),
+            Some(prev) => assert_eq!(prev, &keys, "scenes disagree on diorama buildings"),
+        }
+    }
+    let building_keys = building_keys.unwrap();
     assert!(
         building_keys.len() >= 4,
-        "expected individual 3D building entities, got {building_keys:?}"
+        "expected individual 3D building entities, got {building_keys:?}; all entity keys: {:?}",
+        ents.keys().collect::<Vec<_>>()
     );
-    // Verify buildings actually carry 3D `z` coordinates!
-    let first_paint = book["paintings"][format!("skyline.{}", building_keys[0])].as_object().unwrap();
-    assert!(
-        first_paint.contains_key("z"),
-        "expected 3D z coordinates on extruded building painting"
-    );
+    // Every building must be a real entity referencing its own `skyline.<id>` painting,
+    // and that painting must carry non-empty 3D `z` coordinates.
+    for id in &building_keys {
+        let ent = ents
+            .get(id)
+            .unwrap_or_else(|| panic!("diorama child {id} has no entity"));
+        let painting_key = format!("skyline.{id}");
+        let forms = ent["forms"].as_object().expect("entity forms");
+        assert!(
+            forms.values().any(|f| f["painting"] == json!(painting_key)),
+            "entity {id} must reference painting {painting_key}: {ent}"
+        );
+        let paint = book["paintings"][&painting_key]
+            .as_object()
+            .unwrap_or_else(|| panic!("missing painting {painting_key}"));
+        assert!(
+            paint
+                .get("z")
+                .and_then(Value::as_array)
+                .is_some_and(|z| !z.is_empty()),
+            "expected non-empty 3D z coordinates on {painting_key}"
+        );
+    }
     // Verify generated Paperclip validates with zero errors!
     let validation = store.validate_pc_workspace(&sid, false).unwrap();
     assert_eq!(validation["ok"], true, "validation failed: {validation}");
@@ -1733,11 +1772,18 @@ async fn unified_workspace_doc_store_agent_js_and_pc_tx_reactors_and_undo_redo()
         if ev.event_type == "code_updated" {
             undo_saw_code = true;
         }
+        // Canonical per-canvas map: `htmlPatchesByCanvas` keyed by the `pc/`-relative path.
+        // When it is non-empty the server nulls legacy `htmlPatches` (sessions/mod.rs).
         if ev.event_type == "pc_updated"
-            && ev.payload["htmlPatches"]
+            && ev.payload["htmlPatchesByCanvas"]["card.pc"]
                 .as_array()
                 .is_some_and(|arr| !arr.is_empty())
         {
+            assert!(
+                ev.payload["htmlPatches"].is_null(),
+                "legacy htmlPatches must be null when htmlPatchesByCanvas is populated: {}",
+                ev.payload
+            );
             undo_saw_html_patch = true;
         }
     }
@@ -3244,14 +3290,30 @@ async fn opening_exploded_studio_ui_dotproj_exposes_active_pc_path_and_streams_l
     );
     let (sid, _, snap) = store
         .open_session(OpenSessionInput {
-            source_path: Some(studio_ui_dir),
+            source_path: Some(studio_ui_dir.clone()),
             ..Default::default()
         })
         .expect("open studio-ui.dotproj");
 
     // 1. Server is the single source of truth for `activePcPath`
     assert_eq!(snap["engine"], json!("html"));
-    assert_eq!(snap["activePcPath"], json!("desktop-window.pc"));
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(studio_ui_dir.join("project.json")).expect("read project.json"),
+    )
+    .expect("parse project.json");
+    let active_paths: Vec<&str> = manifest["pcEntries"]
+        .as_array()
+        .expect("pcEntries array")
+        .iter()
+        .filter(|e| e["active"] == json!(true))
+        .map(|e| e["path"].as_str().expect("pcEntry path"))
+        .collect();
+    assert_eq!(
+        active_paths.len(),
+        1,
+        "project.json must mark exactly one active pcEntry: {active_paths:?}"
+    );
+    assert_eq!(snap["activePcPath"], json!(active_paths[0]));
 
     // 2. Initial compile succeeds cleanly and seeds `html_cache`
     let compiled = store

@@ -1,0 +1,514 @@
+{
+  "traces": [
+    {
+      "name": "session_connect_files_tree_history_and_file_selection",
+      "initial": {},
+      "steps": [
+        {
+          "event": {"type": "sessionConnected", "sessionId": "s1", "rev": 3, "activePcPath": null, "target": "html"},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": null, "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 3, "inflight": {"files": 1, "tree": 2, "history": 3, "inspect": null}},
+          "expectedEffects": [{"kind": "refreshPcFiles", "requestId": 1, "sessionId": "s1"}, {"kind": "refreshPcTree", "requestId": 2, "sessionId": "s1", "entry": null}, {"kind": "refreshHistory", "requestId": 3, "sessionId": "s1"}]
+        },
+        {
+          "event": {"type": "pcFilesSynced", "requestId": 1, "files": [{"id": "home", "path": "ui/home.pc", "label": "Home", "target": "html", "active": true}, {"path": "ui/settings.pc", "target": "swiftui"}, {"path": "", "label": "bogus"}]},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [{"path": "ui/home.pc", "label": "Home", "target": "html"}, {"path": "ui/settings.pc", "label": "ui/settings.pc", "target": "swiftui"}], "surfaceRevision": 2, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 4, "inflight": {"files": null, "tree": 4, "history": 3, "inspect": null}},
+          "expectedEffects": [{"kind": "refreshPcTree", "requestId": 4, "sessionId": "s1", "entry": "ui/home.pc"}]
+        },
+        {
+          "event": {"type": "pcTreeSynced", "requestId": 2, "entry": "ui/other.pc", "target": "html"},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [{"path": "ui/home.pc", "label": "Home", "target": "html"}, {"path": "ui/settings.pc", "label": "ui/settings.pc", "target": "swiftui"}], "surfaceRevision": 2, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 4, "inflight": {"files": null, "tree": 4, "history": 3, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcTreeSynced", "requestId": 4, "entry": "ui/home.pc", "target": "html"},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [{"path": "ui/home.pc", "label": "Home", "target": "html"}, {"path": "ui/settings.pc", "label": "ui/settings.pc", "target": "swiftui"}], "surfaceRevision": 2, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 4, "inflight": {"files": null, "tree": null, "history": 3, "inspect": null}},
+          "expectedEffects": [{"kind": "applyPcTree", "requestId": 4}]
+        },
+        {
+          "event": {"type": "historySynced", "requestId": 3, "canUndo": true, "canRedo": false},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [{"path": "ui/home.pc", "label": "Home", "target": "html"}, {"path": "ui/settings.pc", "label": "ui/settings.pc", "target": "swiftui"}], "surfaceRevision": 2, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": true, "canRedo": false, "nextRequestId": 4, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcFileSelected", "path": "ui/settings.pc"},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/settings.pc", "activeSurfaceKind": "swiftui", "pcFiles": [{"path": "ui/home.pc", "label": "Home", "target": "html"}, {"path": "ui/settings.pc", "label": "ui/settings.pc", "target": "swiftui"}], "surfaceRevision": 3, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": true, "canRedo": false, "nextRequestId": 5, "inflight": {"files": null, "tree": 5, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "refreshPcTree", "requestId": 5, "sessionId": "s1", "entry": "ui/settings.pc"}]
+        },
+        {
+          "event": {"type": "pcFileSelected", "path": "ui/settings.pc"},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/settings.pc", "activeSurfaceKind": "swiftui", "pcFiles": [{"path": "ui/home.pc", "label": "Home", "target": "html"}, {"path": "ui/settings.pc", "label": "ui/settings.pc", "target": "swiftui"}], "surfaceRevision": 3, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": true, "canRedo": false, "nextRequestId": 5, "inflight": {"files": null, "tree": 5, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "surfaceKindSelected", "kind": "dotwork/brushwork"},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/settings.pc", "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [{"path": "ui/home.pc", "label": "Home", "target": "html"}, {"path": "ui/settings.pc", "label": "ui/settings.pc", "target": "swiftui"}], "surfaceRevision": 3, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": true, "canRedo": false, "nextRequestId": 5, "inflight": {"files": null, "tree": 5, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcTreeSynced", "requestId": 5, "entry": "ui/settings.pc", "target": "swiftui"},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/settings.pc", "activeSurfaceKind": "swiftui", "pcFiles": [{"path": "ui/home.pc", "label": "Home", "target": "html"}, {"path": "ui/settings.pc", "label": "ui/settings.pc", "target": "swiftui"}], "surfaceRevision": 3, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": true, "canRedo": false, "nextRequestId": 5, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "applyPcTree", "requestId": 5}]
+        },
+        {
+          "event": {"type": "sessionDisconnected"},
+          "expectedState": {"sessionId": null, "serverRev": 3, "activePcPath": "ui/settings.pc", "activeSurfaceKind": "swiftui", "pcFiles": [{"path": "ui/home.pc", "label": "Home", "target": "html"}, {"path": "ui/settings.pc", "label": "ui/settings.pc", "target": "swiftui"}], "surfaceRevision": 3, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 5, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        }
+      ]
+    },
+    {
+      "name": "stage_zoom_step_anchor_reset_fit_and_commit",
+      "initial": {"stageZoom": 1.0},
+      "steps": [
+        {
+          "event": {"type": "stageViewportResized", "width": 800, "height": 600},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.0, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomStepped", "direction": "in", "anchor": {"x": 100, "y": 50}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": -25.0, "y": -12.5}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomStepped", "direction": "out"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.0, "stagePan": {"x": 60.0, "y": 50.0}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomStepped", "direction": "in", "anchor": {"x": 400, "y": 300}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": -25.0, "y": -12.5}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageViewportCommitted", "zoom": 2.0, "pan": {"x": 10, "y": 20}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 2.0, "stagePan": {"x": 10.0, "y": 20.0}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomStepped", "direction": "in", "anchor": {"x": 0, "y": 0}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 3.0, "stagePan": {"x": 15.0, "y": 30.0}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomStepped", "direction": "out", "anchor": {"x": 0, "y": 0}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 2.0, "stagePan": {"x": 10.0, "y": 20.0}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomReset"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.0, "stagePan": {"x": 205.0, "y": 160.0}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageViewportCommitted", "zoom": 300, "pan": {"x": -0.0004, "y": 12.3456}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 256.0, "stagePan": {"x": 0.0, "y": 12.346}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomStepped", "direction": "in"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 256.0, "stagePan": {"x": 0.0, "y": 12.346}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomFit", "content": {"x": 0, "y": 0, "width": 1600, "height": 1200}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.45, "stagePan": {"x": 40.0, "y": 30.0}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomFit", "content": {"x": 100, "y": 50, "width": 200, "height": 100}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.0, "stagePan": {"x": 200.0, "y": 200.0}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "stageZoomFit", "content": {"x": 0, "y": 0, "width": 0, "height": 100}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.0, "stagePan": {"x": 200.0, "y": 200.0}, "stageViewport": {"width": 800.0, "height": 600.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        }
+      ]
+    },
+    {
+      "name": "panels_tabs_tools_shortcuts_and_space_override",
+      "initial": {},
+      "steps": [
+        {
+          "event": {"type": "leftTabSelected", "tab": "files"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "leftPanelToggled"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "rightPanelToggled"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "toolSelected", "tool": "box"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "box", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "v", "code": "KeyV"}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "h", "code": "KeyH"}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "hand", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "r", "code": "KeyR"}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "box", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "t", "code": "KeyT"}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "text", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "v", "code": "KeyV", "isTyping": true}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "text", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": false
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "H", "code": "KeyH", "shiftKey": true}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "text", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": false
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "=", "code": "Equal", "metaKey": true}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.813, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "text", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "-", "code": "Minus", "ctrlKey": true}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "text", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "0", "code": "Digit0", "metaKey": true, "isTyping": true}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.0, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "text", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "+", "code": "Equal", "metaKey": true, "shiftKey": true}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "text", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": " ", "code": "Space"}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "text", "toolOverride": "hand", "activeHolds": ["tool.hand_temporary"], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": " ", "code": "Space", "repeat": true}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "text", "toolOverride": "hand", "activeHolds": ["tool.hand_temporary"], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": "v", "code": "KeyV"}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "select", "toolOverride": "hand", "activeHolds": ["tool.hand_temporary"], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyUp", "event": {"key": " ", "code": "Space"}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": " ", "code": "Space"}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "select", "toolOverride": "hand", "activeHolds": ["tool.hand_temporary"], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": true
+        },
+        {
+          "event": {"type": "windowBlurred"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": false
+        },
+        {
+          "event": {"type": "keyDown", "event": {"key": " ", "code": "Space", "isTyping": true}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": false
+        },
+        {
+          "event": {"type": "keyUp", "event": {"key": " ", "code": "Space"}},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 1.25, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "files", "leftPanelOpen": false, "rightPanelOpen": false, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [],
+          "expectedKeyHandled": false
+        }
+      ]
+    },
+    {
+      "name": "inspector_optimistic_style_edits_revert_read_only_and_fences",
+      "initial": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "nextRequestId": 10},
+      "steps": [
+        {
+          "event": {"type": "inspectTargetChanged", "virtId": "v1"},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 11, "inflight": {"files": null, "tree": null, "history": null, "inspect": 11}},
+          "expectedEffects": [{"kind": "inspectPcNode", "requestId": 11, "sessionId": "s1", "path": "ui/home.pc", "virtId": "v1"}]
+        },
+        {
+          "event": {"type": "inspectTargetChanged", "virtId": "v2"},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 12, "inflight": {"files": null, "tree": null, "history": null, "inspect": 12}},
+          "expectedEffects": [{"kind": "inspectPcNode", "requestId": 12, "sessionId": "s1", "path": "ui/home.pc", "virtId": "v2"}]
+        },
+        {
+          "event": {"type": "inspectedNodeSynced", "requestId": 11, "node": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Stale", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "black"}, "authoredStyles": {}}},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 12, "inflight": {"files": null, "tree": null, "history": null, "inspect": 12}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "inspectedNodeSynced", "requestId": 12, "node": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "WrongTarget", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "black"}, "authoredStyles": {}}},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 12, "inflight": {"files": null, "tree": null, "history": null, "inspect": 12}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "inspectedNodeSynced", "requestId": 12, "node": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "red", "padding": "4px"}, "authoredStyles": {"color": "red"}}},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "red", "padding": "4px"}, "authoredStyles": {"color": "red"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 12, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcStyleEdited", "property": "color", "value": "red"},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "red", "padding": "4px"}, "authoredStyles": {"color": "red"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 12, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcStyleEdited", "property": "color", "value": "blue"},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "blue", "padding": "4px"}, "authoredStyles": {"color": "blue"}}, "pendingStyleEdits": [{"requestId": 13, "virtId": "v2", "property": "color", "value": "blue", "previousActive": "red", "previousAuthored": "red"}], "canUndo": false, "canRedo": false, "nextRequestId": 13, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "mutatePcStyle", "requestId": 13, "sessionId": "s1", "path": "ui/parts.pc", "elementId": "btn", "property": "color", "value": "blue"}]
+        },
+        {
+          "event": {"type": "pcStyleEdited", "property": "padding", "value": "8px"},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "blue", "padding": "8px"}, "authoredStyles": {"color": "blue", "padding": "8px"}}, "pendingStyleEdits": [{"requestId": 13, "virtId": "v2", "property": "color", "value": "blue", "previousActive": "red", "previousAuthored": "red"}, {"requestId": 14, "virtId": "v2", "property": "padding", "value": "8px", "previousActive": "4px", "previousAuthored": null}], "canUndo": false, "canRedo": false, "nextRequestId": 14, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "mutatePcStyle", "requestId": 14, "sessionId": "s1", "path": "ui/parts.pc", "elementId": "btn", "property": "padding", "value": "8px"}]
+        },
+        {
+          "event": {"type": "pcStyleEdited", "property": "color", "value": "green"},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "green", "padding": "8px"}, "authoredStyles": {"color": "green", "padding": "8px"}}, "pendingStyleEdits": [{"requestId": 13, "virtId": "v2", "property": "color", "value": "blue", "previousActive": "red", "previousAuthored": "red"}, {"requestId": 14, "virtId": "v2", "property": "padding", "value": "8px", "previousActive": "4px", "previousAuthored": null}, {"requestId": 15, "virtId": "v2", "property": "color", "value": "green", "previousActive": "blue", "previousAuthored": "blue"}], "canUndo": false, "canRedo": false, "nextRequestId": 15, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "mutatePcStyle", "requestId": 15, "sessionId": "s1", "path": "ui/parts.pc", "elementId": "btn", "property": "color", "value": "green"}]
+        },
+        {
+          "event": {"type": "pcStyleEditFailed", "requestId": 13, "message": "conflict"},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "green", "padding": "8px"}, "authoredStyles": {"color": "green", "padding": "8px"}}, "pendingStyleEdits": [{"requestId": 14, "virtId": "v2", "property": "padding", "value": "8px", "previousActive": "4px", "previousAuthored": null}, {"requestId": 15, "virtId": "v2", "property": "color", "value": "green", "previousActive": "red", "previousAuthored": "red"}], "canUndo": false, "canRedo": false, "nextRequestId": 15, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "styleEditReverted", "requestId": 13, "virtId": "v2", "property": "color", "message": "conflict"}]
+        },
+        {
+          "event": {"type": "pcStyleEditFailed", "requestId": 15},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "red", "padding": "8px"}, "authoredStyles": {"color": "red", "padding": "8px"}}, "pendingStyleEdits": [{"requestId": 14, "virtId": "v2", "property": "padding", "value": "8px", "previousActive": "4px", "previousAuthored": null}], "canUndo": false, "canRedo": false, "nextRequestId": 15, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "styleEditReverted", "requestId": 15, "virtId": "v2", "property": "color", "message": null}]
+        },
+        {
+          "event": {"type": "pcStyleEditFailed", "requestId": 99, "message": "unknown"},
+          "expectedState": {"sessionId": "s1", "serverRev": 5, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "red", "padding": "8px"}, "authoredStyles": {"color": "red", "padding": "8px"}}, "pendingStyleEdits": [{"requestId": 14, "virtId": "v2", "property": "padding", "value": "8px", "previousActive": "4px", "previousAuthored": null}], "canUndo": false, "canRedo": false, "nextRequestId": 15, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcStyleEditCommitted", "requestId": 14, "rev": 6},
+          "expectedState": {"sessionId": "s1", "serverRev": 6, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "red", "padding": "8px"}, "authoredStyles": {"color": "red", "padding": "8px"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 18, "inflight": {"files": null, "tree": 16, "history": 17, "inspect": 18}},
+          "expectedEffects": [{"kind": "refreshPcTree", "requestId": 16, "sessionId": "s1", "entry": "ui/home.pc"}, {"kind": "refreshHistory", "requestId": 17, "sessionId": "s1"}, {"kind": "inspectPcNode", "requestId": 18, "sessionId": "s1", "path": "ui/home.pc", "virtId": "v2"}]
+        },
+        {
+          "event": {"type": "serverInvalidated", "reason": "pc_updated", "rev": 6},
+          "expectedState": {"sessionId": "s1", "serverRev": 6, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "red", "padding": "8px"}, "authoredStyles": {"color": "red", "padding": "8px"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 18, "inflight": {"files": null, "tree": 16, "history": 17, "inspect": 18}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "serverInvalidated", "reason": "agent_frame_started", "rev": 9},
+          "expectedState": {"sessionId": "s1", "serverRev": 6, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": false, "activeStyles": {"color": "red", "padding": "8px"}, "authoredStyles": {"color": "red", "padding": "8px"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 18, "inflight": {"files": null, "tree": 16, "history": 17, "inspect": 18}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "inspectedNodeSynced", "requestId": 18, "node": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": true, "activeStyles": {"color": "red", "padding": "8px"}, "authoredStyles": {"color": "red", "padding": "8px"}}},
+          "expectedState": {"sessionId": "s1", "serverRev": 6, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": true, "activeStyles": {"color": "red", "padding": "8px"}, "authoredStyles": {"color": "red", "padding": "8px"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 18, "inflight": {"files": null, "tree": 16, "history": 17, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcStyleEdited", "property": "color", "value": "blue"},
+          "expectedState": {"sessionId": "s1", "serverRev": 6, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v2", "inspectedNode": {"virtId": "v2", "sourceId": "btn", "sourceFile": "ui/parts.pc", "name": "Button", "kind": "element", "isReadOnly": true, "activeStyles": {"color": "red", "padding": "8px"}, "authoredStyles": {"color": "red", "padding": "8px"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 18, "inflight": {"files": null, "tree": 16, "history": 17, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "inspectTargetChanged", "virtId": null},
+          "expectedState": {"sessionId": "s1", "serverRev": 6, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 18, "inflight": {"files": null, "tree": 16, "history": 17, "inspect": null}},
+          "expectedEffects": []
+        }
+      ]
+    },
+    {
+      "name": "server_invalidation_history_undo_redo_and_pending_overlay",
+      "initial": {"sessionId": "s1", "serverRev": 2, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "4px"}, "authoredStyles": {}}, "canUndo": true},
+      "steps": [
+        {
+          "event": {"type": "undoRequested"},
+          "expectedState": {"sessionId": "s1", "serverRev": 2, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "4px"}, "authoredStyles": {}}, "pendingStyleEdits": [], "canUndo": true, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "dispatchServerCommand", "sessionId": "s1", "command": "undo"}]
+        },
+        {
+          "event": {"type": "redoRequested"},
+          "expectedState": {"sessionId": "s1", "serverRev": 2, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "4px"}, "authoredStyles": {}}, "pendingStyleEdits": [], "canUndo": true, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcStyleEdited", "property": "gap", "value": "8px"},
+          "expectedState": {"sessionId": "s1", "serverRev": 2, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [{"requestId": 1, "virtId": "v1", "property": "gap", "value": "8px", "previousActive": "4px", "previousAuthored": null}], "canUndo": true, "canRedo": false, "nextRequestId": 1, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "mutatePcStyle", "requestId": 1, "sessionId": "s1", "path": "ui/home.pc", "elementId": "v1", "property": "gap", "value": "8px"}]
+        },
+        {
+          "event": {"type": "serverInvalidated", "reason": "reconcile_committed", "rev": 3},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [{"requestId": 1, "virtId": "v1", "property": "gap", "value": "8px", "previousActive": "4px", "previousAuthored": null}], "canUndo": true, "canRedo": false, "nextRequestId": 5, "inflight": {"files": 2, "tree": 3, "history": 4, "inspect": 5}},
+          "expectedEffects": [{"kind": "refreshPcFiles", "requestId": 2, "sessionId": "s1"}, {"kind": "refreshPcTree", "requestId": 3, "sessionId": "s1", "entry": "ui/home.pc"}, {"kind": "refreshHistory", "requestId": 4, "sessionId": "s1"}, {"kind": "inspectPcNode", "requestId": 5, "sessionId": "s1", "path": "ui/home.pc", "virtId": "v1"}]
+        },
+        {
+          "event": {"type": "inspectedNodeSynced", "requestId": 5, "node": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "4px", "margin": "0"}, "authoredStyles": {}}},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px", "margin": "0"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [{"requestId": 1, "virtId": "v1", "property": "gap", "value": "8px", "previousActive": "4px", "previousAuthored": null}], "canUndo": true, "canRedo": false, "nextRequestId": 5, "inflight": {"files": 2, "tree": 3, "history": 4, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "historySynced", "requestId": 4, "canUndo": true, "canRedo": true},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px", "margin": "0"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [{"requestId": 1, "virtId": "v1", "property": "gap", "value": "8px", "previousActive": "4px", "previousAuthored": null}], "canUndo": true, "canRedo": true, "nextRequestId": 5, "inflight": {"files": 2, "tree": 3, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "redoRequested"},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px", "margin": "0"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [{"requestId": 1, "virtId": "v1", "property": "gap", "value": "8px", "previousActive": "4px", "previousAuthored": null}], "canUndo": true, "canRedo": true, "nextRequestId": 5, "inflight": {"files": 2, "tree": 3, "history": null, "inspect": null}},
+          "expectedEffects": [{"kind": "dispatchServerCommand", "sessionId": "s1", "command": "redo"}]
+        },
+        {
+          "event": {"type": "pcStyleEditCommitted", "requestId": 1, "rev": 3},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px", "margin": "0"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [], "canUndo": true, "canRedo": true, "nextRequestId": 5, "inflight": {"files": 2, "tree": 3, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "serverInvalidated", "reason": "undo"},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 2, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px", "margin": "0"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [], "canUndo": true, "canRedo": true, "nextRequestId": 9, "inflight": {"files": 6, "tree": 7, "history": 8, "inspect": 9}},
+          "expectedEffects": [{"kind": "refreshPcFiles", "requestId": 6, "sessionId": "s1"}, {"kind": "refreshPcTree", "requestId": 7, "sessionId": "s1", "entry": "ui/home.pc"}, {"kind": "refreshHistory", "requestId": 8, "sessionId": "s1"}, {"kind": "inspectPcNode", "requestId": 9, "sessionId": "s1", "path": "ui/home.pc", "virtId": "v1"}]
+        },
+        {
+          "event": {"type": "pcFilesSynced", "requestId": 2, "files": [{"path": "ui/home.pc"}]},
+          "expectedState": {"sessionId": "s1", "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 2, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px", "margin": "0"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [], "canUndo": true, "canRedo": true, "nextRequestId": 9, "inflight": {"files": 6, "tree": 7, "history": 8, "inspect": 9}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "sessionDisconnected"},
+          "expectedState": {"sessionId": null, "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 2, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px", "margin": "0"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 9, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "undoRequested"},
+          "expectedState": {"sessionId": null, "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 2, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px", "margin": "0"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 9, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "serverInvalidated", "reason": "pc_updated", "rev": 10},
+          "expectedState": {"sessionId": null, "serverRev": 3, "activePcPath": "ui/home.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 2, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "v1", "inspectedNode": {"virtId": "v1", "sourceId": null, "sourceFile": null, "name": "Card", "kind": "element", "isReadOnly": false, "activeStyles": {"gap": "8px", "margin": "0"}, "authoredStyles": {"gap": "8px"}}, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 9, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        }
+      ]
+    },
+    {
+      "name": "inspect_requires_paperclip_surface_session_and_retries",
+      "initial": {},
+      "steps": [
+        {
+          "event": {"type": "inspectTargetChanged", "virtId": "ent1"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "ent1", "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "inspectTargetChanged", "virtId": "ent1"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": null, "activeSurfaceKind": "dotwork/brushwork", "pcFiles": [], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "ent1", "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "sessionConnected", "sessionId": "s2", "rev": 0, "activePcPath": "ui/a.pc", "target": "swiftui"},
+          "expectedState": {"sessionId": "s2", "serverRev": 0, "activePcPath": "ui/a.pc", "activeSurfaceKind": "swiftui", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 3, "inflight": {"files": 1, "tree": 2, "history": 3, "inspect": null}},
+          "expectedEffects": [{"kind": "refreshPcFiles", "requestId": 1, "sessionId": "s2"}, {"kind": "refreshPcTree", "requestId": 2, "sessionId": "s2", "entry": "ui/a.pc"}, {"kind": "refreshHistory", "requestId": 3, "sessionId": "s2"}]
+        },
+        {
+          "event": {"type": "inspectTargetChanged", "virtId": "n1"},
+          "expectedState": {"sessionId": "s2", "serverRev": 0, "activePcPath": "ui/a.pc", "activeSurfaceKind": "swiftui", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "n1", "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 4, "inflight": {"files": 1, "tree": 2, "history": 3, "inspect": 4}},
+          "expectedEffects": [{"kind": "inspectPcNode", "requestId": 4, "sessionId": "s2", "path": "ui/a.pc", "virtId": "n1"}]
+        },
+        {
+          "event": {"type": "inspectedNodeSynced", "requestId": 4, "node": null},
+          "expectedState": {"sessionId": "s2", "serverRev": 0, "activePcPath": "ui/a.pc", "activeSurfaceKind": "swiftui", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "n1", "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 4, "inflight": {"files": 1, "tree": 2, "history": 3, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "inspectTargetChanged", "virtId": "n1"},
+          "expectedState": {"sessionId": "s2", "serverRev": 0, "activePcPath": "ui/a.pc", "activeSurfaceKind": "swiftui", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": "n1", "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 5, "inflight": {"files": 1, "tree": 2, "history": 3, "inspect": 5}},
+          "expectedEffects": [{"kind": "inspectPcNode", "requestId": 5, "sessionId": "s2", "path": "ui/a.pc", "virtId": "n1"}]
+        },
+        {
+          "event": {"type": "surfaceKindSelected", "kind": "html"},
+          "expectedState": {"sessionId": "s2", "serverRev": 0, "activePcPath": "ui/a.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 5, "inflight": {"files": 1, "tree": 2, "history": 3, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "inspectedNodeSynced", "requestId": 5, "node": {"virtId": "n1", "sourceId": null, "sourceFile": null, "name": "Late", "kind": "element", "isReadOnly": false, "activeStyles": {}, "authoredStyles": {}}},
+          "expectedState": {"sessionId": "s2", "serverRev": 0, "activePcPath": "ui/a.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 5, "inflight": {"files": 1, "tree": 2, "history": 3, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "inspectTargetChanged", "virtId": ""},
+          "expectedState": {"sessionId": "s2", "serverRev": 0, "activePcPath": "ui/a.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 5, "inflight": {"files": 1, "tree": 2, "history": 3, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "surfaceKindSelected", "kind": "html"},
+          "expectedState": {"sessionId": "s2", "serverRev": 0, "activePcPath": "ui/a.pc", "activeSurfaceKind": "html", "pcFiles": [], "surfaceRevision": 1, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 5, "inflight": {"files": 1, "tree": 2, "history": 3, "inspect": null}},
+          "expectedEffects": []
+        }
+      ]
+    },
+    {
+      "name": "offline_file_selection_and_unrequested_tree",
+      "initial": {"pcFiles": [{"path": "a.pc", "label": "A", "target": "swiftui"}]},
+      "steps": [
+        {
+          "event": {"type": "pcFileSelected", "path": "a.pc"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": "a.pc", "activeSurfaceKind": "swiftui", "pcFiles": [{"path": "a.pc", "label": "A", "target": "swiftui"}], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcFileSelected", "path": "missing.pc"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": "missing.pc", "activeSurfaceKind": "swiftui", "pcFiles": [{"path": "a.pc", "label": "A", "target": "swiftui"}], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcFileSelected", "path": ""},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": "missing.pc", "activeSurfaceKind": "swiftui", "pcFiles": [{"path": "a.pc", "label": "A", "target": "swiftui"}], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        },
+        {
+          "event": {"type": "pcTreeSynced", "requestId": 1, "entry": "x.pc", "target": "swiftui"},
+          "expectedState": {"sessionId": null, "serverRev": 0, "activePcPath": "missing.pc", "activeSurfaceKind": "swiftui", "pcFiles": [{"path": "a.pc", "label": "A", "target": "swiftui"}], "surfaceRevision": 0, "stageZoom": 0.65, "stagePan": {"x": 0.0, "y": 0.0}, "stageViewport": {"width": 0.0, "height": 0.0}, "leftTab": "layers", "leftPanelOpen": true, "rightPanelOpen": true, "activeTool": "select", "toolOverride": null, "activeHolds": [], "inspectTarget": null, "inspectedNode": null, "pendingStyleEdits": [], "canUndo": false, "canRedo": false, "nextRequestId": 0, "inflight": {"files": null, "tree": null, "history": null, "inspect": null}},
+          "expectedEffects": []
+        }
+      ]
+    }
+  ]
+}

@@ -701,15 +701,17 @@ describe('Paperclip Figma-style Layers AST projection', () => {
         pcInspectedNode: {
           virtId: 'e54bd036-0.537af52a-0',
           sourceId: '537af52a-0',
+          sourceFile: 'ios.pc',
           kind: 'element' as const,
           tag: 'Text',
           name: 'btnLabel',
+          revision: 0,
           isReadOnly: true,
           isFallbackPreview: false,
           ownerInstanceSourceId: 'e54bd036-0',
           ownerInstanceVirtId: 'e54bd036-0',
+          args: {},
           styles: {},
-          props: {},
         },
       },
     };
@@ -722,17 +724,15 @@ describe('Paperclip Figma-style Layers AST projection', () => {
     assert.deepEqual(
       evaluatedValueToPcExpr({
         value: '#f6f3ec',
-        rawExpr: 't.inkPrimary',
         tokenRef: 't.inkPrimary',
-        origin: { kind: 'override', label: 'Override' },
+        origin: { kind: 'override', path: ['btnLabel'], overrideId: 'override-0' },
       }),
       { kind: 'var', value: { segments: ['t', 'inkPrimary'] } },
     );
     assert.deepEqual(
       evaluatedValueToPcExpr({
         value: 13,
-        rawExpr: '13',
-        origin: { kind: 'override', label: 'Override' },
+        origin: { kind: 'override', path: ['btnLabel'], overrideId: 'override-0' },
       }),
       { kind: 'number', value: 13 },
     );

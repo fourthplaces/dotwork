@@ -268,7 +268,7 @@ const SEMANTIC_ROLES: &[RoleDef] = &[
     RoleDef {
         canonical: "accent",
         aliases: &["accent", "accentPrimary", "primary"],
-        dark_val: "#38bdf8",
+        dark_val: "#a5e3ff",
         light_val: "#0369a1",
         is_color: true,
     },
@@ -282,7 +282,7 @@ const SEMANTIC_ROLES: &[RoleDef] = &[
     RoleDef {
         canonical: "danger",
         aliases: &["danger", "error", "destructive"],
-        dark_val: "#f87171",
+        dark_val: "#ffcaca",
         light_val: "#b91c1c",
         is_color: true,
     },

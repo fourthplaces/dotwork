@@ -1,0 +1,84 @@
+target swiftui
+
+import "../pc/tokens.pc" as kt
+import "./atoms.pc" as a
+import "./chrome.pc" as c
+import "./inspector.pc" as inp
+
+/**
+ * Native SwiftUI Dotwork Studio workspace shell.
+ * Stage fills the canvas; floating HUD row (left panel · center top bar / bottom dock · right panel)
+ * sits above it; overlays on top. Mirrors `../pc/studio-workspace.pc` geometry and part names.
+ */
+public component StudioWorkspace {
+  render ZStack root {
+    style {
+      width: 100%
+      height: 100%
+      background: kt.bgCanvas
+      color: kt.inkPrimary
+      fontSize: kt.textBody
+    }
+
+    HStack stageLayer {
+      style {
+        width: 100%
+        height: 100%
+        gap: 0
+        background: kt.bgCanvas
+      }
+      slot stage
+    }
+
+    HStack hudLayer {
+      style {
+        width: 100%
+        height: 100%
+        padding: kt.space6
+        gap: kt.space6
+      }
+
+      slot leftPanel {
+        c.KitPanel(placement: "left")
+      }
+
+      VStack centerHud {
+        style {
+          width: 100%
+          height: 100%
+          gap: 0
+        }
+
+        HStack topChrome {
+          style {
+            width: 100%
+            gap: kt.space3
+          }
+          Spacer
+          slot topBar {
+            a.KitBadge
+          }
+          Spacer
+        }
+
+        Spacer
+
+        HStack bottomChrome {
+          style {
+            width: 100%
+            gap: kt.space3
+          }
+          Spacer
+          slot bottomDock
+          Spacer
+        }
+      }
+
+      slot rightPanel {
+        inp.KitSection
+      }
+    }
+
+    slot overlays
+  }
+}

@@ -1,0 +1,436 @@
+target swiftui
+
+import "../pc/tokens.pc" as kt
+
+/**
+ * Native SwiftUI Studio chrome — Obsidian Slate-Steel desktop panels, tabs, rows & overlays.
+ * Mirrors the public API (variants, slots, part names) of `../pc/kit-chrome.pc`.
+ */
+
+public component KitPanel {
+  variant placement = inline | left | right
+
+  render VStack root {
+    style {
+      height: 100%
+      gap: 0
+      background: kt.bgPanel
+      color: kt.inkPrimary
+      borderRadius: kt.radiusLg
+      cornerShape: squircle
+      borderColor: kt.border
+      borderWidth: hairline
+    }
+    style variant left {
+      width: kt.leftPanelW
+    }
+    style variant right {
+      width: kt.rightPanelW
+    }
+    slot children
+  }
+}
+
+public component KitPanelHeader {
+  render HStack root {
+    style {
+      width: 100%
+      height: kt.panelHeadH
+      padding: 0 kt.space5
+      gap: kt.space3
+    }
+    HStack left {
+      style {
+        gap: kt.space3
+      }
+      slot left
+    }
+    Spacer
+    HStack right {
+      style {
+        gap: kt.space2
+      }
+      slot right
+    }
+  }
+}
+
+public component KitTabBar {
+  variant spread = start | even | icons
+
+  render HStack root {
+    style {
+      width: 100%
+      height: kt.panelTabH
+      padding: 0 kt.space5
+      gap: kt.space6
+    }
+    style variant even {
+      padding: 0
+      gap: 0
+    }
+    style variant icons {
+      padding: 0 kt.space2
+      gap: kt.space1
+    }
+    slot children
+    slot trailing
+  }
+}
+
+public component KitTab {
+  variant active
+  variant iconOnly
+  variant grow
+  variant hovered trigger { hover }
+
+  render HStack root {
+    style {
+      width: 100%
+      height: kt.panelTabH
+      padding: 0 kt.space1
+      gap: kt.space2
+      color: kt.inkMuted
+      font: { size: kt.textCaption, weight: 500 }
+    }
+    style variant hovered {
+      color: kt.inkSecondary
+    }
+    style variant grow {
+      padding: 0 kt.space2
+    }
+    style variant iconOnly {
+      padding: 0
+    }
+    style variant active {
+      color: kt.inkPrimary
+      font: { size: kt.textCaption, weight: 600 }
+    }
+    Spacer
+    slot icon
+    slot children
+    Spacer
+  }
+}
+
+public component KitPanelFooter {
+  render HStack root {
+    style {
+      width: 100%
+      height: kt.panelFootH
+      padding: 0 kt.space5
+      gap: kt.space3
+      color: kt.inkMuted
+      fontSize: kt.textSmall
+    }
+    slot left
+    Spacer
+    slot right
+  }
+}
+
+public component KitVariantScopeBar {
+  variant scoped
+
+  render HStack root {
+    style {
+      width: 100%
+      padding: kt.space4 kt.space6
+      gap: kt.space4
+      background: kt.bgPanelSubtle
+    }
+    HStack lbl {
+      style {
+        width: kt.fieldLabelW
+        color: kt.inkMuted
+        font: { size: kt.textCaption, weight: 500 }
+      }
+      style variant scoped {
+        color: kt.prop
+        font: { size: kt.textCaption, weight: 600 }
+      }
+      slot label
+    }
+    HStack well {
+      style {
+        width: 100%
+        height: kt.controlSm
+        padding: kt.space1 kt.space3
+        gap: kt.space2
+        background: kt.bgWell
+        borderRadius: kt.radiusInput
+        cornerShape: squircle
+        borderColor: kt.borderHairline
+        borderWidth: hairline
+      }
+      style variant scoped {
+        borderColor: kt.propBorder
+      }
+      HStack chips {
+        style {
+          gap: kt.space2
+        }
+        slot children
+      }
+      Spacer
+      HStack end {
+        style {
+          gap: kt.space1
+        }
+        slot trailing
+      }
+    }
+  }
+}
+
+public component KitFloatingPill {
+  variant tone = neutral | accent | live
+
+  render HStack root {
+    style {
+      height: kt.controlLg
+      padding: 0 kt.space3
+      gap: kt.space2
+      background: kt.bgPill
+      color: kt.inkPrimary
+      borderRadius: kt.radiusPill
+      borderColor: kt.border
+      borderWidth: hairline
+    }
+    style variant accent {
+      borderColor: kt.accentBorder
+    }
+    style variant live {
+      borderColor: kt.live
+    }
+    slot children
+  }
+}
+
+public component KitTreeRow {
+  variant state = idle | selected | hidden
+  variant indent = d0 | d1 | d2
+
+  render HStack root {
+    style {
+      width: 100%
+      height: kt.controlSm
+      padding: { top: 0, right: kt.space4, bottom: 0, left: kt.space4 }
+      gap: kt.space3
+      color: kt.inkSecondary
+      fontSize: kt.textCaption
+      borderRadius: kt.radiusRow
+      cornerShape: squircle
+    }
+    style variant d1 {
+      padding: { top: 0, right: kt.space4, bottom: 0, left: kt.space7 }
+    }
+    style variant d2 {
+      padding: { top: 0, right: kt.space4, bottom: 0, left: kt.space9 }
+    }
+    style variant selected {
+      background: kt.accentSoft
+      color: kt.inkPrimary
+      font: { size: kt.textCaption, weight: 500 }
+    }
+    style variant hidden {
+      color: kt.inkFaint
+    }
+    HStack left {
+      style {
+        gap: kt.space3
+      }
+      slot icon
+      slot label
+    }
+    Spacer
+    HStack right {
+      style {
+        gap: kt.space2
+      }
+      slot meta
+    }
+  }
+}
+
+public component KitMenuItem {
+  variant tone = default | active | danger
+
+  render HStack root {
+    style {
+      width: 100%
+      height: kt.controlSm
+      padding: 0 kt.space4
+      gap: kt.space3
+      color: kt.inkSecondary
+      fontSize: kt.textCaption
+      borderRadius: kt.radiusRow
+      cornerShape: squircle
+    }
+    style variant active {
+      background: kt.accentSoft
+      color: kt.inkPrimary
+      font: { size: kt.textCaption, weight: 500 }
+    }
+    style variant danger {
+      color: kt.danger
+    }
+    HStack left {
+      style {
+        gap: kt.space3
+      }
+      slot icon
+      slot label
+    }
+    Spacer
+    HStack right {
+      style {
+        gap: kt.space2
+      }
+      slot trailing
+    }
+  }
+}
+
+public component KitSidecar {
+  render VStack root {
+    style {
+      width: kt.sidecarW
+      gap: 0
+      background: kt.bgSidecar
+      color: kt.inkPrimary
+      borderRadius: kt.radiusLg
+      cornerShape: squircle
+      borderColor: kt.border
+      borderWidth: hairline
+    }
+    HStack head {
+      style {
+        width: 100%
+        height: kt.controlLg
+        padding: 0 kt.space5
+        gap: kt.space3
+      }
+      HStack left {
+        style {
+          gap: kt.space3
+        }
+        slot title
+      }
+      Spacer
+      slot close
+    }
+    VStack body {
+      style {
+        width: 100%
+        padding: kt.space5
+        gap: kt.space4
+      }
+      slot children
+    }
+    slot footer
+  }
+}
+
+public component KitModal {
+  variant size = sm | md | lg
+  variant noFooter
+
+  render VStack root {
+    style {
+      width: 440px
+      gap: 0
+      background: kt.bgPanel
+      color: kt.inkPrimary
+      borderRadius: kt.radiusLg
+      cornerShape: squircle
+      borderColor: kt.border
+      borderWidth: hairline
+    }
+    style variant md {
+      width: 560px
+    }
+    style variant lg {
+      width: 680px
+    }
+    HStack head {
+      style {
+        width: 100%
+        height: 44px
+        padding: 0 kt.space6
+        gap: kt.space3
+      }
+      HStack left {
+        style {
+          gap: kt.space3
+        }
+        slot title
+      }
+      Spacer
+      slot close
+    }
+    VStack body {
+      style {
+        width: 100%
+        padding: kt.space6
+        gap: kt.space5
+      }
+      slot children
+    }
+    HStack foot {
+      style {
+        width: 100%
+        padding: kt.space5 kt.space6
+        gap: kt.space3
+        background: kt.bgPanelSubtle
+      }
+      style variant noFooter {
+        display: none
+      }
+      slot footerLeft
+      Spacer
+      HStack right {
+        style {
+          gap: kt.space3
+        }
+        slot footerRight
+      }
+    }
+  }
+}
+
+public component KitBanner {
+  variant tone = neutral | accent | prop | warn
+
+  render HStack root {
+    style {
+      width: 100%
+      padding: kt.space4 kt.space5
+      gap: kt.space3
+      background: kt.bgPanelSubtle
+      color: kt.inkSecondary
+      fontSize: kt.textCaption
+    }
+    style variant accent {
+      background: kt.accentSoft
+      color: kt.accent
+    }
+    style variant prop {
+      background: kt.propSoft
+      color: kt.prop
+    }
+    style variant warn {
+      background: kt.warnSoft
+      color: kt.warn
+    }
+    HStack left {
+      style {
+        gap: kt.space3
+      }
+      slot icon
+      slot children
+    }
+    Spacer
+    slot action
+  }
+}

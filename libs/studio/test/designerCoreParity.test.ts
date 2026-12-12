@@ -15,6 +15,12 @@ import {
   transitionSelectionCore,
   transitionToolCore,
   validateHitFenceCore,
+  createInitialWorkspaceCoreState,
+  transitionWorkspaceCore,
+  type WorkspaceCoreEffect,
+  type WorkspaceCoreEvent,
+  type WorkspaceCoreState,
+  type WorkspaceCoreStateInput,
   type CoreCommandBindingDescriptor,
   type CoreCommandEnv,
   type CoreKeymapEvent,
@@ -36,6 +42,15 @@ import {
   type ExplorationUiEvent,
 } from '../src/domains/exploration/index.ts';
 import { initialSelectionState } from '../src/domains/selection/state.ts';
+import {
+  bumpPreviewRevisionCore,
+  createServerInvalidationFence,
+  selectPcFileCore,
+  stepZoomCore,
+  syncHistoryCore,
+  syncPcFilesActivePathCore,
+  togglePanelCore,
+} from '../src/app/designerWorkspace.ts';
 import type { CanvasToolEvent, CanvasToolState } from '@dotwork/stage-protocol';
 
 const FIXTURES_DIR = new URL('../../rust/dotwork-designer-core/tests/fixtures/', import.meta.url);
@@ -448,5 +463,111 @@ describe('Phase 1A/1C/1D — dotwork-designer-core WASM parity, corrected oracle
     benchTimings.sort((a, b) => a - b);
     const p95 = benchTimings[Math.floor(benchTimings.length * 0.95)]!;
     assert.ok(p95 < 1.0, `expected exploration WASM p95 < 1.0ms, got ${p95.toFixed(4)}ms`);
+  });
+});
+
+// --- Seam 2: Workspace shell (`workspace_session.json`) ---
+
+type WorkspaceFixture = {
+  traces: Array<{
+    name: string;
+    initial: WorkspaceCoreStateInput;
+    steps: Array<{
+      event: WorkspaceCoreEvent;
+      expectedState: WorkspaceCoreState;
+      expectedEffects: WorkspaceCoreEffect[];
+      expectedKeyHandled?: boolean;
+    }>;
+  }>;
+};
+
+/** Mirrors the fixture generator: `initial` is a delta over `WorkspaceState::default()`. */
+function hydrateWorkspaceState(initial: WorkspaceCoreStateInput): WorkspaceCoreState {
+  const base = createInitialWorkspaceCoreState();
+  return {
+    ...base,
+    ...structuredClone(initial),
+    inflight: { ...base.inflight, ...(initial.inflight ?? {}) },
+  } as WorkspaceCoreState;
+}
+
+describe('Seam 2 — workspace shell WASM parity & Web projections', () => {
+  it('replays all shared JSON workspace_session traces (full state + effects) via WASM', () => {
+    const file = JSON.parse(
+      fs.readFileSync(new URL('workspace_session.json', FIXTURES_DIR), 'utf8'),
+    ) as WorkspaceFixture;
+    assert.ok(file.traces.length > 0, 'workspace_session.json must declare traces');
+
+    for (const trace of file.traces) {
+      let state = hydrateWorkspaceState(trace.initial);
+      trace.steps.forEach((step, i) => {
+        const label = `workspace trace '${trace.name}' step ${i} (${step.event.type})`;
+        const res = transitionWorkspaceCore(state, step.event);
+        assert.deepEqual(res.state, step.expectedState, `${label}: state mismatch`);
+        assert.deepEqual(res.effects, step.expectedEffects, `${label}: effects mismatch`);
+        if (step.expectedKeyHandled !== undefined) {
+          assert.equal(res.keyHandled, step.expectedKeyHandled, `${label}: keyHandled mismatch`);
+        }
+        let differs = false;
+        try {
+          assert.deepEqual(res.state, state);
+        } catch {
+          differs = true;
+        }
+        assert.equal(res.changed, differs, `${label}: changed flag mismatch`);
+        state = res.state;
+      });
+    }
+  });
+
+  it('Web projections delegate panels, zoom, file selection/sync, history & preview revision', () => {
+    assert.equal(togglePanelCore('left', true), false);
+    assert.equal(togglePanelCore('right', false), true);
+
+    // Same discrete ladder as the legacy Web reducer (1.25x < 2x, 1.5x < 8x, 2x above).
+    const legacy = (z: number, dir: 'in' | 'out') => {
+      const step =
+        dir === 'in' ? (z >= 8 ? 2 : z >= 2 ? 1.5 : 1.25) : z > 8 ? 2 : z > 2 ? 1.5 : 1.25;
+      return Math.min(256, Math.max(0.05, +(dir === 'in' ? z * step : z / step).toFixed(3)));
+    };
+    const size = { width: 800, height: 600 };
+    for (const z of [0.05, 0.5, 1, 1.5, 2, 3, 8, 12, 256]) {
+      for (const dir of ['in', 'out'] as const) {
+        const next = stepZoomCore({ x: 10, y: -20, z }, size, dir);
+        assert.equal(next.z, legacy(z, dir), `zoom ${z} ${dir}`);
+        // Center anchor: the world point under the viewport center stays fixed (3-dp pan).
+        const wx = (400 - 10) / z;
+        assert.ok(Math.abs(wx * next.z + next.x - 400) < 0.01, `center anchor ${z} ${dir}`);
+      }
+    }
+
+    assert.equal(selectPcFileCore(null, 'ui/a.pc'), 'ui/a.pc');
+    assert.equal(selectPcFileCore('ui/a.pc', 'ui/b.pc'), 'ui/b.pc');
+
+    const entries = [
+      { id: 'a', path: 'ui/a.pc', label: 'A', target: 'html', active: false },
+      { id: 'b', path: 'ui/b.pc', label: 'B', target: 'swiftui', active: true },
+    ];
+    assert.equal(syncPcFilesActivePathCore(null, entries), 'ui/b.pc', 'Web active page wins');
+    assert.equal(
+      syncPcFilesActivePathCore(
+        null,
+        entries.map((e) => ({ ...e, active: false })),
+      ),
+      'ui/a.pc',
+      'core first-file fallback',
+    );
+    assert.equal(syncPcFilesActivePathCore('ui/x.pc', entries), 'ui/x.pc');
+
+    assert.deepEqual(syncHistoryCore(true, false), { canUndo: true, canRedo: false });
+    assert.equal(bumpPreviewRevisionCore(0), 1);
+    assert.equal(bumpPreviewRevisionCore(41), 42);
+
+    const fence = createServerInvalidationFence();
+    assert.equal(fence.accept('s1', 'pc_updated'), true, 'rev-less invalidations always refresh');
+    assert.equal(fence.accept('s1', 'pc_updated', 5), true);
+    assert.equal(fence.accept('s1', 'pc_updated', 5), false, 'stale/duplicate rev is fenced');
+    assert.equal(fence.accept('s1', 'pc_updated', 6), true);
+    assert.equal(fence.accept('s1', 'presence_updated'), false, 'unknown reasons never invalidate');
   });
 });

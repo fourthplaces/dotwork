@@ -2,6 +2,7 @@ import type { Stamped } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { buildEscapeContext, decideEscapeCore, type EscapeDecision } from '../../app/designerCore.ts';
+import { togglePanelCore } from '../../app/designerWorkspace.ts';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from './state.ts';
 
 export const workspaceReducer = (
@@ -138,10 +139,10 @@ export const workspaceReducer = (
     case 'ui/panelToggled': {
       const narrow = ws.viewportWidth < 900;
       if (event.side === 'left') {
-        ws.leftPanelOpen = !ws.leftPanelOpen;
+        ws.leftPanelOpen = togglePanelCore('left', ws.leftPanelOpen);
         if (narrow && ws.leftPanelOpen) ws.rightPanelOpen = false;
       } else {
-        ws.rightPanelOpen = !ws.rightPanelOpen;
+        ws.rightPanelOpen = togglePanelCore('right', ws.rightPanelOpen);
         if (!ws.rightPanelOpen) ws.designPopover = null;
         if (narrow && ws.rightPanelOpen) ws.leftPanelOpen = false;
       }

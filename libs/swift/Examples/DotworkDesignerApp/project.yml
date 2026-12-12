@@ -1,0 +1,54 @@
+name: DotworkDesignerApp
+options:
+  bundleIdPrefix: art.dotwork
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+packages:
+  Dotwork:
+    path: ../..
+targets:
+  DotworkDesignerApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    # Universal iPhone + iPad. Links the real Designer + isolated WebKit surface + player
+    # (never DotworkCompiler, which is macOS-only).
+    dependencies:
+      - package: Dotwork
+        product: DotworkDesigner
+      - package: Dotwork
+        product: DotworkDesignerWebSurface
+      - package: Dotwork
+        product: DotworkPlayer
+    info:
+      path: Generated/Info.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: art.dotwork.DotworkDesigner
+        PRODUCT_NAME: DotworkDesignerApp
+        INFOPLIST_KEY_CFBundleDisplayName: Dotwork Designer
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Dotwork Designer connects to a Dotwork server on your local network to edit projects."
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+schemes:
+  DotworkDesignerApp:
+    build:
+      targets:
+        DotworkDesignerApp: all
+    run:
+      config: Debug

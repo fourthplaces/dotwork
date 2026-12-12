@@ -50,6 +50,7 @@ import {
   resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
+import { planCanvasToolInsert, type PcInsertSelection } from '../session/pcInsert.ts';
 import { isDomSurfaceProject, peerNameColor } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
@@ -72,6 +73,15 @@ import {
   selectVisiblePins,
 } from '../app/selectors.ts';
 import type { LayeredManifest } from '../domains/pipeline/state.ts';
+
+function boxFromWorldPoints(a: Point, b: Point): Box {
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    width: Math.abs(b.x - a.x),
+    height: Math.abs(b.y - a.y),
+  };
+}
 
 function formatProviderBadge(raw?: string | null): string {
   const s = String(raw || '').toLowerCase();
@@ -200,7 +210,11 @@ export function Stage(props: {
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
-  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
+  onPcLayerMutate?: (
+    op: PcMutationOp | PcMutationOp[],
+    label?: string,
+    options?: { select?: PcInsertSelection | null },
+  ) => void;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   engineRegistry?: RenderEngineRegistry;
   stageHost?: StageHost | null;
@@ -1202,42 +1216,68 @@ export function Stage(props: {
             })()}
             onCanvasToolGesture={
               props.onPcLayerMutate && activeScopeTargetId
-                ? (gesture) => {
+                ? (gesture, toolCtx) => {
                     const plugin = props.engineRegistry?.get(activeScopeTargetId);
                     if (!plugin?.buildToolGestureOps) return;
                     const activeScope =
                       scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
                     if (activeScope?.readOnly) return;
 
-                    let parentId: string | null = null;
                     if (activeScope?.artifactKey) {
                       const art = mountedArtifacts[activeScope.artifactKey];
                       const sceneNode = art?.nodes?.[activeSceneIndex] ?? art?.nodes?.[0] ?? null;
-                      parentId = sceneNode?.sourceId ?? null;
-                    } else {
-                      const selNode = selected?.entity.id
-                        ? resolvePcNodeByRuntimeId(pcTree, selected.entity.id, activeSceneIndex)
-                        : null;
-                      parentId =
-                        (selNode && (selNode.kind === 'element' || selNode.kind === 'scene')
-                          ? selNode.sourceId
-                          : null) ??
-                        pcTree?.nodes?.[0]?.children?.[0]?.sourceId ??
-                        pcTree?.nodes?.[0]?.sourceId ??
-                        null;
+                      const parentId = sceneNode?.sourceId ?? null;
+                      if (!parentId) return;
+                      const plan = plugin.buildToolGestureOps(gesture, {
+                        targetId: activeScopeTargetId,
+                        parentId,
+                        sceneIndex: activeSceneIndex,
+                        scopeLabel: activeScope.label ?? project?.title,
+                      });
+                      if (!plan || plan.ops.length === 0) return;
+                      props.onPcLayerMutate?.(
+                        plan.ops as unknown as PcMutationOp[],
+                        plan.label,
+                      );
+                      setSelectedCanvasToolId('select');
+                      return;
                     }
-                    if (!parentId) return;
-                    const plan = plugin.buildToolGestureOps(gesture, {
-                      targetId: activeScopeTargetId,
-                      parentId,
-                      sceneIndex: activeSceneIndex,
-                      scopeLabel: activeScope?.label ?? project?.title,
-                    });
-                    if (!plan || plan.ops.length === 0) return;
-                    props.onPcLayerMutate?.(
-                      plan.ops as unknown as PcMutationOp[],
-                      plan.label,
+
+                    // Insert inside the element/frame hit under the gesture start (climbing out of
+                    // text/instance leaves to their container); blank canvas on frame-based engines
+                    // creates a new top-level frame. Without hit-testing, fall back to the selection.
+                    const candidateIds: Array<string | null | undefined> = toolCtx?.hitTested
+                      ? toolCtx.hitRefs
+                          .filter((r) => r.mountPath.length === 0)
+                          .map((r) => r.virtId ?? r.runtimeId)
+                      : [selected?.entity.id];
+                    const caps = plugin.capabilities;
+                    const canCreateFrame = Boolean(
+                      toolCtx?.hitTested &&
+                        !activeScope &&
+                        caps.rectSpace === 'world-px' &&
+                        !caps.supportsScenes,
                     );
+                    const plan = planCanvasToolInsert({
+                      plugin,
+                      targetId: activeScopeTargetId,
+                      gesture,
+                      tree: pcTree,
+                      candidateIds,
+                      sceneIndex: activeSceneIndex,
+                      editableFile: activeScope?.sourceFile ?? pcTree?.entry ?? null,
+                      scopeRootId:
+                        activeScope?.kind === 'component'
+                          ? (activeScope.componentVirtId ?? activeScope.componentSourceId ?? null)
+                          : null,
+                      scopeLabel: activeScope?.label ?? project?.title,
+                      newFrameBox:
+                        canCreateFrame && toolCtx
+                          ? boxFromWorldPoints(toolCtx.worldStart, toolCtx.worldEnd)
+                          : null,
+                    });
+                    if (!plan) return;
+                    props.onPcLayerMutate?.(plan.ops, plan.label, { select: plan.select });
                     setSelectedCanvasToolId('select');
                   }
                 : undefined
