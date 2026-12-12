@@ -1817,9 +1817,6 @@ impl<'a> SwiftCtx<'a> {
                 "    init(\n        {}\n    ) {{\n",
                 no_slot_params.join(",\n        ")
             ));
-            if has_overrides {
-                out.push_str("        let _pcActiveVariants: Set<String> = []\n");
-            }
             let mut init_call_parts = forward_args.clone();
             for slot in &slot_specs {
                 let mut fb_body = String::new();
@@ -1845,6 +1842,9 @@ impl<'a> SwiftCtx<'a> {
                     "{}: {{\n            AnyView(\n{}            )\n        }}",
                     slot.param_name, fb_body
                 ));
+            }
+            if has_overrides && init_call_parts.iter().any(|p| p.contains("_pcActiveVariants")) {
+                out.push_str("        let _pcActiveVariants: Set<String> = []\n");
             }
             out.push_str(&format!(
                 "        self.init(\n            {}\n        )\n    }}\n}}\n\n",

@@ -30,6 +30,7 @@ import {
   type NodeRect,
   type PcLayerNode,
   type PcLayerTree,
+  type PcExpr,
   type PcMutationOp,
   type RenderEngineHostContext,
   type RenderEnginePlugin,
@@ -3447,7 +3448,7 @@ function readNativeStyleRaw(
 function parseNativeExprFromControl(
   raw: string,
   unitFallback?: 'px' | null,
-): Record<string, unknown> {
+): PcExpr {
   const trimmed = raw.trim();
   if (/^[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z0-9_.]+$/.test(trimmed)) {
     return { kind: 'var', value: { segments: trimmed.split('.') } };
@@ -3462,7 +3463,7 @@ function parseNativeExprFromControl(
     return { kind: 'number', value: n };
   }
   if (/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) {
-    return { kind: 'color', value: trimmed };
+    return { kind: 'hexColor', value: trimmed };
   }
   return { kind: 'str', value: trimmed };
 }
@@ -3566,8 +3567,8 @@ export function createNativeContainerStyleSchema(
           styles['line-height'] ||
           styles.color,
       );
-      const isTypoNode =
-        node.kind === 'text' || NATIVE_TYPO_TAGS.has(tag) || hasTypoStyles;
+      const isTextNode = 'kind' in node && node.kind === 'text';
+      const isTypoNode = isTextNode || NATIVE_TYPO_TAGS.has(tag) || hasTypoStyles;
 
       if (isTypoNode) {
         const fontFam = readNativeStyleRaw(styles, 'fontFamily', 'font-family')?.raw ?? '';
@@ -3653,7 +3654,7 @@ export function createNativeContainerStyleSchema(
       }
 
       // 3. Appearance (Fill, Corner Radius, Opacity) on elements except Spacer / raw text
-      if (node.kind !== 'text' && tag !== 'Spacer') {
+      if (!isTextNode && tag !== 'Spacer') {
         const bgVal = readNativeStyleRaw(styles, 'background', 'backgroundColor')?.raw ?? '';
         const radiusVal = readNativeStyleRaw(styles, 'borderRadius', 'border-radius');
         const opacityVal = readNativeStyleRaw(styles, 'opacity');

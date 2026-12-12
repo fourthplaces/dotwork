@@ -39,6 +39,7 @@ examples/swiftui-*/Sources/*/Generated/
 
 # Generated runtime, WASM & exported code artifacts
 .dotwork/visual/
+.dotwork/snapshots/
 libs/android/src/test/kotlin/com/dotwork/player/generated/
 libs/rust/dotwork-server/assets/surface-runtime.js
 libs/render-host/wasm/pkg-player/

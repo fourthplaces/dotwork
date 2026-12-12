@@ -9,6 +9,12 @@ import type { ProjectSummary } from '../domains/workspace/state.ts';
 import type { DotworkSessionClient } from './client.ts';
 import { buildSaveColorTokenPlan, resolveCanonicalColorTokenTarget } from './pcColorTokens.ts';
 import {
+  planComponentDropOps,
+  waitForPcNode,
+  type PcInsertSelection,
+  type WaitForPcNodeOptions,
+} from './pcInsert.ts';
+import {
   findRuntimeIdForPcNode,
   resolveComponentInsertPlan,
   resolvePcNodeByRuntimeId,
@@ -103,15 +109,29 @@ export interface PcActionsDeps {
   syncSnapshot: (snap: StudioSessionSnapshot) => void;
   recordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
   clearDragAndFlush: () => void;
+  /** Test hook: overrides how long/often auto-select waits for the refreshed layer tree. */
+  waitForInsertedNode?: WaitForPcNodeOptions;
 }
 
+export type PcLayerMutateOptions = {
+  /** Select this inserted node once the live layer tree (refreshed after commit) contains it. */
+  select?: PcInsertSelection | null;
+};
+
 export function createPcActions(deps: PcActionsDeps) {
-  const handlePcLayerMutate = (op: PcMutationOp | PcMutationOp[], label?: string) => {
+  const handlePcLayerMutate = (
+    op: PcMutationOp | PcMutationOp[],
+    label?: string,
+    options?: PcLayerMutateOptions,
+  ) => {
     const { sessionClient } = deps;
     if (!sessionClient) return;
     const ops = Array.isArray(op) ? op : [op];
     if (ops.length === 0) return;
     const st = deps.getState();
+    const autoSelect = options?.select ?? null;
+    const selectionBefore = st.selection.entityId;
+    const activePcPathBefore = st.session.activePcPath;
     const activeProj = selectActiveProject(st) ?? deps.getProject();
     const parentPcPath =
       st.session.pcTree?.entry ??
@@ -155,8 +175,11 @@ export function createPcActions(deps: PcActionsDeps) {
           scopedSelId && postSt.session.pcTree
             ? resolvePcNodeByRuntimeId(postSt.session.pcTree, scopedSelId, postSt.stage.sceneIndex)
             : null;
-        const inspectVirtId =
-          scopedSelId && scopedSelId.includes('.')
+        // When auto-selecting an inserted node, skip re-inspecting the outgoing selection so a
+        // late response can never overwrite the Inspector after the new node is selected.
+        const inspectVirtId = autoSelect
+          ? null
+          : scopedSelId && scopedSelId.includes('.')
             ? scopedSelId
             : resolvedSel?.virtId ?? scopedSelId;
         const activeVariants = Array.from(
@@ -207,8 +230,29 @@ export function createPcActions(deps: PcActionsDeps) {
             });
           }
         });
+        if (autoSelect) {
+          const remappedBefore = selectionBefore ? snap.idRemap?.[selectionBefore] : undefined;
+          void waitForPcNode(
+            () => deps.getState().session.pcTree,
+            autoSelect,
+            deps.waitForInsertedNode,
+          ).then((node) => {
+            if (!node) return;
+            const cur = deps.getState();
+            // Never hijack a selection/page the user changed while the tree was refreshing
+            // (an id-remapped or cleared selection still counts as unchanged).
+            if (cur.session.activePcPath !== activePcPathBefore) return;
+            const curSel = cur.selection.entityId;
+            if (curSel !== null && curSel !== selectionBefore && curSel !== remappedBefore) {
+              return;
+            }
+            deps.dispatch({ type: 'ui/entitySelected', entityId: node.virtId, mode: 'replace' });
+          });
+        }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (autoSelect) console.warn('[dotwork] insert element failed:', err);
+      });
   };
 
   const handleDropTargetCommit = (target: DropTarget, source: DropSource) => {
@@ -227,111 +271,35 @@ export function createPcActions(deps: PcActionsDeps) {
       activeProj.pcPath ??
       'scene.pc';
 
-    const elId = `drop-${source.name.toLowerCase().replace(/[^a-z0-9]+/g, '')}-${Math.random().toString(36).slice(2, 6)}`;
-    const isCrossMount = target.acceptance.composition === 'mount';
-    const plan = !isCrossMount
-      ? resolveComponentInsertPlan(source.name, st.stage.pcInterface, pcPath, source.file)
-      : null;
-    const element: Extract<PcMutationOp, { op: 'insertChildElement' }>['element'] = isCrossMount
-      ? {
-          id: elId,
-          tag: 'Mount',
-          name: null,
-          args: [
-            ['target', { kind: 'str', value: source.target }],
-            ['component', { kind: 'str', value: source.name }],
-          ],
-          styles: [
-            {
-              variant_combo: [],
-              declarations: [
-                ['width', { kind: 'str', value: '320px' }],
-                ['height', { kind: 'str', value: '180px' }],
-              ],
-            },
-          ],
-          overrides: [],
-          children: [],
-        }
-      : {
-          id: elId,
-          ...(plan?.namespace ? { namespace: plan.namespace } : {}),
-          tag: plan?.tag ?? source.name,
-          name: null,
-          args: [],
-          styles: [],
-          overrides: [],
-          children: [],
-        };
-
-    const ops: PcMutationOp[] = [];
-    if (plan?.ensureImport) {
-      ops.push(plan.ensureImport);
+    const activeScope =
+      st.selection.scopeStack.length > 1
+        ? st.selection.scopeStack[st.selection.scopeStack.length - 1]!
+        : null;
+    const editableFile = activeScope?.sourceFile ?? pcPath;
+    const planned = planComponentDropOps({
+      tree: st.session.pcTree,
+      source,
+      placement: target.placement,
+      crossMount: target.acceptance.composition === 'mount',
+      insertPlan:
+        target.acceptance.composition === 'mount'
+          ? null
+          : resolveComponentInsertPlan(source.name, st.stage.pcInterface, pcPath, source.file),
+      selectedId: st.selection.entityId,
+      sceneIndex: st.stage.sceneIndex,
+      editableFile,
+      scopeRootId:
+        activeScope?.kind === 'component'
+          ? (activeScope.componentVirtId ?? activeScope.componentSourceId ?? null)
+          : null,
+    });
+    if (!planned) {
+      console.warn(`[dotwork] drop of ${source.name} has no editable host element; ignored.`);
+      return;
     }
-    const p = target.placement;
-    if (p.kind === 'inside' && p.slot && p.owner.sourceId) {
-      ops.push({
-        op: 'insertIntoSlot',
-        instanceId: p.owner.sourceId,
-        slotName: p.slot,
-        element,
-      });
-    } else if (p.kind === 'inside' && p.owner.sourceId) {
-      ops.push({
-        op: 'insertChildElement',
-        parentId: p.owner.sourceId,
-        element,
-      });
-    } else if ((p.kind === 'before' || p.kind === 'after') && p.owner.sourceId) {
-      ops.push(
-        {
-          op: 'insertChildElement',
-          parentId: p.owner.sourceId,
-          element,
-        },
-        {
-          op: 'moveNode',
-          nodeId: elId,
-          targetId: p.siblingSourceId,
-          position: p.kind,
-        },
-      );
-    } else {
-      const firstRoot = st.session.pcTree?.nodes?.[0]?.sourceId;
-      if (firstRoot) {
-        ops.push({
-          op: 'insertChildElement',
-          parentId: firstRoot,
-          element,
-        });
-      } else {
-        deps.dispatch({ type: 'ui/pcComponentInserted', componentName: source.name });
-        return;
-      }
-    }
-
-    const label =
-      p.kind === 'inside' && p.slot
-        ? `Drop ${source.name} into slot "${p.slot}"`
-        : `Drop ${source.name}`;
-
-    void sessionClient
-      .mutatePc(pcPath, ops, 'designer', label)
-      .then((snap) => {
-        deps.syncSnapshot(snap);
-        deps.recordRecentEdit({ kind: 'dial', target: label });
-        void sessionClient
-          .getPcInterface(pcPath)
-          .then((iface) => {
-            if (iface) {
-              deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
-            }
-          })
-          .catch(() => {});
-      })
-      .catch((err) => {
-        console.warn('[dotwork] drop commit failed:', err);
-      });
+    // Same guarded path as Layers edits: read-only scope block, scoped file, one undoable
+    // batch, auto-select the dropped node after the tree refresh.
+    handlePcLayerMutate(planned.ops, planned.label, { select: planned.select });
   };
 
   const handleOverridePcSlot = (instanceId: string, slotName: string) => {

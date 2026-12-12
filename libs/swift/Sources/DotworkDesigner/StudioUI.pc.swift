@@ -1184,7 +1184,6 @@ public extension KitText where Content == AnyView {
         weight: Weight = .regular,
         overrides: KitTextOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             role: role,
             tone: tone,
@@ -1317,7 +1316,6 @@ public extension KitButton where IconContent == AnyView, Content == AnyView {
         shape: Shape = .rounded,
         overrides: KitButtonOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             tone: tone,
             size: size,
@@ -1433,7 +1431,6 @@ public extension KitIconButton where Content == AnyView {
         size: Size = .sm,
         overrides: KitIconButtonOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             tone: tone,
             size: size,
@@ -1532,7 +1529,6 @@ public extension KitBadge where IconContent == AnyView, Content == AnyView {
         tone: Tone = .neutral,
         overrides: KitBadgeOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             tone: tone,
             overrides: overrides,
@@ -1610,7 +1606,6 @@ public extension KitKbd where Content == AnyView {
     init(
         overrides: KitKbdOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             content: {
@@ -1824,7 +1819,6 @@ public extension KitTokenPill where LeadingContent == AnyView, NameContent == An
     init(
         overrides: KitTokenPillOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             leading: {
@@ -1912,7 +1906,6 @@ public extension KitPropPill where LeadingContent == AnyView, NameContent == Any
     init(
         overrides: KitPropPillOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             leading: {
@@ -2075,7 +2068,6 @@ public extension KitCheckbox where Content == AnyView {
         state: State = .unchecked,
         overrides: KitCheckboxOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             state: state,
             overrides: overrides,
@@ -2320,7 +2312,6 @@ public extension KitSlider where InputContent == AnyView, ReadoutContent == AnyV
         focused: Bool = false,
         overrides: KitSliderOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             pct: pct,
             sweetLeft: sweetLeft,
@@ -2412,7 +2403,6 @@ public extension KitSegmentBar where Content == AnyView {
         full: Bool = false,
         overrides: KitSegmentBarOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             full: full,
             overrides: overrides,
@@ -2522,7 +2512,6 @@ public extension KitSegmentItem where IconContent == AnyView, Content == AnyView
         kind: Kind = .segment,
         overrides: KitSegmentItemOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             active: active,
             grow: grow,
@@ -2677,7 +2666,6 @@ public extension KitChip where IconContent == AnyView, DismissContent == AnyView
         tone: Tone = .neutral,
         overrides: KitChipOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             tone: tone,
             overrides: overrides,
@@ -2786,7 +2774,6 @@ public extension KitEmptyState where IconContent == AnyView, TitleContent == Any
     init(
         overrides: KitEmptyStateOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             icon: {
@@ -2885,7 +2872,6 @@ public extension KitShell where LeftContent == AnyView, StageContent == AnyView,
     init(
         overrides: KitShellOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             left: {
@@ -2968,7 +2954,7 @@ public struct KitPanel<Content: View>: View {
         VStack(alignment: .leading) {
             content()
         }
-        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((placement == .right ? CGFloat(0) : (placement == .left ? CGFloat(0) : 0))))
+        .frame(width: PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).width ?? ((placement == .right ? _pcEnvTheme.rightPanelW : (placement == .left ? _pcEnvTheme.leftPanelW : 0))))
         .frame(maxHeight: .infinity, alignment: .top)
         .background(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).background ?? (_pcEnvTheme.bgPanel))
         .foregroundStyle(PaperclipStylePatch.resolve(overrides.root, activeVariants: _pcActiveVariants).color ?? (_pcEnvTheme.inkPrimary))
@@ -2981,7 +2967,6 @@ public extension KitPanel where Content == AnyView {
         placement: Placement = .inline,
         overrides: KitPanelOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             placement: placement,
             overrides: overrides,
@@ -3066,7 +3051,6 @@ public extension KitPanelHeader where LeftContent == AnyView, RightContent == An
     init(
         overrides: KitPanelHeaderOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             left: {
@@ -3159,7 +3143,6 @@ public extension KitTabBar where TrailingContent == AnyView, Content == AnyView 
         spread: Spread = .start,
         overrides: KitTabBarOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             spread: spread,
             overrides: overrides,
@@ -3276,7 +3259,6 @@ public extension KitTab where IconContent == AnyView, Content == AnyView {
         hovered: Bool = false,
         overrides: KitTabOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             active: active,
             iconOnly: iconOnly,
@@ -3358,7 +3340,6 @@ public extension KitPanelFooter where LeftContent == AnyView, RightContent == An
     init(
         overrides: KitPanelFooterOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             left: {
@@ -3483,7 +3464,6 @@ public extension KitVariantScopeBar where LabelContent == AnyView, TrailingConte
         scoped: Bool = false,
         overrides: KitVariantScopeBarOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             scoped: scoped,
             overrides: overrides,
@@ -3586,7 +3566,6 @@ public extension KitFloatingPill where Content == AnyView {
         tone: Tone = .neutral,
         overrides: KitFloatingPillOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             tone: tone,
             overrides: overrides,
@@ -3754,7 +3733,6 @@ public extension KitTreeRow where IconContent == AnyView, LabelContent == AnyVie
         indent: Indent = .d0,
         overrides: KitTreeRowOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             state: state,
             indent: indent,
@@ -3838,7 +3816,6 @@ public extension KitDropdown where Content == AnyView {
     init(
         overrides: KitDropdownOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             content: {
@@ -3903,7 +3880,6 @@ public extension KitMenuLabel where Content == AnyView {
     init(
         overrides: KitMenuLabelOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             content: {
@@ -4016,7 +3992,6 @@ public extension KitMenuItem where IconContent == AnyView, LabelContent == AnyVi
         tone: Tone = .`default`,
         overrides: KitMenuItemOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             tone: tone,
             overrides: overrides,
@@ -4132,7 +4107,6 @@ public extension KitSidecar where TitleContent == AnyView, CloseContent == AnyVi
     init(
         overrides: KitSidecarOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             title: {
@@ -4302,7 +4276,6 @@ public extension KitModal where TitleContent == AnyView, CloseContent == AnyView
         noFooter: Bool = false,
         overrides: KitModalOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             size: size,
             noFooter: noFooter,
@@ -4431,7 +4404,6 @@ public extension KitBanner where IconContent == AnyView, ActionContent == AnyVie
         tone: Tone = .neutral,
         overrides: KitBannerOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             tone: tone,
             overrides: overrides,
@@ -4540,7 +4512,6 @@ public extension KitToast where IconContent == AnyView, ActionContent == AnyView
         tone: Tone = .neutral,
         overrides: KitToastOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             tone: tone,
             overrides: overrides,
@@ -4642,7 +4613,6 @@ public extension KitMatrixCell where Content == AnyView {
         role: Role = .body,
         overrides: KitMatrixCellOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             role: role,
             overrides: overrides,
@@ -4757,7 +4727,6 @@ public extension KitProjectCard where PreviewContent == AnyView, TitleContent ==
         active: Bool = false,
         overrides: KitProjectCardOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             active: active,
             overrides: overrides,
@@ -4863,7 +4832,6 @@ public extension KitWindowBar where LeftContent == AnyView, RightContent == AnyV
     init(
         overrides: KitWindowBarOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             left: {
@@ -11102,7 +11070,6 @@ public extension KitSection where TitleContent == AnyView, ActionsContent == Any
     init(
         overrides: KitSectionOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             title: {
@@ -11202,7 +11169,6 @@ public extension KitCollapsedSection where TitleContent == AnyView, SummaryConte
     init(
         overrides: KitCollapsedSectionOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             title: {
@@ -11323,7 +11289,6 @@ public extension KitFieldRow where LabelContent == AnyView, Content == AnyView {
         provenance: Provenance = .`default`,
         overrides: KitFieldRowOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             provenance: provenance,
             overrides: overrides,
@@ -11444,7 +11409,6 @@ public extension KitInput where LeadingContent == AnyView, TrailingContent == An
         pill: Bool = false,
         overrides: KitInputOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             state: state,
             pill: pill,
@@ -11965,7 +11929,6 @@ public extension KitCurvePad where Content == AnyView {
     init(
         overrides: KitCurvePadOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             content: {
@@ -12234,7 +12197,6 @@ public extension KitBoxModel where MarginTopContent == AnyView, MarginLeftConten
     init(
         overrides: KitBoxModelOverrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             marginTop: {
@@ -12428,7 +12390,6 @@ public extension KitVec3 where XContent == AnyView, YContent == AnyView, ZConten
     init(
         overrides: KitVec3Overrides = .init()
     ) {
-        let _pcActiveVariants: Set<String> = []
         self.init(
             overrides: overrides,
             x: {

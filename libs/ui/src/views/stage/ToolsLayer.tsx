@@ -55,6 +55,17 @@ export type CanvasClickTarget = {
 
 export type StageMarqueeSelectPayload = MarqueeSelectEmission;
 
+/** Extra stage context for a completed canvas tool gesture (insertion targeting). */
+export type CanvasToolGestureContext = {
+  /** Unclamped world-px (surface) points where the gesture started and ended. */
+  worldStart: Point;
+  worldEnd: Point;
+  /** True when `interaction.hitTest` ran at `worldStart` (empty `hitRefs` then means blank canvas). */
+  hitTested: boolean;
+  /** Refs under `worldStart`: the winning target first, then the hit path deepest → root. */
+  hitRefs: readonly NodeRef[];
+};
+
 export type ToolsLayerProps = {
   stageSize: Size;
   transform: Transform;
@@ -217,8 +228,11 @@ export type ToolsLayerProps = {
   /** Optional declarative canvas tool statechart mode (T4) gating hover & gesture exclusivity. */
   toolMode?: CanvasToolMode;
   onToolEvent?: (event: CanvasToolEvent) => void;
-  /** Invoked when a non-select canvas tool gesture completes (coordinates normalized to active scope). */
-  onCanvasToolGesture?: (gesture: CanvasToolGesture) => void;
+  /**
+   * Invoked when a non-select canvas tool gesture completes (coordinates normalized to active
+   * scope). `context` carries world-px endpoints and the hit-test refs under the gesture start.
+   */
+  onCanvasToolGesture?: (gesture: CanvasToolGesture, context?: CanvasToolGestureContext) => void;
   /** Multiplayer Doodle pen mode controlled by the bottom stage toolbar (`'off' | 'stroke' | 'arrow'`). */
   doodleMode?: 'off' | 'stroke' | 'arrow';
   /** Active ink color selected from the bottom-bar Doodle pen fan-out. */
@@ -364,6 +378,7 @@ function ToolsLayerInner(props: ToolsLayerProps) {
   const groupDragCleanupRef = useRef<(() => void) | null>(null);
   const toolStrokeRef = useRef<Array<readonly [number, number]>>([]);
   const toolDrawingRef = useRef(false);
+  const toolHitReqSeqRef = useRef(0);
   const doodleColor = props.doodleColor || '#6ee7b7';
   const [localDoodlePts, setLocalDoodlePts] = useState<Array<[number, number]> | null>(null);
   const doodlePtsRef = useRef<Array<[number, number]>>([]);
@@ -993,12 +1008,12 @@ function ToolsLayerInner(props: ToolsLayerProps) {
     toolStrokeRef.current = [];
     setLiveToolStroke(null);
     props.onToolEvent?.({ type: 'drawEnd' });
-    if (!props.activeCanvasToolId || !props.onCanvasToolGesture || rawScreenPts.length === 0) return;
-    const normPts = rawScreenPts.map(([sx, sy]) =>
-      normalizeSurfacePointForScope(toSurfacePoint({ x: sx, y: sy }, props.transform)),
-    );
+    const emitGesture = props.onCanvasToolGesture;
+    if (!props.activeCanvasToolId || !emitGesture || rawScreenPts.length === 0) return;
+    const worldPts = rawScreenPts.map(([sx, sy]) => toSurfacePoint({ x: sx, y: sy }, props.transform));
+    const normPts = worldPts.map((pt) => normalizeSurfacePointForScope(pt));
     const scopeBox = props.activeScopeBox;
-    props.onCanvasToolGesture({
+    const gesture: CanvasToolGesture = {
       toolId: props.activeCanvasToolId,
       points: normPts,
       start: normPts[0]!,
@@ -1008,7 +1023,37 @@ function ToolsLayerInner(props: ToolsLayerProps) {
         : { width: props.stageSize.width, height: props.stageSize.height },
       shiftKey: ev.shiftKey,
       altKey: ev.altKey,
-    });
+    };
+    const worldStart = worldPts[0]!;
+    const worldEnd = worldPts[worldPts.length - 1]!;
+    const interaction = props.interaction;
+    if (!interaction?.hitTest) {
+      emitGesture(gesture, { worldStart, worldEnd, hitTested: false, hitRefs: [] });
+      return;
+    }
+    // Resolve the element/frame under the gesture start so engines insert into the hit container.
+    const reqId = ++toolHitReqSeqRef.current;
+    void interaction
+      .hitTest({
+        requestId: reqId,
+        surfaceId: 'main',
+        point: worldStart,
+        intent: 'select',
+        currentSelection: null,
+      })
+      .then(
+        (res) => {
+          // Every completed gesture commits exactly once (never dropped as "stale").
+          const hitRefs: NodeRef[] = [];
+          const pushRef = (ref: NodeRef | null | undefined) => {
+            if (ref && !hitRefs.includes(ref)) hitRefs.push(ref);
+          };
+          pushRef(res.target?.ref);
+          for (let i = res.path.length - 1; i >= 0; i -= 1) pushRef(res.path[i]!.ref);
+          emitGesture(gesture, { worldStart, worldEnd, hitTested: true, hitRefs });
+        },
+        () => emitGesture(gesture, { worldStart, worldEnd, hitTested: false, hitRefs: [] }),
+      );
   };
 
   const handleToolPointerCancel = (ev: ReactPointerEvent<HTMLDivElement>) => {

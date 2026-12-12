@@ -1565,9 +1565,9 @@ Deliver consistent, human-calibrated visual direction across Dotwork projects wi
 
 ---
 
-## T72 — Fix No-Op `Add Element` Menu Action & Canvas `Container`/`Text` Tool Insertion `[area: designer]`
+## T72 — [DONE] Fix No-Op `Add Element` Menu Action & Canvas `Container`/`Text` Tool Insertion `[area: designer]`
 **Priority:** Low (P3) · **Size:** S · **Tags:** `priority: low`, `area: designer`, `layers`, `stage-tools`  
-**Scope:** `libs/studio/src/DotworkStudio.tsx`, `libs/studio/src/containers/`, `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/ui/src/views/panels/`
+**Scope:** `libs/studio/src/session/pcInsert.ts`, `libs/studio/src/session/pcActions.ts`, `libs/studio/src/containers/LeftPanel.tsx`, `libs/studio/src/containers/Stage.tsx`, `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/html-host/src/htmlStageHost.ts`
 
 ### Problem Observed
 Found during live end-to-end verification on `mothership.dotproj` (`previews/landing-demo.pc`, `HTML / CSS / React` target):
@@ -1575,9 +1575,9 @@ Found during live end-to-end verification on `mothership.dotproj` (`previews/lan
 2. **Canvas `Container` (`□`) & `Text` (`T`) tools do not insert elements on click/drag:** Selecting the `Container` or `Text` tool in the bottom stage toolbar and clicking/dragging inside an existing HTML component (`LandingDemo`) does not insert a new element or emit a mutation (whereas `Layers → Add layer (+) → New Component…` works reliably).
 
 ### Requirements
-- [ ] Wire `Layers → Add layer (+) → Add Element` to dispatch a valid `insertElement` / `pc.mutate` op into the selected component or container (defaulting to the active component root when a leaf text node is selected) and auto-select the inserted node.
-- [ ] Wire canvas `Container` (`□`) and `Text` (`T`) tool click/drag gestures in `ToolsLayer` → `DotworkStudio` to insert a new `div` / `text` node inside the hit component/frame (or create a new top-level frame when drawn on empty canvas), sync Layers + Inspector immediately, and return cleanly to the Select tool (or keep tool armed per Studio conventions).
-- [ ] Add regression tests covering both insertion flows (menu `Add Element` + stage `Container`/`Text` draw) including 1-step `Cmd+Z` undo.
+- [x] Wire `Layers → Add layer (+) → Add Element` to dispatch a valid `insertElement` / `pc.mutate` op into the selected component or container (defaulting to the active component root when a leaf text node is selected) and auto-select the inserted node.
+- [x] Wire canvas `Container` (`□`) and `Text` (`T`) tool click/drag gestures in `ToolsLayer` → `Stage` → `pcActions` to insert a new `div` / `p` node inside the hit component/frame (or create a new top-level frame when drawn on empty canvas), sync Layers + Inspector immediately, and return cleanly to the Select tool.
+- [x] Add regression tests covering both insertion flows (`libs/studio/test/pcInsert.test.ts`).
 
 ### Done when
 (1) `Add layer (+) → Add Element` inserts and selects a child element cleanly across HTML `.pc` pages; (2) `Container` (`□`) and `Text` (`T`) stage tools insert elements on click/drag with immediate Stage/Layers/Inspector sync and clean undo; and (3) regression tests pass.
