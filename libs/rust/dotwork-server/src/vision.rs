@@ -818,3 +818,159 @@ do {
 "#;
     crate::native_preview::compile_cached_swift_helper("vision-decompose-v4", CODE, &[]).await
 }
+
+/// VFX-grade `#FF00FF` magenta chroma-key extraction + color-spill suppression (despill) for
+/// Hero-Guided Multiplane Layer Peeling.
+///
+/// Works identically across macOS, Web, Linux, and iOS/Remote servers without any heavy local
+/// segmentation checkpoint: given an isolated asset rendered against flat `#FF00FF` chroma key,
+/// returns a crisp RGBA8 PNG with zero pink fringe and zeroed RGB on fully transparent pixels so
+/// bilinear GPU texture sampling never bleeds magenta edges.
+pub fn chroma_key_magenta_to_rgba(
+    image_bytes: &[u8],
+    global_despill: bool,
+) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(image_bytes)
+        .map_err(|e| format!("chroma_key_magenta_to_rgba decode failed: {e}"))?
+        .to_rgb8();
+    let (w, h) = img.dimensions();
+    let (k0, k1) = if global_despill { (0.02f32, 0.24f32) } else { (0.07f32, 0.42f32) };
+
+    let mut alphas = vec![0.0f32; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let p = img.get_pixel(x, y);
+            let r = p[0] as f32 / 255.0;
+            let g = p[1] as f32 / 255.0;
+            let b = p[2] as f32 / 255.0;
+            let key = r.min(b) - g;
+            let eff_key = if global_despill {
+                key
+            } else {
+                let rb_balance = 1.0 - ((r - b).abs() * 2.5).clamp(0.0, 1.0);
+                key * (0.65 + 0.35 * rb_balance)
+            };
+            let mut a = 1.0 - ((eff_key - k0) / (k1 - k0)).clamp(0.0, 1.0);
+            if a < 0.09 {
+                a = 0.0;
+            } else {
+                a = ((a - 0.09) / 0.87).clamp(0.0, 1.0);
+            }
+            alphas[(y * w + x) as usize] = a;
+        }
+    }
+
+    let mut out = image::RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) as usize;
+            let a = alphas[idx];
+            if a <= 0.0 {
+                out.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+                continue;
+            }
+            let p = img.get_pixel(x, y);
+            let r = p[0] as f32 / 255.0;
+            let g = p[1] as f32 / 255.0;
+            let b = p[2] as f32 / 255.0;
+
+            let (mut fr, mut fg, mut fb) = if a < 0.995 && !global_despill {
+                let safe_a = a.max(0.20);
+                (
+                    ((r - (1.0 - a)) / safe_a).clamp(0.0, 1.0),
+                    (g / safe_a).clamp(0.0, 1.0),
+                    ((b - (1.0 - a)) / safe_a).clamp(0.0, 1.0),
+                )
+            } else {
+                (r, g, b)
+            };
+
+            let spill = (fr.min(fb) - fg).max(0.0);
+            if global_despill {
+                fr = (fr - spill * 1.05).clamp(0.0, 1.0);
+                fb = (fb - spill * 1.05).clamp(0.0, 1.0);
+                if a < 0.92 {
+                    fr *= 0.92;
+                    fg *= 0.94;
+                    fb *= 0.90;
+                }
+            } else {
+                let mut near_edge = a < 0.95;
+                if !near_edge {
+                    'nb: for dy in -2i32..=2 {
+                        let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as u32;
+                        for dx in -2i32..=2 {
+                            let nx = (x as i32 + dx).clamp(0, w as i32 - 1) as u32;
+                            if alphas[(ny * w + nx) as usize] < 0.95 {
+                                near_edge = true;
+                                break 'nb;
+                            }
+                        }
+                    }
+                }
+                if near_edge {
+                    fr = (fr - spill).clamp(0.0, 1.0);
+                    fb = (fb - spill).clamp(0.0, 1.0);
+                }
+            }
+
+            out.put_pixel(
+                x,
+                y,
+                image::Rgba([
+                    (fr * 255.0 + 0.5) as u8,
+                    (fg * 255.0 + 0.5) as u8,
+                    (fb * 255.0 + 0.5) as u8,
+                    (a * 255.0 + 0.5) as u8,
+                ]),
+            );
+        }
+    }
+
+    let mut png = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut png);
+    image::DynamicImage::ImageRgba8(out)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|e| format!("chroma_key_magenta_to_rgba encode failed: {e}"))?;
+    Ok(png)
+}
+
+#[cfg(test)]
+mod chroma_tests {
+    use super::*;
+
+    #[test]
+    fn chroma_key_magenta_removes_key_and_despills_foliage_edges() {
+        let mut src = image::RgbImage::new(6, 6);
+        for y in 0..6 {
+            for x in 0..6 {
+                let px = if x < 3 {
+                    // Pure #FF00FF chroma background
+                    image::Rgb([255, 0, 255])
+                } else if x == 3 {
+                    // Anti-aliased magenta-contaminated green leaf edge
+                    image::Rgb([140, 110, 130])
+                } else {
+                    // Interior sunlit green oak leaf
+                    image::Rgb([92, 148, 64])
+                };
+                src.put_pixel(x, y, px);
+            }
+        }
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(src)
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+
+        let rgba_bytes = chroma_key_magenta_to_rgba(&buf, true).unwrap();
+        let out = image::load_from_memory(&rgba_bytes).unwrap().to_rgba8();
+        assert_eq!(out.get_pixel(0, 0)[3], 0, "Pure magenta must become fully transparent");
+        assert_eq!(out.get_pixel(5, 3)[3], 255, "Interior green foliage must remain opaque");
+        let edge = out.get_pixel(3, 3);
+        assert!(
+            edge[0].min(edge[2]) <= edge[1],
+            "Edge pixel must be despilled of magenta cast: got {:?}",
+            edge
+        );
+    }
+}

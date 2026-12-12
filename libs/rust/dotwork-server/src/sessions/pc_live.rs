@@ -1418,6 +1418,11 @@ public component {comp_name} {{\n\
                     session_paintings.insert(key, val);
                 }
             }
+            let asset_sha_map: BTreeMap<String, String> = live_view
+                .list_prefix("assets/")
+                .into_iter()
+                .map(|(ws_path, doc)| (ws_path, doc.sha256))
+                .collect();
             let resolve_asset_url = |raw_url: &str| -> Option<String> {
                 let trimmed = raw_url.trim();
                 if trimmed.is_empty()
@@ -1434,11 +1439,10 @@ public component {comp_name} {{\n\
                 } else {
                     format!("assets/{ws_path}")
                 };
-                let doc = live_view.get(&candidate)?;
+                let sha256 = asset_sha_map.get(&candidate)?;
                 let fname = candidate.rsplit('/').next().unwrap_or("layer.png");
                 Some(format!(
-                    "/api/dotwork/sessions/{session_id}/history/blobs/{}?name={fname}",
-                    doc.sha256
+                    "/api/dotwork/sessions/{session_id}/history/blobs/{sha256}?name={fname}"
                 ))
             };
             let hydrate_payload = |payload: &mut Value| {

@@ -2820,11 +2820,27 @@ async fn demo_doodle_brushwork_pipeline_live() {
                     .collect();
                 entries.sort_by(|a, b| a.0.cmp(&b.0));
                 let mut layers = Vec::new();
-                for (i, (_name, path)) in entries.into_iter().enumerate() {
+                for (i, (name, path)) in entries.into_iter().enumerate() {
                     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    let stem = name
+                        .strip_suffix(".png")
+                        .or_else(|| name.strip_suffix(".PNG"))
+                        .unwrap_or(&name);
+                    let pretty = stem
+                        .split(['_', '-'])
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("layer"))
+                        .map(|s| {
+                            let mut c = s.chars();
+                            match c.next() {
+                                Some(first) => format!("{}{}", first.to_ascii_uppercase(), c.as_str()),
+                                None => String::new(),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     layers.push(dotwork_server::vision::VisionLayerOutput {
-                        id: format!("layer-{}", i + 1),
-                        label: format!("Qwen Layer {}", i + 1),
+                        id: if stem.is_empty() { format!("layer-{}", i + 1) } else { stem.to_string() },
+                        label: if pretty.is_empty() { format!("Layer {}", i + 1) } else { pretty },
                         mime_type: "image/png".to_string(),
                         bytes,
                     });
@@ -2939,10 +2955,10 @@ async fn demo_doodle_brushwork_pipeline_live() {
                 intent: ExploreIntent::Continue,
                 fidelity: ExploreFidelity::Full,
                 controls: BTreeMap::from([
-                    ("lookPreset".to_string(), json!("oil on linen")),
+                    ("lookPreset".to_string(), json!("gouache studio")),
                     ("strokeDensity".to_string(), json!(1.4)),
                     ("depthParallax".to_string(), json!(1.25)),
-                    ("windSpeed".to_string(), json!(1.1)),
+                    ("windSpeed".to_string(), json!(1.15)),
                 ]),
                 output_profiles: vec!["dotwork.brushwork.gpu.v1".to_string()],
                 ..Default::default()
@@ -3012,7 +3028,11 @@ async fn demo_doodle_brushwork_pipeline_live() {
     println!("=== STAGE 3: Promoted atomically to workspace rev {} ===", receipt.committed_rev);
 
     // Export promoted workspace directly as a real `.dotproj` directory so Dotwork Designer opens it natively!
-    let proj_dir = out_dir.join("coastal-lighthouse.dotproj");
+    let proj_dir = out_dir.join(if std::env::var("DEMO_STICK_GHIBLI").is_ok() {
+        "ghibli-hillside.dotproj"
+    } else {
+        "coastal-lighthouse.dotproj"
+    });
     let _ = std::fs::remove_dir_all(&proj_dir);
     std::fs::create_dir_all(proj_dir.join("pc")).unwrap();
     std::fs::create_dir_all(proj_dir.join("assets/layers")).unwrap();
@@ -3053,11 +3073,12 @@ async fn demo_doodle_brushwork_pipeline_live() {
     )
     .unwrap();
     std::fs::write(proj_dir.join("assets/brushwork.dotwork"), &sliced_bundle_bytes).unwrap();
+    let is_stick_demo = std::env::var("DEMO_STICK_GHIBLI").is_ok();
     let project_json = json!({
         "format": "dotwork.project",
         "version": 1,
-        "id": "coastal-lighthouse-brushwork",
-        "title": "Coastal Lighthouse — Living Brushwork",
+        "id": if is_stick_demo { "ghibli-hillside-brushwork" } else { "coastal-lighthouse-brushwork" },
+        "title": if is_stick_demo { "Studio Ghibli Hillside — Multiplane Brushwork" } else { "Coastal Lighthouse — Living Brushwork" },
         "engine": "brushwork",
         "designs": [],
         "pcEntries": [
@@ -3065,7 +3086,7 @@ async fn demo_doodle_brushwork_pipeline_live() {
                 "id": "brushwork",
                 "path": "brushwork.pc",
                 "target": "dotwork/brushwork",
-                "label": "Coastal Lighthouse (Living Brushwork)",
+                "label": if is_stick_demo { "Studio Ghibli Hillside (Living Brushwork)" } else { "Coastal Lighthouse (Living Brushwork)" },
                 "active": true
             },
             {

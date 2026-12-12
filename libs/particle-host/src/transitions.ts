@@ -898,6 +898,24 @@ function normalizeShorthandEntity(raw: Record<string, unknown>): Record<string, 
     return out;
   }
 
+  // Preserve painted Paperclip entities (`Entity(kind: "painting", painting: "...")`)
+  // instead of falling back to a procedural galaxy shape!
+  if (
+    (typeof raw.painting === 'string' && raw.painting.trim().length > 0) ||
+    (raw.painting && typeof raw.painting === 'object')
+  ) {
+    const restForm: Record<string, unknown> = {
+      painting: raw.painting,
+    };
+    if (Array.isArray(raw.flows) && raw.flows.length > 0) restForm.flows = raw.flows;
+    if (Array.isArray(raw.swing) && raw.swing.length > 0) restForm.swing = raw.swing;
+    if (Array.isArray(raw.arrows) && raw.arrows.length > 0) restForm.arrows = raw.arrows;
+    if (typeof raw.stroke === 'number' && Number.isFinite(raw.stroke)) restForm.stroke = raw.stroke;
+    if (typeof raw.brush === 'number' && Number.isFinite(raw.brush)) restForm.brush = raw.brush;
+    out.forms = { rest: restForm };
+    return out;
+  }
+
   // Lower Paperclip shorthand `Entity(kind: "ball" | "galaxy" | "ring", ...)` into a
   // canonical `particle-shapes` procedural `forms.rest.painting` descriptor.
   const rawKind = typeof raw.kind === 'string' ? raw.kind.toLowerCase() : 'galaxy';

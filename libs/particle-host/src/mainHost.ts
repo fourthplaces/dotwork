@@ -1585,6 +1585,8 @@ export function createMainStageHost(
         parallax: bp.parallax,
         parallaxDuration: bp.parallaxDuration,
         drift: bp.drift,
+        sway: (bp as { sway?: [number, number, number] }).sway,
+        pulse: (bp as { pulse?: [number, number, number] }).pulse,
         wrap: bp.wrap,
         opacity: bp.opacity,
         visible: bp.visible !== false,

@@ -44,6 +44,7 @@ const LOOK_LABELS: Record<string, string> = {
   'oil painting': 'Oil Painting',
   'oil framed': 'Oil Framed',
   'gallery oil': 'Gallery Oil',
+  'natural layered': 'Natural Layered',
   'gouache studio': 'Gouache Studio',
   'matted blend': 'Matted Blend',
   chalk: 'Chalk',

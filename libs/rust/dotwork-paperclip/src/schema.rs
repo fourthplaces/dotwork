@@ -183,6 +183,8 @@ pub fn brushwork_target_schema() -> TargetSchema {
                     "parallax",
                     "parallaxDuration",
                     "drift",
+                    "sway",
+                    "pulse",
                     "wrap",
                     "opacity",
                     "visible",

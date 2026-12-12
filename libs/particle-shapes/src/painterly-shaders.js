@@ -303,15 +303,14 @@ export const PAINT_FS = `#version 300 es
           outMeta = vec4(stillAge, paintCov, min(stillStreak + 1.0, 24.0), 1.0);
           return;
         }
-        /* Actively moving pixel: calm oil-paint inertia tracks true src (ZERO dark-ground bleed!).
-           Drop stillAge only gently so a passing leaf heals back smoothly in a few fine passes
-           instead of tearing down 45 layers of settled oil paint in its wake. */
+        /* Actively moving pixel: track true live src briskly so moving characters & swaying trees
+           never leave frozen psychedelic ghost trails behind them! */
         if (!outsideFrame) {
-          col = mix(col, src, isMoving * 0.24);
-          paintHeight = mix(paintHeight, 0.18, isMoving * 0.10);
+          col = mix(col, src, clamp(isMoving * 0.78, 0.0, 0.92));
+          paintHeight = mix(paintHeight, 0.16, isMoving * 0.25);
         }
-        strokeWeight = isMoving * 0.42;
-        stillAge = max(stillAge - isMoving * 2.5, min(stillAge, maxPasses - 6.0));
+        strokeWeight = isMoving * 0.58;
+        stillAge = max(stillAge - isMoving * 3.0, min(stillAge, maxPasses - 6.0));
         stillStreak = 0.0;
       } else if (passMode == 3) {
         /* Progressive R2 accumulation ONLY on pixels that have been genuinely still for >= 10 frames

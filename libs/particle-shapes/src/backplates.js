@@ -37,11 +37,31 @@ const BACKPLATE_FS = `#version 300 es
   uniform float uVivid;
   uniform vec3 uGround;
   uniform vec3 uGbuf;
+  uniform vec3 uSway;
+  uniform float uTime;
+  uniform float uWrap;
   in vec2 vUv;
   layout(location = 0) out vec4 outColor;
   layout(location = 1) out vec4 outData;
   void main() {
-    vec4 tex = texture(uTex, vUv);
+    vec2 uv = vUv;
+    float swayAmp = uSway.x;
+    if (swayAmp > 0.0001) {
+      float anchorY = max(uSway.z, 0.05);
+      // 0.0 at/below ground anchor (roots/boots stay planted), smoothly rising toward canopy/top
+      float bend = pow(clamp((anchorY - uv.y) / anchorY, 0.0, 1.0), 1.65);
+      float freq = max(uSway.y, 0.1);
+      float primary = sin(uTime * freq + uv.y * 2.2);
+      float rustle = sin(uTime * freq * 1.9 + uv.x * 5.2 + uv.y * 3.6);
+      float dx = bend * swayAmp * (primary * 0.68 + rustle * 0.32);
+      float dy = bend * swayAmp * 0.18 * cos(uTime * freq * 0.85 + uv.x * 2.5);
+      uv.x -= dx;
+      uv.y -= dy;
+      if (uWrap < 0.5 && (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) {
+        discard;
+      }
+    }
+    vec4 tex = texture(uTex, uv);
     float a = tex.a * uOpacity;
     if (a < 0.004) discard;
     float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
@@ -82,6 +102,9 @@ export function createBackplatePass(gl, { makeShader }) {
       uVivid: gl.getUniformLocation(program, 'uVivid'),
       uGround: gl.getUniformLocation(program, 'uGround'),
       uGbuf: gl.getUniformLocation(program, 'uGbuf'),
+      uSway: gl.getUniformLocation(program, 'uSway'),
+      uTime: gl.getUniformLocation(program, 'uTime'),
+      uWrap: gl.getUniformLocation(program, 'uWrap'),
     };
     return prog;
   };
@@ -128,6 +151,15 @@ export function createBackplatePass(gl, { makeShader }) {
         parallaxDuration:
           typeof item.parallaxDuration === 'number' && item.parallaxDuration > 0 ? item.parallaxDuration : 15,
         drift: Array.isArray(item.drift) && item.drift.length >= 2 ? item.drift : [0, 0],
+        sway:
+          Array.isArray(item.sway) && item.sway.length >= 3
+            ? [Number(item.sway[0]) || 0, Number(item.sway[1]) || 1.4, Number(item.sway[2]) || 0.9]
+            : [0, 0, 1.0],
+        pulse:
+          Array.isArray(item.pulse) && item.pulse.length >= 3
+            ? [Number(item.pulse[0]) || 0, Number(item.pulse[1]) || 1, Math.max(0.2, Number(item.pulse[2]) || 6)]
+            : null,
+        wrap: Boolean(item.wrap),
         opacity: typeof item.opacity === 'number' ? item.opacity : 1,
         visible: item.visible !== false,
       });
@@ -162,7 +194,15 @@ export function createBackplatePass(gl, { makeShader }) {
       const vis = ov && typeof ov.visible === 'boolean' ? ov.visible : bp.visible;
       if (!vis) continue;
       const dim = ov && typeof ov.dim === 'number' ? ov.dim : 1;
-      const op = ov && typeof ov.opacity === 'number' ? ov.opacity : bp.opacity;
+      let op = ov && typeof ov.opacity === 'number' ? ov.opacity : bp.opacity;
+      if (bp.pulse) {
+        const [pMin, pMax, pPeriod] = bp.pulse;
+        // Smooth cozy lamp dwell: stays clearly ON and clearly OFF with a warm transition
+        const wave = Math.sin((Math.PI * 2 * clockSeconds) / pPeriod);
+        const shaped = Math.max(0, Math.min(1, wave * 1.45 + 0.5));
+        const smooth = shaped * shaped * (3 - 2 * shaped);
+        op *= pMin + (pMax - pMin) * smooth;
+      }
       if (op <= 0.004) continue;
 
       // Match rgbaImageToPainting fit (1280x960 canvas) + perspective compensation so distant planes align 1:1
@@ -201,6 +241,9 @@ export function createBackplatePass(gl, { makeShader }) {
       gl.uniform1f(bpProg.uOpacity, op);
       gl.uniform1f(bpProg.uDim, dim);
       gl.uniform3f(bpProg.uGbuf, normDepth, vx * 0.5 + 0.5, vy * 0.5 + 0.5);
+      gl.uniform3f(bpProg.uSway, bp.sway[0], bp.sway[1], bp.sway[2]);
+      gl.uniform1f(bpProg.uTime, clockSeconds);
+      gl.uniform1f(bpProg.uWrap, bp.wrap ? 1.0 : 0.0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
     gl.bindVertexArray(null);

@@ -50,6 +50,10 @@ export interface PainterBackplate {
   parallax?: [number, number];
   parallaxDuration?: number;
   drift?: [number, number];
+  /** Ground-anchored organic wind sway: [amplitude, frequency, anchorY (0=top..1=bottom)]. */
+  sway?: [number, number, number];
+  /** Smooth opacity pulse for glowing/toggling lights: [minOpacity, maxOpacity, periodSeconds]. */
+  pulse?: [number, number, number];
   wrap?: boolean;
   opacity?: number;
   visible?: boolean;
