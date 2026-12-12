@@ -86,8 +86,80 @@ public struct NativeQuickFindEntry: Identifiable, Equatable, Sendable {
     }
 }
 
+// MARK: - Paperclip authoring/sync value types
+
+/// User-facing authoring feedback (refusal or server rejection). `id` increases per report.
+public struct NativePcAuthoringFeedback: Equatable, Sendable {
+    public var id: UInt64
+    public var error: NativePcAuthoringError
+    public var message: String { error.message }
+
+    public init(id: UInt64, error: NativePcAuthoringError) {
+        self.id = id
+        self.error = error
+    }
+}
+
+/// One typed `pc.mutate` transaction to execute. `isStyleEdit` commands carry a Rust workspace
+/// `requestId` (optimistic edit + rollback); others use the host authoring sequence.
+public struct NativePcMutationCommand: Equatable, Sendable {
+    public var requestId: UInt64
+    public var sessionId: String
+    public var request: NativePcMutationRequest
+    public var isStyleEdit: Bool
+    public var deletedVirtIds: [String]
+    public var selectLabelAfterSync: String?
+
+    public init(
+        requestId: UInt64,
+        sessionId: String,
+        request: NativePcMutationRequest,
+        isStyleEdit: Bool = false,
+        deletedVirtIds: [String] = [],
+        selectLabelAfterSync: String? = nil
+    ) {
+        self.requestId = requestId
+        self.sessionId = sessionId
+        self.request = request
+        self.isStyleEdit = isStyleEdit
+        self.deletedVirtIds = deletedVirtIds
+        self.selectLabelAfterSync = selectLabelAfterSync
+    }
+}
+
+/// Fenced inspection request (`requestId` from Rust `inspectPcNode`).
+public struct NativePcInspectRequest: Equatable, Sendable {
+    public var requestId: UInt64
+    public var sessionId: String
+    public var entry: String
+    public var virtId: String
+    public var activeVariants: [String]
+
+    public init(requestId: UInt64, sessionId: String, entry: String, virtId: String, activeVariants: [String] = []) {
+        self.requestId = requestId
+        self.sessionId = sessionId
+        self.entry = entry
+        self.virtId = virtId
+        self.activeVariants = activeVariants
+    }
+}
+
+public enum NativePcSyncChannel: String, Equatable, Sendable {
+    case files, tree, history, inspect
+}
+
+/// Host-held tree payload awaiting Rust's `applyPcTree` fence decision.
+public struct NativePcStagedTree: Equatable, Sendable {
+    public var requestId: UInt64
+    public var tree: PcLayerTreeSnapshot
+}
+
+// MARK: - State
+
 /// Pure, immutable, `UI = f(state)` snapshot for the native Apple SwiftUI Designer shell.
-/// Zero Metal, zero `MTKView`, zero `WebKit`, zero `BrushworkAuthoringAdapter`.
+/// Workspace shell facts (file, surface, zoom/pan, panels, tool, history, inspect fences, optimistic
+/// CSS) are owned by the Rust `workspace` (`DesignerWorkspaceState`); the legacy top-level fields
+/// below are read-only mirrors kept for existing views.
 public struct NativeStudioState: Equatable, Sendable {
     public var documentTitle: String
     public var surfaceId: String
@@ -119,6 +191,27 @@ public struct NativeStudioState: Equatable, Sendable {
     public var quickFindResults: [NativeQuickFindEntry]
     public var lastEscapeAction: String?
 
+    /// Authoritative Rust workspace shell state.
+    public var workspace: DesignerWorkspaceState
+    /// Full-provenance inspector payload accepted for `workspace.inspectTarget`.
+    public var pcInspectedSnapshot: PcInspectedNodeSnapshot?
+    /// Active variant combo used for inspection and style routing.
+    public var pcActiveVariants: [String]
+    public var pcAuthoringFeedback: NativePcAuthoringFeedback?
+    /// Alias of a just-inserted layer to select when the refreshed tree arrives.
+    public var pcPendingSelectionLabel: String?
+    public var pcTreeStaging: NativePcStagedTree?
+    public var pcIdNonce: String
+    public var pcLocalIdSeq: UInt64
+    public var pcAuthoringSeq: UInt64
+    public var pcFeedbackSeq: UInt64
+    /// Last `.workspace(.keyDown/.keyUp)` matched the Rust keymap.
+    public var workspaceKeyHandled: Bool
+    /// Project path of the in-flight `connectToServer` (only its completion is accepted).
+    public var pcConnectingProjectPath: String?
+    /// Identity of the last connected session (`server|project|sessionId`).
+    public var pcSessionKey: String?
+
     public init(
         documentTitle: String,
         surfaceId: String = "main",
@@ -148,7 +241,9 @@ public struct NativeStudioState: Equatable, Sendable {
         quickFindQuery: String = "",
         quickFindCatalog: [NativeQuickFindEntry]? = nil,
         quickFindResults: [NativeQuickFindEntry]? = nil,
-        lastEscapeAction: String? = nil
+        lastEscapeAction: String? = nil,
+        workspace: DesignerWorkspaceState? = nil,
+        pcIdNonce: String = "n"
     ) {
         self.documentTitle = documentTitle
         self.surfaceId = surfaceId
@@ -180,10 +275,39 @@ public struct NativeStudioState: Equatable, Sendable {
         self.quickFindCatalog = catalog
         self.quickFindResults = quickFindResults ?? catalog
         self.lastEscapeAction = lastEscapeAction
+        self.workspace = workspace ?? DesignerWorkspaceState(
+            activePcPath: activePcPath,
+            activeSurfaceKind: activeSurfaceKind,
+            pcFiles: NativeWorkspaceAdapter.wireFiles(pcFiles),
+            surfaceRevision: surfaceRevision,
+            stageZoom: stageZoom,
+            leftTab: NativeWorkspaceAdapter.wireTab(leftTab),
+            leftPanelOpen: leftPanelOpen,
+            rightPanelOpen: rightPanelOpen,
+            inspectTarget: inspectedNode?.virtId,
+            inspectedNode: inspectedNode.map { DesignerWorkspaceInspectedNode($0) }
+        )
+        self.pcInspectedSnapshot = inspectedNode
+        self.pcActiveVariants = []
+        self.pcAuthoringFeedback = nil
+        self.pcPendingSelectionLabel = nil
+        self.pcTreeStaging = nil
+        self.pcIdNonce = pcIdNonce
+        self.pcLocalIdSeq = 0
+        self.pcAuthoringSeq = 0
+        self.pcFeedbackSeq = 0
+        self.workspaceKeyHandled = false
+        self.pcConnectingProjectPath = nil
+        self.pcSessionKey = nil
     }
 
     public var activeEditId: String? { editSession.active?.editId }
     public var activeEditEntityId: String? { editSession.active?.target.primaryId }
+    public var canUndo: Bool { workspace.canUndo }
+    public var canRedo: Bool { workspace.canRedo }
+    public var stagePan: DesignerWorkspacePoint { workspace.stagePan }
+    public var effectiveTool: DesignerWorkspaceTool { workspace.effectiveTool }
+    public var hasPendingStyleEdits: Bool { !workspace.pendingStyleEdits.isEmpty }
 
     public var inspectedParams: BrushworkEntityParams {
         guard let eid = selection.entityId else { return .identity }
@@ -323,6 +447,8 @@ public struct NativeStudioState: Equatable, Sendable {
     }
 }
 
+// MARK: - Events & effects
+
 /// Pure declarative user intents & engine facts dispatched through `reduceNativeStudio`.
 public enum NativeStudioEvent: Equatable, Sendable {
     // User UI intents
@@ -351,6 +477,15 @@ public enum NativeStudioEvent: Equatable, Sendable {
     case executeQuickFindEntry(String)
     case escapePressed
 
+    /// Raw Rust workspace event (keys, tools, viewport, panels, file, undo/redo...).
+    case workspace(DesignerWorkspaceEvent)
+    /// Committed canvas intent from a stage surface (`NativeCanvasInput.send`).
+    case canvasAction(NativeCanvasAction)
+    /// Typed Paperclip authoring action (one atomic `pc.mutate`).
+    case pcAuthoring(NativePcAuthoringIntent)
+    case pcActiveVariantsChanged([String])
+    case pcFeedbackDismissed
+
     // Engine & server facts returned by SideEffectEngine
     case stageHitResolved(ref: NodeRef?, additive: Bool)
     case serverConnected(DotworkServerSessionHandle)
@@ -360,6 +495,18 @@ public enum NativeStudioEvent: Equatable, Sendable {
     case serverInspectedNodeSynced(PcInspectedNodeSnapshot?)
     case serverMutationCommitted(rev: UInt64)
     case serverEventSignaled(String)
+
+    case serverLiveEvent(DotworkServerEvent)
+    case serverPcFilesLoaded(requestId: UInt64, sessionId: String, files: [PcFileEntry])
+    case serverPcTreeLoaded(requestId: UInt64, sessionId: String, tree: PcLayerTreeSnapshot)
+    case serverInspectedNodeLoaded(requestId: UInt64, sessionId: String, node: PcInspectedNodeSnapshot?)
+    case serverHistoryLoaded(requestId: UInt64, sessionId: String, status: PcHistoryStatus)
+    case serverSyncFailed(channel: NativePcSyncChannel, requestId: UInt64, sessionId: String, message: String)
+    case serverPcMutationCompleted(NativePcMutationCommand, PcCommandResult)
+    case serverPcMutationFailed(NativePcMutationCommand, message: String)
+    case serverHistoryCommandCompleted(sessionId: String, command: DesignerWorkspaceServerCommand, result: PcCommandResult)
+    case serverHistoryCommandFailed(sessionId: String, command: DesignerWorkspaceServerCommand, message: String)
+    case serverRequestFailed(sessionId: String, message: String)
 }
 
 /// Pure declarative side-effect commands emitted by `reduceNativeStudio` and executed strictly
@@ -371,12 +518,23 @@ public enum NativeStudioEffect: Equatable, Sendable {
     case resetEntityHostOverrides(entityId: String)
     case openServerSession(serverURL: URL, projectPath: String)
     case disconnectServerSession
+    // Legacy (no longer emitted by the reducer; still executable).
     case refreshServerPcFiles(sessionId: String)
     case refreshServerPcTree(sessionId: String, entry: String?)
     case inspectServerPcNode(sessionId: String, path: String, virtId: String)
     case mutateServerPcStyle(sessionId: String, path: String, elementId: String, property: String, value: String)
     case dispatchServerCommand(sessionId: String, command: String)
+    // Fenced sync (request ids from the Rust workspace).
+    case loadServerPcFiles(requestId: UInt64, sessionId: String)
+    case loadServerPcTree(requestId: UInt64, sessionId: String, entry: String?)
+    case loadServerHistory(requestId: UInt64, sessionId: String)
+    case loadServerPcInspection(NativePcInspectRequest)
+    case mutateServerPc(NativePcMutationCommand)
+    case runServerHistoryCommand(sessionId: String, command: DesignerWorkspaceServerCommand)
+    case selectServerPcEntry(sessionId: String, path: String)
 }
+
+// MARK: - Reducer
 
 /// 100% pure, deterministic state reducer (`(state, event) -> (nextState, [effect])`).
 /// Zero Metal, zero `WebKit`, zero `BrushworkAuthoringAdapter`, zero `URLSession`.
@@ -384,387 +542,710 @@ public func reduceNativeStudio(
     state current: NativeStudioState,
     event: NativeStudioEvent
 ) -> (state: NativeStudioState, effects: [NativeStudioEffect]) {
-    var next = current
-    var effects: [NativeStudioEffect] = []
+    var r = NativeStudioReduction(next: current)
+    r.reduce(event)
+    r.mirrorWorkspace()
+    return (r.next, r.effects)
+}
 
-    func runEdit(_ ev: EditSessionEvent) {
-        guard let res = try? DotworkDesignerCore.transitionEditSession(
-            current: next.editSession,
-            event: ev
-        ) else { return }
+struct NativeStudioReduction {
+    var next: NativeStudioState
+    var effects: [NativeStudioEffect] = []
+    /// Typed plan awaiting the Rust `mutatePcStyle` effect (fence id) for the current style edit.
+    var pendingStylePlan: NativePcMutationPlan?
+
+    init(next: NativeStudioState) { self.next = next }
+
+    var isPcSurface: Bool { next.activeSurfaceKind != .brushworkMetal }
+    var sessionId: String? {
+        guard case .connected(let sid, _, _) = next.serverStatus, next.workspace.sessionId == sid else { return nil }
+        return sid
+    }
+
+    // MARK: Workspace bridge
+
+    @discardableResult
+    mutating func ws(_ event: DesignerWorkspaceEvent) -> DesignerWorkspaceResult? {
+        guard let res = try? DotworkDesignerCore.transitionWorkspace(current: next.workspace, event: event) else { return nil }
+        next.workspace = res.state
+        mirrorWorkspace()
+        for eff in res.effects { handle(eff) }
+        return res
+    }
+
+    mutating func handle(_ eff: DesignerWorkspaceEffect) {
+        switch eff {
+        case .refreshPcFiles(let rid, let sid):
+            effects.append(.loadServerPcFiles(requestId: rid, sessionId: sid))
+        case .refreshPcTree(let rid, let sid, let entry):
+            effects.append(.loadServerPcTree(requestId: rid, sessionId: sid, entry: entry))
+        case .refreshHistory(let rid, let sid):
+            effects.append(.loadServerHistory(requestId: rid, sessionId: sid))
+        case .inspectPcNode(let rid, let sid, let path, let virtId):
+            effects.append(.loadServerPcInspection(NativePcInspectRequest(
+                requestId: rid, sessionId: sid, entry: PcPath.normalize(path), virtId: virtId,
+                activeVariants: next.pcActiveVariants
+            )))
+        case .applyPcTree(let rid):
+            if let staged = next.pcTreeStaging, staged.requestId == rid {
+                next.pcTreeStaging = nil
+                applyTree(staged.tree)
+            }
+        case .mutatePcStyle(let rid, let sid, _, _, _, _):
+            if let plan = pendingStylePlan {
+                pendingStylePlan = nil
+                effects.append(.mutateServerPc(NativePcMutationCommand(
+                    requestId: rid, sessionId: sid, request: plan.request, isStyleEdit: true
+                )))
+            } else {
+                // Never send Rust's untyped string edit: roll the optimistic value back.
+                ws(.pcStyleEditFailed(requestId: rid, message: "No typed mutation plan for this edit."))
+            }
+        case .styleEditReverted(_, _, _, let message):
+            if let message { report(.serverRejected(message)) }
+        case .dispatchServerCommand(let sid, let command):
+            effects.append(.runServerHistoryCommand(sessionId: sid, command: command))
+        }
+    }
+
+    /// Legacy mirrors + rich inspector merged with Rust's optimistic style values.
+    mutating func mirrorWorkspace() {
+        let w = next.workspace
+        next.activeSurfaceKind = w.activeSurfaceKind
+        next.activePcPath = w.activePcPath
+        next.stageZoom = w.stageZoom
+        next.surfaceRevision = w.surfaceRevision
+        next.leftPanelOpen = w.leftPanelOpen
+        next.rightPanelOpen = w.rightPanelOpen
+        next.leftTab = NativeWorkspaceAdapter.hostTab(w.leftTab)
+        if let handle = next.sessionHandle {
+            next.studioEmbedURL = handle.surfaceURL(forPcPath: w.activePcPath)
+        }
+        if let wn = w.inspectedNode {
+            var node = (next.pcInspectedSnapshot?.virtId == wn.virtId ? next.pcInspectedSnapshot : nil) ?? wn.snapshot
+            node.activeStyles = wn.activeStyles
+            node.authoredStyles = wn.authoredStyles
+            next.inspectedNode = node
+        } else {
+            next.inspectedNode = nil
+        }
+    }
+
+    // MARK: Selection (Rust selection transitions)
+
+    func nodeRef(_ id: String) -> NodeRef {
+        let row = isPcSurface ? next.pcTree?.node(virtId: id) : nil
+        return NodeRef(
+            targetId: next.activeSurfaceKind.rawValue,
+            surfaceId: next.surfaceId,
+            mountPath: [],
+            runtimeId: id,
+            virtId: id,
+            sourceId: row?.sourceId,
+            sourceFile: row.map { $0.sourceFile ?? next.pcTree?.entry ?? "" }
+        )
+    }
+
+    mutating func runEdit(_ ev: EditSessionEvent) {
+        guard let res = try? DotworkDesignerCore.transitionEditSession(current: next.editSession, event: ev) else { return }
         next.editSession = res.state
         for eff in res.effects {
             if case .commitWorkspaceTransaction(let editId, let txGroupId, _, _, let target, _, let committedValues) = eff {
                 let eid = target.primaryId
                 let committed = BrushworkEntityParams.fromNumericMap(committedValues)
                 next.committedParamsByEntity[eid] = committed
-                next.committedHistory.append(
-                    CommittedEditRecord(id: editId, txGroupId: txGroupId, entityId: eid, params: committed)
-                )
+                next.committedHistory.append(CommittedEditRecord(id: editId, txGroupId: txGroupId, entityId: eid, params: committed))
             }
             effects.append(.applyEditSessionEffect(eff))
         }
     }
 
-    func applySelectionChange(entityId: String?, ref: NodeRef?, mode: String) {
+    /// Raw Rust selection event (JSON); returns `changed`.
+    @discardableResult
+    mutating func runSelection(_ event: [String: Any]) -> Bool {
+        guard let stateData = try? JSONEncoder().encode(next.selection),
+              let eventData = try? JSONSerialization.data(withJSONObject: event),
+              let out = try? DotworkDesignerCore.transitionSelectionJSON(
+                  stateJSON: String(decoding: stateData, as: UTF8.self),
+                  eventJSON: String(decoding: eventData, as: UTF8.self)
+              ),
+              let res = try? JSONDecoder().decode(SelectionTransitionResult.self, from: Data(out.utf8)),
+              res.changed
+        else { return false }
+        next.selection = res.state
+        effects.append(.syncSelectionOverlay)
+        return true
+    }
+
+    mutating func select(_ entityId: String?, mode: String = "replace") {
         if let active = next.editSession.active, active.target.primaryId != entityId {
             runEdit(.commit(editId: active.editId, docGeneration: next.docGeneration))
         }
         guard let res = try? DotworkDesignerCore.transitionSelection(
-            current: next.selection,
-            entitySelected: entityId,
-            ref: ref,
-            mode: mode
-        ) else { return }
-        if res.changed {
+            current: next.selection, entitySelected: entityId, ref: entityId.map(nodeRef), mode: mode
+        ), res.changed else { return }
+        next.selection = res.state
+        effects.append(.syncSelectionOverlay)
+        selectionChanged()
+    }
+
+    /// Point Rust's inspect fence at the new primary selection.
+    mutating func selectionChanged() {
+        if next.selection.entityId == nil { next.pcInspectedSnapshot = nil }
+        guard isPcSurface else { return }
+        if next.workspace.inspectTarget != next.selection.entityId {
+            ws(.inspectTargetChanged(virtId: next.selection.entityId))
+        }
+    }
+
+    mutating func applyRemap(_ idRemap: [String: String]) {
+        guard !idRemap.isEmpty else { return }
+        if runSelection(["type": "scopeRemapped", "idRemap": idRemap]) { selectionChanged() }
+    }
+
+    mutating func pruneDeleted(_ ids: [String]) {
+        var changed = false
+        for id in ids where next.selection.entityIds.contains(id) || next.selection.entityId == id {
+            if runSelection(["type": "entityDeleted", "entityId": id]) { changed = true }
+        }
+        if changed { selectionChanged() }
+    }
+
+    // MARK: Tree / files
+
+    mutating func rebuildQuickFind() {
+        next.quickFindCatalog = NativeStudioState.makeQuickFindCatalog(
+            scenes: next.scenes, entities: next.entities, pcFiles: next.pcFiles, pcTree: next.pcTree
+        )
+        next.quickFindResults = rankQuickFind(next.quickFindQuery)
+    }
+
+    mutating func applyTree(_ tree: PcLayerTreeSnapshot) {
+        let oldIds = Set(next.pcTree?.allVirtIds ?? [])
+        let newIds = Set(tree.allVirtIds)
+        next.pcTree = tree
+        next.docGeneration = max(next.docGeneration, tree.version)
+        pruneDeleted(next.selection.entityIds.filter { oldIds.contains($0) && !newIds.contains($0) })
+        if let label = next.pcPendingSelectionLabel, let row = tree.firstNode(where: { $0.label == label }) {
+            next.pcPendingSelectionLabel = nil
+            select(row.virtId)
+        }
+        rebuildQuickFind()
+    }
+
+    mutating func selectFile(_ rawPath: String) {
+        let path = PcPath.normalize(rawPath)
+        guard !path.isEmpty else { return }
+        next.pcPendingSelectionLabel = nil
+        if let res = try? DotworkDesignerCore.transitionSelection(current: next.selection, entitySelected: nil), res.changed {
             next.selection = res.state
             effects.append(.syncSelectionOverlay)
-            if let vid = next.selection.entityId,
-               next.activeSurfaceKind != .brushworkMetal,
-               case .connected(let sid, _, _) = next.serverStatus,
-               let pcPath = next.activePcPath ?? next.pcTree?.entry, !pcPath.isEmpty {
-                effects.append(.inspectServerPcNode(sessionId: sid, path: pcPath, virtId: vid))
-            } else if next.selection.entityId == nil {
-                next.inspectedNode = nil
-            }
+        }
+        next.pcInspectedSnapshot = nil
+        ws(.pcFileSelected(path: path))
+        selectionChanged()
+        if let sid = sessionId { effects.append(.selectServerPcEntry(sessionId: sid, path: path)) }
+    }
+
+    mutating func selectSurface(_ kind: StageSurfaceKind) {
+        guard next.activeSurfaceKind != kind else { return }
+        if next.editSession.active != nil { runEdit(.cancel()) }
+        ws(.surfaceKindSelected(kind: kind))
+        guard next.workspace.activeSurfaceKind == kind else { return }
+        next.docGeneration &+= 1
+        next.pcInspectedSnapshot = nil
+        if let res = try? DotworkDesignerCore.transitionSelection(current: next.selection, entitySelected: nil) {
+            next.selection = res.state
+        }
+        effects.append(.syncSelectionOverlay)
+        if isPcSurface, next.workspace.inspectTarget != nil { ws(.inspectTargetChanged(virtId: nil)) }
+    }
+
+    // MARK: Authoring
+
+    mutating func report(_ error: NativePcAuthoringError) {
+        next.pcFeedbackSeq &+= 1
+        next.pcAuthoringFeedback = NativePcAuthoringFeedback(id: next.pcFeedbackSeq, error: error)
+    }
+
+    mutating func authoringContext() -> NativePcAuthoringContext {
+        next.pcLocalIdSeq &+= 1
+        let scopes = next.selection.scopeStack
+        let top = scopes.count > 1 ? scopes.last : nil
+        return NativePcAuthoringContext(
+            activeEntry: top?.sourceFile ?? next.workspace.activePcPath ?? next.pcTree?.entry,
+            tree: next.pcTree,
+            inspected: next.inspectedNode,
+            primaryVirtId: next.selection.entityId,
+            selectedVirtIds: next.selection.entityIds,
+            variantCombo: next.pcActiveVariants,
+            target: next.pcTree?.target ?? next.sessionHandle?.target ?? "html",
+            readOnlyScopeFile: top?.readOnly == true ? top?.sourceFile : nil,
+            idSeed: "\(next.pcIdNonce)\(next.pcLocalIdSeq)"
+        )
+    }
+
+    /// Shared preconditions + planning; reports refusals.
+    mutating func plan(_ intent: NativePcAuthoringIntent) -> (String, NativePcMutationPlan)? {
+        guard let sid = sessionId else { report(.notConnected); return nil }
+        guard isPcSurface else { report(.unsupportedSurface); return nil }
+        // Never write with a tree projected for a different target than the active file declares.
+        if let tree = next.pcTree, let active = next.workspace.activePcPath,
+           let file = next.pcFiles.first(where: { PcPath.same($0.path, active) }),
+           NativePcTargetPrimitives.normalizedTarget(file.target) != NativePcTargetPrimitives.normalizedTarget(tree.target) {
+            report(.syncInProgress)
+            return nil
+        }
+        switch NativePcMutationPlanner.plan(intent, context: authoringContext()) {
+        case .failure(let err):
+            report(err)
+            return nil
+        case .success(let plan):
+            next.pcAuthoringFeedback = nil
+            return (sid, plan)
+        }
+    }
+
+    mutating func author(_ intent: NativePcAuthoringIntent) {
+        // Single-property style sets/resets ride the Rust optimistic edit + rollback path.
+        switch intent {
+        case .setStyles(let a) where a.count == 1:
+            return styleEdit(property: a[0].property, intent: intent, display: a[0].value.displayText)
+        case .resetStyles(let p) where p.count == 1:
+            return styleEdit(property: p[0], intent: intent, display: "")
+        case .bindToken(let property, let tokenRef):
+            let display = PcExpr.tokenReference(tokenRef)?.displayText ?? tokenRef
+            return styleEdit(property: property, intent: intent, display: display)
+        default:
+            break
+        }
+        guard let planned = plan(intent) else { return }
+        let (sid, plan) = planned
+        next.pcAuthoringSeq &+= 1
+        if let label = plan.selectLabelAfterSync { next.pcPendingSelectionLabel = label }
+        effects.append(.mutateServerPc(NativePcMutationCommand(
+            requestId: next.pcAuthoringSeq,
+            sessionId: sid,
+            request: plan.request,
+            deletedVirtIds: plan.deletedVirtIds,
+            selectLabelAfterSync: plan.selectLabelAfterSync
+        )))
+    }
+
+    mutating func styleEdit(property: String, intent: NativePcAuthoringIntent, display: String) {
+        guard let planned = plan(intent) else { return }
+        pendingStylePlan = planned.1
+        ws(.pcStyleEdited(property: property, value: display))
+        if pendingStylePlan != nil {
+            pendingStylePlan = nil
+            report(.syncInProgress)
+        }
+    }
+
+    mutating func legacyStyleEdit(property: String, value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let expr = PcExpr.parseInspectorInput(trimmed) {
+            styleEdit(property: property, intent: .setStyles([NativePcStyleAssignment(property: property, value: expr)]), display: trimmed)
+        } else {
+            styleEdit(property: property, intent: .resetStyles([property]), display: "")
+        }
+    }
+
+    mutating func canvas(_ raw: NativeCanvasAction) {
+        guard let action = raw.validated() else { return report(.invalidValue("Malformed canvas action.")) }
+        let target = next.pcTree?.target ?? next.sessionHandle?.target ?? "html"
+        switch action {
+        case .viewport(let zoom, let pan):
+            ws(.stageViewportCommitted(zoom: zoom, pan: DesignerWorkspacePoint(x: Double(pan.x), y: Double(pan.y))))
+        case .marquee(let ids, let additive):
+            let hits: [[String: Any]] = ids.map { ["id": $0, "ref": NativeWorkspaceAdapter.jsonObject(nodeRef($0))] }
+            if runSelection(["type": "batchSelected", "additive": additive, "hits": hits]) { selectionChanged() }
+        case .insert(let parent, let tool, let size):
+            let kind: NativePcInsertKind = tool == DesignerWorkspaceTool.text.rawValue ? .text("Text") : .box
+            let styles = kind == .box ? NativeWorkspaceAdapter.sizeStyles(size, target: target) : []
+            author(.insert(kind: kind, placement: parent.map { .inside(virtId: $0) }, initialStyles: styles))
+        case .resize(let id, let size):
+            author(.resize(virtId: id, width: Double(size.width), height: Double(size.height)))
+        case .move(let id, let targetId, let position):
+            guard let pos = PcMovePosition(rawValue: position) else { return report(.invalidValue("Unknown move position.")) }
+            author(.move(virtId: id, targetVirtId: targetId, position: pos))
+        case .setText(let id, let value):
+            author(.setTextOn(virtId: id, text: value))
+        }
+    }
+
+    // MARK: Server facts
+
+    /// Server + project + session identity; a different key means a different document set even if
+    /// file names collide.
+    static func sessionKey(_ handle: DotworkServerSessionHandle) -> String {
+        "\(handle.serverBaseURL.absoluteString)|\(handle.projectPath)|\(handle.sessionId)"
+    }
+
+    /// Drops all host-held document data of the previous session (files, tree, selection, variants).
+    mutating func resetSessionData() {
+        next.pcFiles = []
+        next.pcTree = nil
+        next.pcTreeStaging = nil
+        next.pcInspectedSnapshot = nil
+        next.pcActiveVariants = []
+        next.pcPendingSelectionLabel = nil
+        next.pcAuthoringFeedback = nil
+        _ = runSelection(["type": "resetAll"])
+        if next.selection.entityId != nil || !next.selection.entityIds.isEmpty,
+           let res = try? DotworkDesignerCore.transitionSelection(current: next.selection, entitySelected: nil) {
+            next.selection = res.state
+        }
+        rebuildQuickFind()
+    }
+
+    mutating func live(_ event: DotworkServerEvent) {
+        guard case .connected = next.serverStatus, let sid = next.workspace.sessionId else { return }
+        if let evSid = event.sessionId, evSid != sid { return }
+        guard let reason = NativeWorkspaceAdapter.invalidationReason(for: event) else { return }
+        applyRemap(event.idRemap)
+        ws(.serverInvalidated(reason: reason, rev: event.rev))
+    }
+
+    mutating func bumpRev(_ rev: UInt64) {
+        if case .connected(let sid, let url, _) = next.serverStatus, rev > 0 {
+            next.serverStatus = .connected(sessionId: sid, serverURL: url, rev: rev)
         }
     }
 
     func rankQuickFind(_ query: String) -> [NativeQuickFindEntry] {
-        let payloads = next.quickFindCatalog.map { entry in
-            QuickFindItemPayload(
-                id: entry.id,
-                kind: entry.kind,
-                name: entry.name,
-                path: entry.path,
-                subtitle: entry.subtitle,
-                keywords: entry.keywords
-            )
+        let payloads = next.quickFindCatalog.map {
+            QuickFindItemPayload(id: $0.id, kind: $0.kind, name: $0.name, path: $0.path, subtitle: $0.subtitle, keywords: $0.keywords)
         }
         guard let hits = try? DotworkDesignerCore.searchQuickFind(items: payloads, query: query) else {
             return next.quickFindCatalog
         }
-        let byId = Dictionary(uniqueKeysWithValues: next.quickFindCatalog.map { ($0.id, $0) })
+        let byId = Dictionary(next.quickFindCatalog.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return hits.compactMap { hit in
             guard let base = byId[hit.id] else { return nil }
             return NativeQuickFindEntry(
-                id: base.id,
-                kind: base.kind,
-                name: base.name,
-                path: base.path,
-                subtitle: base.subtitle,
-                keywords: base.keywords,
-                matchedBucketLabel: hit.matchedBucketLabel,
-                score: hit.score
+                id: base.id, kind: base.kind, name: base.name, path: base.path, subtitle: base.subtitle,
+                keywords: base.keywords, matchedBucketLabel: hit.matchedBucketLabel, score: hit.score
             )
         }
     }
 
-    switch event {
-    case .stageTapped(let point, let additive):
-        effects.append(.hitTestStage(point: point, additive: additive))
+    // MARK: Dispatch
 
-    case .stageHitResolved(let ref, let additive):
-        applySelectionChange(entityId: ref?.primaryId, ref: ref, mode: additive ? "toggle" : "replace")
+    mutating func reduce(_ event: NativeStudioEvent) {
+        switch event {
+        case .stageTapped(let point, let additive):
+            effects.append(.hitTestStage(point: point, additive: additive))
 
-    case .layerSelected(let entityId, let mode):
-        let targetId = next.activeSurfaceKind.rawValue
-        let ref: NodeRef? = entityId.map {
-            NodeRef(
-                targetId: targetId,
-                surfaceId: next.surfaceId,
-                mountPath: [],
-                runtimeId: $0,
-                virtId: $0
-            )
-        }
-        applySelectionChange(entityId: entityId, ref: ref, mode: mode)
-
-    case .paramScrubbed(let entityId, let params):
-        if next.editSession.active?.target.primaryId != entityId {
-            let origin = next.committedParamsByEntity[entityId] ?? .identity
-            let target = NodeRef(
-                targetId: next.activeSurfaceKind.rawValue,
-                surfaceId: next.surfaceId,
-                mountPath: [],
-                runtimeId: entityId,
-                virtId: entityId
-            )
-            runEdit(.begin(
-                docGeneration: next.docGeneration,
-                surfaceId: next.surfaceId,
-                target: target,
-                originValues: origin.toNumericMap()
-            ))
-        }
-        if let active = next.editSession.active {
-            runEdit(.preview(
-                editId: active.editId,
-                docGeneration: next.docGeneration,
-                values: params.toNumericMap()
-            ))
-        }
-
-    case .paramScrubEnded(let entityId):
-        if let active = next.editSession.active, active.target.primaryId == entityId {
-            runEdit(.commit(editId: active.editId, docGeneration: next.docGeneration))
-        }
-
-    case .cancelActiveEdit:
-        if next.editSession.active != nil {
-            runEdit(.cancel())
-        }
-
-    case .resetEntityParams(let entityId):
-        if next.editSession.active?.target.primaryId == entityId {
-            runEdit(.cancel())
-        }
-        next.committedParamsByEntity.removeValue(forKey: entityId)
-        effects.append(.resetEntityHostOverrides(entityId: entityId))
-
-    case .pcStyleEdited(let property, let value):
-        if case .connected(let sid, _, _) = next.serverStatus,
-           let node = next.inspectedNode,
-           let elementId = node.sourceId ?? Optional(node.virtId),
-           let path = node.sourceFile ?? next.activePcPath ?? next.pcTree?.entry {
-            // Optimistic local UI update for instant zero-lag Inspector feedback
-            var updated = node
-            updated.activeStyles[property] = value
-            updated.authoredStyles[property] = value
-            next.inspectedNode = updated
-            effects.append(.mutateServerPcStyle(
-                sessionId: sid,
-                path: path,
-                elementId: elementId,
-                property: property,
-                value: value
-            ))
-        }
-
-    case .serverUndoRequested:
-        if case .connected(let sid, _, _) = next.serverStatus {
-            effects.append(.dispatchServerCommand(sessionId: sid, command: "undo"))
-        }
-
-    case .serverRedoRequested:
-        if case .connected(let sid, _, _) = next.serverStatus {
-            effects.append(.dispatchServerCommand(sessionId: sid, command: "redo"))
-        }
-
-    case .leftTabSelected(let tab):
-        next.leftTab = tab
-
-    case .pcFileSelected(let path):
-        next.activePcPath = path
-        next.inspectedNode = nil
-        if let handle = next.sessionHandle {
-            next.studioEmbedURL = handle.surfaceURL(forPcPath: path)
-            next.surfaceRevision &+= 1
-            if let fileEntry = next.pcFiles.first(where: { $0.path == path }) {
-                next.activeSurfaceKind = fileEntry.target == "swiftui" ? .paperclipSwiftUI : .paperclipHTML
+        case .stageHitResolved(let ref, let additive):
+            if let active = next.editSession.active, active.target.primaryId != ref?.primaryId {
+                runEdit(.commit(editId: active.editId, docGeneration: next.docGeneration))
             }
-            effects.append(.refreshServerPcTree(sessionId: handle.sessionId, entry: path))
-        }
-
-    case .stageZoomStepped(let delta):
-        next.stageZoom = max(0.25, min(2.5, (next.stageZoom + delta * 100.0 / 100.0)))
-
-    case .stageZoomReset:
-        next.stageZoom = 1.0
-
-    case .sceneSelected(let sceneName):
-        if next.scenes.contains(sceneName) {
-            next.activeSceneName = sceneName
-        }
-
-    case .surfaceKindSelected(let kind):
-        if next.activeSurfaceKind != kind {
-            if next.editSession.active != nil {
-                runEdit(.cancel())
-            }
-            next.activeSurfaceKind = kind
-            next.docGeneration = next.docGeneration &+ 1
-            next.inspectedNode = nil
             if let res = try? DotworkDesignerCore.transitionSelection(
-                current: next.selection,
-                entitySelected: nil,
-                ref: nil,
-                mode: "replace"
-            ) {
+                current: next.selection, entitySelected: ref?.primaryId, ref: ref, mode: additive ? "toggle" : "replace"
+            ), res.changed {
                 next.selection = res.state
-            }
-            effects.append(.syncSelectionOverlay)
-        }
-
-    case .connectToServer(let serverURL, let projectPath):
-        next.serverStatus = .connecting(serverURL)
-        effects.append(.openServerSession(serverURL: serverURL, projectPath: projectPath))
-
-    case .disconnectFromServer:
-        next.serverStatus = .offline
-        next.sessionHandle = nil
-        next.studioEmbedURL = nil
-        effects.append(.disconnectServerSession)
-
-    case .serverConnected(let handle):
-        next.sessionHandle = handle
-        next.documentTitle = handle.title
-        next.activePcPath = handle.activePcPath
-        next.serverStatus = .connected(sessionId: handle.sessionId, serverURL: handle.serverBaseURL, rev: handle.rev)
-        next.studioEmbedURL = handle.surfaceURL(forPcPath: handle.activePcPath)
-        next.surfaceRevision &+= 1
-        if handle.target == "swiftui" {
-            next.activeSurfaceKind = .paperclipSwiftUI
-        } else if handle.target == "html" {
-            next.activeSurfaceKind = .paperclipHTML
-        }
-        effects.append(.refreshServerPcFiles(sessionId: handle.sessionId))
-        effects.append(.refreshServerPcTree(sessionId: handle.sessionId, entry: handle.activePcPath))
-
-    case .serverFailed(let message):
-        next.serverStatus = .failed(message)
-
-    case .serverPcFilesSynced(let files):
-        next.pcFiles = files
-        // If activePcPath wasn't set or points to a parts file without a top board, keep active or pick first board
-        if next.activePcPath == nil, let first = files.first {
-            next.activePcPath = first.path
-            next.studioEmbedURL = next.sessionHandle?.surfaceURL(forPcPath: first.path)
-        }
-        next.quickFindCatalog = NativeStudioState.makeQuickFindCatalog(
-            scenes: next.scenes,
-            entities: next.entities,
-            pcFiles: next.pcFiles,
-            pcTree: next.pcTree
-        )
-        next.quickFindResults = rankQuickFind(next.quickFindQuery)
-
-    case .serverPcTreeSynced(let tree):
-        next.pcTree = tree
-        if !tree.entry.isEmpty {
-            next.activePcPath = tree.entry
-            if let handle = next.sessionHandle {
-                next.studioEmbedURL = handle.surfaceURL(forPcPath: tree.entry)
-            }
-        }
-        next.docGeneration = max(next.docGeneration, tree.version)
-        if tree.target == "swiftui" && next.activeSurfaceKind == .brushworkMetal {
-            next.activeSurfaceKind = .paperclipSwiftUI
-        }
-        next.quickFindCatalog = NativeStudioState.makeQuickFindCatalog(
-            scenes: next.scenes,
-            entities: next.entities,
-            pcFiles: next.pcFiles,
-            pcTree: next.pcTree
-        )
-        next.quickFindResults = rankQuickFind(next.quickFindQuery)
-
-    case .serverInspectedNodeSynced(let inspected):
-        next.inspectedNode = inspected
-
-    case .serverMutationCommitted(let rev):
-        next.surfaceRevision &+= 1
-        if case .connected(let sid, let url, _) = next.serverStatus {
-            next.serverStatus = .connected(sessionId: sid, serverURL: url, rev: rev)
-            effects.append(.refreshServerPcTree(sessionId: sid, entry: next.activePcPath))
-            if let vid = next.selection.entityId, let path = next.activePcPath {
-                effects.append(.inspectServerPcNode(sessionId: sid, path: path, virtId: vid))
-            }
-        }
-
-    case .serverEventSignaled(let eventType):
-        if case .connected(let sessionId, _, _) = next.serverStatus,
-           ["pc_updated", "reconcile_committed", "undo", "redo", "command_applied"].contains(eventType) {
-            next.surfaceRevision &+= 1
-            effects.append(.refreshServerPcTree(sessionId: sessionId, entry: next.activePcPath))
-        }
-
-    case .togglePlayback:
-        next.playing.toggle()
-
-    case .toggleLeftPanel:
-        next.leftPanelOpen.toggle()
-
-    case .toggleRightPanel:
-        next.rightPanelOpen.toggle()
-
-    case .toggleQuickFind:
-        next.quickFindOpen.toggle()
-        if next.quickFindOpen {
-            next.quickFindQuery = ""
-            next.quickFindResults = rankQuickFind("")
-        }
-
-    case .quickFindQueryChanged(let query):
-        next.quickFindQuery = query
-        next.quickFindResults = rankQuickFind(query)
-
-    case .executeQuickFindEntry(let id):
-        next.quickFindOpen = false
-        if id == "cmd.toggle_playback" {
-            next.playing.toggle()
-        } else if id == "cmd.toggle_left_panel" {
-            next.leftPanelOpen.toggle()
-        } else if id == "cmd.toggle_right_panel" {
-            next.rightPanelOpen.toggle()
-        } else if id == "cmd.undo" {
-            if case .connected(let sid, _, _) = next.serverStatus {
-                effects.append(.dispatchServerCommand(sessionId: sid, command: "undo"))
-            }
-        } else if id == "cmd.redo" {
-            if case .connected(let sid, _, _) = next.serverStatus {
-                effects.append(.dispatchServerCommand(sessionId: sid, command: "redo"))
-            }
-        } else if id.hasPrefix("file:") {
-            let path = String(id.dropFirst("file:".count))
-            next.activePcPath = path
-            if let handle = next.sessionHandle {
-                next.studioEmbedURL = handle.surfaceURL(forPcPath: path)
-                next.surfaceRevision &+= 1
-                effects.append(.refreshServerPcTree(sessionId: handle.sessionId, entry: path))
-            }
-        } else if id.hasPrefix("scene:") {
-            let name = String(id.dropFirst("scene:".count))
-            if next.scenes.contains(name) {
-                next.activeSceneName = name
-            }
-        } else if id.hasPrefix("entity:") {
-            let eid = String(id.dropFirst("entity:".count))
-            let ref = NodeRef(
-                targetId: next.activeSurfaceKind.rawValue,
-                surfaceId: next.surfaceId,
-                mountPath: [],
-                runtimeId: eid,
-                virtId: eid
-            )
-            applySelectionChange(entityId: eid, ref: ref, mode: "replace")
-        }
-
-    case .escapePressed:
-        let ctx = EscapeContext(
-            activeGesture: next.editSession.active != nil,
-            shortcutsOpen: next.quickFindOpen,
-            selectionCount: next.selection.entityIds.count
-        )
-        guard let decision = try? DotworkDesignerCore.decideEscape(ctx) else { break }
-        next.lastEscapeAction = decision.kind
-        switch decision.kind {
-        case "cancelActiveGesture":
-            runEdit(.cancel())
-        case "closeShortcutsModal":
-            next.quickFindOpen = false
-        case "unwindSelection":
-            if let res = try? DotworkDesignerCore.transitionSelectionUnwindOneLayer(current: next.selection) {
-                next.selection = res.state
-                if next.selection.entityId == nil {
-                    next.inspectedNode = nil
-                }
                 effects.append(.syncSelectionOverlay)
+                selectionChanged()
             }
-        default:
-            break
+
+        case .layerSelected(let entityId, let mode):
+            select(entityId, mode: mode)
+
+        case .paramScrubbed(let entityId, let params):
+            if next.editSession.active?.target.primaryId != entityId {
+                let origin = next.committedParamsByEntity[entityId] ?? .identity
+                runEdit(.begin(
+                    docGeneration: next.docGeneration,
+                    surfaceId: next.surfaceId,
+                    target: NodeRef(targetId: next.activeSurfaceKind.rawValue, surfaceId: next.surfaceId, runtimeId: entityId, virtId: entityId),
+                    originValues: origin.toNumericMap()
+                ))
+            }
+            if let active = next.editSession.active {
+                runEdit(.preview(editId: active.editId, docGeneration: next.docGeneration, values: params.toNumericMap()))
+            }
+
+        case .paramScrubEnded(let entityId):
+            if let active = next.editSession.active, active.target.primaryId == entityId {
+                runEdit(.commit(editId: active.editId, docGeneration: next.docGeneration))
+            }
+
+        case .cancelActiveEdit:
+            if next.editSession.active != nil { runEdit(.cancel()) }
+
+        case .resetEntityParams(let entityId):
+            if next.editSession.active?.target.primaryId == entityId { runEdit(.cancel()) }
+            next.committedParamsByEntity.removeValue(forKey: entityId)
+            effects.append(.resetEntityHostOverrides(entityId: entityId))
+
+        case .pcStyleEdited(let property, let value):
+            legacyStyleEdit(property: property, value: value)
+
+        case .serverUndoRequested:
+            ws(.undoRequested)
+
+        case .serverRedoRequested:
+            ws(.redoRequested)
+
+        case .leftTabSelected(let tab):
+            ws(.leftTabSelected(tab: NativeWorkspaceAdapter.wireTab(tab)))
+
+        case .pcFileSelected(let path):
+            selectFile(path)
+
+        case .stageZoomStepped(let delta):
+            ws(.stageZoomStepped(direction: delta >= 0 ? .in : .out, anchor: nil))
+
+        case .stageZoomReset:
+            ws(.stageZoomReset)
+
+        case .sceneSelected(let sceneName):
+            if next.scenes.contains(sceneName) { next.activeSceneName = sceneName }
+
+        case .surfaceKindSelected(let kind):
+            selectSurface(kind)
+
+        case .workspace(let wsEvent):
+            next.workspaceKeyHandled = false
+            switch wsEvent {
+            case .pcStyleEdited(let property, let value):
+                legacyStyleEdit(property: property, value: value)
+            case .pcFileSelected(let path):
+                selectFile(path)
+            case .surfaceKindSelected(let kind):
+                selectSurface(kind)
+            case .inspectTargetChanged(let virtId):
+                select(virtId)
+            default:
+                next.workspaceKeyHandled = ws(wsEvent)?.keyHandled ?? false
+            }
+
+        case .canvasAction(let action):
+            canvas(action)
+
+        case .pcAuthoring(let intent):
+            author(intent)
+
+        case .pcActiveVariantsChanged(let variants):
+            guard variants != next.pcActiveVariants else { break }
+            next.pcActiveVariants = variants
+            if next.workspace.sessionId != nil { ws(.serverInvalidated(reason: .pcUpdated, rev: nil)) }
+
+        case .pcFeedbackDismissed:
+            next.pcAuthoringFeedback = nil
+
+        case .connectToServer(let serverURL, let projectPath):
+            // Detach the previous session first so nothing (incl. Rust-emitted effects) can target it
+            // while the new connection is pending. Host data is only reset once the new identity is known.
+            if next.workspace.sessionId != nil { ws(.sessionDisconnected) }
+            next.pcTreeStaging = nil
+            next.pcConnectingProjectPath = projectPath
+            next.serverStatus = .connecting(serverURL)
+            effects.append(.openServerSession(serverURL: serverURL, projectPath: projectPath))
+
+        case .disconnectFromServer:
+            next.pcConnectingProjectPath = nil
+            next.serverStatus = .offline
+            next.sessionHandle = nil
+            next.studioEmbedURL = nil
+            next.pcTreeStaging = nil
+            ws(.sessionDisconnected)
+            effects.append(.disconnectServerSession)
+
+        case .serverConnected(let handle):
+            // Only the connection we are currently waiting for may complete.
+            guard case .connecting(let url) = next.serverStatus, url == handle.serverBaseURL,
+                  next.pcConnectingProjectPath == nil || next.pcConnectingProjectPath == handle.projectPath
+            else { break }
+            next.pcConnectingProjectPath = nil
+            let key = NativeStudioReduction.sessionKey(handle)
+            if let previous = next.pcSessionKey, previous != key { resetSessionData() }
+            next.pcSessionKey = key
+            next.sessionHandle = handle
+            next.documentTitle = handle.title
+            next.serverStatus = .connected(sessionId: handle.sessionId, serverURL: handle.serverBaseURL, rev: handle.rev)
+            ws(.sessionConnected(
+                sessionId: handle.sessionId,
+                rev: handle.rev,
+                activePcPath: handle.activePcPath.map(PcPath.normalize),
+                target: handle.target
+            ))
+
+        case .serverFailed(let message):
+            next.serverStatus = .failed(message)
+
+        case .serverPcFilesSynced(let files):
+            next.pcFiles = files
+            if let rid = next.workspace.inflight.files {
+                ws(.pcFilesSynced(requestId: rid, files: NativeWorkspaceAdapter.wireFiles(files)))
+            } else {
+                next.workspace.pcFiles = NativeWorkspaceAdapter.wireFiles(files)
+            }
+            rebuildQuickFind()
+
+        case .serverPcTreeSynced(let tree):
+            if let rid = next.workspace.inflight.tree {
+                next.pcTreeStaging = NativePcStagedTree(requestId: rid, tree: tree)
+                ws(.pcTreeSynced(requestId: rid, entry: tree.entry, target: tree.target))
+                next.pcTreeStaging = nil
+            }
+            if next.pcTree != tree { applyTree(tree) }
+
+        case .serverInspectedNodeSynced(let node):
+            next.pcInspectedSnapshot = node
+            if let rid = next.workspace.inflight.inspect {
+                ws(.inspectedNodeSynced(requestId: rid, node: node.map { DesignerWorkspaceInspectedNode($0) }))
+            }
+            if next.workspace.inspectedNode?.virtId != node?.virtId {
+                next.workspace.inspectTarget = node?.virtId
+                next.workspace.inspectedNode = node.map { DesignerWorkspaceInspectedNode($0) }
+            }
+
+        case .serverMutationCommitted(let rev):
+            bumpRev(rev)
+            if next.workspace.sessionId != nil { ws(.serverInvalidated(reason: .commandApplied, rev: rev)) }
+
+        case .serverEventSignaled(let type):
+            live(DotworkServerEvent(type: type))
+
+        case .serverLiveEvent(let ev):
+            live(ev)
+
+        case .serverPcFilesLoaded(let rid, let sid, let files):
+            guard sid == next.workspace.sessionId else { break }
+            let accepted = next.workspace.inflight.files == rid
+            ws(.pcFilesSynced(requestId: rid, files: NativeWorkspaceAdapter.wireFiles(files)))
+            if accepted {
+                next.pcFiles = files
+                rebuildQuickFind()
+            }
+
+        case .serverPcTreeLoaded(let rid, let sid, let tree):
+            guard sid == next.workspace.sessionId else { break }
+            next.pcTreeStaging = NativePcStagedTree(requestId: rid, tree: tree)
+            ws(.pcTreeSynced(requestId: rid, entry: tree.entry, target: tree.target))
+            next.pcTreeStaging = nil
+
+        case .serverInspectedNodeLoaded(let rid, let sid, let node):
+            guard sid == next.workspace.sessionId else { break }
+            if next.workspace.inflight.inspect == rid { next.pcInspectedSnapshot = node }
+            ws(.inspectedNodeSynced(requestId: rid, node: node.map { DesignerWorkspaceInspectedNode($0) }))
+
+        case .serverHistoryLoaded(let rid, let sid, let status):
+            guard sid == next.workspace.sessionId else { break }
+            ws(.historySynced(requestId: rid, canUndo: status.canUndo, canRedo: status.canRedo))
+
+        case .serverSyncFailed(let channel, let rid, let sid, let message):
+            guard sid == next.workspace.sessionId else { break }
+            // Release the fence with the current (unchanged) facts so later refreshes can proceed.
+            switch channel {
+            case .files:
+                ws(.pcFilesSynced(requestId: rid, files: next.workspace.pcFiles))
+            case .tree:
+                if next.workspace.inflight.tree == rid {
+                    ws(.pcTreeSynced(requestId: rid, entry: next.pcTree?.entry ?? next.workspace.activePcPath ?? "", target: next.pcTree?.target ?? ""))
+                }
+                report(.serverRejected(message))
+            case .history:
+                ws(.historySynced(requestId: rid, canUndo: next.workspace.canUndo, canRedo: next.workspace.canRedo))
+            case .inspect:
+                if next.workspace.inflight.inspect == rid { next.pcInspectedSnapshot = nil }
+                ws(.inspectedNodeSynced(requestId: rid, node: nil))
+            }
+
+        case .serverPcMutationCompleted(let cmd, let result):
+            guard cmd.sessionId == next.workspace.sessionId else { break }
+            bumpRev(result.rev)
+            applyRemap(result.idRemap)
+            pruneDeleted(cmd.deletedVirtIds)
+            if cmd.isStyleEdit {
+                ws(.pcStyleEditCommitted(requestId: cmd.requestId, rev: result.rev))
+            } else {
+                ws(.serverInvalidated(reason: .commandApplied, rev: result.rev))
+            }
+
+        case .serverPcMutationFailed(let cmd, let message):
+            guard cmd.sessionId == next.workspace.sessionId else { break }
+            report(.serverRejected(message))
+            if let label = cmd.selectLabelAfterSync, next.pcPendingSelectionLabel == label {
+                next.pcPendingSelectionLabel = nil
+            }
+            if cmd.isStyleEdit { ws(.pcStyleEditFailed(requestId: cmd.requestId, message: message)) }
+
+        case .serverHistoryCommandCompleted(let sid, let command, let result):
+            guard sid == next.workspace.sessionId else { break }
+            bumpRev(result.rev)
+            applyRemap(result.idRemap)
+            ws(.serverInvalidated(reason: command == .undo ? .undo : .redo, rev: result.rev))
+
+        case .serverHistoryCommandFailed(let sid, _, let message), .serverRequestFailed(let sid, let message):
+            guard sid == next.workspace.sessionId else { break }
+            report(.serverRejected(message))
+
+        case .togglePlayback:
+            next.playing.toggle()
+
+        case .toggleLeftPanel:
+            ws(.leftPanelToggled)
+
+        case .toggleRightPanel:
+            ws(.rightPanelToggled)
+
+        case .toggleQuickFind:
+            next.quickFindOpen.toggle()
+            if next.quickFindOpen {
+                next.quickFindQuery = ""
+                next.quickFindResults = rankQuickFind("")
+            }
+
+        case .quickFindQueryChanged(let query):
+            next.quickFindQuery = query
+            next.quickFindResults = rankQuickFind(query)
+
+        case .executeQuickFindEntry(let id):
+            next.quickFindOpen = false
+            if id == "cmd.toggle_playback" {
+                next.playing.toggle()
+            } else if id == "cmd.toggle_left_panel" {
+                ws(.leftPanelToggled)
+            } else if id == "cmd.toggle_right_panel" {
+                ws(.rightPanelToggled)
+            } else if id == "cmd.undo" {
+                ws(.undoRequested)
+            } else if id == "cmd.redo" {
+                ws(.redoRequested)
+            } else if id.hasPrefix("file:") {
+                selectFile(String(id.dropFirst("file:".count)))
+            } else if id.hasPrefix("scene:") {
+                let name = String(id.dropFirst("scene:".count))
+                if next.scenes.contains(name) { next.activeSceneName = name }
+            } else if id.hasPrefix("entity:") {
+                select(String(id.dropFirst("entity:".count)))
+            }
+
+        case .escapePressed:
+            let ctx = EscapeContext(
+                activeGesture: next.editSession.active != nil,
+                shortcutsOpen: next.quickFindOpen,
+                selectionCount: next.selection.entityIds.count
+            )
+            guard let decision = try? DotworkDesignerCore.decideEscape(ctx) else { break }
+            next.lastEscapeAction = decision.kind
+            switch decision.kind {
+            case "cancelActiveGesture":
+                runEdit(.cancel())
+            case "closeShortcutsModal":
+                next.quickFindOpen = false
+            case "unwindSelection":
+                if let res = try? DotworkDesignerCore.transitionSelectionUnwindOneLayer(current: next.selection) {
+                    next.selection = res.state
+                    effects.append(.syncSelectionOverlay)
+                    selectionChanged()
+                }
+            default:
+                break
+            }
         }
     }
-
-    return (next, effects)
 }

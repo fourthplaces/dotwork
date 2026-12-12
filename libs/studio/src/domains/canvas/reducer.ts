@@ -11,13 +11,13 @@ import {
   decideEscapeCore,
   type EscapeDecision,
 } from '../../app/designerCore.ts';
+import { stepZoomCore } from '../../app/designerWorkspace.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 256;
 const ZOOM_EXP_SENSITIVITY = 0.01;
-const ZOOM_STEP = 1.25;
 const FRAME_HEADER_STRIP_HEIGHT = 24;
 const DEFAULT_SIDEBAR_WIDTH = 280;
 const HUD_RAIL_MARGIN = 24;
@@ -380,24 +380,10 @@ export const canvasReducer = (
     }
     case 'ui/canvasZoomStepped': {
       cv.pendingFit = null;
-      const curZ = cv.transform.z || 1;
-      const step =
-        event.direction === 'in'
-          ? curZ >= 8
-            ? 2
-            : curZ >= 2
-              ? 1.5
-              : ZOOM_STEP
-          : curZ > 8
-            ? 2
-            : curZ > 2
-              ? 1.5
-              : ZOOM_STEP;
-      const factor = event.direction === 'in' ? step : 1 / step;
-      const nextZoom = clampZoom(+(curZ * factor).toFixed(3));
+      // Step ladder, clamping & center anchoring decided by the portable Rust workspace core.
       cv.transform = clampTransformToContent(
         draft,
-        centerTransformZoom(cv.transform, cv.size, nextZoom),
+        stepZoomCore(cv.transform, cv.size, event.direction),
         prev,
       );
       return;

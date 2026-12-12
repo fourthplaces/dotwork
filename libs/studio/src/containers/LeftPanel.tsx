@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import type {
   ComponentPreviewProvider,
+  DropPlacement,
   DropSource,
   RenderEngineRegistry,
 } from '@dotwork/stage-protocol';
@@ -36,11 +37,12 @@ import {
   resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
+import {
+  planComponentDropOps,
+  planLayerElementInsert,
+  type PcInsertSelection,
+} from '../session/pcInsert.ts';
 import type { PcMutationOp, PcRefactorResult } from '../session/types.ts';
-
-function nextElementId(prefix: string): string {
-  return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
-}
 
 type LeftPanelProps = {
   onBackHome?: () => void;
@@ -53,7 +55,11 @@ type LeftPanelProps = {
   onComponentDragStart?: (source: DropSource) => void;
   onComponentDragEnd?: () => void;
   onSelectEngine?: (engineId: string) => void;
-  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
+  onPcLayerMutate?: (
+    op: PcMutationOp | PcMutationOp[],
+    label?: string,
+    options?: { select?: PcInsertSelection | null },
+  ) => void;
   onPcRefactor?: (
     op: Record<string, unknown>,
     options?: { dryRun?: boolean },
@@ -192,6 +198,7 @@ function LeftPanelOpen(props: LeftPanelProps) {
   const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
   const stageRects = useDotwork((s) => s.stage.rects);
   const pcTree = useDotwork((s) => s.session.pcTree);
+  const scopeStack = useDotwork((s) => s.selection.scopeStack);
 
   const engineScenes = useMemo(
     () =>
@@ -314,6 +321,37 @@ function LeftPanelOpen(props: LeftPanelProps) {
   const defaultRootTag = activeCaps?.defaultElementTag ?? 'div';
 
   const mutate = props.onPcLayerMutate;
+  const activeLayerScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]! : null;
+  // Component insertion resolves a real host ELEMENT (component rows → render root, never
+  // `comp.id`; text/void leaves → nearest container) and commits one undoable, auto-selected batch.
+  const insertComponentVia = (
+    componentName: string,
+    componentFile: string | undefined,
+    placement: DropPlacement | null,
+    targetParentId?: string,
+  ) => {
+    if (!mutate || activeLayerScope?.readOnly) return;
+    const pcPath = pcTree?.entry ?? effectiveActivePcPath;
+    const plan = planComponentDropOps({
+      tree: pcTree,
+      source: { name: componentName, target: activeTargetId ?? '' },
+      placement,
+      crossMount: false,
+      insertPlan: resolveComponentInsertPlan(componentName, pcInterface, pcPath, componentFile),
+      candidateIds: [targetParentId, selectedEntityId],
+      sceneIndex: activeSceneIndex,
+      editableFile: activeLayerScope?.sourceFile ?? pcPath,
+      scopeRootId:
+        activeLayerScope?.kind === 'component'
+          ? (activeLayerScope.componentVirtId ?? activeLayerScope.componentSourceId ?? null)
+          : null,
+    });
+    if (!plan) {
+      send({ type: 'ui/pcComponentInserted', componentName });
+      return;
+    }
+    mutate(plan.ops, `Insert ${componentName}`, { select: plan.select });
+  };
   const layerActions: LeftLayerTreeActions = {
     availableComponents,
     activeSceneIndex,
@@ -376,96 +414,34 @@ function LeftPanelOpen(props: LeftPanelProps) {
             mutate({ op: 'unwrapSlot', slotId }, 'Unwrap slot'),
           onAddSlot: (parentId, name) =>
             mutate({ op: 'addSlot', parentId, name }, `Add slot ${name}`),
-          onInsertIntoSlot: (instanceId, slotName, componentName, componentFile) => {
-            const plan = resolveComponentInsertPlan(
-              componentName,
-              pcInterface,
-              pcTree?.entry ?? effectiveActivePcPath,
-              componentFile,
-            );
-            const ops: PcMutationOp[] = [];
-            if (plan.ensureImport) ops.push(plan.ensureImport);
-            ops.push({
-              op: 'insertIntoSlot',
-              instanceId,
-              slotName,
-              element: {
-                id: nextElementId(componentName.toLowerCase()),
-                ...(plan.namespace ? { namespace: plan.namespace } : {}),
-                tag: plan.tag,
-                name: null,
-                args: [],
-                styles: [],
-                overrides: [],
-                children: [],
-              },
-            });
-            mutate(ops, `Insert ${componentName} into ${slotName}`);
-          },
-          onInsertComponent: (componentName, targetParentId, componentFile) => {
-            const plan = resolveComponentInsertPlan(
-              componentName,
-              pcInterface,
-              pcTree?.entry ?? effectiveActivePcPath,
-              componentFile,
-            );
-            const fallbackParentId =
-              targetParentId ??
-              split.canvasLayers?.find((l) => l.kind === 'component' && Boolean(l.sourceId))
-                ?.sourceId ??
-              pcTree?.nodes?.[0]?.sourceId ??
-              undefined;
-            if (fallbackParentId) {
-              const ops: PcMutationOp[] = [];
-              if (plan.ensureImport) ops.push(plan.ensureImport);
-              ops.push({
-                op: 'insertChildElement',
-                parentId: fallbackParentId,
-                element: {
-                  id: nextElementId(componentName.toLowerCase()),
-                  ...(plan.namespace ? { namespace: plan.namespace } : {}),
-                  tag: plan.tag,
-                  name: null,
-                  args: [],
-                  styles: [],
-                  overrides: [],
-                  children: [],
-                },
-              });
-              mutate(ops, `Insert ${componentName}`);
-            } else {
-              send({ type: 'ui/pcComponentInserted', componentName });
-            }
-          },
+          onInsertIntoSlot: (instanceId, slotName, componentName, componentFile) =>
+            insertComponentVia(componentName, componentFile, {
+              kind: 'inside',
+              slot: slotName,
+              owner: { targetId: '', surfaceId: 'main', mountPath: [], runtimeId: instanceId, sourceId: instanceId },
+            }),
+          onInsertComponent: (componentName, targetParentId, componentFile) =>
+            insertComponentVia(componentName, componentFile, null, targetParentId),
           onInsertElement: (tag, targetParentId) => {
-            const resolvedTag = activeCaps?.defaultElementTag ?? tag;
-            const parent =
-              targetParentId ??
-              split.canvasLayers?.find(
-                (l) =>
-                  l.kind === 'scene' &&
-                  l.sceneIndex === activeSceneIndex &&
-                  Boolean(l.sourceId),
-              )?.sourceId ??
-              split.canvasLayers?.find((l) => l.kind === 'component' && Boolean(l.sourceId))
-                ?.sourceId;
-            if (!parent) return;
-            mutate(
-              {
-                op: 'insertChildElement',
-                parentId: parent,
-                element: {
-                  id: nextElementId(resolvedTag.toLowerCase()),
-                  tag: resolvedTag,
-                  name: resolvedTag === 'Entity' ? 'layer' : null,
-                  args: [],
-                  styles: [],
-                  overrides: [],
-                  children: [],
-                },
-              },
-              `Add ${resolvedTag}`,
-            );
+            // `targetParentId` is a Layers row `sourceId` (a component row's is `comp.id`, which
+            // `insertChildElement` cannot target) and is absent for text rows, so resolve the
+            // real parent ELEMENT from the selection via the shared insert planner.
+            const activeScope =
+              scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]! : null;
+            if (activeScope?.readOnly) return;
+            const plan = planLayerElementInsert({
+              tree: pcTree,
+              tag: activeCaps?.defaultElementTag ?? tag,
+              candidateIds: [targetParentId, selectedEntityId],
+              sceneIndex: activeSceneIndex,
+              editableFile: activeScope?.sourceFile ?? pcTree?.entry ?? effectiveActivePcPath,
+              scopeRootId:
+                activeScope?.kind === 'component'
+                  ? (activeScope.componentVirtId ?? activeScope.componentSourceId ?? null)
+                  : null,
+            });
+            if (!plan) return;
+            mutate(plan.ops, plan.label, { select: plan.select });
           },
           onMoveLayerNode: (nodeId, targetId, position) =>
             mutate(

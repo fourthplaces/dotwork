@@ -1,0 +1,530 @@
+target swiftui
+
+import "../pc/tokens.pc" as kt
+
+/**
+ * STUDIO UI KIT · NATIVE INSPECTOR (SwiftUI)
+ *
+ * Native parity of ../pc/kit-inputs.pc for the macOS Designer right panel (rightPanelW = 280).
+ * Public names and slots (names/order) mirror the Web kit so the generated Swift initialisers stay
+ * source-compatible with libs/swift/Sources/DotworkDesigner. Native deltas: KitFieldRow uses a
+ * 72pt label (no wrapping for Direction/Position/Overflow); KitAlignGrid `active` covers all nine
+ * cells plus a neutral `none` default.
+ * Content width budget: 280 − 2 × space04 (12) = 256 ≥ 245pt box model / color field.
+ */
+
+// ============================================================================
+// PANEL SECTIONS (FLAT HAIRLINE DIVIDERS — ZERO LIFTED CARDS)
+// ============================================================================
+
+public component KitSection {
+  render VStack root {
+    style {
+      width: 100%
+      gap: 0
+    }
+    VStack inner {
+      style {
+        width: 100%
+        gap: kt.space03
+        padding: kt.space03 kt.space04
+      }
+      HStack head {
+        style {
+          width: 100%
+          gap: kt.space4
+          minHeight: 16px
+        }
+        HStack left {
+          style {
+            gap: kt.space2
+            color: kt.inkFaint
+            fontSize: kt.textMicro
+          }
+          slot title
+        }
+        Spacer
+        HStack right {
+          style {
+            gap: kt.space2
+          }
+          slot actions
+        }
+      }
+      VStack body {
+        style {
+          width: 100%
+          gap: kt.space03
+        }
+        slot children
+      }
+    }
+    HStack divider {
+      style {
+        width: 100%
+        height: 1px
+        background: kt.borderHairline
+      }
+    }
+  }
+}
+
+// ============================================================================
+// PROVENANCE-AWARE INSPECTOR FIELD ROW (72pt LABEL · FLEXIBLE CONTROL)
+// ============================================================================
+
+public component KitFieldRow {
+  variant provenance = default | variable | local | inherited | overridden
+
+  render HStack root {
+    style {
+      width: 100%
+      gap: kt.space4
+    }
+    HStack label {
+      style {
+        width: 72px
+        gap: 0
+      }
+      HStack caption {
+        style {
+          gap: 0
+          padding: kt.space01 kt.space02
+          borderRadius: kt.radiusSm
+          cornerShape: squircle
+          fontSize: kt.textXs
+          color: kt.prose
+        }
+        style variant variable {
+          color: kt.accent
+          background: kt.accentSoft
+        }
+        style variant local {
+          color: kt.inkPrimary
+          background: kt.accentSoft
+        }
+        style variant inherited {
+          color: kt.inkSecondary
+        }
+        style variant overridden {
+          color: kt.prop
+          background: kt.accentSoft
+        }
+        slot label
+      }
+      Spacer
+    }
+    HStack control {
+      style {
+        width: 100%
+        gap: kt.space2
+      }
+      slot children
+    }
+  }
+}
+
+// ============================================================================
+// UNIVERSAL EXPRESSIVE INPUT (26pt LOCKED HEIGHT)
+// ============================================================================
+
+public component KitInput {
+  variant state = idle | focused | peeking | mixed
+  variant pill
+
+  render HStack root {
+    style {
+      width: 100%
+      height: kt.controlSm
+      gap: kt.space3
+      padding: 0 kt.space4
+      background: kt.bgWell
+      borderRadius: kt.radiusInput
+      cornerShape: squircle
+      borderColor: kt.borderHairline
+      borderWidth: hairline
+      fontSize: kt.textCaption
+      color: kt.inkPrimary
+    }
+    style variant pill {
+      padding: 0 kt.space4 0 kt.space1
+    }
+    style variant focused {
+      background: kt.accentSoft
+      borderColor: kt.accent
+    }
+    style variant peeking {
+      background: kt.accentSoft
+      borderColor: kt.accentBorderStrong
+    }
+    style variant mixed {
+      color: kt.inkMuted
+    }
+    HStack main {
+      style {
+        width: 100%
+        gap: kt.space3
+      }
+      slot leading
+      slot children
+      Spacer
+    }
+    slot trailing
+  }
+}
+
+// ============================================================================
+// 3×3 ALIGN GRID (row-major c1…c9 · `none` = neutral, no highlight)
+// ============================================================================
+
+style alignCell {
+  width: 16px
+  height: 16px
+  borderRadius: kt.radiusXs
+  cornerShape: squircle
+}
+
+style alignDot {
+  width: 4px
+  height: 4px
+  borderRadius: kt.radiusPill
+  background: kt.inkFaint
+}
+
+public component KitAlignGrid {
+  variant active = none | topLeft | topCenter | topRight | start | center | end | bottomLeft | bottomCenter | bottomRight
+
+  render LazyVGrid root(columns: 3) {
+    style {
+      width: 60px
+      gap: kt.space1
+      padding: kt.space1
+      background: kt.bgWell
+      borderRadius: kt.radiusInput
+      cornerShape: squircle
+      borderColor: kt.borderHairline
+      borderWidth: hairline
+    }
+    ZStack c1 {
+      style extends alignCell
+      style variant topLeft { background: kt.accentSoft }
+      ZStack d1 {
+        style extends alignDot
+        style variant topLeft { width: 8px; height: 8px; borderRadius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    ZStack c2 {
+      style extends alignCell
+      style variant topCenter { background: kt.accentSoft }
+      ZStack d2 {
+        style extends alignDot
+        style variant topCenter { width: 8px; height: 8px; borderRadius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    ZStack c3 {
+      style extends alignCell
+      style variant topRight { background: kt.accentSoft }
+      ZStack d3 {
+        style extends alignDot
+        style variant topRight { width: 8px; height: 8px; borderRadius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    ZStack c4 {
+      style extends alignCell
+      style variant start { background: kt.accentSoft }
+      ZStack d4 {
+        style extends alignDot
+        style variant start { width: 8px; height: 8px; borderRadius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    ZStack c5 {
+      style extends alignCell
+      style variant center { background: kt.accentSoft }
+      ZStack d5 {
+        style extends alignDot
+        style variant center { width: 8px; height: 8px; borderRadius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    ZStack c6 {
+      style extends alignCell
+      style variant end { background: kt.accentSoft }
+      ZStack d6 {
+        style extends alignDot
+        style variant end { width: 8px; height: 8px; borderRadius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    ZStack c7 {
+      style extends alignCell
+      style variant bottomLeft { background: kt.accentSoft }
+      ZStack d7 {
+        style extends alignDot
+        style variant bottomLeft { width: 8px; height: 8px; borderRadius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    ZStack c8 {
+      style extends alignCell
+      style variant bottomCenter { background: kt.accentSoft }
+      ZStack d8 {
+        style extends alignDot
+        style variant bottomCenter { width: 8px; height: 8px; borderRadius: kt.radiusXs; background: kt.accent }
+      }
+    }
+    ZStack c9 {
+      style extends alignCell
+      style variant bottomRight { background: kt.accentSoft }
+      ZStack d9 {
+        style extends alignDot
+        style variant bottomRight { width: 8px; height: 8px; borderRadius: kt.radiusXs; background: kt.accent }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// COLOR FIELD (SPECTRUM · HUE · ALPHA)
+// ============================================================================
+
+style colorRail {
+  width: 100%
+  height: 10px
+  borderRadius: kt.radiusPill
+}
+
+style colorKnob {
+  width: 14px
+  height: 14px
+  borderRadius: kt.radiusPill
+  background: kt.thumbFill
+  borderColor: kt.thumbBorder
+  borderWidth: 1.5px
+  shadow: 0 1px 4px kt.shadowPanel
+}
+
+public component KitColorField {
+  render VStack root {
+    style {
+      width: 100%
+      gap: kt.space4
+    }
+    ZStack spectrum {
+      style {
+        width: 100%
+        height: 126px
+        borderRadius: kt.radiusSm
+        cornerShape: squircle
+        background: "linear-gradient(90deg, #ffffff 0%, #5b9bd5 100%)"
+        borderColor: kt.border
+        borderWidth: hairline
+      }
+      VStack shade {
+        style {
+          width: 100%
+          height: 126px
+          borderRadius: kt.radiusSm
+          background: "linear-gradient(180deg, rgba(11, 14, 19, 0) 0%, rgba(11, 14, 19, 1) 100%)"
+        }
+      }
+      VStack handleLayer {
+        style {
+          width: 100%
+          height: 126px
+          padding: 28px 44px 0 0
+        }
+        HStack handleRow {
+          style {
+            width: 100%
+          }
+          Spacer
+          ZStack handle {
+            style {
+              width: 14px
+              height: 14px
+              borderRadius: kt.radiusPill
+              background: kt.accent
+              borderColor: kt.thumbFill
+              borderWidth: 2px
+              shadow: 0 2px 6px kt.shadowOverlay
+            }
+          }
+        }
+        Spacer
+      }
+    }
+    ZStack hueRail {
+      style extends colorRail {
+        background: "linear-gradient(90deg, #e86868, #e0c35a, #6ec49c, #5b9bd5, #a98be0, #e86868)"
+      }
+      HStack hueTrack {
+        style {
+          width: 100%
+          padding: 0 96px 0 0
+        }
+        Spacer
+        ZStack hueKnob {
+          style extends colorKnob
+        }
+      }
+    }
+    ZStack alphaRail {
+      style extends colorRail {
+        background: "linear-gradient(90deg, rgba(133, 174, 209, 0), rgba(133, 174, 209, 1))"
+        borderColor: kt.borderHairline
+        borderWidth: hairline
+      }
+      HStack alphaTrack {
+        style {
+          width: 100%
+          padding: 0 18px 0 0
+        }
+        Spacer
+        ZStack alphaKnob {
+          style extends colorKnob
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// COMPACT BOX MODEL (FITS 245pt)
+// ============================================================================
+
+style boxNum {
+  minWidth: 20px
+  height: 16px
+  padding: 0 kt.space1
+  fontSize: kt.textSmall
+  fontDesign: monospaced
+  fontVariantNumeric: tabular-nums
+  color: kt.inkSecondary
+}
+
+style boxTag {
+  fontSize: 9px
+  color: kt.inkFaint
+}
+
+public component KitBoxModel {
+  render VStack root {
+    style {
+      width: 100%
+      gap: kt.space1
+      padding: kt.space2
+      background: kt.bgPanelSubtle
+      borderRadius: kt.radiusInput
+      cornerShape: squircle
+      borderColor: kt.border
+      borderWidth: hairline
+    }
+    HStack mTopRow {
+      style {
+        width: 100%
+        padding: 0 kt.space2
+      }
+      Text marginTag {
+        style extends boxTag
+        text "MARGIN"
+      }
+      Spacer
+      HStack mt {
+        style extends boxNum
+        slot marginTop
+      }
+      Spacer
+      HStack spacer { style { width: 38px } }
+    }
+    HStack mMid {
+      style {
+        width: 100%
+        gap: kt.space1
+      }
+      HStack ml {
+        style extends boxNum
+        slot marginLeft
+      }
+      VStack padBox {
+        style {
+          width: 100%
+          gap: kt.space1
+          padding: kt.space2
+          background: kt.accentSoft
+          borderRadius: kt.radiusSm
+          cornerShape: squircle
+          borderColor: kt.accentBorder
+          borderWidth: hairline
+        }
+        HStack pTopRow {
+          style {
+            width: 100%
+            padding: 0 kt.space1
+          }
+          Text padTag {
+            style extends boxTag { color: kt.accent }
+            text "PAD"
+          }
+          Spacer
+          HStack pt {
+            style extends boxNum { color: kt.accent }
+            slot padTop
+          }
+          Spacer
+          HStack psp { style { width: 20px } }
+        }
+        HStack pMid {
+          style {
+            width: 100%
+            gap: kt.space1
+          }
+          HStack pl {
+            style extends boxNum { color: kt.accent }
+            slot padLeft
+          }
+          HStack core {
+            style {
+              width: 100%
+              height: 20px
+              background: kt.bgPanel
+              borderRadius: kt.radiusXs
+              cornerShape: squircle
+              borderColor: kt.borderHairline
+              borderWidth: hairline
+              fontSize: kt.textMicro
+              fontDesign: monospaced
+              color: kt.inkMuted
+            }
+            Spacer
+            slot core
+            Spacer
+          }
+          HStack pr {
+            style extends boxNum { color: kt.accent }
+            slot padRight
+          }
+        }
+        HStack pb {
+          style extends boxNum {
+            width: 100%
+            gap: 0
+            color: kt.accent
+          }
+          Spacer
+          slot padBottom
+          Spacer
+        }
+      }
+      HStack mr {
+        style extends boxNum
+        slot marginRight
+      }
+    }
+    HStack mb {
+      style extends boxNum {
+        width: 100%
+        gap: 0
+      }
+      Spacer
+      slot marginBottom
+      Spacer
+    }
+  }
+}

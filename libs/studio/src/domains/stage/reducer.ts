@@ -3,6 +3,7 @@ import { DEFAULT_STYLE_KNOBS } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { getInspectorAdapter } from '../../app/inspector.ts';
+import { syncHistoryCore } from '../../app/designerWorkspace.ts';
 import {
   buildEscapeContext,
   decideEscapeCore,
@@ -389,8 +390,9 @@ export const stageReducer = (
       return;
     }
     case 'stage/historySynced': {
-      st.authoringCanUndo = event.canUndo;
-      st.authoringCanRedo = event.canRedo;
+      const history = syncHistoryCore(event.canUndo, event.canRedo);
+      st.authoringCanUndo = history.canUndo;
+      st.authoringCanRedo = history.canRedo;
       return;
     }
     case 'stage/sessionSynced': {

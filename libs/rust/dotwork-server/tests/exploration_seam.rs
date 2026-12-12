@@ -2662,14 +2662,31 @@ async fn demo_doodle_brushwork_pipeline_live() {
     // 2. Boot REAL SessionStore: if `ai-study-{1,2,3}-*.png` exist in DEMO_OUT_DIR, serve them
     //    through the exact `DesignerProvider::generate_image` seam so BrushworkCreativeEngine runs
     //    100% unmodified end-to-end (interpret -> 3 illustrations -> lazy 3-layer slicing -> Metal MSL)!
-    let pre_studies: Vec<Vec<u8>> = [
-        "ai-study-1-watercolor.png",
-        "ai-study-2-woodblock.png",
-        "ai-study-3-impasto.png",
-    ]
-    .iter()
-    .filter_map(|name| std::fs::read(out_dir.join(name)).ok())
-    .collect();
+    let pre_studies: Vec<Vec<u8>> = if std::env::var("DEMO_STICK_GHIBLI").is_ok() {
+        [
+            "stick-study-1-ghibli.png",
+            "stick-study-2-watercolor.png",
+            "stick-study-3-impasto.png",
+        ]
+        .iter()
+        .filter_map(|name| std::fs::read(out_dir.join(name)).ok())
+        .collect()
+    } else {
+        [
+            "ai-study-1-watercolor.png",
+            "ai-study-2-woodblock.png",
+            "ai-study-3-impasto.png",
+        ]
+        .iter()
+        .filter_map(|name| std::fs::read(out_dir.join(name)).ok())
+        .collect()
+    };
+    let is_stick_demo = std::env::var("DEMO_STICK_GHIBLI").is_ok();
+    let doodle_png = if is_stick_demo {
+        std::fs::read(out_dir.join("00-stick-doodle.png")).unwrap_or(doodle_png)
+    } else {
+        doodle_png
+    };
 
     struct DemoImageProvider {
         studies: Arc<Vec<Vec<u8>>>,
@@ -2805,7 +2822,13 @@ async fn demo_doodle_brushwork_pipeline_live() {
     // 4. STAGE 2: Lazy Continue (real macOS CoreML / Qwen semantic layer slicing) on the
     //    Shin-Hanga Woodblock option (slot 1 — where Apple Vision lifts the lighthouse & sailboat
     //    as independent semantic foreground instances + clean inpainted coastal backdrop!)
-    let winner_slot = if snap1.runs[0].slots.len() > 1 { 1 } else { 0 };
+    let winner_slot = if is_stick_demo {
+        0
+    } else if snap1.runs[0].slots.len() > 1 {
+        1
+    } else {
+        0
+    };
     let winner_id = snap1.runs[0].slots[winner_slot].candidate_id.clone().unwrap();
     let cont_ack = store
         .exploration_start(
@@ -2820,14 +2843,14 @@ async fn demo_doodle_brushwork_pipeline_live() {
                     continuation: None,
                 }),
                 count: Some(1),
-                nonce: Some("lighthouse-slice".to_string()),
+                nonce: Some(if is_stick_demo { "ghibli-slice".to_string() } else { "lighthouse-slice".to_string() }),
                 intent: ExploreIntent::Continue,
                 fidelity: ExploreFidelity::Full,
                 controls: BTreeMap::from([
                     ("lookPreset".to_string(), json!("oil on linen")),
-                    ("strokeDensity".to_string(), json!(1.4)),
+                    ("strokeDensity".to_string(), json!(1.5)),
                     ("depthParallax".to_string(), json!(1.25)),
-                    ("windSpeed".to_string(), json!(1.1)),
+                    ("windSpeed".to_string(), json!(1.05)),
                 ]),
                 output_profiles: vec!["dotwork.brushwork.gpu.v1".to_string()],
                 ..Default::default()
@@ -2897,7 +2920,11 @@ async fn demo_doodle_brushwork_pipeline_live() {
     println!("=== STAGE 3: Promoted atomically to workspace rev {} ===", receipt.committed_rev);
 
     // Export promoted workspace directly as a real `.dotproj` directory so Dotwork Designer opens it natively!
-    let proj_dir = out_dir.join("coastal-lighthouse.dotproj");
+    let proj_dir = out_dir.join(if is_stick_demo {
+        "ghibli-hillside.dotproj"
+    } else {
+        "coastal-lighthouse.dotproj"
+    });
     let _ = std::fs::remove_dir_all(&proj_dir);
     std::fs::create_dir_all(proj_dir.join("pc")).unwrap();
     std::fs::create_dir_all(proj_dir.join("assets")).unwrap();
@@ -2914,8 +2941,8 @@ async fn demo_doodle_brushwork_pipeline_live() {
     let project_json = json!({
         "format": "dotwork.project",
         "version": 1,
-        "id": "coastal-lighthouse-brushwork",
-        "title": "Coastal Lighthouse — Living Brushwork",
+        "id": if is_stick_demo { "ghibli-hillside-brushwork" } else { "coastal-lighthouse-brushwork" },
+        "title": if is_stick_demo { "Studio Ghibli Hillside — Stick Doodle Reimagined" } else { "Coastal Lighthouse — Living Brushwork" },
         "engine": "brushwork",
         "designs": [],
         "pcEntries": [
@@ -2923,7 +2950,7 @@ async fn demo_doodle_brushwork_pipeline_live() {
                 "id": "brushwork",
                 "path": "brushwork.pc",
                 "target": "dotwork/brushwork",
-                "label": "Coastal Lighthouse (Living Brushwork)",
+                "label": if is_stick_demo { "Studio Ghibli Hillside (Living Brushwork)" } else { "Coastal Lighthouse (Living Brushwork)" },
                 "active": true
             },
             {

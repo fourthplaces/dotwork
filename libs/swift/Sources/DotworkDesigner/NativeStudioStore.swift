@@ -22,12 +22,14 @@ public final class NativeStageOverlayTelemetry: ObservableObject {
 }
 
 /// Strict Side-Effect Engine owning both the native Metal surface adapter and the live `dotwork-server` client.
+/// Every async request reports back with its fence id (`requestId`) so the pure reducer / Rust workspace can
+/// drop stale responses; errors become explicit failure events (never swallowed).
 @MainActor
 final class NativeStudioSideEffectEngine {
     let adapter: BrushworkAuthoringAdapter
     private let overlayTelemetry: NativeStageOverlayTelemetry
     private var sessionClient: DotworkSessionClient?
-    private var asyncTasks: [Task<Void, Never>] = []
+    private var asyncTasks: [UUID: Task<Void, Never>] = [:]
 
     init(adapter: BrushworkAuthoringAdapter, overlayTelemetry: NativeStageOverlayTelemetry) {
         self.adapter = adapter
@@ -36,22 +38,63 @@ final class NativeStudioSideEffectEngine {
 
     deinit {
         sessionClient?.disconnect()
-        for t in asyncTasks { t.cancel() }
+        for t in asyncTasks.values { t.cancel() }
+    }
+
+    /// Bumped on every open/disconnect; callbacks from older generations are dropped.
+    private var generation: UInt64 = 0
+    /// Session id opened by the current generation (`nil` while connecting).
+    private var currentSessionId: String?
+
+    /// Wraps `emit` so it only fires while `gen` is still the live connection generation.
+    private func guarded(
+        _ emit: @escaping @MainActor (NativeStudioEvent) -> Void
+    ) -> @MainActor (NativeStudioEvent) -> Void {
+        let gen = generation
+        return { [weak self] event in
+            guard let self, self.generation == gen else { return }
+            emit(event)
+        }
+    }
+
+    /// Runs session-scoped `work` only if `sessionId` belongs to the current connection.
+    private func spawn(
+        sessionId: String,
+        _ work: @escaping @MainActor (DotworkSessionClient) async -> Void
+    ) {
+        guard sessionId == currentSessionId else { return }
+        spawn(work)
+    }
+
+    /// Runs `work` with the current client; finished tasks are pruned.
+    private func spawn(_ work: @escaping @MainActor (DotworkSessionClient) async -> Void) {
+        guard let client = sessionClient else { return }
+        let id = UUID()
+        asyncTasks[id] = Task { @MainActor [weak self] in
+            await work(client)
+            self?.asyncTasks[id] = nil
+        }
     }
 
     func execute(
         _ effect: NativeStudioEffect,
         selection: SelectionState,
-        emit: @escaping @MainActor (NativeStudioEvent) -> Void
+        emit rawEmit: @escaping @MainActor (NativeStudioEvent) -> Void
     ) {
+        if case .openServerSession = effect {
+            generation &+= 1
+            currentSessionId = nil
+        } else if case .disconnectServerSession = effect {
+            generation &+= 1
+            currentSessionId = nil
+        }
+        let emit = guarded(rawEmit)
         switch effect {
         case .hitTestStage(let point, let additive):
-            let hitRef = adapter.hitTest(at: point)
-            emit(.stageHitResolved(ref: hitRef, additive: additive))
+            emit(.stageHitResolved(ref: adapter.hitTest(at: point), additive: additive))
 
         case .syncSelectionOverlay:
-            let ov = adapter.selectionOverlay(for: selection)
-            overlayTelemetry.publish(overlay: ov, fps: overlayTelemetry.fps)
+            overlayTelemetry.publish(overlay: adapter.selectionOverlay(for: selection), fps: overlayTelemetry.fps)
 
         case .applyEditSessionEffect(let editEffect):
             adapter.applyEditSessionEffect(editEffect)
@@ -61,76 +104,141 @@ final class NativeStudioSideEffectEngine {
 
         case .openServerSession(let serverURL, let projectPath):
             sessionClient?.disconnect()
-            let client = DotworkSessionClient(serverBaseURL: serverURL)
-            sessionClient = client
-            let t = Task { @MainActor in
+            sessionClient = DotworkSessionClient(serverBaseURL: serverURL)
+            let gen = generation
+            spawn { [weak self] client in
                 do {
                     let handle = try await client.openSession(projectPath: projectPath)
-                    emit(.serverConnected(handle))
-                    client.connectWebSocket(sessionId: handle.sessionId) { evType in
-                        Task { @MainActor in
-                            emit(.serverEventSignaled(evType))
-                        }
+                    // A later open/disconnect superseded this attempt: drop it and close its client.
+                    guard let self, self.generation == gen else {
+                        client.disconnect()
+                        return
                     }
+                    self.currentSessionId = handle.sessionId
+                    emit(.serverConnected(handle))
+                    client.connectWebSocket(sessionId: handle.sessionId, onEvent: { ev in
+                        // Drop frames for other sessions as well as after a switch (`emit` is generation-guarded).
+                        if let evSid = ev.sessionId, evSid != handle.sessionId { return }
+                        Task { @MainActor in emit(.serverLiveEvent(ev)) }
+                    })
                 } catch {
                     emit(.serverFailed(error.localizedDescription))
                 }
             }
-            asyncTasks.append(t)
 
         case .disconnectServerSession:
             sessionClient?.disconnect()
             sessionClient = nil
 
-        case .refreshServerPcFiles(let sessionId):
-            guard let client = sessionClient else { return }
-            let t = Task { @MainActor in
-                if let files = try? await client.fetchPcFiles(sessionId: sessionId) {
-                    emit(.serverPcFilesSynced(files))
+        // MARK: Fenced sync
+
+        case .loadServerPcFiles(let rid, let sid):
+            spawn(sessionId: sid) { client in
+                do {
+                    emit(.serverPcFilesLoaded(requestId: rid, sessionId: sid, files: try await client.fetchPcFiles(sessionId: sid)))
+                } catch {
+                    emit(.serverSyncFailed(channel: .files, requestId: rid, sessionId: sid, message: error.localizedDescription))
                 }
             }
-            asyncTasks.append(t)
 
-        case .refreshServerPcTree(let sessionId, let entry):
-            guard let client = sessionClient else { return }
-            let t = Task { @MainActor in
-                if let tree = try? await client.fetchPcTree(sessionId: sessionId, entry: entry) {
-                    emit(.serverPcTreeSynced(tree))
+        case .loadServerPcTree(let rid, let sid, let entry):
+            spawn(sessionId: sid) { client in
+                do {
+                    emit(.serverPcTreeLoaded(requestId: rid, sessionId: sid, tree: try await client.fetchPcTree(sessionId: sid, entry: entry)))
+                } catch {
+                    emit(.serverSyncFailed(channel: .tree, requestId: rid, sessionId: sid, message: error.localizedDescription))
                 }
             }
-            asyncTasks.append(t)
 
-        case .inspectServerPcNode(let sessionId, let path, let virtId):
-            guard let client = sessionClient else { return }
-            let t = Task { @MainActor in
-                let inspected = try? await client.inspectPcNode(sessionId: sessionId, path: path, virtId: virtId)
-                emit(.serverInspectedNodeSynced(inspected))
+        case .loadServerHistory(let rid, let sid):
+            spawn(sessionId: sid) { client in
+                do {
+                    emit(.serverHistoryLoaded(requestId: rid, sessionId: sid, status: try await client.fetchHistory(sessionId: sid)))
+                } catch {
+                    emit(.serverSyncFailed(channel: .history, requestId: rid, sessionId: sid, message: error.localizedDescription))
+                }
             }
-            asyncTasks.append(t)
 
-        case .mutateServerPcStyle(let sessionId, let path, let elementId, let property, let value):
-            guard let client = sessionClient else { return }
-            let t = Task { @MainActor in
-                if let rev = try? await client.mutatePcStyle(
-                    sessionId: sessionId,
-                    path: path,
-                    elementId: elementId,
-                    property: property,
-                    value: value
-                ) {
+        case .loadServerPcInspection(let req):
+            spawn(sessionId: req.sessionId) { client in
+                do {
+                    let node = try await client.inspectPcNode(
+                        sessionId: req.sessionId, path: req.entry, virtId: req.virtId, activeVariants: req.activeVariants
+                    )
+                    emit(.serverInspectedNodeLoaded(requestId: req.requestId, sessionId: req.sessionId, node: node))
+                } catch {
+                    emit(.serverSyncFailed(channel: .inspect, requestId: req.requestId, sessionId: req.sessionId, message: error.localizedDescription))
+                }
+            }
+
+        case .mutateServerPc(let command):
+            spawn(sessionId: command.sessionId) { client in
+                do {
+                    emit(.serverPcMutationCompleted(command, try await client.mutatePc(sessionId: command.sessionId, request: command.request)))
+                } catch {
+                    emit(.serverPcMutationFailed(command, message: error.localizedDescription))
+                }
+            }
+
+        case .runServerHistoryCommand(let sid, let command):
+            spawn(sessionId: sid) { client in
+                do {
+                    let result: PcCommandResult
+                    if command == .undo {
+                        result = try await client.undo(sessionId: sid)
+                    } else {
+                        result = try await client.redo(sessionId: sid)
+                    }
+                    emit(.serverHistoryCommandCompleted(sessionId: sid, command: command, result: result))
+                } catch {
+                    emit(.serverHistoryCommandFailed(sessionId: sid, command: command, message: error.localizedDescription))
+                }
+            }
+
+        case .selectServerPcEntry(let sid, let path):
+            spawn(sessionId: sid) { client in
+                do {
+                    _ = try await client.selectPcEntry(sessionId: sid, path: path)
+                } catch {
+                    emit(.serverRequestFailed(sessionId: sid, message: error.localizedDescription))
+                }
+            }
+
+        // MARK: Legacy effects (kept executable for older callers)
+
+        case .refreshServerPcFiles(let sid):
+            spawn(sessionId: sid) { client in
+                if let files = try? await client.fetchPcFiles(sessionId: sid) { emit(.serverPcFilesSynced(files)) }
+            }
+
+        case .refreshServerPcTree(let sid, let entry):
+            spawn(sessionId: sid) { client in
+                if let tree = try? await client.fetchPcTree(sessionId: sid, entry: entry) { emit(.serverPcTreeSynced(tree)) }
+            }
+
+        case .inspectServerPcNode(let sid, let path, let virtId):
+            spawn(sessionId: sid) { client in
+                emit(.serverInspectedNodeSynced(try? await client.inspectPcNode(sessionId: sid, path: path, virtId: virtId)))
+            }
+
+        case .mutateServerPcStyle(let sid, let path, let elementId, let property, let value):
+            spawn(sessionId: sid) { client in
+                do {
+                    let rev = try await client.mutatePcStyle(sessionId: sid, path: path, elementId: elementId, property: property, value: value)
                     emit(.serverMutationCommitted(rev: rev))
+                } catch {
+                    emit(.serverRequestFailed(sessionId: sid, message: error.localizedDescription))
                 }
             }
-            asyncTasks.append(t)
 
-        case .dispatchServerCommand(let sessionId, let command):
-            guard let client = sessionClient else { return }
-            let t = Task { @MainActor in
-                if let rev = try? await client.dispatchCommand(sessionId: sessionId, command: command) {
-                    emit(.serverMutationCommitted(rev: rev))
+        case .dispatchServerCommand(let sid, let command):
+            spawn(sessionId: sid) { client in
+                do {
+                    emit(.serverMutationCommitted(rev: try await client.dispatchCommand(sessionId: sid, command: command)))
+                } catch {
+                    emit(.serverRequestFailed(sessionId: sid, message: error.localizedDescription))
                 }
             }
-            asyncTasks.append(t)
         }
     }
 }
@@ -157,12 +265,15 @@ public final class NativeStudioStore: ObservableObject {
         )
         let scenes = adapter.engine.sceneNames
         let entities = adapter.engine.entityIds
+        // Per-launch nonce keeps inserted element aliases unique across app sessions.
+        let nonce = "n" + String(UUID().uuidString.lowercased().filter { $0.isLetter || $0.isNumber }.prefix(6))
         self.state = NativeStudioState(
             documentTitle: title,
             surfaceId: adapter.surfaceId,
             scenes: scenes,
             activeSceneName: scenes.first ?? "main",
-            entities: entities
+            entities: entities,
+            pcIdNonce: nonce
         )
     }
 
@@ -174,5 +285,12 @@ public final class NativeStudioStore: ObservableObject {
                 self?.dispatch(followUp)
             }
         }
+    }
+
+    /// Routes a key event through the Rust workspace keymap; `true` when the host should consume it.
+    @discardableResult
+    public func dispatchWorkspaceKey(_ event: DesignerWorkspaceEvent) -> Bool {
+        dispatch(.workspace(event))
+        return state.workspaceKeyHandled
     }
 }

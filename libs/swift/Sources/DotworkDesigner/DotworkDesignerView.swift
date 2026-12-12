@@ -7,6 +7,9 @@ public struct HtmlSurfaceContext {
     public let selectedVirtId: String?
     public let zoom: Double
     public let revision: UInt64
+    /// Host-owned tool / pan / selection + committed-intent sink. The HTML surface applies pan and
+    /// scale itself, so hosts forward this unchanged to `DotworkWebStageView(input:)`.
+    public let input: NativeCanvasInput
     public let onSelectVirtId: @MainActor (String?, Bool) -> Void
 
     public init(
@@ -14,12 +17,14 @@ public struct HtmlSurfaceContext {
         selectedVirtId: String?,
         zoom: Double,
         revision: UInt64,
+        input: NativeCanvasInput = NativeCanvasInput(),
         onSelectVirtId: @escaping @MainActor (String?, Bool) -> Void
     ) {
         self.url = url
         self.selectedVirtId = selectedVirtId
         self.zoom = zoom
         self.revision = revision
+        self.input = input
         self.onSelectVirtId = onSelectVirtId
     }
 }
@@ -27,9 +32,21 @@ public struct HtmlSurfaceContext {
 /// Pure `UI = f(state)` native Apple SwiftUI Designer Shell (macOS & iOS, zero `WebKit`).
 ///
 /// Architectural contract (mechanically enforced by Wall 15d):
-/// - Tokens & chrome primitives (`ThemeTokens`, `KitPanel`, `KitBadge`, `KitKbd`, `KitDivider`,
-///   `KitEmptyState`, `KitFloatingPill`) are compiled directly from Web Studio's real Paperclip
-///   design system (`libs/ui/src/studio-ui.dotproj/pc/studio-workspace.pc`) via `pc-swift`.
+/// - The shell is the compiled `StudioWorkspace` from the strict `target swiftui` sources
+///   (`libs/ui/src/studio-ui.dotproj/swift/studio-workspace.pc`), which mirror Web Studio's component APIs with
+///   real SwiftUI components (no approximated HTML). This view only fills its `stage`, `leftPanel`, `topBar`,
+///   `bottomDock`, `rightPanel` and `overlays` slots; geometry, panel widths, radii, borders, shadows and tokens
+///   all come from the compiled Kit
+///   (`KitPanel`, `KitPanelHeader`, `KitTabBar` / `KitTab`, `KitPanelFooter`, `KitTreeRow`, `KitSection`,
+///   `KitFieldRow`, `KitInput`, `KitSegmentBar` / `KitSegmentItem`, `KitColorField`, `KitBoxModel`, `KitSidecar`,
+///   `KitModal`, `KitMenuItem`, `KitFloatingPill`, `KitBadge`, `KitKbd`, `KitText`).
+/// - Compiled Kit views are presentation-only. Interaction lives in the SwiftUI controls that host them
+///   (`Button`, `TextField`, `Slider`, drag gestures), which only `dispatch` `NativeStudioEvent`s.
+/// - Undo / Redo / Quick Find / Zoom / panel key equivalents are owned by the macOS app main menu (not
+///   duplicated here), so focused text fields keep their native editing shortcuts. Tool / hold keys are
+///   resolved by the Rust workspace keymap via the host's key forwarding (no shortcut policy in views).
+/// - Viewport (zoom / pan / size / tool) and undo availability are Rust `DesignerWorkspaceState` (`state.workspace`); continuous
+///   pinch / hand-drag stay local to `NativeCanvasViewport` and commit once through `.workspace` on end.
 /// - Supports the capability-negotiated Hybrid Stage:
 ///   - `html` -> isolated live Paperclip HTML canvas (`HtmlSurfaceContext`, zero duplicate web sidebars)
 ///   - `dotwork/brushwork` -> 120Hz `BrushworkMetalStageView` (Metal)
@@ -39,137 +56,311 @@ public struct DotworkDesignerView: View {
     @ObservedObject private var store: NativeStudioStore
     private let passes: [DotworkPortablePassDescriptor]
     private let htmlSurfaceBuilder: ((HtmlSurfaceContext) -> AnyView)?
+    private let externalShell: NativeShellPresentation?
+    @StateObject private var ownShell = NativeShellPresentation()
 
+    /// - Parameter shell: pass the same presentation model to the app menu so menu commands and the
+    ///   view stay in sync; omitted, the view owns one.
     public init(
         store: NativeStudioStore,
         passes: [DotworkPortablePassDescriptor] = DotworkBrushworkDefaultPasses.makePasses(),
+        shell: NativeShellPresentation? = nil,
         htmlSurfaceBuilder: ((HtmlSurfaceContext) -> AnyView)? = nil
     ) {
         self.store = store
         self.passes = passes
+        self.externalShell = shell
         self.htmlSurfaceBuilder = htmlSurfaceBuilder
     }
 
     public var body: some View {
-        ZStack {
-            // 1. Full-bleed interactive Stage (matches Web Studio's StudioWorkspace full-bleed canvas)
-            DesignerHybridStage(
-                store: store,
-                passes: passes,
-                htmlSurfaceBuilder: htmlSurfaceBuilder
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ThemeTokens.bgCanvas)
-
-            // 2. Floating Top-Center Mode Pill
-            VStack {
-                DesignerTopModePill(
-                    state: store.state,
-                    telemetry: store.overlayTelemetry,
-                    dispatch: store.dispatch
-                )
-                .padding(.top, 12)
-                Spacer()
-            }
-
-            // 3. Floating Left & Right Obsidian Panels (exact Web Studio spatial rhythm)
-            HStack(alignment: .top, spacing: 0) {
-                if store.state.leftPanelOpen {
-                    DesignerLeftPanel(state: store.state, dispatch: store.dispatch)
-                        .padding(.leading, 12)
-                        .padding(.vertical, 12)
-                }
-
-                Spacer(minLength: 0)
-
-                if store.state.rightPanelOpen {
-                    DesignerInspectorPanel(state: store.state, dispatch: store.dispatch)
-                        .padding(.trailing, 12)
-                        .padding(.vertical, 12)
-                }
-            }
-
-            // 4. Floating Bottom-Center Stage Dock (Zoom + Active Board / Telemetry)
-            VStack {
-                Spacer()
-                DesignerBottomDock(
-                    state: store.state,
-                    telemetry: store.overlayTelemetry,
-                    dispatch: store.dispatch
-                )
-                .padding(.bottom, 12)
-            }
-
-            // 5. Spotlight Quick Find Modal (⌘/)
-            if store.state.quickFindOpen {
-                DesignerQuickFindOverlay(state: store.state, dispatch: store.dispatch)
-            }
-        }
-        .background(ThemeTokens.bgCanvas)
-        .preferredColorScheme(.dark)
-        #if os(macOS)
-        .onExitCommand {
-            store.dispatch(.escapePressed)
-        }
-        #endif
+        DesignerShell(
+            store: store,
+            shell: externalShell ?? ownShell,
+            passes: passes,
+            htmlSurfaceBuilder: htmlSurfaceBuilder
+        )
     }
 }
 
-// MARK: - Capability-Negotiated Hybrid Stage
+private struct DesignerShell: View {
+    @ObservedObject var store: NativeStudioStore
+    @ObservedObject var shell: NativeShellPresentation
+    let passes: [DotworkPortablePassDescriptor]
+    let htmlSurfaceBuilder: ((HtmlSurfaceContext) -> AnyView)?
+    /// Measured world-space content bounds per native surface (layout measurement, used by Fit).
+    @State private var stageContentBounds: [StageSurfaceKind: CGRect] = [:]
+    /// Live CSS scrub shared by the inspector and stage hosts (begin/end only through Rust EditSession).
+    @StateObject private var cssScrub = NativeCssScrub()
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var compact: Bool { sizeClass == .compact }
+    #else
+    private let compact = false
+    #endif
+
+    var body: some View {
+        let state = store.state
+        let dispatch = store.dispatch
+        let telemetry = store.overlayTelemetry
+        let store = store
+        let shell = shell
+        let passes = passes
+        let htmlSurfaceBuilder = htmlSurfaceBuilder
+        let contentBounds = stageContentBounds[state.activeSurfaceKind]
+        let boundsBinding = $stageContentBounds
+        let compact = compact
+        let cssScrub = cssScrub
+
+        StudioWorkspace(
+            stage: {
+                DesignerHybridStage(
+                    store: store,
+                    passes: passes,
+                    htmlSurfaceBuilder: htmlSurfaceBuilder,
+                    interact: shell.mode == .interact,
+                    cssScrub: cssScrub,
+                    onContentBounds: { kind, bounds in
+                        if boundsBinding.wrappedValue[kind] != bounds {
+                            boundsBinding.wrappedValue[kind] = bounds
+                        }
+                    }
+                )
+                .modifier(NativePreviewFrame(device: shell.device))
+            },
+            leftPanel: {
+                if state.leftPanelOpen {
+                    DesignerLeftPanel(state: state, dispatch: dispatch)
+                }
+            },
+            topBar: {
+                DesignerTopModeBar(state: state, shell: shell, dispatch: dispatch)
+            },
+            bottomDock: {
+                DesignerBottomDock(
+                    state: state,
+                    contentBounds: contentBounds,
+                    telemetry: telemetry,
+                    dispatch: dispatch
+                )
+            },
+            rightPanel: {
+                if state.rightPanelOpen && !compact {
+                    DesignerInspectorPanel(state: state, dispatch: dispatch)
+                }
+            },
+            overlays: {
+                if let feedback = state.pcAuthoringFeedback {
+                    NativeAuthoringFeedbackBanner(feedback: feedback, dispatch: dispatch)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+                if state.quickFindOpen {
+                    DesignerQuickFindModal(state: state, dispatch: dispatch)
+                }
+            }
+        )
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: self.$shell.projectPanelOpen) {
+            NativeProjectPanel(state: store.state, dispatch: dispatch, dismiss: { shell.projectPanelOpen = false })
+        }
+        .background(
+            // Separate anchor: SwiftUI presents one sheet per view.
+            Color.clear.sheet(isPresented: self.$shell.shortcutsOpen) {
+                NativeShortcutsSheet(state: store.state, dispatch: dispatch, dismiss: { shell.shortcutsOpen = false })
+                    .preferredColorScheme(.dark)
+            }
+        )
+        .background(
+            // Compact width (iPhone / split iPad): the same generated inspector, presented as a sheet.
+            Color.clear.sheet(isPresented: Binding(
+                get: { compact && store.state.rightPanelOpen },
+                set: { open in
+                    if !open && store.state.rightPanelOpen { store.dispatch(.toggleRightPanel) }
+                }
+            )) {
+                DesignerInspectorPanel(state: store.state, dispatch: dispatch)
+                    .environment(\.nativeCssScrub, cssScrub)
+                    .preferredColorScheme(.dark)
+            }
+        )
+        .environment(\.nativeCssScrub, cssScrub)
+        // Scrub cancels (restores originals, never commits) on document / surface / selection / file change.
+        .onAppear { cssScrub.sync(docGeneration: state.docGeneration, surfaceId: state.surfaceId) }
+        .onChange(of: state.docGeneration) { gen in cssScrub.sync(docGeneration: gen, surfaceId: store.state.surfaceId) }
+        .onChange(of: state.surfaceId) { id in cssScrub.sync(docGeneration: store.state.docGeneration, surfaceId: id) }
+        .onChange(of: state.selection.entityIds) { _ in cssScrub.cancel() }
+        .onChange(of: state.activePcPath) { _ in cssScrub.cancel() }
+        .onDisappear { cssScrub.cancel() }
+        #if os(iOS)
+        .background(iPadKeyCommands(dispatch: dispatch, shell: shell))
+        #endif
+        #if os(macOS)
+        .onExitCommand {
+            escape(dispatch)
+        }
+        #endif
+    }
+
+    /// Esc first cancels a live scrub (clean restore, no commit); otherwise the reducer decides.
+    private func escape(_ dispatch: @MainActor (NativeStudioEvent) -> Void) {
+        if cssScrub.active != nil {
+            cssScrub.cancel()
+        } else {
+            dispatch(.escapePressed)
+        }
+    }
+
+    #if os(iOS)
+    /// iOS has no menu bar: hardware-keyboard commands live on hidden buttons (macOS: app main menu).
+    private func iPadKeyCommands(
+        dispatch: @escaping @MainActor (NativeStudioEvent) -> Void,
+        shell: NativeShellPresentation
+    ) -> some View {
+        Group {
+            Button("Quick Find") { dispatch(.toggleQuickFind) }
+                .keyboardShortcut("k", modifiers: .command)
+            Button("Quick Find") { dispatch(.toggleQuickFind) }
+                .keyboardShortcut("/", modifiers: .command)
+            Button("Keyboard Shortcuts") { shell.shortcutsOpen.toggle() }
+                .keyboardShortcut("?", modifiers: .command)
+            if cssScrub.active != nil {
+                Button("Cancel Scrub") { cssScrub.cancel() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            // ⌘Z / ⇧⌘Z stay with focused text fields; document undo is the top-bar buttons.
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
+    #endif
+}
+
+// MARK: - Capability-Negotiated Hybrid Stage (`StudioWorkspace.stage` slot)
 
 private struct DesignerHybridStage: View {
     @ObservedObject var store: NativeStudioStore
     let passes: [DotworkPortablePassDescriptor]
     let htmlSurfaceBuilder: ((HtmlSurfaceContext) -> AnyView)?
+    /// Preview Interact mode: editing gestures off, events pass through to content.
+    let interact: Bool
+    let cssScrub: NativeCssScrub
+    let onContentBounds: @MainActor (StageSurfaceKind, CGRect) -> Void
+    /// One-shot per stage: the first measured HTML bounds may seed the default viewport's pan.
+    @State private var htmlOriginSeeded = false
 
     var body: some View {
-        switch store.state.activeSurfaceKind {
+        let state = store.state
+        let workspace = state.workspace
+        let kind = state.activeSurfaceKind
+        let store = store
+        NativeCanvasViewport(
+            zoom: workspace.stageZoom,
+            pan: CGPoint(x: workspace.stagePan.x, y: workspace.stagePan.y),
+            tool: workspace.effectiveTool,
+            // HTML pans / scales itself from `NativeCanvasInput`; native surfaces get the host transform.
+            transformsContent: kind != .paperclipHTML,
+            onResize: { size in
+                let current = store.state.workspace.stageViewport
+                let width = Double(size.width).rounded()
+                let height = Double(size.height).rounded()
+                guard width != current.width || height != current.height else { return }
+                store.dispatch(.workspace(.stageViewportResized(width: width, height: height)))
+            },
+            onCommit: { zoom, pan in
+                store.dispatch(.workspace(.stageViewportCommitted(
+                    zoom: zoom,
+                    pan: DesignerWorkspacePoint(x: Double(pan.x), y: Double(pan.y))
+                )))
+            },
+            onContentBounds: { bounds in onContentBounds(kind, bounds) }
+        ) {
+            surface(state: state, input: canvasInput(state))
+        }
+    }
+
+    /// Canvas input derived purely from state; surfaces only emit committed intents through `send`.
+    private func canvasInput(_ state: NativeStudioState) -> NativeCanvasInput {
+        let store = store
+        let report = onContentBounds
+        let kind = state.activeSurfaceKind
+        let seeded = $htmlOriginSeeded
+        return NativeCanvasInput(
+            tool: state.workspace.effectiveTool.rawValue,
+            pan: CGPoint(x: state.workspace.stagePan.x, y: state.workspace.stagePan.y),
+            selectedIds: state.selection.entityIds,
+            interact: interact,
+            send: { action in store.dispatch(.canvasAction(action)) },
+            cssScrub: cssScrub,
+            // HTML measures itself (viewport doesn't transform it): settled bounds feed Fit.
+            onContentBounds: { bounds in
+                report(kind, bounds)
+                // First HTML measurement only: the document's natural inset (clearing the floating
+                // panels) is world space, so the default zoom would scale it under the left sidebar.
+                // Pan by origin·(1 − zoom) so the measured origin stays at its original inset. Only
+                // while the viewport is still untouched (default zoom, zero pan) on the HTML surface.
+                guard !seeded.wrappedValue else { return }
+                seeded.wrappedValue = true
+                let live = store.state.workspace
+                guard kind == .paperclipHTML,
+                      store.state.activeSurfaceKind == .paperclipHTML,
+                      live.stageZoom == DesignerWorkspaceConstants.defaultStageZoom,
+                      live.stagePan.x == 0, live.stagePan.y == 0,
+                      bounds.minX.isFinite, bounds.minY.isFinite else { return }
+                let zoom = live.stageZoom
+                store.dispatch(.workspace(.stageViewportCommitted(
+                    zoom: zoom,
+                    pan: DesignerWorkspacePoint(
+                        x: Double(bounds.minX) * (1 - zoom),
+                        y: Double(bounds.minY) * (1 - zoom)
+                    )
+                )))
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func surface(state: NativeStudioState, input: NativeCanvasInput) -> some View {
+        switch state.activeSurfaceKind {
         case .brushworkMetal:
             BrushworkMetalStageView(store: store, passes: passes)
         case .paperclipSwiftUI:
             PcSwiftUIStageView(
-                tree: store.state.pcTree ?? Self.defaultSwiftUIPreviewTree,
-                selection: store.state.selection,
-                committedParamsByEntity: store.state.committedParamsByEntity,
-                activeEditEntityId: store.state.activeEditEntityId,
-                livePreviewParams: store.state.activeEditEntityId != nil ? store.state.inspectedParams : nil,
+                tree: state.pcTree ?? Self.defaultSwiftUIPreviewTree,
+                selection: state.selection,
+                committedParamsByEntity: state.committedParamsByEntity,
+                activeEditEntityId: state.activeEditEntityId,
+                livePreviewParams: state.activeEditEntityId != nil ? state.inspectedParams : nil,
+                input: input,
                 dispatch: store.dispatch
             )
         case .paperclipHTML:
             if let builder = htmlSurfaceBuilder {
                 builder(HtmlSurfaceContext(
-                    url: store.state.studioEmbedURL,
-                    selectedVirtId: store.state.selection.entityId,
-                    zoom: store.state.stageZoom,
-                    revision: store.state.surfaceRevision,
+                    url: state.studioEmbedURL,
+                    selectedVirtId: state.selection.entityId,
+                    zoom: state.workspace.stageZoom,
+                    revision: state.surfaceRevision,
+                    input: input,
                     onSelectVirtId: { virtId, additive in
                         store.dispatch(.layerSelected(entityId: virtId, mode: additive ? "toggle" : "replace"))
                     }
                 ))
             } else {
-                VStack {
-                    KitEmptyState(
-                        icon: {
-                            Image(systemName: "globe")
-                                .font(.system(size: 16))
-                                .foregroundColor(ThemeTokens.inkMuted)
-                        },
-                        title: {
+                KitEmptyState(
+                    icon: { KitGlyph(systemName: "globe", scale: .md) },
+                    title: {
+                        KitText(role: .body, tone: .primary, weight: .semibold) {
                             Text("HTML Surface Plugin Not Linked")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(ThemeTokens.inkPrimary)
-                        },
-                        caption: {
+                        }
+                    },
+                    caption: {
+                        KitText(role: .caption, tone: .muted) {
                             Text("Link DotworkDesignerWebSurface and pass htmlSurfaceBuilder to edit HTML / CSS .pc documents natively.")
-                                .font(.system(size: 11))
-                                .foregroundColor(ThemeTokens.inkMuted)
-                        },
-                        action: { EmptyView() }
-                    )
-                    .frame(maxWidth: 360)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(ThemeTokens.bgCanvas)
+                        }
+                    },
+                    action: { EmptyView() }
+                )
             }
         }
     }
@@ -216,45 +407,173 @@ private struct DesignerHybridStage: View {
     )
 }
 
-// MARK: - Paperclip-Backed Chrome Helpers
+// MARK: - Shared Kit Hosting Helpers (interaction + accessibility only; all visuals are compiled Kit)
 
-private struct StudioBadgePill: View {
-    let label: String
-    var tone: KitBadgeTone = .neutral
-
-    var body: some View {
-        KitBadge(
-            tone: tone,
-            icon: { EmptyView() },
-            content: {
-                Text(label)
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 6)
-            }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+/// SF Symbol stand-in for `kit-icons.pc` glyphs (the compiled `Icon*` views do not emit vector paths yet),
+/// sized to the Kit icon scale (`xs` / `sm` / `md`). Decorative: the hosting control carries the label.
+struct KitGlyph: View {
+    enum Scale {
+        case xs
+        case sm
+        case md
     }
-}
 
-private struct StudioKbdPill: View {
-    let keys: String
+    let systemName: String
+    var scale: Scale = .sm
 
     var body: some View {
-        KitKbd {
-            Text(keys)
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .padding(.horizontal, 5)
+        Image(systemName: systemName)
+            .font(.system(size: pointSize))
+            .accessibilityHidden(true)
+    }
+
+    private var pointSize: CGFloat {
+        switch scale {
+        case .xs: return 10
+        case .sm: return 12
+        case .md: return 15
         }
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(ThemeTokens.border, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 4))
     }
 }
 
-// MARK: - Floating Top-Center Mode Pill (Paperclip `KitFloatingPill`)
+/// Compiled `KitIconButton` hosted in a real SwiftUI `Button` (action, optional shortcut, tooltip, VoiceOver).
+struct ChromeIconButton: View {
+    let systemImage: String
+    let label: String
+    var tone: KitIconButtonTone = .ghost
+    var size: KitIconButtonSize = .pill
+    var isOn: Bool? = nil
+    var enabled: Bool = true
+    /// Only applied where no app menu owns the key equivalent (see `menuOwnedShortcut`).
+    var shortcut: KeyboardShortcut? = nil
+    let action: @MainActor () -> Void
 
-private struct DesignerTopModePill: View {
+    var body: some View {
+        if let shortcut {
+            button.keyboardShortcut(shortcut)
+        } else {
+            button
+        }
+    }
+
+    /// macOS: the app main menu owns these key equivalents (one source, no double-fire); iOS / iPadOS
+    /// has no menu bar, so the hosting control keeps them for hardware keyboards.
+    static func menuOwnedShortcut(_ shortcut: KeyboardShortcut) -> KeyboardShortcut? {
+        #if os(macOS)
+        return nil
+        #else
+        return shortcut
+        #endif
+    }
+
+    private var button: some View {
+        Button {
+            action()
+        } label: {
+            KitIconButton(tone: tone, size: size) {
+                KitGlyph(systemName: systemImage, scale: size == .xs ? .xs : .sm)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isOn == true ? .isSelected : [])
+    }
+}
+
+/// Compiled `KitSegmentItem` hosted in a SwiftUI `Button` (used inside `KitSegmentBar`).
+private struct SegmentChoice: View {
+    let title: String
+    let active: Bool
+    var grow: Bool = false
+    let action: @MainActor () -> Void
+
+    var body: some View {
+        Button {
+            action()
+        } label: {
+            KitSegmentItem(active: active, grow: grow, icon: { EmptyView() }) {
+                Text(title)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// Workspace tool as a compiled `KitSegmentItem` (glyph-only) hosted in a SwiftUI `Button`.
+private struct ToolSegmentChoice: View {
+    let tool: DesignerWorkspaceTool
+    let active: Bool
+    let action: @MainActor () -> Void
+
+    var body: some View {
+        Button {
+            action()
+        } label: {
+            KitSegmentItem(active: active, icon: { KitGlyph(systemName: Self.glyph(tool)) }) {
+                EmptyView()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(Self.title(tool))
+        .accessibilityLabel(Self.title(tool))
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private static func glyph(_ tool: DesignerWorkspaceTool) -> String {
+        switch tool {
+        case .select: return "cursorarrow"
+        case .hand: return "hand.raised"
+        case .box: return "rectangle"
+        case .text: return "textformat"
+        }
+    }
+
+    /// Display hint only; key handling is resolved by the Rust workspace keymap.
+    private static func title(_ tool: DesignerWorkspaceTool) -> String {
+        switch tool {
+        case .select: return "Select (V)"
+        case .hand: return "Hand (H)"
+        case .box: return "Rectangle (R)"
+        case .text: return "Text (T)"
+        }
+    }
+}
+
+struct SectionTitle: View {
+    let text: String
+
+    var body: some View {
+        KitSectionTitle {
+            Text(text).lineLimit(1)
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The 1×16 hairline `sep` used between groups inside `KitTopModeBar` / `KitBottomDock` (`kit-chrome.pc`).
+private struct ChromePillSeparator: View {
+    @Environment(\.themeValues) private var theme
+
+    var body: some View {
+        theme.borderHairline
+            .frame(width: 1, height: 16)
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Top Mode Bar (`StudioWorkspace.topBar` slot · `KitFloatingPill`)
+
+private struct DesignerTopModeBar: View {
     let state: NativeStudioState
-    @ObservedObject var telemetry: NativeStageOverlayTelemetry
+    @ObservedObject var shell: NativeShellPresentation
     let dispatch: @MainActor (NativeStudioEvent) -> Void
 
     private var isServerConnected: Bool {
@@ -264,978 +583,644 @@ private struct DesignerTopModePill: View {
 
     var body: some View {
         KitFloatingPill {
-            HStack(spacing: 8) {
-                Button(action: { dispatch(.toggleLeftPanel) }) {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 12))
-                        .foregroundColor(state.leftPanelOpen ? ThemeTokens.accent : ThemeTokens.inkMuted)
-                        .frame(width: 24, height: 24)
-                        .background(state.leftPanelOpen ? ThemeTokens.accentSoft : Color.clear)
-                        .cornerRadius(6)
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut("[", modifiers: .command)
-
-                // Capability-negotiated stage surface switcher
-                HStack(spacing: 2) {
-                    ForEach(StageSurfaceKind.allCases, id: \.self) { kind in
-                        let active = kind == state.activeSurfaceKind
-                        Button(kind.displayBadge) {
-                            dispatch(.surfaceKindSelected(kind))
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: active ? .bold : .medium, design: .monospaced))
-                        .foregroundColor(active ? ThemeTokens.inkPrimary : ThemeTokens.inkMuted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(active ? ThemeTokens.accentSoft : Color.clear)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(active ? ThemeTokens.accentBorder : Color.clear, lineWidth: 1)
-                        )
-                        .cornerRadius(6)
-                    }
-                }
-                .padding(2)
-                .background(ThemeTokens.bgWell)
-                .cornerRadius(8)
-
-                if state.activeSurfaceKind == .brushworkMetal && !state.scenes.isEmpty {
-                    Rectangle().fill(ThemeTokens.borderHairline).frame(width: 1, height: 18)
-                    HStack(spacing: 2) {
-                        ForEach(state.scenes, id: \.self) { scene in
-                            let active = scene == state.activeSceneName
-                            Button(scene) {
-                                dispatch(.sceneSelected(scene))
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11, weight: active ? .semibold : .regular))
-                            .foregroundColor(active ? ThemeTokens.inkPrimary : ThemeTokens.inkMuted)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(active ? ThemeTokens.bgWellActive : Color.clear)
-                            .cornerRadius(5)
-                        }
-                    }
-                }
-
-                Rectangle().fill(ThemeTokens.borderHairline).frame(width: 1, height: 18)
-
-                if isServerConnected {
-                    StudioBadgePill(label: "PAIRED", tone: .live)
-
-                    Button(action: { dispatch(.serverUndoRequested) }) {
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 11))
-                            .foregroundColor(ThemeTokens.inkSecondary)
-                            .frame(width: 24, height: 24)
-                            .background(ThemeTokens.bgWell)
-                            .cornerRadius(6)
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut("z", modifiers: .command)
-
-                    Button(action: { dispatch(.serverRedoRequested) }) {
-                        Image(systemName: "arrow.uturn.forward")
-                            .font(.system(size: 11))
-                            .foregroundColor(ThemeTokens.inkSecondary)
-                            .frame(width: 24, height: 24)
-                            .background(ThemeTokens.bgWell)
-                            .cornerRadius(6)
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
-                }
-
-                if state.activeSurfaceKind == .brushworkMetal {
-                    Button(action: { dispatch(.togglePlayback) }) {
-                        Image(systemName: state.playing ? "pause.fill" : "play.fill")
-                            .font(.system(size: 10))
-                            .foregroundColor(ThemeTokens.inkPrimary)
-                            .frame(width: 24, height: 24)
-                            .background(ThemeTokens.bgWell)
-                            .cornerRadius(6)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Button(action: { dispatch(.toggleQuickFind) }) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 10))
-                        Text("Find")
-                            .font(.system(size: 11, weight: .medium))
-                        StudioKbdPill(keys: "⌘/")
-                    }
-                    .foregroundColor(ThemeTokens.inkPrimary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(ThemeTokens.bgWell)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(ThemeTokens.border, lineWidth: 1))
-                    .cornerRadius(6)
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut("/", modifiers: .command)
-
-                Button(action: { dispatch(.toggleRightPanel) }) {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 12))
-                        .foregroundColor(state.rightPanelOpen ? ThemeTokens.accent : ThemeTokens.inkMuted)
-                        .frame(width: 24, height: 24)
-                        .background(state.rightPanelOpen ? ThemeTokens.accentSoft : Color.clear)
-                        .cornerRadius(6)
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut("]", modifiers: .command)
+            ChromeIconButton(
+                systemImage: "sidebar.left",
+                label: state.leftPanelOpen ? "Hide Layers Panel" : "Show Layers Panel",
+                tone: state.leftPanelOpen ? .active : .ghost,
+                isOn: state.leftPanelOpen,
+                shortcut: ChromeIconButton.menuOwnedShortcut(KeyboardShortcut("[", modifiers: .command))
+            ) {
+                dispatch(.toggleLeftPanel)
             }
-            .padding(.horizontal, 10)
+
+            // Capability-negotiated stage surface switcher
+            KitSegmentBar {
+                ForEach(StageSurfaceKind.allCases, id: \.self) { kind in
+                    SegmentChoice(title: kind.displayBadge, active: kind == state.activeSurfaceKind) {
+                        dispatch(.surfaceKindSelected(kind))
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Stage Surface")
+
+            if state.activeSurfaceKind == .brushworkMetal && !state.scenes.isEmpty {
+                ChromePillSeparator()
+                KitSegmentBar {
+                    ForEach(state.scenes, id: \.self) { scene in
+                        SegmentChoice(title: scene, active: scene == state.activeSceneName) {
+                            dispatch(.sceneSelected(scene))
+                        }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Scene")
+            }
+
+            ChromePillSeparator()
+
+            if isServerConnected {
+                KitBadge(tone: .live, icon: { EmptyView() }) {
+                    Text("PAIRED")
+                }
+                .accessibilityLabel("Paired with dotwork-server")
+
+                ChromeIconButton(
+                    systemImage: "arrow.uturn.backward",
+                    label: "Undo",
+                    enabled: state.workspace.canUndo
+                ) {
+                    dispatch(.workspace(.undoRequested))
+                }
+
+                ChromeIconButton(
+                    systemImage: "arrow.uturn.forward",
+                    label: "Redo",
+                    enabled: state.workspace.canRedo
+                ) {
+                    dispatch(.workspace(.redoRequested))
+                }
+            }
+
+            if state.activeSurfaceKind == .brushworkMetal {
+                ChromeIconButton(
+                    systemImage: state.playing ? "pause.fill" : "play.fill",
+                    label: state.playing ? "Pause" : "Play",
+                    tone: state.playing ? .active : .ghost,
+                    isOn: state.playing
+                ) {
+                    dispatch(.togglePlayback)
+                }
+            }
+
+            ChromeIconButton(systemImage: "folder", label: "Project", isOn: shell.projectPanelOpen) {
+                shell.projectPanelOpen = true
+            }
+
+            NativePreviewMenu(shell: shell)
+
+            ChromeIconButton(systemImage: "keyboard", label: "Keyboard Shortcuts", isOn: shell.shortcutsOpen) {
+                shell.shortcutsOpen = true
+            }
+
+            Button {
+                dispatch(.toggleQuickFind)
+            } label: {
+                KitButton(
+                    tone: .subtle,
+                    size: .xs,
+                    shape: .pill,
+                    icon: { KitGlyph(systemName: "magnifyingglass", scale: .xs) }
+                ) {
+                    Text("Find")
+                    KitKbd {
+                        Text("⌘/")
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Quick Find (⌘/)")
+            .accessibilityLabel("Quick Find")
+
+            ChromeIconButton(
+                systemImage: "sidebar.right",
+                label: state.rightPanelOpen ? "Hide Inspector" : "Show Inspector",
+                tone: state.rightPanelOpen ? .active : .ghost,
+                isOn: state.rightPanelOpen,
+                shortcut: ChromeIconButton.menuOwnedShortcut(KeyboardShortcut("]", modifiers: .command))
+            ) {
+                dispatch(.toggleRightPanel)
+            }
         }
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(ThemeTokens.borderStrong, lineWidth: 1))
-        .shadow(color: ThemeTokens.shadowPanel, radius: 16, y: 8)
     }
 }
 
-// MARK: - Floating Bottom-Center Stage Dock
+// MARK: - Bottom Stage Dock (`StudioWorkspace.bottomDock` slot · `KitFloatingPill`)
 
 private struct DesignerBottomDock: View {
     let state: NativeStudioState
+    /// Measured world-space content bounds of the active native surface (`nil`: Fit unavailable).
+    let contentBounds: CGRect?
     @ObservedObject var telemetry: NativeStageOverlayTelemetry
     let dispatch: @MainActor (NativeStudioEvent) -> Void
 
+    private var zoomPercent: Int {
+        Int((state.workspace.stageZoom * 100).rounded())
+    }
+
     var body: some View {
         KitFloatingPill {
-            HStack(spacing: 10) {
-                if state.activeSurfaceKind == .paperclipHTML {
-                    HStack(spacing: 4) {
-                        Button(action: { dispatch(.stageZoomStepped(-0.1)) }) {
-                            Image(systemName: "minus")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(ThemeTokens.inkSecondary)
-                                .frame(width: 22, height: 22)
-                                .background(ThemeTokens.bgWell)
-                                .cornerRadius(5)
-                        }
-                        .buttonStyle(.plain)
-
-                        Button("\(Int((state.stageZoom * 100).rounded()))%") {
-                            dispatch(.stageZoomReset)
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundColor(ThemeTokens.inkPrimary)
-                        .frame(minWidth: 42)
-
-                        Button(action: { dispatch(.stageZoomStepped(0.1)) }) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(ThemeTokens.inkSecondary)
-                                .frame(width: 22, height: 22)
-                                .background(ThemeTokens.bgWell)
-                                .cornerRadius(5)
-                        }
-                        .buttonStyle(.plain)
+            KitSegmentBar {
+                ForEach(DesignerWorkspaceTool.allCases, id: \.self) { tool in
+                    ToolSegmentChoice(tool: tool, active: tool == state.workspace.effectiveTool) {
+                        dispatch(.workspace(.toolSelected(tool: tool)))
                     }
-
-                    Rectangle().fill(ThemeTokens.borderHairline).frame(width: 1, height: 16)
-
-                    Text(state.activePcPath ?? "No board selected")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundColor(ThemeTokens.inkSecondary)
-                        .lineLimit(1)
-                } else if state.activeSurfaceKind == .brushworkMetal {
-                    StudioBadgePill(label: "METAL 120HZ", tone: .motion)
-                    Text("\(Int(telemetry.fps.rounded())) FPS")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(ThemeTokens.inkPrimary)
-                    Rectangle().fill(ThemeTokens.borderHairline).frame(width: 1, height: 16)
-                    Text("Scene: \(state.activeSceneName)")
-                        .font(.system(size: 11))
-                        .foregroundColor(ThemeTokens.inkSecondary)
-                } else {
-                    StudioBadgePill(label: "SWIFTUI STAGE", tone: .accent)
-                    Text(state.pcTree?.entry ?? "studio-workspace.pc")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(ThemeTokens.inkSecondary)
-                }
-
-                if case .connected(_, _, let rev) = state.serverStatus {
-                    Rectangle().fill(ThemeTokens.borderHairline).frame(width: 1, height: 16)
-                    Text("rev \(rev)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(ThemeTokens.inkMuted)
-                } else {
-                    Rectangle().fill(ThemeTokens.borderHairline).frame(width: 1, height: 16)
-                    Text("\(state.committedHistory.count) tx")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(ThemeTokens.inkMuted)
                 }
             }
-            .padding(.horizontal, 12)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Tools")
+
+            ChromePillSeparator()
+
+            ChromeIconButton(systemImage: "minus", label: "Zoom Out") {
+                dispatch(.workspace(.stageZoomStepped(direction: .out, anchor: nil)))
+            }
+
+            KitText(role: .mono, tone: .secondary) {
+                Text("\(zoomPercent)%")
+            }
+            .accessibilityLabel("Zoom")
+            .accessibilityValue("\(zoomPercent) percent")
+
+            ChromeIconButton(systemImage: "plus", label: "Zoom In") {
+                dispatch(.workspace(.stageZoomStepped(direction: .in, anchor: nil)))
+            }
+
+            KitSegmentBar {
+                SegmentChoice(title: "Fit", active: false) {
+                    guard let bounds = contentBounds else { return }
+                    dispatch(.workspace(.stageZoomFit(content: DesignerWorkspaceRect(
+                        x: Double(bounds.minX),
+                        y: Double(bounds.minY),
+                        width: Double(bounds.width),
+                        height: Double(bounds.height)
+                    ))))
+                }
+                .disabled(contentBounds == nil)
+                .help("Zoom to Fit")
+
+                SegmentChoice(title: "100%", active: zoomPercent == 100) {
+                    dispatch(.workspace(.stageZoomReset))
+                }
+                .help("Actual Size")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Zoom Presets")
+
+            ChromePillSeparator()
+
+            switch state.activeSurfaceKind {
+            case .paperclipHTML:
+                KitText(role: .mono, tone: .secondary) {
+                    Text(state.activePcPath ?? "No board selected")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            case .brushworkMetal:
+                KitBadge(tone: .motion, icon: { EmptyView() }) {
+                    Text("METAL 120HZ")
+                }
+                KitText(role: .mono, tone: .primary, weight: .semibold) {
+                    Text("\(Int(telemetry.fps.rounded())) FPS")
+                }
+                ChromePillSeparator()
+                KitText(role: .small, tone: .secondary) {
+                    Text("Scene: \(state.activeSceneName)")
+                }
+            case .paperclipSwiftUI:
+                KitBadge(tone: .accent, icon: { EmptyView() }) {
+                    Text("SWIFTUI STAGE")
+                }
+                KitText(role: .mono, tone: .secondary) {
+                    Text(state.pcTree?.entry ?? "studio-workspace.pc")
+                }
+            }
+
+            ChromePillSeparator()
+
+            if case .connected(_, _, let rev) = state.serverStatus {
+                KitText(role: .mono, tone: .muted) {
+                    Text("rev \(rev)")
+                }
+            } else {
+                KitText(role: .mono, tone: .muted) {
+                    Text("\(state.committedHistory.count) tx")
+                }
+            }
         }
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(ThemeTokens.border, lineWidth: 1))
-        .shadow(color: ThemeTokens.shadowPanel, radius: 14, y: 6)
     }
 }
 
-// MARK: - Floating Left Panel (Paperclip `KitPanel`: Layers & Files)
+// MARK: - Left Panel (`StudioWorkspace.leftPanel` slot · `KitPanel(placement: .left)`)
 
 private struct DesignerLeftPanel: View {
     let state: NativeStudioState
     let dispatch: @MainActor (NativeStudioEvent) -> Void
+    @Environment(\.themeValues) private var theme
 
     private var isServerConnected: Bool {
         if case .connected = state.serverStatus { return true }
         return false
     }
 
+    private var footerLabel: String {
+        state.activePcPath ?? (state.activeSurfaceKind == .brushworkMetal ? "Brushwork Book" : "Offline")
+    }
+
     var body: some View {
-        KitPanel(
-            placement: .left,
-            overrides: KitPanelOverrides(
-                root: PaperclipPartOverride(
-                    style: PaperclipStylePatch(width: ThemeTokens.leftPanelW)
-                )
-            )
-        ) {
-            VStack(alignment: .leading, spacing: 0) {
-                // Panel Header
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(isServerConnected ? ThemeTokens.live : ThemeTokens.accent)
-                        .frame(width: 7, height: 7)
-                    Text(state.documentTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(ThemeTokens.inkPrimary)
-                        .lineLimit(1)
-                    Spacer()
-                    StudioBadgePill(
-                        label: state.leftTab == .layers
+        KitPanel(placement: .left) {
+            KitPanelHeader(
+                left: {
+                    KitDot(tone: isServerConnected ? .live : .accent)
+                        .accessibilityLabel(isServerConnected ? "Paired with dotwork-server" : "Offline")
+                    KitText(role: .caption, tone: .primary, weight: .semibold) {
+                        Text(state.documentTitle)
+                            .lineLimit(1)
+                    }
+                },
+                right: {
+                    KitBadge(icon: { EmptyView() }) {
+                        Text(state.leftTab == .layers
                             ? "\(state.activeLayerRows.count)"
-                            : "\(state.pcFiles.count)",
-                        tone: .neutral
-                    )
+                            : "\(state.pcFiles.count)")
+                    }
+                    ChromeIconButton(systemImage: "sidebar.left", label: "Hide Layers Panel", size: .xs) {
+                        dispatch(.toggleLeftPanel)
+                    }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: ThemeTokens.panelHeadH)
+            )
 
-                KitDivider()
-
-                // Layers | Files Tab Bar
-                HStack(spacing: 4) {
-                    ForEach(LeftSidebarTab.allCases, id: \.self) { tab in
-                        let active = state.leftTab == tab
-                        Button {
-                            dispatch(.leftTabSelected(tab))
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: tab == .layers ? "square.3.layers.3d" : "doc.text")
-                                    .font(.system(size: 10))
-                                Text(tab.rawValue)
-                                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+            KitTabBar(spread: .even, trailing: { EmptyView() }) {
+                ForEach(LeftSidebarTab.allCases, id: \.self) { tab in
+                    let active = state.leftTab == tab
+                    Button {
+                        dispatch(.leftTabSelected(tab))
+                    } label: {
+                        KitTab(
+                            active: active,
+                            grow: true,
+                            icon: { KitGlyph(systemName: tab == .layers ? "square.3.layers.3d" : "doc.text", scale: .xs) },
+                            content: {
+                                Text(tab == .layers ? "Layers" : "Files")
+                                    .lineLimit(1)
                             }
-                            .foregroundColor(active ? ThemeTokens.inkPrimary : ThemeTokens.inkMuted)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 26)
-                            .background(active ? ThemeTokens.bgWellActive : Color.clear)
-                            .cornerRadius(6)
-                        }
-                        .buttonStyle(.plain)
+                        )
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .help(tab.rawValue)
+                    .accessibilityLabel(tab.rawValue)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-
-                KitDivider()
-
-                // Body
-                if state.leftTab == .layers {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(state.activeLayerRows) { row in
-                                let selected = state.selection.entityIds.contains(row.virtId)
-                                let hasOverride = state.committedParamsByEntity[row.virtId] != nil
-                                Button {
-                                    dispatch(.layerSelected(entityId: row.virtId, mode: "replace"))
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: Self.iconName(for: row.kind))
-                                            .font(.system(size: 10))
-                                            .foregroundColor(Self.iconColor(for: row.kind, selected: selected))
-                                            .frame(width: 14)
-                                        Text(row.label)
-                                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                                            .foregroundColor(selected ? ThemeTokens.inkPrimary : ThemeTokens.inkSecondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                        Spacer(minLength: 4)
-                                        if hasOverride {
-                                            Circle()
-                                                .fill(ThemeTokens.prop)
-                                                .frame(width: 5, height: 5)
-                                        }
-                                    }
-                                    .padding(.leading, CGFloat(8 + row.depth * 12))
-                                    .padding(.trailing, 8)
-                                    .padding(.vertical, 5)
-                                    .background(selected ? ThemeTokens.accentSoft : Color.clear)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 5)
-                                            .stroke(selected ? ThemeTokens.accentBorder : Color.clear, lineWidth: 1)
-                                    )
-                                    .cornerRadius(5)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(6)
-                    }
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            if state.pcFiles.isEmpty {
-                                Text("No .pc files in workspace")
-                                    .font(.system(size: 11))
-                                    .foregroundColor(ThemeTokens.inkMuted)
-                                    .padding(12)
-                            } else {
-                                ForEach(state.pcFiles) { file in
-                                    let active = file.path == state.activePcPath
-                                    Button {
-                                        dispatch(.pcFileSelected(file.path))
-                                    } label: {
-                                        HStack(spacing: 7) {
-                                            Image(systemName: "doc.richtext")
-                                                .font(.system(size: 10))
-                                                .foregroundColor(active ? ThemeTokens.accent : ThemeTokens.inkMuted)
-                                            VStack(alignment: .leading, spacing: 1) {
-                                                Text(file.label)
-                                                    .font(.system(size: 11, weight: active ? .semibold : .regular))
-                                                    .foregroundColor(active ? ThemeTokens.inkPrimary : ThemeTokens.inkSecondary)
-                                                    .lineLimit(1)
-                                                Text(file.path)
-                                                    .font(.system(size: 9, design: .monospaced))
-                                                    .foregroundColor(ThemeTokens.inkMuted)
-                                                    .lineLimit(1)
-                                            }
-                                            Spacer(minLength: 4)
-                                        }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 6)
-                                        .background(active ? ThemeTokens.accentSoft : Color.clear)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 5)
-                                                .stroke(active ? ThemeTokens.accentBorder : Color.clear, lineWidth: 1)
-                                        )
-                                        .cornerRadius(5)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                        .padding(6)
-                    }
-                }
-
-                KitDivider()
-
-                // Panel Footer
-                HStack(spacing: 6) {
-                    Text(state.activePcPath ?? (state.activeSurfaceKind == .brushworkMetal ? "Brushwork Book" : "Offline"))
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(ThemeTokens.inkMuted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    if !state.pcFiles.isEmpty {
-                        Text("\(state.pcFiles.count) .pc")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(ThemeTokens.inkFaint)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .frame(height: ThemeTokens.panelFootH)
             }
+
+            ScrollView {
+                if state.leftTab == .layers {
+                    layersSection
+                } else {
+                    filesSection
+                }
+            }
+
+            KitPanelFooter(
+                left: {
+                    KitText(role: .small, tone: .muted) {
+                        Text(footerLabel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                },
+                right: {
+                    if !state.pcFiles.isEmpty {
+                        KitBadge(icon: { EmptyView() }) {
+                            Text("\(state.pcFiles.count) .pc")
+                        }
+                    }
+                }
+            )
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(ThemeTokens.border, lineWidth: 1))
-        .shadow(color: ThemeTokens.shadowPanel, radius: 18, y: 8)
     }
 
-    private static func iconName(for kind: String) -> String {
-        switch kind {
-        case "component": return "diamond.fill"
-        case "instance": return "diamond"
-        case "text": return "textformat"
-        case "brushwork": return "paintbrush.pointed.fill"
-        default: return "square"
+    private var layersSection: some View {
+        KitSection(
+            title: { SectionTitle(text: "LAYERS") },
+            actions: {
+                if state.activeSurfaceKind != .brushworkMetal {
+                    NativeInsertNodeButton(state: state, dispatch: dispatch)
+                }
+            }
+        ) {
+            NativeLayerTree(state: state, dispatch: dispatch)
         }
     }
 
-    private static func iconColor(for kind: String, selected: Bool) -> Color {
-        if selected { return ThemeTokens.accent }
-        switch kind {
-        case "component", "instance": return ThemeTokens.componentInk
-        case "text": return ThemeTokens.inkSecondary
-        case "brushwork": return ThemeTokens.motion
-        default: return ThemeTokens.inkMuted
+    private var filesSection: some View {
+        KitSection(
+            title: { SectionTitle(text: "FILES") },
+            actions: { EmptyView() }
+        ) {
+            if state.pcFiles.isEmpty {
+                KitEmptyState(
+                    icon: { KitGlyph(systemName: "doc.text", scale: .md) },
+                    title: {
+                        KitText(role: .caption, tone: .primary, weight: .semibold) {
+                            Text("No .pc Files")
+                        }
+                    },
+                    caption: {
+                        KitText(role: .small, tone: .muted) {
+                            Text("No .pc files in workspace")
+                        }
+                    },
+                    action: { EmptyView() }
+                )
+            } else {
+                LazyVStack(alignment: .leading, spacing: theme.space1) {
+                    ForEach(state.pcFiles) { file in
+                        FileTreeRowButton(file: file, active: file.path == state.activePcPath) {
+                            dispatch(.pcFileSelected(file.path))
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-// MARK: - Floating Right Design Inspector (Paperclip `KitPanel`)
+private struct FileTreeRowButton: View {
+    let file: PcFileEntry
+    let active: Bool
+    let onSelect: @MainActor () -> Void
+    @Environment(\.themeValues) private var theme
+
+    var body: some View {
+        Button {
+            onSelect()
+        } label: {
+            KitTreeRow(
+                state: active ? .selected : .idle,
+                indent: .d0,
+                icon: {
+                    KitGlyph(systemName: "doc.richtext", scale: .xs)
+                        .foregroundStyle(active ? theme.accent : theme.inkMuted)
+                },
+                label: {
+                    Text(file.label)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                },
+                meta: { EmptyView() }
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(file.path)
+        .accessibilityLabel(file.label)
+        .accessibilityHint(file.path)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+// MARK: - Right Design Inspector (`StudioWorkspace.rightPanel` slot · `KitPanel(placement: .right)`)
 
 private struct DesignerInspectorPanel: View {
     let state: NativeStudioState
     let dispatch: @MainActor (NativeStudioEvent) -> Void
 
     var body: some View {
-        KitPanel(
-            placement: .right,
-            overrides: KitPanelOverrides(
-                root: PaperclipPartOverride(
-                    style: PaperclipStylePatch(width: ThemeTokens.rightPanelW)
-                )
-            )
-        ) {
-            VStack(alignment: .leading, spacing: 0) {
-                // Header
-                HStack(spacing: 6) {
-                    Text("DESIGN INSPECTOR")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundColor(ThemeTokens.inkMuted)
-                    Spacer()
-                    if state.activeEditId != nil {
-                        StudioBadgePill(label: "LIVE EDIT", tone: .warn)
-                    } else if let inspected = state.inspectedNode {
-                        StudioBadgePill(label: inspected.kind.uppercased(), tone: .accent)
-                    } else {
-                        StudioBadgePill(label: "\(state.committedHistory.count) tx", tone: .neutral)
+        KitPanel(placement: .right) {
+            KitPanelHeader(
+                left: {
+                    SectionTitle(text: "INSPECTOR")
+                        .lineLimit(1)
+                },
+                right: {
+                    statusBadge
+                    ChromeIconButton(systemImage: "sidebar.right", label: "Hide Inspector", size: .xs) {
+                        dispatch(.toggleRightPanel)
                     }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: ThemeTokens.panelHeadH)
+            )
 
-                KitDivider()
-
-                if state.activeSurfaceKind == .brushworkMetal {
-                    brushworkInspectorBody
-                } else {
-                    paperclipInspectorBody
-                }
+            if state.activeSurfaceKind == .brushworkMetal {
+                BrushworkInspectorBody(state: state, dispatch: dispatch)
+            } else {
+                PaperclipInspectorBody(state: state, dispatch: dispatch)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(ThemeTokens.border, lineWidth: 1))
-        .shadow(color: ThemeTokens.shadowPanel, radius: 18, y: 8)
     }
 
     @ViewBuilder
-    private var paperclipInspectorBody: some View {
+    private var statusBadge: some View {
+        if state.activeEditId != nil {
+            KitBadge(tone: .warn, icon: { EmptyView() }) {
+                Text("LIVE EDIT")
+            }
+        } else if let inspected = state.inspectedNode {
+            KitBadge(tone: .accent, icon: { EmptyView() }) {
+                Text(inspected.kind.uppercased())
+            }
+        } else {
+            KitBadge(icon: { EmptyView() }) {
+                Text("\(state.committedHistory.count) tx")
+            }
+        }
+    }
+}
+
+private struct PaperclipInspectorBody: View {
+    let state: NativeStudioState
+    let dispatch: @MainActor (NativeStudioEvent) -> Void
+
+    var body: some View {
         if let node = state.inspectedNode {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // Identity block
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(node.name)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(ThemeTokens.inkPrimary)
-                                .lineLimit(1)
-                            Spacer()
-                            StudioBadgePill(label: node.kind.uppercased(), tone: .prop)
-                        }
-                        if let src = node.sourceFile {
-                            Text(src)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundColor(ThemeTokens.inkMuted)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
-
-                    KitDivider()
-
-                    // Layout section
-                    InspectorSectionBox(title: "LAYOUT") {
-                        InspectorSegmentedRow(
-                            label: "Display",
-                            options: ["block", "flex", "grid", "inline", "none"],
-                            selected: node.activeStyles["display"] ?? "",
-                            onSelect: { dispatch(.pcStyleEdited(property: "display", value: $0)) }
-                        )
-                        InspectorSegmentedRow(
-                            label: "Direction",
-                            options: ["row", "column"],
-                            selected: node.activeStyles["flex-direction"] ?? "",
-                            onSelect: { dispatch(.pcStyleEdited(property: "flex-direction", value: $0)) }
-                        )
-                        InspectorCssFieldRow(
-                            label: "Gap",
-                            property: "gap",
-                            value: node.activeStyles["gap"] ?? "",
-                            placeholder: "0px",
-                            onCommit: { dispatch(.pcStyleEdited(property: "gap", value: $0)) }
-                        )
-                    }
-
-                    KitDivider()
-
-                    // Size & Spacing section
-                    InspectorSectionBox(title: "SIZE & SPACING") {
-                        HStack(spacing: 6) {
-                            InspectorCssCompactField(
-                                label: "W",
-                                value: node.activeStyles["width"] ?? "",
-                                placeholder: "auto",
-                                onCommit: { dispatch(.pcStyleEdited(property: "width", value: $0)) }
-                            )
-                            InspectorCssCompactField(
-                                label: "H",
-                                value: node.activeStyles["height"] ?? "",
-                                placeholder: "auto",
-                                onCommit: { dispatch(.pcStyleEdited(property: "height", value: $0)) }
-                            )
-                        }
-                        InspectorCssFieldRow(
-                            label: "Padding",
-                            property: "padding",
-                            value: node.activeStyles["padding"] ?? "",
-                            placeholder: "0px",
-                            onCommit: { dispatch(.pcStyleEdited(property: "padding", value: $0)) }
-                        )
-                        InspectorCssFieldRow(
-                            label: "Margin",
-                            property: "margin",
-                            value: node.activeStyles["margin"] ?? "",
-                            placeholder: "0px",
-                            onCommit: { dispatch(.pcStyleEdited(property: "margin", value: $0)) }
-                        )
-                    }
-
-                    KitDivider()
-
-                    // Fill & Appearance section
-                    InspectorSectionBox(title: "APPEARANCE") {
-                        InspectorCssFieldRow(
-                            label: "Fill",
-                            property: "background",
-                            value: node.activeStyles["background"] ?? node.activeStyles["background-color"] ?? "",
-                            placeholder: "transparent",
-                            showSwatch: true,
-                            onCommit: { dispatch(.pcStyleEdited(property: "background", value: $0)) }
-                        )
-                        InspectorCssFieldRow(
-                            label: "Radius",
-                            property: "border-radius",
-                            value: node.activeStyles["border-radius"] ?? "",
-                            placeholder: "0px",
-                            onCommit: { dispatch(.pcStyleEdited(property: "border-radius", value: $0)) }
-                        )
-                        InspectorCssFieldRow(
-                            label: "Opacity",
-                            property: "opacity",
-                            value: node.activeStyles["opacity"] ?? "",
-                            placeholder: "1",
-                            onCommit: { dispatch(.pcStyleEdited(property: "opacity", value: $0)) }
-                        )
-                    }
-
-                    KitDivider()
-
-                    // Typography section
-                    InspectorSectionBox(title: "TYPOGRAPHY") {
-                        InspectorCssFieldRow(
-                            label: "Size",
-                            property: "font-size",
-                            value: node.activeStyles["font-size"] ?? "",
-                            placeholder: "14px",
-                            onCommit: { dispatch(.pcStyleEdited(property: "font-size", value: $0)) }
-                        )
-                        InspectorCssFieldRow(
-                            label: "Weight",
-                            property: "font-weight",
-                            value: node.activeStyles["font-weight"] ?? "",
-                            placeholder: "400",
-                            onCommit: { dispatch(.pcStyleEdited(property: "font-weight", value: $0)) }
-                        )
-                        InspectorCssFieldRow(
-                            label: "Color",
-                            property: "color",
-                            value: node.activeStyles["color"] ?? "",
-                            placeholder: "inherit",
-                            showSwatch: true,
-                            onCommit: { dispatch(.pcStyleEdited(property: "color", value: $0)) }
-                        )
-                    }
-
-                    if !node.activeStyles.isEmpty {
-                        KitDivider()
-                        InspectorSectionBox(title: "COMPUTED STYLES (\(node.activeStyles.count))") {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(node.activeStyles.keys.sorted(), id: \.self) { prop in
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        Text(prop)
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(ThemeTokens.accent)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 4)
-                                        Text(node.activeStyles[prop] ?? "")
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(ThemeTokens.inkSecondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                    }
-                                    .padding(.vertical, 2)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(12)
+                PaperclipNodeInspector(node: node, activePcPath: state.activePcPath, dispatch: dispatch)
             }
         } else if let eid = state.selection.entityId {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(eid)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundColor(ThemeTokens.inkPrimary)
-                    .lineLimit(2)
-                Text("Fetching live styles from dotwork-server…")
-                    .font(.system(size: 11))
-                    .foregroundColor(ThemeTokens.inkMuted)
-                Spacer()
+            KitSection(
+                title: { SectionTitle(text: "SELECTION") },
+                actions: { EmptyView() }
+            ) {
+                KitText(role: .mono, tone: .primary, weight: .semibold) {
+                    Text(eid)
+                        .lineLimit(2)
+                }
+                KitText(role: .small, tone: .muted) {
+                    Text("Fetching live styles from dotwork-server…")
+                }
             }
-            .padding(12)
         } else {
-            VStack {
-                KitEmptyState(
-                    icon: {
-                        Image(systemName: "cursorarrow.click.2")
-                            .font(.system(size: 15))
-                            .foregroundColor(ThemeTokens.inkMuted)
-                    },
-                    title: {
+            KitEmptyState(
+                icon: { KitGlyph(systemName: "cursorarrow.click.2", scale: .md) },
+                title: {
+                    KitText(role: .body, tone: .primary, weight: .semibold) {
                         Text("No Layer Selected")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(ThemeTokens.inkPrimary)
-                    },
-                    caption: {
+                    }
+                },
+                caption: {
+                    KitText(role: .caption, tone: .muted) {
                         Text("Click any element on the canvas or choose a layer in the sidebar to inspect and edit live CSS.")
-                            .font(.system(size: 11))
-                            .foregroundColor(ThemeTokens.inkMuted)
-                            .multilineTextAlignment(.leading)
-                    },
-                    action: { EmptyView() }
-                )
-                Spacer()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var brushworkInspectorBody: some View {
-        if let eid = state.selection.entityId {
-            let params = state.inspectedParams
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text(eid)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(ThemeTokens.inkPrimary)
-                        Spacer()
-                        Button("Reset") {
-                            dispatch(.resetEntityParams(entityId: eid))
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(ThemeTokens.accent)
                     }
-
-                    InspectorSliderRow(
-                        label: "Scale",
-                        value: params.scale,
-                        range: 0.25...2.5,
-                        format: "%.2fx",
-                        onScrub: { nextVal in
-                            var next = params
-                            next.scale = nextVal
-                            dispatch(.paramScrubbed(entityId: eid, params: next))
-                        },
-                        onCommit: { dispatch(.paramScrubEnded(entityId: eid)) }
-                    )
-
-                    InspectorSliderRow(
-                        label: "Opacity",
-                        value: params.alpha,
-                        range: 0.0...1.5,
-                        format: "%.2f",
-                        onScrub: { nextVal in
-                            var next = params
-                            next.alpha = nextVal
-                            dispatch(.paramScrubbed(entityId: eid, params: next))
-                        },
-                        onCommit: { dispatch(.paramScrubEnded(entityId: eid)) }
-                    )
-
-                    InspectorSliderRow(
-                        label: "Offset X",
-                        value: params.offsetX,
-                        range: -0.5...0.5,
-                        format: "%+.2f",
-                        onScrub: { nextVal in
-                            var next = params
-                            next.offsetX = nextVal
-                            dispatch(.paramScrubbed(entityId: eid, params: next))
-                        },
-                        onCommit: { dispatch(.paramScrubEnded(entityId: eid)) }
-                    )
-
-                    InspectorSliderRow(
-                        label: "Offset Y",
-                        value: params.offsetY,
-                        range: -0.5...0.5,
-                        format: "%+.2f",
-                        onScrub: { nextVal in
-                            var next = params
-                            next.offsetY = nextVal
-                            dispatch(.paramScrubbed(entityId: eid, params: next))
-                        },
-                        onCommit: { dispatch(.paramScrubEnded(entityId: eid)) }
-                    )
-
-                    if state.activeEditId != nil {
-                        HStack(spacing: 8) {
-                            Button("Cancel (Esc)") {
-                                dispatch(.escapePressed)
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(ThemeTokens.danger)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(ThemeTokens.dangerSoft)
-                            .cornerRadius(5)
-
-                            Button("Commit") {
-                                dispatch(.paramScrubEnded(entityId: eid))
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(ThemeTokens.inkOnSolid)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(ThemeTokens.accent)
-                            .cornerRadius(5)
-                        }
-                    }
-                }
-                .padding(12)
-            }
-        } else {
-            VStack {
-                KitEmptyState(
-                    icon: {
-                        Image(systemName: "paintbrush.pointed")
-                            .font(.system(size: 15))
-                            .foregroundColor(ThemeTokens.motion)
-                    },
-                    title: {
-                        Text("No Brushwork Entity Selected")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(ThemeTokens.inkPrimary)
-                    },
-                    caption: {
-                        Text("Click seagull, sailboat, or sky on the Metal stage, or pick an entity from Layers.")
-                            .font(.system(size: 11))
-                            .foregroundColor(ThemeTokens.inkMuted)
-                    },
-                    action: { EmptyView() }
-                )
-                Spacer()
-            }
-        }
-    }
-}
-
-// MARK: - Inspector Sub-Controls
-
-private struct InspectorSectionBox<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .tracking(0.8)
-                .foregroundColor(ThemeTokens.inkMuted)
-            content()
-        }
-    }
-}
-
-private struct InspectorSegmentedRow: View {
-    let label: String
-    let options: [String]
-    let selected: String
-    let onSelect: (String) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(ThemeTokens.inkSecondary)
-            HStack(spacing: 2) {
-                ForEach(options, id: \.self) { opt in
-                    let isSel = selected.lowercased() == opt
-                    Button(opt) {
-                        onSelect(opt)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10, weight: isSel ? .semibold : .regular))
-                    .foregroundColor(isSel ? ThemeTokens.inkPrimary : ThemeTokens.inkMuted)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-                    .background(isSel ? ThemeTokens.accentSoft : Color.clear)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .stroke(isSel ? ThemeTokens.accentBorder : Color.clear, lineWidth: 1)
-                    )
-                    .cornerRadius(4)
-                }
-            }
-            .padding(2)
-            .background(ThemeTokens.bgWell)
-            .cornerRadius(6)
-        }
-    }
-}
-
-private struct InspectorCssFieldRow: View {
-    let label: String
-    let property: String
-    let value: String
-    let placeholder: String
-    var showSwatch: Bool = false
-    let onCommit: (String) -> Void
-
-    @State private var draft: String = ""
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(ThemeTokens.inkSecondary)
-                .frame(width: ThemeTokens.fieldLabelW, alignment: .leading)
-
-            HStack(spacing: 5) {
-                if showSwatch {
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(Self.parseSwatchColor(draft.isEmpty ? value : draft) ?? ThemeTokens.bgWellHover)
-                        .frame(width: 12, height: 12)
-                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(ThemeTokens.borderStrong, lineWidth: 1))
-                }
-                TextField(placeholder, text: $draft, onCommit: {
-                    let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        onCommit(trimmed)
-                    }
-                })
-                .textFieldStyle(.plain)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(ThemeTokens.inkPrimary)
-            }
-            .padding(.horizontal, 7)
-            .frame(height: ThemeTokens.controlSm)
-            .background(ThemeTokens.bgWell)
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(ThemeTokens.border, lineWidth: 1))
-            .cornerRadius(5)
-        }
-        .onAppear { draft = value }
-        .onChange(of: value) { _, newValue in
-            draft = newValue
-        }
-    }
-
-    private static func parseSwatchColor(_ raw: String) -> Color? {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard s.hasPrefix("#") else { return nil }
-        let hex = String(s.dropFirst())
-        var rgb: UInt64 = 0
-        guard Scanner(string: hex).scanHexInt64(&rgb) else { return nil }
-        if hex.count == 6 {
-            return Color(
-                red: Double((rgb >> 16) & 0xff) / 255.0,
-                green: Double((rgb >> 8) & 0xff) / 255.0,
-                blue: Double(rgb & 0xff) / 255.0
+                },
+                action: { EmptyView() }
             )
         }
-        if hex.count == 3 {
-            let r = (rgb >> 8) & 0xf
-            let g = (rgb >> 4) & 0xf
-            let b = rgb & 0xf
-            return Color(red: Double(r) / 15.0, green: Double(g) / 15.0, blue: Double(b) / 15.0)
-        }
-        return nil
     }
 }
 
-private struct InspectorCssCompactField: View {
-    let label: String
-    let value: String
-    let placeholder: String
-    let onCommit: (String) -> Void
+// MARK: - Brushwork Entity Inspector
 
-    @State private var draft: String = ""
+private struct BrushworkInspectorBody: View {
+    let state: NativeStudioState
+    let dispatch: @MainActor (NativeStudioEvent) -> Void
 
     var body: some View {
-        HStack(spacing: 5) {
-            Text(label)
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundColor(ThemeTokens.inkMuted)
-            TextField(placeholder, text: $draft, onCommit: {
-                let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    onCommit(trimmed)
+        if let eid = state.selection.entityId {
+            let params = state.inspectedParams
+            let provenance: KitFieldRowProvenance = state.committedParamsByEntity[eid] != nil ? .overridden : .default
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    KitSection(
+                        title: { SectionTitle(text: "ENTITY") },
+                        actions: {
+                            Button {
+                                dispatch(.resetEntityParams(entityId: eid))
+                            } label: {
+                                KitButton(tone: .ghost, size: .xs, icon: { EmptyView() }) {
+                                    Text("Reset")
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Reset \(eid) parameters")
+                        }
+                    ) {
+                        KitText(role: .caption, tone: .primary, weight: .semibold) {
+                            Text(eid)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    KitSection(
+                        title: { SectionTitle(text: "TRANSFORM") },
+                        actions: { EmptyView() }
+                    ) {
+                        ParamSliderRow(
+                            label: "Scale",
+                            value: params.scale,
+                            range: 0.25...2.5,
+                            format: "%.2fx",
+                            provenance: provenance,
+                            onScrub: { nextVal in
+                                var next = params
+                                next.scale = nextVal
+                                dispatch(.paramScrubbed(entityId: eid, params: next))
+                            },
+                            onCommit: { dispatch(.paramScrubEnded(entityId: eid)) }
+                        )
+
+                        ParamSliderRow(
+                            label: "Opacity",
+                            value: params.alpha,
+                            range: 0.0...1.5,
+                            format: "%.2f",
+                            provenance: provenance,
+                            onScrub: { nextVal in
+                                var next = params
+                                next.alpha = nextVal
+                                dispatch(.paramScrubbed(entityId: eid, params: next))
+                            },
+                            onCommit: { dispatch(.paramScrubEnded(entityId: eid)) }
+                        )
+
+                        ParamSliderRow(
+                            label: "Offset X",
+                            value: params.offsetX,
+                            range: -0.5...0.5,
+                            format: "%+.2f",
+                            provenance: provenance,
+                            onScrub: { nextVal in
+                                var next = params
+                                next.offsetX = nextVal
+                                dispatch(.paramScrubbed(entityId: eid, params: next))
+                            },
+                            onCommit: { dispatch(.paramScrubEnded(entityId: eid)) }
+                        )
+
+                        ParamSliderRow(
+                            label: "Offset Y",
+                            value: params.offsetY,
+                            range: -0.5...0.5,
+                            format: "%+.2f",
+                            provenance: provenance,
+                            onScrub: { nextVal in
+                                var next = params
+                                next.offsetY = nextVal
+                                dispatch(.paramScrubbed(entityId: eid, params: next))
+                            },
+                            onCommit: { dispatch(.paramScrubEnded(entityId: eid)) }
+                        )
+                    }
+
+                    if state.activeEditId != nil {
+                        KitSection(
+                            title: { SectionTitle(text: "LIVE EDIT") },
+                            actions: {
+                                Button {
+                                    dispatch(.escapePressed)
+                                } label: {
+                                    KitButton(tone: .danger, size: .xs, icon: { EmptyView() }) {
+                                        Text("Cancel (Esc)")
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Cancel live edit")
+
+                                Button {
+                                    dispatch(.paramScrubEnded(entityId: eid))
+                                } label: {
+                                    KitButton(tone: .accent, size: .xs, icon: { EmptyView() }) {
+                                        Text("Commit")
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Commit live edit")
+                            }
+                        ) {
+                            EmptyView()
+                        }
+                    }
                 }
-            })
-            .textFieldStyle(.plain)
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundColor(ThemeTokens.inkPrimary)
-        }
-        .padding(.horizontal, 7)
-        .frame(height: ThemeTokens.controlSm)
-        .background(ThemeTokens.bgWell)
-        .overlay(RoundedRectangle(cornerRadius: 5).stroke(ThemeTokens.border, lineWidth: 1))
-        .cornerRadius(5)
-        .onAppear { draft = value }
-        .onChange(of: value) { _, newValue in
-            draft = newValue
+            }
+        } else {
+            KitEmptyState(
+                icon: { KitGlyph(systemName: "paintbrush.pointed", scale: .md) },
+                title: {
+                    KitText(role: .body, tone: .primary, weight: .semibold) {
+                        Text("No Brushwork Entity Selected")
+                    }
+                },
+                caption: {
+                    KitText(role: .caption, tone: .muted) {
+                        Text("Click seagull, sailboat, or sky on the Metal stage, or pick an entity from Layers.")
+                    }
+                },
+                action: { EmptyView() }
+            )
         }
     }
 }
 
-private struct InspectorSliderRow: View {
+private struct ParamSliderRow: View {
     let label: String
     let value: Float
     let range: ClosedRange<Float>
     let format: String
+    let provenance: KitFieldRowProvenance
     let onScrub: (Float) -> Void
     let onCommit: () -> Void
+    @Environment(\.themeValues) private var theme
+
+    private var readout: String {
+        String(format: format, value)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(label)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(ThemeTokens.inkSecondary)
-                Spacer()
-                Text(String(format: format, value))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(ThemeTokens.inkPrimary)
-            }
+        KitFieldRow(provenance: provenance, label: { Text(label) }) {
             Slider(
                 value: Binding(
                     get: { Double(value) },
@@ -1248,29 +1233,589 @@ private struct InspectorSliderRow: View {
                     }
                 }
             )
-            .tint(ThemeTokens.accent)
+            .tint(theme.accent)
+            .accessibilityLabel(label)
+            .accessibilityValue(readout)
+
+            KitText(role: .mono, tone: .secondary) {
+                Text(readout)
+            }
+            .accessibilityHidden(true)
         }
     }
 }
 
-// MARK: - Pure Spotlight QuickFind Overlay (`UI = f(state)`)
+// MARK: - Inspector Field Controls (`KitFieldRow` + `KitInput` / `KitSegmentBar` / `KitBoxModel` / `KitColorField`)
 
-private struct DesignerQuickFindOverlay: View {
+private struct InspectorStyleField: View {
+    let label: String
+    let value: String
+    let placeholder: String
+    let provenance: KitFieldRowProvenance
+    var isColor: Bool = false
+    let onCommit: @MainActor (String) -> Void
+
+    var body: some View {
+        KitFieldRow(provenance: provenance, label: { Text(label) }) {
+            if isColor {
+                StyleColorInput(label: label, value: value, placeholder: placeholder, onCommit: onCommit)
+            } else {
+                StyleValueInput(label: label, value: value, placeholder: placeholder, onCommit: onCommit)
+            }
+        }
+    }
+}
+
+/// Editable CSS value hosted in the compiled `KitInput` (focus drives the Kit `focused` state; Return commits).
+struct StyleValueInput<Leading: View>: View {
+    let label: String
+    let value: String
+    let placeholder: String
+    let onCommit: @MainActor (String) -> Void
+    private let leading: () -> Leading
+
+    @State private var draft: String = ""
+    @FocusState private var focused: Bool
+
+    init(
+        label: String,
+        value: String,
+        placeholder: String,
+        onCommit: @escaping @MainActor (String) -> Void,
+        @ViewBuilder leading: @escaping () -> Leading
+    ) {
+        self.label = label
+        self.value = value
+        self.placeholder = placeholder
+        self.onCommit = onCommit
+        self.leading = leading
+    }
+
+    var body: some View {
+        KitInput(
+            state: focused ? .focused : .idle,
+            leading: leading,
+            trailing: { EmptyView() }
+        ) {
+            TextField(placeholder, text: $draft)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onSubmit {
+                    commit()
+                }
+                .accessibilityLabel(label)
+        }
+        .onAppear { draft = value }
+        .onChange(of: value) { newValue in
+            draft = newValue
+        }
+    }
+
+    private func commit() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            onCommit(trimmed)
+        }
+    }
+}
+
+extension StyleValueInput where Leading == EmptyView {
+    init(
+        label: String,
+        value: String,
+        placeholder: String,
+        onCommit: @escaping @MainActor (String) -> Void
+    ) {
+        self.init(label: label, value: value, placeholder: placeholder, onCommit: onCommit) {
+            EmptyView()
+        }
+    }
+}
+
+/// CSS color value: editable `KitInput` whose leading `KitSwatch` opens a live `KitColorField` editor.
+struct StyleColorInput: View {
+    let label: String
+    let value: String
+    let placeholder: String
+    let onCommit: @MainActor (String) -> Void
+
+    @State private var pickerOpen = false
+
+    var body: some View {
+        StyleValueInput(label: label, value: value, placeholder: placeholder, onCommit: onCommit) {
+            Button {
+                pickerOpen.toggle()
+            } label: {
+                ColorValueSwatch(value: value)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Edit \(label) color")
+            .accessibilityLabel("Edit \(label) color")
+            .popover(isPresented: $pickerOpen, arrowEdge: .leading) {
+                ColorEditorSidecar(
+                    title: label,
+                    initialValue: value,
+                    onCommit: onCommit,
+                    onClose: { pickerOpen = false }
+                )
+            }
+        }
+    }
+}
+
+/// Compiled `KitSwatch` filled with the live CSS value (falls back to the Kit `panel` tone when not a hex color).
+private struct ColorValueSwatch: View {
+    let value: String
+
+    var body: some View {
+        if let parsed = HSBA.parse(value) {
+            KitSwatch(overrides: KitSwatchOverrides(
+                root: PaperclipPartOverride(style: PaperclipStylePatch(background: parsed.color))
+            ))
+        } else {
+            KitSwatch(tone: .panel)
+        }
+    }
+}
+
+/// Functional color editor: compiled `KitSidecar` + `KitColorField`. Dragging the spectrum sets
+/// saturation/brightness, the hue rail sets hue, the alpha rail sets opacity; each gesture commits a
+/// CSS hex value through `onCommit` (same `pcStyleEdited` path as the text field). Hex entry commits on Return.
+private struct ColorEditorSidecar: View {
+    let title: String
+    let onCommit: @MainActor (String) -> Void
+    let onClose: @MainActor () -> Void
+
+    @State private var hsba: HSBA
+    @State private var hexDraft: String
+    @State private var dragRegion: ColorFieldRegion?
+    @FocusState private var hexFocused: Bool
+    @Environment(\.themeValues) private var theme
+
+    init(
+        title: String,
+        initialValue: String,
+        onCommit: @escaping @MainActor (String) -> Void,
+        onClose: @escaping @MainActor () -> Void
+    ) {
+        self.title = title
+        self.onCommit = onCommit
+        self.onClose = onClose
+        let parsed = HSBA.parse(initialValue)
+        _hsba = State(initialValue: parsed ?? .white)
+        _hexDraft = State(initialValue: parsed?.hexString ?? initialValue)
+    }
+
+    var body: some View {
+        KitSidecar(
+            title: {
+                KitText(role: .caption, tone: .primary, weight: .semibold) {
+                    Text(title)
+                }
+            },
+            close: {
+                ChromeIconButton(systemImage: "xmark", label: "Close \(title) color editor", size: .xs) {
+                    onClose()
+                }
+            },
+            footer: { EmptyView() }
+        ) {
+            KitColorField()
+                .overlay(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .gesture(fieldDrag(in: proxy.size))
+                    }
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(title) color")
+                .accessibilityValue(hsba.hexString)
+                .accessibilityHint("Drag the spectrum for saturation and brightness, the hue rail for hue, or the alpha rail for opacity. Swipe up or down to adjust hue.")
+                .accessibilityAdjustableAction { direction in
+                    adjustHue(direction)
+                }
+
+            KitFieldRow(provenance: .local, label: { Text("Hex") }) {
+                KitInput(
+                    state: hexFocused ? .focused : .idle,
+                    leading: {
+                        KitSwatch(overrides: KitSwatchOverrides(
+                            root: PaperclipPartOverride(style: PaperclipStylePatch(background: hsba.color))
+                        ))
+                        .accessibilityHidden(true)
+                    },
+                    trailing: {
+                        KitText(role: .mono, tone: .muted) {
+                            Text("\(Int((hsba.a * 100).rounded()))%")
+                        }
+                        .accessibilityLabel("Opacity \(Int((hsba.a * 100).rounded())) percent")
+                    }
+                ) {
+                    TextField("#rrggbb", text: $hexDraft)
+                        .textFieldStyle(.plain)
+                        .focused($hexFocused)
+                        .onSubmit {
+                            submitHex()
+                        }
+                        .accessibilityLabel("\(title) hex value")
+                }
+            }
+        }
+    }
+
+    private func fieldDrag(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { drag in
+                let region = dragRegion
+                    ?? KitColorFieldGeometry.region(atY: drag.startLocation.y, height: size.height, gap: theme.space4)
+                dragRegion = region
+                apply(region, at: drag.location, in: size)
+            }
+            .onEnded { drag in
+                let region = dragRegion
+                    ?? KitColorFieldGeometry.region(atY: drag.startLocation.y, height: size.height, gap: theme.space4)
+                apply(region, at: drag.location, in: size)
+                dragRegion = nil
+                onCommit(hsba.hexString)
+            }
+    }
+
+    private func apply(_ region: ColorFieldRegion, at point: CGPoint, in size: CGSize) {
+        let x = Self.unit(point.x / max(size.width, 1))
+        switch region {
+        case .spectrum:
+            let spectrumHeight = KitColorFieldGeometry.spectrum
+                * KitColorFieldGeometry.scale(height: size.height, gap: theme.space4)
+            hsba.s = x
+            hsba.b = 1 - Self.unit(point.y / max(spectrumHeight, 1))
+        case .hue:
+            hsba.h = x
+        case .alpha:
+            hsba.a = x
+        }
+        hexDraft = hsba.hexString
+    }
+
+    private func adjustHue(_ direction: AccessibilityAdjustmentDirection) {
+        let step = 1.0 / 36.0
+        switch direction {
+        case .increment:
+            hsba.h = (hsba.h + step).truncatingRemainder(dividingBy: 1)
+        case .decrement:
+            hsba.h = (hsba.h - step + 1).truncatingRemainder(dividingBy: 1)
+        @unknown default:
+            return
+        }
+        hexDraft = hsba.hexString
+        onCommit(hsba.hexString)
+    }
+
+    private func submitHex() {
+        guard let parsed = HSBA.parse(hexDraft) else { return }
+        hsba = parsed
+        hexDraft = parsed.hexString
+        onCommit(parsed.hexString)
+    }
+
+    private static func unit(_ v: CGFloat) -> Double {
+        Double(min(max(v, 0), 1))
+    }
+}
+
+private enum ColorFieldRegion {
+    case spectrum
+    case hue
+    case alpha
+}
+
+/// Part geometry declared by `KitColorField` in `kit-inputs.pc` (126px spectrum, 10px hue / alpha rails,
+/// `kt.space4` column gap). Only used to route a drag to the part under the pointer; scaled to the measured
+/// field height so it follows the compiled layout.
+private enum KitColorFieldGeometry {
+    static let spectrum: CGFloat = 126
+    static let rail: CGFloat = 10
+
+    static func scale(height: CGFloat, gap: CGFloat) -> CGFloat {
+        let natural = spectrum + rail * 2 + gap * 2
+        return height > 0 ? height / natural : 1
+    }
+
+    static func region(atY y: CGFloat, height: CGFloat, gap: CGFloat) -> ColorFieldRegion {
+        let k = scale(height: height, gap: gap)
+        if y < (spectrum + gap / 2) * k { return .spectrum }
+        if y < (spectrum + gap + rail + gap / 2) * k { return .hue }
+        return .alpha
+    }
+}
+
+/// Pure hue / saturation / brightness / alpha model with CSS hex parsing and formatting.
+private struct HSBA: Equatable {
+    var h: Double
+    var s: Double
+    var b: Double
+    var a: Double
+
+    static let white = HSBA(h: 0, s: 0, b: 1, a: 1)
+
+    var color: Color {
+        Color(hue: h, saturation: s, brightness: b, opacity: a)
+    }
+
+    var hexString: String {
+        let (red, green, blue) = rgb
+        var out = "#" + Self.hexByte(red) + Self.hexByte(green) + Self.hexByte(blue)
+        if a < 0.999 {
+            out += Self.hexByte(a)
+        }
+        return out
+    }
+
+    private var rgb: (Double, Double, Double) {
+        let wrapped = h - h.rounded(.down)
+        let sector = wrapped * 6
+        let index = Int(sector.rounded(.down)) % 6
+        let f = sector - sector.rounded(.down)
+        let p = b * (1 - s)
+        let q = b * (1 - s * f)
+        let t = b * (1 - s * (1 - f))
+        switch index {
+        case 0: return (b, t, p)
+        case 1: return (q, b, p)
+        case 2: return (p, b, t)
+        case 3: return (p, q, b)
+        case 4: return (t, p, b)
+        default: return (b, p, q)
+        }
+    }
+
+    static func parse(_ raw: String) -> HSBA? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("#") else { return nil }
+        var digits = Array(trimmed.dropFirst())
+        guard [3, 4, 6, 8].contains(digits.count), digits.allSatisfy(\.isHexDigit) else { return nil }
+        if digits.count <= 4 {
+            digits = digits.flatMap { [$0, $0] }
+        }
+        var channels: [Double] = []
+        var index = 0
+        while index + 1 < digits.count {
+            guard let byte = UInt8(String(digits[index...(index + 1)]), radix: 16) else { return nil }
+            channels.append(Double(byte) / 255)
+            index += 2
+        }
+        guard channels.count >= 3 else { return nil }
+        return fromRGB(
+            red: channels[0],
+            green: channels[1],
+            blue: channels[2],
+            alpha: channels.count > 3 ? channels[3] : 1
+        )
+    }
+
+    private static func fromRGB(red: Double, green: Double, blue: Double, alpha: Double) -> HSBA {
+        let maxC = max(red, green, blue)
+        let minC = min(red, green, blue)
+        let delta = maxC - minC
+        var hue = 0.0
+        if delta > 0 {
+            if maxC == red {
+                hue = (green - blue) / delta
+            } else if maxC == green {
+                hue = (blue - red) / delta + 2
+            } else {
+                hue = (red - green) / delta + 4
+            }
+            hue /= 6
+            if hue < 0 { hue += 1 }
+        }
+        return HSBA(h: hue, s: maxC > 0 ? delta / maxC : 0, b: maxC, a: alpha)
+    }
+
+    private static func hexByte(_ unit: Double) -> String {
+        let byte = Int((min(max(unit, 0), 1) * 255).rounded())
+        let hex = String(byte, radix: 16)
+        return hex.count == 1 ? "0" + hex : hex
+    }
+}
+
+/// `display` / `flex-direction` choices as a compiled `KitSegmentBar` of `KitSegmentItem`s.
+struct StyleSegmentBar: View {
+    let label: String
+    let options: [String]
+    let selected: String
+    let onSelect: @MainActor (String) -> Void
+
+    var body: some View {
+        KitSegmentBar(full: true) {
+            ForEach(options, id: \.self) { option in
+                SegmentChoice(title: option, active: selected.lowercased() == option, grow: true) {
+                    onSelect(option)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Compiled `KitBoxModel` with every margin / padding side editable. Values come from `NativeBoxSides`
+/// (structured `{ x, y }` maps, explicit side properties, tokens, shorthand — never raw JSON); a side edit
+/// sends one `.setStyles` that rewrites only that side and keeps the authored shape.
+struct InspectorBoxModel: View {
+    let node: PcInspectedNodeSnapshot
+    let dispatch: @MainActor (NativeStudioEvent) -> Void
+
+    private var coreLabel: String {
+        let width = CssPropertyInfo(node: node, property: "width").resolved
+        let height = CssPropertyInfo(node: node, property: "height").resolved
+        return "\(width.isEmpty ? "Auto" : width) × \(height.isEmpty ? "Auto" : height)"
+    }
+
+    var body: some View {
+        let padding = NativeBoxSides.resolve(property: "padding", node: node)
+        let margin = NativeBoxSides.resolve(property: "margin", node: node)
+        KitBoxModel(
+            marginTop: { side(.top, of: margin) },
+            marginLeft: { side(.left, of: margin) },
+            padTop: { side(.top, of: padding) },
+            padLeft: { side(.left, of: padding) },
+            core: {
+                KitText(role: .mono, tone: .muted) {
+                    Text(coreLabel)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            },
+            padRight: { side(.right, of: padding) },
+            padBottom: { side(.bottom, of: padding) },
+            marginRight: { side(.right, of: margin) },
+            marginBottom: { side(.bottom, of: margin) }
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Box model")
+    }
+
+    private func side(_ edge: NativeBoxEdge, of sides: NativeBoxSides) -> some View {
+        let dispatch = dispatch
+        return BoxSideField(
+            label: "\(sides.property.capitalized) \(edge.rawValue)",
+            resting: sides.restingDisplay(edge),
+            authored: sides.display(edge)
+        ) { newValue in
+            guard let expr = NativeBoxSides.parseValue(newValue) else { return }
+            dispatch(.pcAuthoring(.setStyles(sides.assignments(setting: edge, to: expr))))
+        }
+    }
+}
+
+/// One box-model side: compact fixed width, one line. At rest it shows the short resolved scalar
+/// (`12px`); focusing swaps in the authored expression (`theme.spacing04`) for editing. Only Return
+/// commits — losing focus discards the draft.
+private struct BoxSideField: View {
+    let label: String
+    let resting: String
+    let authored: String
+    let onCommit: @MainActor (String) -> Void
+
+    /// Compact side cell width (fits ~4 chars of `kt.fontMono` small); keeps the panel from widening.
+    private static let cellWidth: CGFloat = 32
+
+    @State private var draft: String = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("0", text: $draft)
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.center)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(width: Self.cellWidth)
+            .focused($focused)
+            .onSubmit {
+                commit()
+                focused = false
+            }
+            .help(authored == resting || authored.isEmpty ? label : "\(label): \(authored) = \(resting)")
+            .accessibilityLabel(label)
+            .accessibilityValue(authored == resting || authored.isEmpty ? resting : "\(authored), \(resting)")
+            .onAppear { draft = resting }
+            .onChange(of: focused) { isFocused in
+                draft = isFocused ? authored : resting
+            }
+            .onChange(of: resting) { newValue in
+                if !focused { draft = newValue }
+            }
+    }
+
+    private func commit() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != authored else { return }
+        onCommit(trimmed)
+    }
+}
+
+
+// MARK: - Quick Find (`StudioWorkspace.overlays` slot · `KitModal`)
+
+private struct DesignerQuickFindModal: View {
     let state: NativeStudioState
     let dispatch: @MainActor (NativeStudioEvent) -> Void
 
+    @FocusState private var queryFocused: Bool
+    @Environment(\.themeValues) private var theme
+
+    private var resultSummary: String {
+        let count = state.quickFindResults.count
+        return count == 1 ? "1 result" : "\(count) results"
+    }
+
     var body: some View {
         ZStack {
-            ThemeTokens.bgBackdrop
+            theme.bgBackdrop
                 .ignoresSafeArea()
                 .onTapGesture {
                     dispatch(.escapePressed)
                 }
+                .accessibilityLabel("Dismiss Quick Find")
+                .accessibilityAddTraits(.isButton)
 
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(ThemeTokens.accent)
+            KitModal(
+                size: .md,
+                title: {
+                    KitText(role: .body, tone: .primary, weight: .semibold) {
+                        Text("Quick Find")
+                    }
+                },
+                close: {
+                    ChromeIconButton(systemImage: "xmark", label: "Close Quick Find", size: .xs) {
+                        dispatch(.escapePressed)
+                    }
+                },
+                footerLeft: {
+                    KitText(role: .small, tone: .muted) {
+                        Text(resultSummary)
+                    }
+                },
+                footerRight: {
+                    Button {
+                        dispatch(.escapePressed)
+                    } label: {
+                        KitKbd {
+                            Text("Esc")
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close Quick Find")
+                }
+            ) {
+                KitInput(
+                    state: queryFocused ? .focused : .idle,
+                    leading: { KitGlyph(systemName: "magnifyingglass") },
+                    trailing: { EmptyView() }
+                ) {
                     TextField(
                         "Jump to .pc file, component, scene, or command…",
                         text: Binding(
@@ -1279,60 +1824,62 @@ private struct DesignerQuickFindOverlay: View {
                         )
                     )
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .foregroundColor(ThemeTokens.inkPrimary)
-
-                    Button {
-                        dispatch(.escapePressed)
-                    } label: {
-                        StudioKbdPill(keys: "Esc")
-                    }
-                    .buttonStyle(.plain)
+                    .focused($queryFocused)
+                    .accessibilityLabel("Quick Find")
                 }
-                .padding(12)
-
-                KitDivider()
 
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: theme.space1) {
                         ForEach(state.quickFindResults) { hit in
-                            Button {
+                            QuickFindResultRow(hit: hit) {
                                 dispatch(.executeQuickFindEntry(hit.id))
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(hit.name)
-                                            .font(.system(size: 12, weight: .medium))
-                                            .foregroundColor(ThemeTokens.inkPrimary)
-                                        Text(hit.path)
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(ThemeTokens.inkMuted)
-                                    }
-                                    Spacer()
-                                    if let bucket = hit.matchedBucketLabel {
-                                        StudioBadgePill(label: bucket, tone: .prop)
-                                    }
-                                    if let sub = hit.subtitle {
-                                        StudioBadgePill(label: sub, tone: .neutral)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(ThemeTokens.bgWell)
-                                .cornerRadius(6)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
-                    .padding(8)
                 }
                 .frame(maxHeight: 300)
             }
-            .frame(width: 480)
-            .background(ThemeTokens.bgPanel)
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(ThemeTokens.borderStrong, lineWidth: 1))
-            .cornerRadius(12)
-            .shadow(color: ThemeTokens.shadowOverlay, radius: 24, y: 12)
+            .accessibilityAddTraits(.isModal)
         }
+    }
+}
+
+private struct QuickFindResultRow: View {
+    let hit: NativeQuickFindEntry
+    let onExecute: @MainActor () -> Void
+
+    var body: some View {
+        Button {
+            onExecute()
+        } label: {
+            KitMenuItem(
+                icon: { EmptyView() },
+                label: {
+                    Text(hit.name)
+                        .lineLimit(1)
+                },
+                trailing: {
+                    KitText(role: .mono, tone: .faint) {
+                        Text(hit.path)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                    if let bucket = hit.matchedBucketLabel {
+                        KitBadge(tone: .prop, icon: { EmptyView() }) {
+                            Text(bucket)
+                        }
+                    }
+                    if let subtitle = hit.subtitle {
+                        KitBadge(icon: { EmptyView() }) {
+                            Text(subtitle)
+                        }
+                    }
+                }
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(hit.name)
+        .accessibilityHint(hit.path)
     }
 }

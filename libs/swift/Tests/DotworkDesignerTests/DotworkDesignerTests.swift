@@ -642,10 +642,10 @@ struct DotworkDesignerTests {
         #expect(connectedState.serverStatus == .connected(sessionId: "sess-42", serverURL: serverURL, rev: 7))
         #expect(connectedState.documentTitle == "Mothership UI")
         #expect(connectedState.studioEmbedURL?.absoluteString.contains("/api/dotwork/sessions/sess-42/surface/next/v1-shell.pc") == true)
-        #expect(connEffects == [
-            .refreshServerPcFiles(sessionId: "sess-42"),
-            .refreshServerPcTree(sessionId: "sess-42", entry: "next/v1-shell.pc"),
-        ])
+        // Rust workspace owns refresh fences: files + tree loads carry request ids.
+        #expect(connectedState.workspace.sessionId == "sess-42")
+        #expect(connEffects.contains { if case .loadServerPcFiles(_, "sess-42") = $0 { return true }; return false })
+        #expect(connEffects.contains { if case .loadServerPcTree(_, "sess-42", _) = $0 { return true }; return false })
 
         // 4. Server pc-tree arrives -> activeLayerIds automatically switches to live Paperclip tree nodes!
         let pcTree = PcLayerTreeSnapshot(
@@ -673,7 +673,12 @@ struct DotworkDesignerTests {
 
         // 4b. Selecting a Paperclip layer requests live CSS inspection; editing a style optimistically updates & emits mutateServerPcStyle!
         let (selState, selEffects) = reduceNativeStudio(state: state, event: .layerSelected(entityId: "HeroCard", mode: "replace"))
-        #expect(selEffects.contains(.inspectServerPcNode(sessionId: "sess-42", path: "next/v1-shell.pc", virtId: "HeroCard")))
+        #expect(selEffects.contains {
+            if case .loadServerPcInspection(let req) = $0 {
+                return req.sessionId == "sess-42" && req.entry == "next/v1-shell.pc" && req.virtId == "HeroCard"
+            }
+            return false
+        })
 
         let inspected = PcInspectedNodeSnapshot(
             virtId: "HeroCard",
@@ -687,17 +692,35 @@ struct DotworkDesignerTests {
         let (inspState, _) = reduceNativeStudio(state: selState, event: .serverInspectedNodeSynced(inspected))
         let (editedState, editEffects) = reduceNativeStudio(state: inspState, event: .pcStyleEdited(property: "padding", value: "24px"))
         #expect(editedState.inspectedNode?.activeStyles["padding"] == "24px")
-        #expect(editEffects == [.mutateServerPcStyle(
-            sessionId: "sess-42",
-            path: "next/v1-shell.pc",
-            elementId: "src-hero",
-            property: "padding",
-            value: "24px"
+        // Typed, valid pc.mutate (setElementStyleDecl + measurement Expr) fenced by the Rust request id.
+        let mutate = editEffects.compactMap { eff -> NativePcMutationCommand? in
+            if case .mutateServerPc(let cmd) = eff { return cmd }
+            return nil
+        }
+        #expect(mutate.count == 1)
+        #expect(mutate.first?.isStyleEdit == true)
+        #expect(mutate.first?.request.path == "next/v1-shell.pc")
+        #expect(mutate.first?.request.ops == [.setElementStyleDecl(
+            elementId: "src-hero", variantCombo: [], property: "padding", value: .measurement(value: 24, unit: "px")
         )])
+        #expect(editedState.workspace.pendingStyleEdits.count == 1)
 
-        // 5. Server WebSocket invalidation ("pc_updated") triggers declarative refreshServerPcTree effect
+        // 4c. Server rejection rolls the optimistic value back and surfaces feedback.
+        if let cmd = mutate.first {
+            let (rolledBack, _) = reduceNativeStudio(state: editedState, event: .serverPcMutationFailed(cmd, message: "boom"))
+            #expect(rolledBack.inspectedNode?.activeStyles["padding"] == "12px")
+            #expect(rolledBack.pcAuthoringFeedback?.error == .serverRejected("boom"))
+        }
+
+        // 5. Server WebSocket invalidation ("pc_updated") triggers a fenced tree refresh
         let (_, wsEffects) = reduceNativeStudio(state: state, event: .serverEventSignaled("pc_updated"))
-        #expect(wsEffects == [.refreshServerPcTree(sessionId: "sess-42", entry: "next/v1-shell.pc")])
+        #expect(wsEffects.contains { if case .loadServerPcTree(_, "sess-42", _) = $0 { return true }; return false })
+        // Streaming previews never invalidate.
+        let (_, streamEffects) = reduceNativeStudio(
+            state: state,
+            event: .serverLiveEvent(DotworkServerEvent(type: "pc_updated", streaming: true))
+        )
+        #expect(streamEffects.isEmpty)
 
         // 6. Native PcSwiftUIStageView renders live pcTree without WebKit
         let _ = PcSwiftUIStageView(

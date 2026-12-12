@@ -73,6 +73,17 @@ char *dotwork_designer_build_exploration_start_request_json(
     const char *options_json_or_null
 );
 
+/**
+ * Seam 2: Pure workspace shell transition (WorkspaceState + WorkspaceEvent ->
+ * WorkspaceTransitionResult JSON `{ state, effects, changed, keyHandled }`).
+ * An empty (non-null) `state_json` uses the default WorkspaceState.
+ * Returns NULL on error (see dotwork_designer_last_error); free with dotwork_designer_string_free.
+ */
+char *dotwork_designer_transition_workspace_json(
+    const char *state_json,
+    const char *event_json
+);
+
 #ifdef __cplusplus
 }
 #endif

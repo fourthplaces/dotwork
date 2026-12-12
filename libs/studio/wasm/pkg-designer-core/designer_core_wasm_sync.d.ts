@@ -21,6 +21,12 @@ export function transitionSelectionJson(state_json: string, event_json: string, 
 
 export function transitionToolJson(state_json: string, event_json: string): string;
 
+/**
+ * Seam 2: pure workspace shell transition. An empty `state_json` uses `WorkspaceState::default()`.
+ * Returns `WorkspaceTransitionResult` JSON (`{ state, effects, changed, keyHandled }`).
+ */
+export function transitionWorkspaceJson(state_json: string, event_json: string): string;
+
 export function validateHitFenceJson(expected_json: string, incoming_json: string): boolean;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -37,6 +43,7 @@ export interface InitOutput {
     readonly transitionKeymapJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly transitionSelectionJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly transitionToolJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly transitionWorkspaceJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly validateHitFenceJson: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

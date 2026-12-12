@@ -4,10 +4,11 @@
 use dotwork_designer_core::{
     decide_escape, format_shortcut_label, search_quick_find, select_active_chat_controls,
     select_build_start_request, transition_edit_session, transition_exploration, transition_keymap,
-    transition_selection, transition_tool, validate_hit_fence, BuildStartRequestOptions,
-    CanvasToolEvent, CanvasToolState, CommandBindingDescriptor, CommandEnv, EditSessionEvent,
-    EditSessionState, EscapeContext, ExplorationUiEvent, ExplorationUiState, HitFence,
-    KeymapTransitionEvent, QuickFindItem, SelectionContext, SelectionEvent, SelectionState,
+    transition_selection, transition_tool, transition_workspace, validate_hit_fence,
+    BuildStartRequestOptions, CanvasToolEvent, CanvasToolState, CommandBindingDescriptor,
+    CommandEnv, EditSessionEvent, EditSessionState, EscapeContext, ExplorationUiEvent,
+    ExplorationUiState, HitFence, KeymapTransitionEvent, QuickFindItem, SelectionContext,
+    SelectionEvent, SelectionState, WorkspaceEvent, WorkspaceState,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
@@ -405,6 +406,40 @@ pub unsafe extern "C" fn dotwork_designer_build_exploration_start_request_json(
     }
 }
 
+/// Seam 2: pure workspace shell transition. An empty (but non-null) `state_json` uses
+/// `WorkspaceState::default()`. Returns `WorkspaceTransitionResult` JSON.
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_designer_transition_workspace_json(
+    state_json: *const c_char,
+    event_json: *const c_char,
+) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        let state_str = read_c_str(state_json, "state_json")?;
+        let event_str = read_c_str(event_json, "event_json")?;
+        let state: WorkspaceState = if state_str.is_empty() {
+            WorkspaceState::default()
+        } else {
+            serde_json::from_str(state_str).map_err(|e| format!("state_json: {e}"))?
+        };
+        let event: WorkspaceEvent =
+            serde_json::from_str(event_str).map_err(|e| format!("event_json: {e}"))?;
+        let out = transition_workspace(&state, event);
+        serde_json::to_string(&out).map_err(|e| format!("encode workspace result: {e}"))
+    }));
+    match res {
+        Ok(Ok(json)) => into_c_string(json),
+        Ok(Err(msg)) => {
+            set_last_error(msg);
+            ptr::null_mut()
+        }
+        Err(payload) => {
+            set_last_error(panic_message(payload));
+            ptr::null_mut()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +472,41 @@ mod tests {
             assert!(res_str.contains("cancelActiveGesture"));
             dotwork_designer_string_free(res_ptr);
             assert!(dotwork_designer_last_error().is_null());
+        }
+    }
+
+    #[test]
+    fn cabi_transition_workspace_defaults_empty_state_and_reports_errors() {
+        unsafe {
+            // Null event pointer -> null + last_error.
+            let empty = CString::new("").unwrap();
+            let out = dotwork_designer_transition_workspace_json(empty.as_ptr(), ptr::null());
+            assert!(out.is_null());
+            let err = CStr::from_ptr(dotwork_designer_last_error()).to_str().unwrap();
+            assert!(err.contains("Null event_json"));
+
+            // Unknown event type -> null + event_json error.
+            let bad_ev = CString::new(r#"{"type":"nope"}"#).unwrap();
+            let out = dotwork_designer_transition_workspace_json(empty.as_ptr(), bad_ev.as_ptr());
+            assert!(out.is_null());
+            let err = CStr::from_ptr(dotwork_designer_last_error()).to_str().unwrap();
+            assert!(err.starts_with("event_json:"));
+
+            // Empty state uses defaults; Mod+= zooms 0.65 -> 0.813 about the (0x0) viewport origin.
+            let ev = CString::new(
+                r#"{"type":"keyDown","event":{"key":"=","code":"Equal","metaKey":true}}"#,
+            )
+            .unwrap();
+            let out = dotwork_designer_transition_workspace_json(empty.as_ptr(), ev.as_ptr());
+            assert!(!out.is_null());
+            let json: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(out).to_str().unwrap()).unwrap();
+            dotwork_designer_string_free(out);
+            assert!(dotwork_designer_last_error().is_null());
+            assert_eq!(json["state"]["stageZoom"], serde_json::json!(0.813));
+            assert_eq!(json["keyHandled"], serde_json::json!(true));
+            assert_eq!(json["changed"], serde_json::json!(true));
+            assert_eq!(json["effects"], serde_json::json!([]));
         }
     }
 }

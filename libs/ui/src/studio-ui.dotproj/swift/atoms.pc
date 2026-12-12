@@ -1,0 +1,389 @@
+target swiftui
+
+import "../pc/tokens.pc" as kt
+
+/**
+ * STUDIO UI KIT · SWIFT · ATOMS
+ *
+ * Native SwiftUI mirror of `../pc/kit-atoms.pc` (Obsidian Slate-Steel). Same public
+ * component names, variant groups/order/defaults, and slot names/order so the
+ * generated Swift API stays source-compatible with `libs/swift/Sources/DotworkDesigner/`.
+ */
+
+// ============================================================================
+// TYPOGRAPHY
+// ============================================================================
+
+public component KitText {
+  variant role = body | micro | small | caption | title | mono
+  variant tone = primary | secondary | muted | faint | accent | prop | motion | warn | live | danger
+  variant weight = regular | medium | semibold
+
+  render VStack root {
+    style {
+      font: { size: kt.textBody, weight: 400 }
+      color: kt.inkPrimary
+    }
+    style variant micro { font: { size: kt.textMicro, weight: 600 } }
+    style variant small { font: { size: kt.textSmall } }
+    style variant caption { font: { size: kt.textCaption } }
+    style variant title { font: { size: kt.textTitle, weight: 600 } }
+    style variant mono { font: { family: kt.fontMono, size: kt.textSmall } }
+
+    style variant secondary { color: kt.inkSecondary }
+    style variant muted { color: kt.inkMuted }
+    style variant faint { color: kt.inkFaint }
+    style variant accent { color: kt.accent }
+    style variant prop { color: kt.prop }
+    style variant motion { color: kt.motion }
+    style variant warn { color: kt.warn }
+    style variant live { color: kt.live }
+    style variant danger { color: kt.danger }
+
+    style variant medium { font: { weight: 500 } }
+    style variant semibold { font: { weight: 600 } }
+
+    slot children
+  }
+}
+
+/**
+ * Compact muted section heading. Micro size/weight live in the base
+ * style (not a variant) so generated Swift applies them directly.
+ */
+public component KitSectionTitle {
+  render HStack root {
+    style {
+      gap: 0
+      color: kt.inkMuted
+      font: { size: kt.textMicro, weight: 600 }
+    }
+    slot children
+  }
+}
+
+// ============================================================================
+// BUTTONS & ICON BUTTONS
+// ============================================================================
+
+public component KitButton {
+  variant tone = subtle | solid | accent | ghost | danger
+  variant size = sm | xs | md | bar
+  variant shape = rounded | pill
+
+  render HStack root {
+    style {
+      gap: kt.space3
+      height: kt.controlSm
+      padding: 0 kt.space5
+      background: kt.bgWell
+      borderRadius: kt.radiusInput
+      cornerShape: squircle
+      borderColor: kt.borderHairline
+      borderWidth: hairline
+      color: kt.inkPrimary
+      font: { size: kt.textCaption, weight: 500 }
+    }
+    style variant solid {
+      background: kt.inkPrimary
+      borderColor: kt.inkPrimary
+      color: kt.inkOnSolid
+      font: { weight: 600 }
+    }
+    style variant accent {
+      background: kt.accentSoft
+      borderColor: kt.accentBorder
+      color: kt.accent
+      font: { weight: 600 }
+    }
+    style variant ghost {
+      background: transparent
+      borderColor: transparent
+      color: kt.inkSecondary
+    }
+    style variant danger {
+      background: kt.dangerSoft
+      borderColor: kt.dangerBorder
+      color: kt.danger
+    }
+    style variant xs {
+      height: kt.controlXs
+      padding: 0 kt.space4
+      borderRadius: kt.radiusSm
+      font: { size: kt.textSmall }
+    }
+    style variant md {
+      height: kt.controlMd
+      padding: 0 kt.space6
+      font: { size: kt.textBody }
+    }
+    style variant bar {
+      height: 28px
+      padding: 0 kt.space5
+      borderRadius: kt.radiusPill
+      font: { size: kt.textCaption }
+    }
+    style variant pill { borderRadius: kt.radiusPill }
+
+    slot icon
+    slot children
+  }
+}
+
+public component KitIconButton {
+  variant tone = ghost | subtle | active | accent | solid
+  variant size = sm | xs | pill
+
+  render ZStack root {
+    style {
+      width: kt.controlSm
+      height: kt.controlSm
+      background: transparent
+      borderRadius: kt.radiusSm
+      cornerShape: squircle
+      borderColor: transparent
+      borderWidth: hairline
+      color: kt.inkMuted
+      fontSize: kt.textCaption
+    }
+    style variant subtle {
+      background: kt.bgWell
+      borderColor: kt.borderHairline
+      color: kt.inkSecondary
+    }
+    style variant active {
+      background: kt.bgWellActive
+      color: kt.inkPrimary
+    }
+    style variant accent {
+      background: kt.accentSoft
+      borderColor: kt.accentBorder
+      color: kt.accent
+    }
+    style variant solid {
+      background: kt.inkPrimary
+      borderColor: kt.inkPrimary
+      color: kt.inkOnSolid
+    }
+    style variant xs {
+      width: kt.controlXs
+      height: kt.controlXs
+      borderRadius: kt.radiusXs
+      fontSize: kt.textSmall
+    }
+    style variant pill {
+      width: 28px
+      height: 28px
+      borderRadius: kt.radiusPill
+    }
+
+    slot children
+  }
+}
+
+// ============================================================================
+// BADGES, KEYCAPS, SWATCH DOTS & REFERENCE PILLS
+// ============================================================================
+
+public component KitBadge {
+  variant tone = neutral | accent | prop | motion | warn | live | danger
+
+  render HStack root {
+    style {
+      gap: kt.space2
+      height: 18px
+      padding: 0 kt.space3
+      background: kt.bgWellHover
+      borderRadius: kt.radiusXs
+      cornerShape: squircle
+      color: kt.inkMuted
+      font: { size: kt.textMicro, weight: 600 }
+    }
+    style variant accent { background: kt.accentSoft; color: kt.accent }
+    style variant prop { background: kt.propSoft; color: kt.prop }
+    style variant motion { background: kt.motionSoft; color: kt.motion }
+    style variant warn { background: kt.warnSoft; color: kt.warn }
+    style variant live { background: kt.liveSoft; color: kt.live }
+    style variant danger { background: kt.dangerSoft; color: kt.danger }
+
+    slot icon
+    slot children
+  }
+}
+
+public component KitKbd {
+  render HStack root {
+    style {
+      height: 18px
+      padding: 0 kt.space2
+      background: kt.bgWell
+      borderRadius: kt.radiusXs
+      cornerShape: squircle
+      borderColor: kt.borderHairline
+      borderWidth: hairline
+      color: kt.inkMuted
+      font: { family: kt.fontMono, size: kt.textMicro }
+    }
+    slot children
+  }
+}
+
+public component KitDot {
+  variant tone = accent | prop | motion | warn | live | danger | muted
+
+  render ZStack root {
+    style {
+      width: 6px
+      height: 6px
+      background: kt.accent
+      borderRadius: kt.radiusPill
+    }
+    style variant prop { background: kt.prop }
+    style variant motion { background: kt.motion }
+    style variant warn { background: kt.warn }
+    style variant live { background: kt.live }
+    style variant danger { background: kt.danger }
+    style variant muted { background: kt.inkFaint }
+  }
+}
+
+public component KitSwatch {
+  variant tone = accent | panel | prop | warn | live | danger | gradient
+
+  render ZStack root {
+    style {
+      width: 13px
+      height: 13px
+      background: kt.accent
+      borderRadius: kt.radiusXs
+      cornerShape: squircle
+      borderColor: kt.borderStrong
+      borderWidth: hairline
+    }
+    style variant panel { background: kt.bgPanel }
+    style variant prop { background: kt.prop }
+    style variant warn { background: kt.warn }
+    style variant live { background: kt.live }
+    style variant danger { background: kt.danger }
+    style variant gradient { background: kt.prop }
+  }
+}
+
+public component KitTokenPill {
+  render HStack root {
+    style {
+      gap: kt.space2
+      height: 20px
+      padding: 0 kt.space3
+      background: kt.accentSoft
+      borderRadius: kt.radiusXs
+      cornerShape: squircle
+      borderColor: kt.accentBorder
+      borderWidth: hairline
+      color: kt.accent
+      font: { size: kt.textSmall, weight: 600 }
+    }
+    slot leading
+    slot name
+    slot value
+  }
+}
+
+// ============================================================================
+// SEGMENTED BAR
+// ============================================================================
+
+public component KitSegmentBar {
+  variant full
+
+  render HStack root {
+    style {
+      gap: kt.space1
+      padding: kt.space1
+      background: kt.bgWell
+      borderRadius: kt.radiusInput
+      cornerShape: squircle
+      borderColor: kt.borderHairline
+      borderWidth: hairline
+    }
+    style variant full {
+      gap: 0
+    }
+    slot children
+  }
+}
+
+public component KitSegmentItem {
+  variant active
+  variant grow
+  variant kind = segment | docTab
+
+  render HStack root {
+    style {
+      gap: kt.space2
+      height: kt.controlXs
+      padding: 0 kt.space4
+      background: transparent
+      borderRadius: kt.radiusXs
+      cornerShape: squircle
+      borderColor: transparent
+      borderWidth: hairline
+      color: kt.inkMuted
+      font: { size: kt.textCaption, weight: 500 }
+    }
+    style variant docTab {
+      height: kt.controlSm
+      padding: 0 kt.space5
+      borderRadius: kt.radiusSm
+    }
+    style variant grow {
+      padding: 0 kt.space2
+    }
+    style variant active {
+      background: kt.bgPanel
+      borderColor: kt.border
+      color: kt.inkPrimary
+      font: { weight: 600 }
+    }
+    slot icon
+    slot children
+  }
+}
+
+// ============================================================================
+// EMPTY STATE
+// ============================================================================
+
+public component KitEmptyState {
+  render VStack root {
+    style {
+      width: 100%
+      padding: kt.space8
+      gap: kt.space4
+    }
+    Spacer
+    ZStack glyph {
+      style {
+        width: kt.controlLg
+        height: kt.controlLg
+        background: kt.bgWell
+        borderRadius: kt.radiusMd
+        cornerShape: squircle
+        borderColor: kt.borderHairline
+        borderWidth: hairline
+        color: kt.inkMuted
+        fontSize: kt.textTitle
+      }
+      slot icon
+    }
+    VStack copy {
+      style {
+        gap: kt.space2
+      }
+      slot title
+      slot caption
+    }
+    slot action
+    Spacer
+  }
+}

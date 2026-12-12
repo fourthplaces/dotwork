@@ -35,6 +35,10 @@ import {
 } from './pcHtmlUpdate.ts';
 import type { LiveCssEnvelope, LiveCssOverlayController } from './pcSelfHostHmr.ts';
 import {
+  createServerInvalidationFence,
+  pcStyleEditCoordinatorFor,
+} from '../app/designerWorkspace.ts';
+import {
   filterDoodleStrokesForDoc,
   type CapturePlan,
   type CapturedFramePayload,
@@ -200,6 +204,8 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   let disposed = false;
   let engineReloadGen = 0;
   let htmlPatchGen = 0;
+  // Portable core decides whether a server event invalidates the document (revision fence).
+  const invalidationFence = createServerInvalidationFence();
 
   const captureCurrentPngAsync = async (): Promise<string | null> => {
     const candidate = deps.findActiveCanvas();
@@ -441,6 +447,8 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       deps.onPresenceChange?.(others);
     },
     onEvent: (ev) => {
+      // Genuine server session id for inspector style-edit orchestration (plain JS, no FFI).
+      pcStyleEditCoordinatorFor(sessionClient).noteSession(ev.sessionId);
       const payload = ev.payload as Record<string, unknown> | undefined;
       if (!payload) return;
 
@@ -596,6 +604,14 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       }
 
       if (ev.eventType === 'pc_updated') {
+        // Streaming partials never bump the preview revision, so they never consume the fence.
+        const invalidationFresh =
+          payload.streaming !== true &&
+          invalidationFence.accept(
+            ev.sessionId,
+            'pc_updated',
+            typeof ev.rev === 'number' ? ev.rev : null,
+          );
         const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
         const activeEntryPath = deps.getState().session.activePcPath ?? activeProj.pcPath;
         const projCaps = activeProj.targetId
@@ -612,7 +628,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             if (changedPath) {
               deps.compiledOutputCache.delete(changedPath);
             }
-            deps.dispatch({ type: 'session/previewRevisionBumped' });
+            if (invalidationFresh) deps.dispatch({ type: 'session/previewRevisionBumped' });
           }
           const liveOverlay = deps.getLiveCssOverlay();
           if (liveOverlay && Array.isArray(payload.liveEnvelopes)) {
@@ -637,7 +653,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           } else {
             deps.compiledOutputCache.clear();
           }
-          deps.dispatch({ type: 'session/previewRevisionBumped' });
+          if (invalidationFresh) deps.dispatch({ type: 'session/previewRevisionBumped' });
           // Note: `stageSessionSyncEngine` owns deduplicated `getPcInterface` fetches on
           // `session/pcTreeUpdated` — avoid issuing a duplicate HTTP GET here.
         }

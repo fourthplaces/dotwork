@@ -916,6 +916,16 @@ export function createHtmlStageHost(
   };
 }
 
+/** Typed Paperclip `Expr::Measurement` wire value (`{ kind: 'measurement', value: { value, unit } }`). */
+function pxExpr(value: number) {
+  return { kind: 'measurement', value: { value, unit: 'px' } } as const;
+}
+
+/**
+ * Translate a completed `Container` / `Text` / `Image` tool gesture into ONE ordered Paperclip
+ * mutation batch inserting a uniquely named element into `context.parentId` (an AST element id)
+ * and styling it with canonical camelCase declarations + typed `Expr` values.
+ */
 function buildHtmlToolGestureOps(
   gesture: CanvasToolGesture,
   context: { targetId: string; parentId: string },
@@ -931,6 +941,7 @@ function buildHtmlToolGestureOps(
   const uid = Math.random().toString(36).slice(2, 7);
 
   if (toolId === 'text') {
+    // `name` doubles as the post-commit lookup key: client ids do not survive the file reparse.
     const id = `text_${uid}`;
     return {
       label: 'Insert Text',
@@ -959,8 +970,8 @@ function buildHtmlToolGestureOps(
         {
           op: 'setElementStyleDecl',
           elementId: id,
-          property: 'font-size',
-          value: { kind: 'str', value: '16px' },
+          property: 'fontSize',
+          value: pxExpr(16),
         },
         {
           op: 'setElementStyleDecl',
@@ -974,7 +985,8 @@ function buildHtmlToolGestureOps(
 
   const id = `${toolId}_${uid}`;
   return {
-    label: toolId === 'image' ? 'Insert Image' : toolId === 'frame' ? 'Draw Frame' : 'Draw Box',
+    label:
+      toolId === 'image' ? 'Insert Image' : toolId === 'frame' ? 'Insert Container' : 'Insert Box',
     ops: [
       {
         op: 'insertChildElement',
@@ -993,25 +1005,26 @@ function buildHtmlToolGestureOps(
         op: 'setElementStyleDecl',
         elementId: id,
         property: 'width',
-        value: { kind: 'str', value: `${wPx}px` },
+        value: pxExpr(wPx),
       },
       {
         op: 'setElementStyleDecl',
         elementId: id,
         property: 'height',
-        value: { kind: 'str', value: `${hPx}px` },
+        value: pxExpr(hPx),
       },
       {
         op: 'setElementStyleDecl',
         elementId: id,
-        property: 'border-radius',
-        value: { kind: 'str', value: '12px' },
+        property: 'borderRadius',
+        value: pxExpr(12),
       },
       {
         op: 'setElementStyleDecl',
         elementId: id,
         property: 'background',
-        value: { kind: 'str', value: 'rgba(148, 189, 255, 0.14)' },
+        // rgba(148, 189, 255, 0.14) as an 8-digit hex color literal.
+        value: { kind: 'hexColor', value: '#94bdff24' },
       },
     ],
   };

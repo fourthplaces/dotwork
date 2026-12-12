@@ -8,6 +8,11 @@ import {
   type EscapeDecision,
 } from '../../app/designerCore.ts';
 import {
+  bumpPreviewRevisionCore,
+  selectPcFileCore,
+  syncPcFilesActivePathCore,
+} from '../../app/designerWorkspace.ts';
+import {
   resumeFollow,
   toggleAutoFollow,
   togglePeerFollow,
@@ -258,7 +263,8 @@ export const sessionReducer = (
       return;
     }
     case 'session/activePcPathChanged': {
-      ss.activePcPath = event.path;
+      // Non-null selections go through the portable core; `null` (clear) stays Web-only.
+      ss.activePcPath = event.path ? selectPcFileCore(ss.activePcPath, event.path) : event.path;
       if (event.path) {
         for (const page of ss.pcPages) {
           const isActive = page.path === event.path;
@@ -271,15 +277,14 @@ export const sessionReducer = (
       assignReconciledKeyed(ss, prevSs, 'pcPages', event.entries, (e) => e.path);
       assignReconciled(ss, prevSs, 'pcProjectIndex', event.index);
       if (!ss.activePcPath && event.entries.length > 0) {
-        const activeEntry = event.entries.find((e) => e.active) ?? event.entries[0];
-        if (activeEntry) {
-          ss.activePcPath = activeEntry.path;
-        }
+        // Core first-file fallback, with the Web server-flagged `active` page preferred.
+        const next = syncPcFilesActivePathCore(null, event.entries);
+        if (next) ss.activePcPath = next;
       }
       return;
     }
     case 'session/previewRevisionBumped': {
-      ss.previewRevision += 1;
+      ss.previewRevision = bumpPreviewRevisionCore(ss.previewRevision);
       return;
     }
     case 'session/doodleStrokesReplaced': {

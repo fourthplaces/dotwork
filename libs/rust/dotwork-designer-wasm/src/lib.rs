@@ -4,10 +4,11 @@
 use dotwork_designer_core::{
     decide_escape, format_shortcut_label, search_quick_find, select_active_chat_controls,
     select_build_start_request, transition_edit_session, transition_exploration, transition_keymap,
-    transition_selection, transition_tool, validate_hit_fence, BuildStartRequestOptions,
-    CanvasToolEvent, CanvasToolState, CommandBindingDescriptor, CommandEnv, EditSessionEvent,
-    EditSessionState, EscapeContext, ExplorationUiEvent, ExplorationUiState, HitFence,
-    KeymapTransitionEvent, QuickFindItem, SelectionContext, SelectionEvent, SelectionState,
+    transition_selection, transition_tool, transition_workspace, validate_hit_fence,
+    BuildStartRequestOptions, CanvasToolEvent, CanvasToolState, CommandBindingDescriptor,
+    CommandEnv, EditSessionEvent, EditSessionState, EscapeContext, ExplorationUiEvent,
+    ExplorationUiState, HitFence, KeymapTransitionEvent, QuickFindItem, SelectionContext,
+    SelectionEvent, SelectionState, WorkspaceEvent, WorkspaceState,
 };
 use wasm_bindgen::prelude::*;
 
@@ -124,4 +125,18 @@ pub fn build_exploration_start_request_json(
     };
     let req = select_build_start_request(&state, &options);
     serde_json::to_string(&req).map_err(to_js_err)
+}
+
+/// Seam 2: pure workspace shell transition. An empty `state_json` uses `WorkspaceState::default()`.
+/// Returns `WorkspaceTransitionResult` JSON (`{ state, effects, changed, keyHandled }`).
+#[wasm_bindgen(js_name = transitionWorkspaceJson)]
+pub fn transition_workspace_json(state_json: &str, event_json: &str) -> Result<String, JsValue> {
+    let state: WorkspaceState = if state_json.is_empty() {
+        WorkspaceState::default()
+    } else {
+        serde_json::from_str(state_json).map_err(to_js_err)?
+    };
+    let event: WorkspaceEvent = serde_json::from_str(event_json).map_err(to_js_err)?;
+    let res = transition_workspace(&state, event);
+    serde_json::to_string(&res).map_err(to_js_err)
 }

@@ -19,6 +19,7 @@ pub mod exploration;
 pub mod gesture;
 pub mod identity;
 pub mod selection;
+pub mod workspace;
 
 pub use cancellation::{decide_escape, decide_selection_unwind, EscapeContext, EscapeDecision, SelectionUnwindAction};
 pub use commands::{
@@ -56,4 +57,11 @@ pub use selection::{
     transition_selection, EditingScope, EditingScopeKind, MarqueeOriginSnapshot,
     MarqueeResolvedHit, SelectionContext, SelectionEvent, SelectionMode, SelectionState,
     SelectionTransitionResult, WorkshopViewMode,
+};
+pub use workspace::{
+    transition_workspace, workspace_command_bindings, PcFileEntry, PcInspectedNode,
+    PendingStyleEdit, ServerCommand, ServerInvalidationReason, StageRect, StageSize,
+    StageSurfaceKind, WorkspaceEffect, WorkspaceEvent, WorkspaceInflight, WorkspaceLeftTab,
+    WorkspaceState, WorkspaceTool, WorkspaceTransitionResult, ZoomDirection, DEFAULT_STAGE_ZOOM,
+    MAX_STAGE_ZOOM, MIN_STAGE_ZOOM,
 };

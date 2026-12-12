@@ -24,6 +24,11 @@ import {
   ShortcutsModal,
 } from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
+import {
+  flattenEvaluatedStyles,
+  pcStyleEditCoordinatorFor,
+  stylePropertyForControl,
+} from './app/designerWorkspace.ts';
 import { useHistoryReel } from './session/useHistoryReel.ts';
 import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import {
@@ -972,8 +977,67 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 }
                 return;
               }
-              const snap = await sessionClient.mutatePc(targetPcPath, ops);
+              // Discrete simple CSS style edits route their optimistic/rollback/stale-refresh
+              // decisions through the portable Rust workspace core. Typed `ops` (variants,
+              // instance overrides, token values) are still what the server receives. Active
+              // drags never cross the seam (hot path stays JS-only).
+              const styleCoordinator = pcStyleEditCoordinatorFor(sessionClient);
+              const isDiscreteSimpleStyleEdit =
+                isEngineStyleControl &&
+                !editingChildProp &&
+                !draggingControlsRef.current.has(cId) &&
+                variantCombo.length === 0 &&
+                ops.length === 1 &&
+                (typeof val === 'string' || typeof val === 'number') &&
+                Boolean(inspected?.virtId);
+              const styleRequestId =
+                isDiscreteSimpleStyleEdit && inspected
+                  ? styleCoordinator.begin({
+                      pcPath: targetPcPath,
+                      node: {
+                        virtId: inspected.virtId,
+                        sourceId: inspected.sourceId ?? null,
+                        sourceFile: inspected.sourceFile ?? null,
+                        name: inspected.name ?? null,
+                        isReadOnly: Boolean(inspected.isReadOnly),
+                        styles: flattenEvaluatedStyles(inspected.styles),
+                      },
+                      property: stylePropertyForControl(cId),
+                      value: String(val),
+                    })
+                  : null;
+              let snap: Awaited<ReturnType<typeof sessionClient.mutatePc>>;
+              try {
+                snap = await sessionClient.mutatePc(targetPcPath, ops);
+              } catch (err) {
+                if (
+                  styleRequestId !== null &&
+                  styleCoordinator.fail(
+                    styleRequestId,
+                    err instanceof Error ? err.message : String(err),
+                  ) &&
+                  typeof commitSeq === 'number'
+                ) {
+                  // Core-decided rollback: drop the optimistic preview/override so the Inspector
+                  // and surface fall back to the last server-confirmed value.
+                  const latestSeq =
+                    machineRef.current?.getState().stage.liveControlOverrides[overrideKey]?.seq;
+                  if (latestSeq === commitSeq) {
+                    hostRef.current?.authoring?.clearPreviewControl?.(cId, tId);
+                  }
+                  machineRef.current?.dispatch({
+                    type: 'stage/liveControlCommitted',
+                    key: overrideKey,
+                    seq: commitSeq,
+                  });
+                }
+                throw err;
+              }
+              styleCoordinator.noteSession(snap.sessionId);
               syncSnapshotRef.current?.(snap);
+              // Inspect fence id for the refresh below (`null` when the commit was stale).
+              const inspectFence =
+                styleRequestId !== null ? styleCoordinator.commit(styleRequestId, snap.rev) : null;
               const inspectVirtId =
                 inspected?.virtId ??
                 resolveScopedInspectVirtId(
@@ -1001,7 +1065,26 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                   pcInterface: refreshedIface,
                 });
               }
-              if (refreshedInspected) {
+              // Stale-refresh guard: core-tracked edits apply the refresh only if it is still the
+              // latest inspect for the node the user is inspecting right now.
+              const inspectedFresh =
+                styleRequestId === null ||
+                (inspectFence !== null &&
+                  styleCoordinator.acceptInspected(
+                    inspectFence,
+                    machineRef.current?.getState().stage.pcInspectedNode?.virtId ?? null,
+                    refreshedInspected
+                      ? {
+                          virtId: refreshedInspected.virtId,
+                          sourceId: refreshedInspected.sourceId ?? null,
+                          sourceFile: refreshedInspected.sourceFile ?? null,
+                          name: refreshedInspected.name ?? null,
+                          isReadOnly: Boolean(refreshedInspected.isReadOnly),
+                          styles: flattenEvaluatedStyles(refreshedInspected.styles),
+                        }
+                      : null,
+                  ));
+              if (refreshedInspected && inspectedFresh) {
                 machineRef.current?.dispatch({
                   type: 'stage/pcInspectedSynced',
                   pcInspectedNode: refreshedInspected,

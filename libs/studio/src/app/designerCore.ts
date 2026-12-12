@@ -23,6 +23,7 @@ import {
   transitionKeymapJson,
   transitionSelectionJson,
   transitionToolJson,
+  transitionWorkspaceJson,
   validateHitFenceJson,
 } from '../../wasm/pkg-designer-core/designer_core_wasm_sync.js';
 import { DESIGNER_CORE_WASM_BASE64 } from '../../wasm/pkg-designer-core/designer_core_wasm_inline.js';
@@ -443,6 +444,201 @@ export function searchQuickFindCore(
   return JSON.parse(
     searchQuickFindJson(JSON.stringify(items), rawQuery),
   ) as CoreQuickFindScoredHit[];
+}
+
+// --- Seam 2: Portable Workspace Shell (Rust `dotwork-designer-core::workspace`) ---
+//
+// Wire shapes mirror `workspace.rs` serde exactly. Only small shell facts cross the seam:
+// never the whole app state, stage trees, `.pc` layer trees, or per-frame geometry.
+
+export type WorkspaceCoreSurfaceKind = 'html' | 'dotwork/brushwork' | 'swiftui';
+export type WorkspaceCoreLeftTab = 'layers' | 'files';
+export type WorkspaceCoreTool = 'select' | 'hand' | 'box' | 'text';
+export type WorkspaceCoreZoomDirection = 'in' | 'out';
+export type WorkspaceCoreServerCommand = 'undo' | 'redo';
+/** Raw `dotwork-server` event type; unknown strings never invalidate the document. */
+export type WorkspaceCoreInvalidationReason =
+  | 'pc_updated'
+  | 'reconcile_committed'
+  | 'reconcile_reverted'
+  | 'undo'
+  | 'redo'
+  | 'command_applied'
+  | (string & {});
+
+export type WorkspaceCorePoint = { x: number; y: number };
+export type WorkspaceCoreSize = { width: number; height: number };
+export type WorkspaceCoreRect = { x: number; y: number; width: number; height: number };
+
+export type WorkspaceCorePcFile = { path: string; label?: string; target?: string };
+
+export type WorkspaceCoreInspectedNode = {
+  virtId: string;
+  sourceId?: string | null;
+  sourceFile?: string | null;
+  name?: string;
+  kind?: string;
+  isReadOnly?: boolean;
+  activeStyles?: Record<string, string>;
+  authoredStyles?: Record<string, string>;
+};
+
+export type WorkspaceCorePendingStyleEdit = {
+  requestId: number;
+  virtId: string;
+  property: string;
+  value: string;
+  previousActive: string | null;
+  previousAuthored: string | null;
+};
+
+export type WorkspaceCoreInflight = {
+  files: number | null;
+  tree: number | null;
+  history: number | null;
+  inspect: number | null;
+};
+
+export type WorkspaceCoreState = {
+  sessionId: string | null;
+  serverRev: number;
+  activePcPath: string | null;
+  activeSurfaceKind: WorkspaceCoreSurfaceKind;
+  pcFiles: Array<{ path: string; label: string; target: string }>;
+  surfaceRevision: number;
+  stageZoom: number;
+  stagePan: WorkspaceCorePoint;
+  stageViewport: WorkspaceCoreSize;
+  leftTab: WorkspaceCoreLeftTab;
+  leftPanelOpen: boolean;
+  rightPanelOpen: boolean;
+  activeTool: WorkspaceCoreTool;
+  toolOverride: WorkspaceCoreTool | null;
+  activeHolds: string[];
+  inspectTarget: string | null;
+  inspectedNode: Required<WorkspaceCoreInspectedNode> | null;
+  pendingStyleEdits: WorkspaceCorePendingStyleEdit[];
+  canUndo: boolean;
+  canRedo: boolean;
+  nextRequestId: number;
+  inflight: WorkspaceCoreInflight;
+};
+
+/** Every Rust field is `#[serde(default)]`, so callers send only the slice an event needs. */
+export type WorkspaceCoreStateInput = Partial<Omit<WorkspaceCoreState, 'inflight'>> & {
+  inflight?: Partial<WorkspaceCoreInflight>;
+};
+
+export type WorkspaceCoreEvent =
+  | { type: 'pcFileSelected'; path: string }
+  | { type: 'surfaceKindSelected'; kind: WorkspaceCoreSurfaceKind }
+  | { type: 'leftTabSelected'; tab: WorkspaceCoreLeftTab }
+  | { type: 'leftPanelToggled' }
+  | { type: 'rightPanelToggled' }
+  | { type: 'toolSelected'; tool: WorkspaceCoreTool }
+  | { type: 'stageViewportResized'; width: number; height: number }
+  | {
+      type: 'stageZoomStepped';
+      direction: WorkspaceCoreZoomDirection;
+      anchor?: WorkspaceCorePoint | null;
+    }
+  | { type: 'stageZoomReset' }
+  | { type: 'stageZoomFit'; content: WorkspaceCoreRect }
+  | { type: 'stageViewportCommitted'; zoom: number; pan: WorkspaceCorePoint }
+  | { type: 'inspectTargetChanged'; virtId?: string | null }
+  | { type: 'pcStyleEdited'; property: string; value: string }
+  | { type: 'undoRequested' }
+  | { type: 'redoRequested' }
+  | { type: 'keyDown'; event: CoreKeyEventInput }
+  | { type: 'keyUp'; event: CoreKeyEventInput }
+  | { type: 'windowBlurred' }
+  | {
+      type: 'sessionConnected';
+      sessionId: string;
+      rev?: number;
+      activePcPath?: string | null;
+      target?: string | null;
+    }
+  | { type: 'sessionDisconnected' }
+  | { type: 'pcFilesSynced'; requestId: number; files: WorkspaceCorePcFile[] }
+  | { type: 'pcTreeSynced'; requestId: number; entry?: string; target?: string }
+  | { type: 'historySynced'; requestId: number; canUndo: boolean; canRedo: boolean }
+  | { type: 'inspectedNodeSynced'; requestId: number; node?: WorkspaceCoreInspectedNode | null }
+  | { type: 'pcStyleEditCommitted'; requestId: number; rev?: number | null }
+  | { type: 'pcStyleEditFailed'; requestId: number; message?: string | null }
+  | { type: 'serverInvalidated'; reason: WorkspaceCoreInvalidationReason; rev?: number | null };
+
+export type WorkspaceCoreEffect =
+  | { kind: 'refreshPcFiles'; requestId: number; sessionId: string }
+  | { kind: 'refreshPcTree'; requestId: number; sessionId: string; entry: string | null }
+  | { kind: 'refreshHistory'; requestId: number; sessionId: string }
+  | { kind: 'inspectPcNode'; requestId: number; sessionId: string; path: string; virtId: string }
+  | { kind: 'applyPcTree'; requestId: number }
+  | {
+      kind: 'mutatePcStyle';
+      requestId: number;
+      sessionId: string;
+      path: string;
+      elementId: string;
+      property: string;
+      value: string;
+    }
+  | {
+      kind: 'styleEditReverted';
+      requestId: number;
+      virtId: string;
+      property: string;
+      message: string | null;
+    }
+  | { kind: 'dispatchServerCommand'; sessionId: string; command: WorkspaceCoreServerCommand };
+
+export type WorkspaceCoreTransitionResult = {
+  state: WorkspaceCoreState;
+  effects: WorkspaceCoreEffect[];
+  changed: boolean;
+  keyHandled: boolean;
+};
+
+/** Mirrors Rust `WorkspaceState::default()`. */
+export function createInitialWorkspaceCoreState(): WorkspaceCoreState {
+  return {
+    sessionId: null,
+    serverRev: 0,
+    activePcPath: null,
+    activeSurfaceKind: 'dotwork/brushwork',
+    pcFiles: [],
+    surfaceRevision: 0,
+    stageZoom: 0.65,
+    stagePan: { x: 0, y: 0 },
+    stageViewport: { width: 0, height: 0 },
+    leftTab: 'layers',
+    leftPanelOpen: true,
+    rightPanelOpen: true,
+    activeTool: 'select',
+    toolOverride: null,
+    activeHolds: [],
+    inspectTarget: null,
+    inspectedNode: null,
+    pendingStyleEdits: [],
+    canUndo: false,
+    canRedo: false,
+    nextRequestId: 0,
+    inflight: { files: null, tree: null, history: null, inspect: null },
+  };
+}
+
+/**
+ * Pure synchronous workspace shell transition via Rust `transition_workspace`.
+ * Throws if `state`/`event` fail to decode (a wire-contract bug, never a user error).
+ */
+export function transitionWorkspaceCore(
+  state: WorkspaceCoreStateInput,
+  event: WorkspaceCoreEvent,
+): WorkspaceCoreTransitionResult {
+  ensureDesignerCoreReady();
+  return JSON.parse(
+    transitionWorkspaceJson(JSON.stringify(state), JSON.stringify(event)),
+  ) as WorkspaceCoreTransitionResult;
 }
 
 // --- Creative Exploration: Shared Rust Core (100% Web <-> Apple Swift Parity) ---

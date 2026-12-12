@@ -106,11 +106,11 @@ public component KitPanel {
       pointerEvents: auto
     }
     style variant left {
-      width: kt.panelLeftW
+      width: kt.leftPanelW
       flexShrink: 0
     }
     style variant right {
-      width: kt.panelRightW
+      width: kt.rightPanelW
       flexShrink: 0
     }
     slot children
