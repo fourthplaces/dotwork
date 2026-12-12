@@ -1617,3 +1617,23 @@ Bring Dotwork to mobile as a zero-prompt consumer/creator **Mini Studio** where 
 
 ### Done when
 (1) Both Wave 0 Brushwork engine bugs (`wave.along` synthesis crash and per-mount `style.*` look/filter forwarding) are fixed with regression tests and all 6 mounted Brushwork looks render visibly distinct in `projects/mobile-studio.dotproj/pc/brushwork-studio.pc`; (2) a user on iPhone Safari (or mobile viewport) can doodle → browse live engine variations across a branching breadcrumb tree → tap a subject and speak a polish edit → compare/undo → save/share their finished living art piece end-to-end against `dotwork-server`; and (3) `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all` exits 0.
+
+---
+
+## T74 — Explore an embedded Dotwork kernel for a native macOS look-development board `[exploration]`
+
+**Parked · Low priority (P3)** · [GitHub issue #53 and full Phase 0 report](https://github.com/fourthplaces/dotwork/issues/53)
+
+### Question
+
+Can an independent AppKit client use an embedded edit kernel and mix raw Metal, WebKit and Dotwork surfaces while preserving native document behavior? The inventory, command coverage, proposed APIs and acceptance cases are in the issue. Implementation awaits review.
+
+### First experiment when resumed
+
+- [ ] Exercise two fields without a renderer. Hold one while an agent changes both. Apply the free field immediately, retain only the latest pending value for the held field and commit it after release.
+- [ ] Verify chronological undo across actors, a save during the hold and a viewport-only write that leaves the document clean. Keep one edit journal and one native save authority.
+- [ ] Review package isolation, frame-accurate inspection and multi-pass Metal stability before testing three live surfaces together. Keep the kernel independent of Studio, Paperclip, product document formats and transport. Preserve existing DSL and bundle formats.
+
+### Decision
+
+Resume only after reviewing the tradeoffs in #53. A successful experiment should justify the shared kernel against native alternatives and identify a reversible first slice.
