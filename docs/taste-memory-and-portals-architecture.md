@@ -1,220 +1,186 @@
-# Architecture — Chat-Native Taste Memory & Paperclip Portal Frames (`/** @frame */ namespace`)
+# Architecture — Chat-Native Taste Memory, Variation Trees & Multi-Device Portal Navigation
 
-> **Status:** Minimal Occam's-Razor Architecture Spec (Step 4 of Design Homework).  
+> **Status:** Aligned Occam's-Razor Architecture Spec (Reconciled against landed `dotwork-designer-core`, `DotworkNativeDesigner`, and `dotwork-server::exploration` seams + Principal Architect review by GPT-6.3-Astra).  
 > **Companion UX Homework:** [`docs/project-scrapbook-homework.md`](./project-scrapbook-homework.md).  
 > **Verified Clean-Room Storyboard:** [`libs/ui/src/studio-cleanroom.dotproj/pc/w10-taste-memory-flows.pc`](../libs/ui/src/studio-cleanroom.dotproj/pc/w10-taste-memory-flows.pc).
 
 ---
 
-## 1. Core Insight (Occam's Razor: Two Orthogonal Primitives)
+## 1. Core Architectural Principle (Five Existing Boundaries, Zero Grammar Churn)
 
-Everything in the locked UX — chat-native visual steering, dialectical calibration, Midjourney-style on-canvas variation trees (`↻`), multi-device Full-App previews (`⊞`), isolated preview tokens, and 1-click commit (`✓`) — reduces cleanly to **two small, composable primitives** with zero new top-level Studio modes and zero architectural wall violations:
+Everything in the locked UX — Chat-Native Taste Memory, dialectical calibration, Midjourney-style on-canvas Variation Trees (`↻` / `⊞` / `✓`), Multi-Device `⊞ Full App` Breadcrumb Portals (`Desktop 1440×900`, `Settings 1280×800`, `iOS 390×844`) with isolated live token previews, and atomic commit (`✓`) — plugs cleanly into **five existing Dotwork boundaries with ZERO Paperclip grammar changes required for v1**:
 
-1. **Project-Scoped Taste Memory (`.dotproj/taste/`)** — Plain, git-friendly JSON + content-addressed media inside the project directory, completely invisible to compilers and production bundles, readable by Studio Chat and external MCP agents.
-2. **Additive Paperclip Portal Frames (`/** @frame */ namespace`)** — A purely additive extension to `NamespaceDecl` in `paperclip` that lets a `namespace` hold scoped preview `tokens` alongside child `@frame` components/elements, giving Dotwork Studio both **Variation Trees** and **Breadcrumb Multi-Device Portals** using the exact same live `.pc` renderer it already runs.
+| Boundary | Owns | Must NEVER Own |
+|---|---|---|
+| **Universal Exploration** (`dotwork-server::exploration`) | Candidate lineage (`parent_candidate_id`, `parent_revision`), immutable revisions, branch-scoped runs, preview manifests, reflection diffs, clarifiers | Live workspace mutation, Paperclip grammar, concrete Studio UI |
+| **Workspace History DAG** (`GraphHistoryStore` / `explore/*` Takes) | Isolated multi-file candidate trees (`pc/tokens.pc`, `pc/VesperNotes.pc`, `pc/ExportPrefs.pc`), immutable `TreeView` preview compilation, atomic undoable promotion | Public Change Reel pollution or production export leakage |
+| **Paperclip** (`paperclip` / `paperclip-html` / `paperclip-native`) | Authored `.pc` documents, `@frame` artboards, tokens, semantic graph, target codegen | Exploration lineage, candidate state, or `dotwork-*` dependencies |
+| **Portable Designer Core** (`dotwork-designer-core`) | `EditingScopeKind::Portal` stack, breadcrumb derivation, camera save/restore contracts, `Esc` unwinding (`PopPortalScope`), authoritative `transition_exploration` | Server I/O, filesystem, GPU/WebKit, or target-ID branching |
+| **Project Taste Memory** (`.dotproj/taste/`) | Durable, git-mergeable atomic notes, immutable direction revisions (1-click Revert), `Avoid` guardrails, `Influence`, content-addressed media, approval-gated proposals | Production build assets or unapproved silent rewrites |
 
-No separate moodboard engine. No raster-to-code re-implementation step. No new `dotwork-*` dependencies inside `paperclip`.
+> **Why we explicitly do NOT extend `NamespaceDecl` for v1:**  
+> `dotwork-server/src/sessions/exploration.rs` already isolates multi-file candidate patches inside private `explore/<exp>/<candidate>-r<rev>` DAG Takes without ever touching live `.pc` files on disk, and `sessions/history.rs` (`history_compile_beat` / `compile_history_tree_view`) already compiles `PcGraph` against an immutable `TreeView`. Encoding exploration trees into `NamespaceDecl` inside live `.pc` files would duplicate exploration lineage, conflate language visibility (`is_public`) with workspace production eligibility, and require invasive parser/formatter/LSP/codegen changes. If framed `/** @frame */ namespace` becomes useful later for *authored production documents*, it should ship as an independent Paperclip feature completely decoupled from exploration.
 
 ---
 
-## 2. Primitive 1 — Project-Scoped Taste Memory (`.dotproj/taste/`)
+## 2. Unified Subsystem Designs
 
-### 2.1 On-Disk Layout (Git-Friendly & Compiler-Isolated)
+### 2.1 Exploration Lineage, Multi-Device Preview Manifest & Live Scoped Token Overlays
 
 ```text
-<project>.dotproj/
-├── project.json
-├── pc/
-│   ├── tokens.pc
-│   └── VesperNotes.pc
-└── taste/                         # Strictly excluded from compilation & exports
-    ├── taste.json                 # Atomic notes + versioned Locked Direction
-    ├── proposals.json             # Optional pending approval-gated AI/MCP proposals
-    └── media/
-        └── sha256-<hash>.<ext>    # Content-addressed images / motion contact strips
+Exploration
+└── Candidate 2 @ r1  (private Take: explore/<exp>/cand-2-r1)
+    ├── Candidate 2a @ r1
+    ├── Candidate 2b @ r1  (private Take: explore/<exp>/cand-2b-r1)
+    │   ├── pc/tokens.pc           # isolated candidate tokens (main tokens.pc untouched)
+    │   ├── pc/VesperNotes.pc      # Desktop 1440×900 + iOS 390×844 frames
+    │   ├── pc/ExportPrefs.pc      # Settings 1280×800 stress-test screen
+    │   └── previewManifest        # target-neutral view list (doc, frame, logical size, role)
+    └── Candidate 2c @ r1
 ```
 
-- **Why atomic + content-addressed:** Two teammates adding different notes or screenshots on separate branches merge cleanly in git without monolithic binary conflicts or duplicate media files.
-- **Hard isolation boundary:** `dotwork-compiler`, `paperclip-html`, `paperclip-native`, and `.dotwork` bundle exporters never read `taste/`. Taste Memory can never leak into production builds or copyrighted asset bundles.
-- **Wall compliance:** All file I/O lives in `dotwork-server` / `dotwork-cli` (never in `dotwork-runtime`, keeping `dotwork-runtime` 100% zero-I/O).
+- **Target-Neutral Preview Manifest:** Each immutable candidate revision may carry a compact `previewManifest` declaring its views (`id`, `label`, `documentPath`, `frameId`, `logicalSize: { width, height }`, `role: "primary" | "stress_test"`, `playbackRequirements`). Existing Paperclip `@frame` declarations inside the candidate's isolated Take documents are sufficient — zero `.pc` syntax changes.
+- **Mapping the Locked `↻` / `⊞` / `✓` Controls:**
 
-### 2.2 Minimal `taste.json` Contract
+| User Action | Where It Lives | Engine / Host Operation |
+|---|---|---|
+| **Card `↻`** | Variation Tree (Root) | `StartExplorationRequest { intent: "generate", count: 3, base: { candidateId, revision } }` forked from the inspected candidate's private Take (never live `main`), fenced to that branch so concurrent sibling rolls survive. |
+| **Card `⊞`** | Variation Tree (Root) | Pushes `EditingScopeKind::Portal` in `dotwork-designer-core`; lazily materializes missing multi-device views (e.g. Desktop + Settings + iOS) into a new immutable revision of that candidate if not yet present. |
+| **Portal Steering** | Inside `⊞ Full App` Chat | Live scrubbing applies an ephemeral in-memory token overlay over the candidate's immutable `TreeView` so Desktop, Settings, and iOS update in lockstep without mutating live workspace state. Accepted chat turns materialize a new immutable revision (`r+1`). |
+| **Portal `↻`** | Top Breadcrumb Control Bar | Generates a fresh whole-direction sibling candidate (e.g., `2d`) and switches the active `PortalScope` explicitly. |
+| **`✓` (Commit)** | Candidate card OR Breadcrumb Bar | Runs **Promotion Plan** via `SessionStore::exploration_promote` (Section 2.4). |
+| **`Esc` / Parent Breadcrumb** | Inside `⊞ Full App` | `PopPortalScope` in `dotwork-designer-core` — restores exact parent viewport & selection. |
 
-```json
-{
-  "version": 1,
-  "activeRevision": 3,
-  "influence": 72,
-  "revisions": [
-    {
-      "rev": 3,
-      "name": "Zen Washi",
-      "createdAt": "2026-12-11T22:00:00Z",
-      "summary": "Clean daylight paper with fine cotton grain, whisper hairlines, soft hand-finished corners, moss accents, and classic serif titles.",
-      "guardrails": [
-        "No 0px boxy 90s borders or harsh color-blocking",
-        "No glossy gradients or competing neon badges"
-      ],
-      "anchorNoteIds": ["note_dusk_pergola", "note_washi_capture"],
-      "sourceTokenSnapshot": "tokens.pc#rev3"
-    }
-  ],
-  "notes": [
-    {
-      "id": "note_dusk_pergola",
-      "polarity": "positive",
-      "inDirection": true,
-      "tags": ["match-vibe", "color-mood", "surface"],
-      "title": "Dusk pergola & paper grain",
-      "caption": "Warm cedar highlights, muted moss accents, calm daylight surface — never literal color-blocking.",
-      "media": "media/sha256-a6954de3.jpg",
-      "crop": null,
-      "createdAt": "2026-12-11T21:10:00Z"
-    },
-    {
-      "id": "note_avoid_glossy",
-      "polarity": "anti",
-      "inDirection": true,
-      "tags": ["avoid"],
-      "title": "Avoid: Glossy SaaS cards",
-      "caption": "Too shiny, too many borders and competing pills.",
-      "media": "media/sha256-91cd02ef.png",
-      "crop": null,
-      "createdAt": "2026-12-11T21:14:00Z"
-    }
-  ]
-}
-```
-
-- **1-Click Revert:** `revisions[]` is append-only; reverting simply activates a prior `rev` (appending a new pointer or moving `activeRevision`) without destroying history.
-- **Turn-Only Pause:** Stored strictly in transient composer UI state (`pausedForTurn: boolean`), never written to `taste.json`.
-- **Anti-Reference Quarantine:** `polarity: "anti"` notes are serialized into a dedicated `AVOID / DO-NOT-MATCH` prompt section and excluded from positive visual anchors to prevent "Pink Elephant" leakage.
-- **Motion References:** Dropped GIFs/short videos generate a compact contact strip (`media/sha256-<hash>-strip.jpg`) + duration/pacing metadata so both multimodal and still-image external agents receive honest motion cues.
-
-### 2.3 Deterministic Steering Precedence
-
-Every AI turn (Studio Chat or external MCP agent) resolves context in strict priority order:
-1. **Current turn prompt & explicit turn attachments** (plus `pausedForTurn` override).
-2. **Locked `.pc` layers (`🔒`) & explicit `tokens.pc` constraints.**
-3. **Project Taste Memory** (`revisions[activeRevision]` + `inDirection: true` notes, weighted by `influence`).
-4. **Target/framework defaults.**
-
-### 2.4 Dialectical Calibration Pipeline
-
-When a creator drops an abstract reference or requests direction calibration:
-1. **Split:** Generate 2–3 distinct candidate takes as live `.pc` frames on the canvas (see Primitive 2).
-2. **Gut Reaction & Taste Diff:** Translate user feedback into explicit **Cut / Keep / Shift** edits on a candidate brief.
-3. **Blind Multi-Screen Proof (`⊞ Full App`):** Render true-to-device screens (`Desktop 1440×900`, `Settings 1280×800`, `iOS 390×844`) from the candidate brief + scoped preview tokens without copying source reference pixels.
-4. **Lock (`✓`):** Append a new `TasteRevision`, optionally sync preview tokens into `tokens.pc` with user confirmation, and archive unchosen takes.
-
-### 2.5 MCP & External Agent Parity (`dotwork-server`)
-
-Expose two narrow, read-and-propose MCP tools (no silent writes):
-- `dotwork_taste_read`: Returns active `TasteRevision`, `influence`, `inDirection` notes (split into positive vs. `avoid`), and media paths/contact strips.
-- `dotwork_taste_propose`: Appends an approval-gated proposal to `taste/proposals.json` (checked against `baseRevision` so stale proposals flag themselves cleanly instead of clobbering manual edits). Studio surfaces pending proposals quietly inside the `✦` Chat stream.
+- **Consolidate Third Variation Path:** Converge `session_propose_variations` (`dotwork-server/src/mcp.rs:2304` → `variations.propose` / `staging.proposals`) onto Universal Exploration so Chat, MCP, and canvas share one variation model.
 
 ---
 
-## 3. Primitive 2 — Additive Paperclip Portal Frames (`/** @frame */ namespace`)
+### 2.2 Portable Portal Navigation in `dotwork-designer-core` (Web + Native macOS Parity)
 
-### 3.1 Paperclip AST Extension (`libs/rust/paperclip/src/ast.rs`)
-
-`NamespaceDecl` today already supports scoped `tokens`, `variants`, `token_variants`, `styles`, `triggers`, `transitions`, and nested `namespaces` ([`ast.rs:1277-1300`](../libs/rust/paperclip/src/ast.rs#L1277-L1300)). Adding **three optional, serde-defaulted fields** enables Portal Frames with **zero breaking grammar changes** (Wall 1 compliant):
+No Web-only `portalPath`. Extend [`libs/rust/dotwork-designer-core/src/selection.rs`](../libs/rust/dotwork-designer-core/src/selection.rs) and [`cancellation.rs`](../libs/rust/dotwork-designer-core/src/cancellation.rs) directly so **Web/Tauri Studio** (`dotwork-designer-wasm`) and **Native macOS SwiftUI/Metal** (`dotwork-designer-ffi` → `DotworkDesigner` / `DotworkNativeDesigner`) execute identical transitions:
 
 ```rust
-pub struct NamespaceDecl {
-    pub id: String,
+pub enum EditingScopeKind {
+    Document,
+    Mount,
+    Component,
+    Portal, // NEW
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortalScope {
+    pub exploration_id: String,
+    pub candidate_id: String,
+    pub revision: u32,
+    pub return_viewport: ViewportSnapshot, // portable renderer-independent camera
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doc: Option<DocComment>,              // NEW: carries /** @frame(...) @portal(...) */
-    pub is_public: bool,
-    pub name: String,
-    // ...existing types, tokens, fonts, variants, token_variants, styles, triggers, transitions...
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub components: Vec<ComponentDecl>,       // NEW: live portal components / device screens
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub frames: Vec<Element>,                 // NEW: anonymous @frame elements inside a namespace
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub namespaces: Vec<NamespaceDecl>,       // EXISTING: enables nested branches & portals!
-    pub span: Span,
+    pub return_selection: Option<NodeRef>,
 }
 ```
 
-### 3.2 Concrete `.pc` Syntax Example
-
-```pc
-/**
- * @frame(x: 520, y: 560, width: 1280, height: 800)
- * @portal(label: "2b · Tactile Cedar", parent: "take_2_warm_cedar")
- */
-namespace Take2b_TactileCedar {
-  // Isolated preview tokens — editing these updates all 3 device screens in lockstep
-  // while leaving root tokens.pc completely untouched until the user taps [✓].
-  token surfacePaper = #F6F3EC
-  token cedarTrim    = #DFC793
-  token inkSlate     = #233750
-  token hairline     = rgba(35, 55, 80, 0.12)
-
-  /** @frame(x: 40, y: 40, width: 1440, height: 900) */
-  component VesperNotesDesktop { /* ... */ }
-
-  /** @frame(x: 40, y: 1020, width: 1280, height: 800) */
-  component ExportPrefsDesktop { /* ... */ }
-
-  /** @frame(x: 1560, y: 40, width: 390, height: 844) */
-  component VesperNotesIOS { /* ... */ }
-}
-```
-
-Look at why this is Occam's razor at its finest:
-- **Isolated preview tokens come for free:** `NamespaceDecl` *already* scopes `token` declarations! Steering `"Soften the borders slightly"` inside `⊞ Full App` mutates `Take2b_TactileCedar.hairline` and instantly live-updates Desktop, Settings, and iOS together while `tokens.pc` stays 100% clean.
-- **Compiler & export isolation comes for free:** Non-public (`is_public == false`) `@portal` namespaces are compiled for Studio live preview (when navigated into) and skipped by `paperclip-html` / `paperclip-native` production codegen unless promoted.
-- **Zero `dotwork-*` leakage into `paperclip`:** `paperclip` only knows generic `/** @frame */ namespace` containers and doc tags — Studio interprets `@portal(...)` for breadcrumb UX (Wall 3 compliant).
-
-### 3.3 Studio Portal Navigation & Breadcrumb State (`libs/studio`)
-
-Add a minimal navigation stack to Studio's Stage state:
-
-```ts
-export interface PortalBreadcrumbEntry {
-  namespaceId: string;
-  label: string;          // e.g. "2b · Tactile Cedar"
-  savedViewport: Viewport; // Restored seamlessly on Esc / pop-out
-}
-
-// Root stage: portalPath === []
-// Inside ⊞ Full App: portalPath === [{ namespaceId: "Take2b_TactileCedar", ... }]
-```
-
-| User Action | Where It Appears | Exact Engine Operation |
-|---|---|---|
-| **`↻` (Roll)** on candidate card | Variation Tree (Root / Parent) | Generates 3 sibling `@portal` namespaces/components (`2a`, `2b`, `2c`) with `parent` metadata and auto-placed non-overlapping `@frame(x, y)` coordinates directly below the parent card. |
-| **`⊞` (Full App)** on candidate card | Variation Tree (Root / Parent) | Lazily populates (or opens existing) true-to-device `@frame` screens inside that candidate's `namespace` (Desktop `1440×900`, Utility `1280×800`, iOS `390×844`) and pushes it onto `portalPath`. |
-| **`↻` (Roll)** in Breadcrumb Bar | Inside `⊞ Full App` Portal | Re-rolls a sibling variation of the *whole* portal direction (updating scoped preview tokens + device screens or creating sibling `2d` and switching `portalPath`). |
-| **`✓` (Keep / Commit)** | Candidate card OR Breadcrumb Bar | **Single atomic AST transaction:** (1) promotes chosen component(s) to root `public component` and optionally merges scoped preview `tokens` into `tokens.pc`; (2) snapshots & removes unchosen sibling `@portal` namespaces into the **Change Reel / History** store (so `⌘Z` or History restores the whole branch anytime); (3) offers/records a `TasteRevision` update; (4) pops `portalPath` to root. |
-| **`Esc` / Parent Breadcrumb** | Inside `⊞ Full App` Portal | Pops `portalPath` and restores `savedViewport` cleanly. |
-
-### 3.4 Collision-Free Branch Auto-Layout
-
-When `↻` spawns children beneath a parent card `P(x, y, w, h)`:
-- Place child row at `y' = P.y + P.h + BRANCH_GAP_Y`, centered horizontally on `P.x + P.w / 2`.
-- Run a lightweight single-pass horizontal shift on sibling branch subtrees (standard tidy-tree bounding-box separation) so rolling `1` *and* `2`, or rolling `2b` a second generation deep, never overlaps adjacent columns on the infinite canvas.
+- **Escape Unwinding (`cancellation.rs`):**
+  - Add `top_scope_is_portal: bool` to `EscapeContext` and `SelectionUnwindAction::PopPortalScope`.
+  - Preserve the strict **one-layer-per-Escape** invariant: active gestures, blocking modals, popovers, pins, and nested selections unwind first; at the portal boundary, a single `Esc` pops `PortalScope` and emits a camera-restore effect back to `return_viewport`.
+  - Update [`NativeStudioReducer.swift:401`](../libs/swift/Sources/DotworkDesigner/NativeStudioReducer.swift#L401) so native macOS passes full scope context (including empty-selection portal scopes) into `decide_escape`.
+- **Two Identity Traps Avoided Explicitly:**
+  1. **`ScopePushed` deduplication:** Must key Portal scopes by `(exploration_id, candidate_id, revision)` — never just `instance_virt_id + source_file`, which collides across two candidates viewing `VesperNotes.pc`.
+  2. **`ScopeRemapped` preservation:** Portal scopes reference candidate Take artifacts, not live document nodes, and must survive live document remaps untouched.
+- **Single Authoritative Exploration Reducer:** Converge [`libs/studio/src/domains/exploration/index.ts`](../libs/studio/src/domains/exploration/index.ts) onto `dotwork-designer-core`'s exported `transition_exploration` (WASM + FFI) verified by shared serialized transition fixtures across Rust, WASM, and Swift.
+- **Breadcrumb Bar Derivation:** The floating top pill derives directly from the active `EditingScope`: inside `Portal`, per-card corner actions hide and the top bar exposes `Project › ⊞ <label> | [↻] [✓] | Esc`.
+- **Honest Native Surface Scope:** `DotworkNativeDesigner` (`libs/swift/Sources/DotworkNativeDesigner/main.swift`) currently hosts `BrushworkAuthoringAdapter` on Metal; Paperclip multi-device previews render on surfaces whose engine/client offers support that profile (Wall 15d & Wall 20 compliant), while `PortalScope` navigation itself works across every engine and client.
 
 ---
 
-## 4. Phased Implementation Plan
+### 2.3 Single Durable Project Taste Authority (`.dotproj/taste/`)
 
-| Wave | Scope | Packages Touched | Verification |
+Replace `ExplorationService`'s in-memory / `DOTWORK_EXPLORATION_DIR/taste/<workspace>.json` storage with a single server-owned **Project Taste Repository** stored inside `.dotproj/taste/` (strictly excluded from compilers and production exports):
+
+```text
+<project>.dotproj/taste/
+├── taste.json             # schemaVersion, monotonic memoryVersion, activeRevisionId, influence (0–100)
+├── notes/
+│   └── <note-id>.json     # independently git-mergeable atomic notes (positive | avoid, tags, crop, mediaDigest)
+├── revisions/
+│   └── <rev-id>.json      # immutable locked direction snapshots (summary, guardrails, noteSnapshots)
+└── media/
+    └── sha256-<hash>.*    # content-addressed images & motion contact strips
+```
+
+- **Why per-file `notes/<id>.json` + `revisions/<id>.json`:** Two teammates adding notes or capturing screens on different git branches merge cleanly with zero array conflicts, and **1-click Revert** creates a new monotonic `memoryVersion` pointing at an earlier immutable `revisions/<rev-id>.json` (preserving historical note content and never losing history).
+- **One Source of Truth Across Exploration, Studio & MCP:**
+  - `TasteSnapshot` (used by `ExplorationService` & engines) becomes a **bounded, read-only projection** of `.dotproj/taste/` (capped positive visual anchors; `avoid` notes serialized strictly as written guardrails — never mixed into positive visual anchors).
+  - `Influence` (`0–100`) stays orthogonal to exploration's `drift` and `referencePull`.
+  - Turn-only pause flows exclusively through `StartExplorationRequest.muteTaste` (never persisted to `taste.json`).
+  - Pending AI/MCP proposals (`TasteDelta`) live in a separate ephemeral/unapproved proposal queue carrying `(proposalId, baseMemoryVersion)` — never inside approved project memory. `approve_taste_delta` validates `proposalId` + `baseMemoryVersion` (rejecting stale approvals cleanly) and requires durable disk flush before emitting `taste_memory_updated`.
+  - External MCP tools (`dotwork_taste_read`, `dotwork_taste_propose`) read the exact same projection and submit through the exact same approval queue.
+  - One-time migration imports legacy `DOTWORK_EXPLORATION_DIR/taste/<workspace>.json` snapshots into `.dotproj/taste/` and disables duplicate snapshot writes for project-backed workspaces.
+
+---
+
+### 2.4 Atomic Multi-Screen Promotion Plan (`SessionStore::exploration_promote`)
+
+Current `exploration_promote` (`libs/rust/dotwork-server/src/sessions/exploration.rs:601`) applies a candidate patch wholesale and updates one active entrypoint. For Multi-Device `⊞ Full App` previews (where stress-test screens like `ExportPrefs` may be preview-only), promotion must accept an explicit, previewed **Promotion Plan**:
+
+```rust
+pub struct PromotionPlan {
+    pub exploration_id: String,
+    pub candidate_id: String,
+    pub candidate_revision: u32,
+    pub promote_documents: Vec<String>,       // explicit production files to commit
+    pub exclude_preview_only: Vec<String>,    // stress-test screens kept out of production
+    pub sync_tokens: bool,                    // optional approved merge into tokens.pc
+    pub approve_taste_revision: Option<TasteDelta>, // optional Taste Memory lock
+    pub active_entrypoint: Option<String>,
+    // Optimistic concurrency guards included in idempotency digest:
+    pub expected_workspace_epoch: u64,
+    pub expected_workspace_rev: u64,
+    pub expected_tree_sha256: String,
+    pub expected_taste_memory_version: u64,
+}
+```
+
+- **Guarantees:**
+  1. Preview-only stress-test screens never leak into production files merely because they were rendered in `⊞ Full App`.
+  2. When `sync_tokens == false`, validate the resulting `.pc` dependency graph before committing so promoted screens never reference missing tokens.
+  3. Commit production file changes, optional token sync, and coordinated taste revision through **one undoable workspace transaction** with full plan idempotency.
+  4. Retain the exploration's immutable revisions behind a single quiet **History receipt** so `⌘Z` / Undo restores both prior production state and the recoverable exploration tree.
+
+---
+
+## 3. Critical Landed-Code Defects to Fix First (Wave 1)
+
+Source-level audit of the newly landed exploration code surfaced 7 concrete P0/P1 defects that must be sealed before building UI on top:
+
+| Severity | Location | Defect | Fix |
 |---|---|---|---|
-| **Wave 1 — Additive Portal AST** | Add `doc`, `components`, `frames` to `NamespaceDecl`; parse + `pc-fmt` round-trip + semantic resolution; exclude non-public `@portal` namespaces from production codegen; unit + snapshot tests. | `libs/rust/paperclip`, `libs/rust/paperclip-html`, `libs/rust/paperclip-native`, `libs/rust/paperclip-lsp` | `RUSTC_WRAPPER='' pnpm check:fast` + `paperclip` parser/serializer tests |
-| **Wave 2 — `.dotproj/taste/` & Taste Memory Drawer** | Persist `taste/taste.json` + content-addressed `media/` in `dotwork-server`; add `dotwork_taste_read` & `dotwork_taste_propose` MCP tools; ship Taste Memory Drawer, unified composer strip (with turn-only pause), and `⌘/` Spotlight taste actions using clean-room Kit. | `libs/rust/dotwork-server`, `libs/studio`, `libs/ui` | `pnpm check:fast` + unit tests for git mergeability, anti-ref quarantine, and export isolation |
-| **Wave 3 — Variation Tree (`↻`/`⊞`/`✓`) & `portalPath` Breadcrumb** | Render corner `↻`/`⊞`/`✓` overlays on candidate cards; add `portalPath` breadcrumb navigation with top-bar `↻`/`✓`/`Esc`; implement atomic `✓` promotion + Change Reel sibling archiving + tidy-tree auto-layout. | `libs/studio`, `libs/ui`, `libs/rust/paperclip` (mutator) | `pnpm check:all` + live Studio e2e flow test |
-| **Wave 4 — Dialectical Calibration & Multi-Device Generation** | Wire Split → Gut Diff → Blind Multi-Device Proof (`Desktop` + `Settings` + `iOS`) into the Chat agent loop using scoped preview tokens and `TasteRevision` locking. | `libs/rust/dotwork-server`, `libs/studio` | Full `pnpm check:all` + blind multi-screen consistency eval |
+| **P0** | [`service.rs:824`](../libs/rust/dotwork-server/src/exploration/service.rs#L824) | `taste_snap.or_else(\|\| rec.taste_snapshot.clone())` lets a `muteTaste: true` turn or retry silently resurrect prior taste. | Freeze effective `Option<TasteSnapshot>` per run (including explicit `None`) and replay that exact context on retry. |
+| **P0** | [`sessions/exploration.rs:407`](../libs/rust/dotwork-server/src/sessions/exploration.rs#L407) | `create_take(..., None)` forks current live `main` at result arrival, and child rolls receive original `rec.base_pc_files`. | Pin the initial base beat; fork child takes from the inspected parent candidate's private Take and resolve its full virtual document map. |
+| **P0** | [`service.rs:719`](../libs/rust/dotwork-server/src/exploration/service.rs#L719) | Global generation cancellation cancels unrelated sibling rolls when branching two candidates (`1` and `2`). | Fence generation, progress, and cancellation per branch/run while preserving exploration-wide immutable candidate tracks. |
+| **P0** | [`engines/html.rs:891`](../libs/rust/dotwork-server/src/exploration/engines/html.rs#L891) | Fallback screen generator embeds `Steered by {taste.summary}` directly into generated production UI content. | Remove taste provenance strings from generated content; add sentinel export leakage tests. |
+| **P1** | `sessions/history.rs` / `history_engine` | `history_beats` filters private refs inconsistently and `summarize_active_takes` excludes only `main`. | Enforce `explore/*` private Take filtering uniformly across history enumeration, events, mutation, and export. |
+| **P1** | `sessions/exploration.rs` | `record_event` persists candidate events before `draft_take_ref` is staged (failed staging can return `None`). | Publish preview readiness only after successful Take staging so reconnects reconstruct the exact revision and Take. |
+| **P1** | `exploration/service.rs` | `approve_taste_delta` accepts raw `TasteDelta` without proposal ID/version, and `persist_taste` ignores write errors. | Require `(proposal_id, expected_memory_version)` and durable flush before emitting `taste_memory_updated`. |
 
 ---
 
-## 5. Architectural Wall Checklist (`scripts/check-walls.mjs`)
+## 4. Four-Wave Execution Plan
 
-- [x] **Wall 1 (`.pc` grammar compatibility):** `NamespaceDecl` additions (`doc`, `components`, `frames`) are 100% additive; all existing `.pc` files parse and format identically.
-- [x] **Wall 2 (`dotwork-runtime` purity):** Zero `std::fs`, `wgpu`, or `naga` added to `dotwork-runtime`; Taste Memory I/O lives exclusively in `dotwork-server` / `dotwork-cli`.
-- [x] **Wall 3 (`paperclip` purity):** Zero `dotwork-*` dependencies added to `paperclip`, `paperclip-html`, or `paperclip-lsp`; `@portal` semantics live in Studio, while `paperclip` only provides generic framed namespaces.
-- [x] **Wall 4 & 5 (Workspace & Designer boundaries):** All Studio UI built strictly from `@dotwork/ui` clean-room Kit tokens; zero deep imports across workspace internals.
+| Wave | Scope & Deliverables | Exit Criteria |
+|---|---|---|
+| **Wave 1 — Seal Exploration Foundations** | Fix all 7 P0/P1 defects above (pinned parent Takes, branch-local generation fencing, `muteTaste` freeze, HTML provenance leak removal, private Take filtering, durable staging before readiness, proposal-ID/versioned taste commits); converge `session_propose_variations` MCP path; converge TS `domains/exploration` onto portable `dotwork-designer-core::transition_exploration`. | Concurrent sibling rolls survive; preview/retry never touch live workspace; sentinel taste text never appears in generated `.pc`; shared Rust/WASM/Swift reducer fixtures pass. |
+| **Wave 2 — Durable Project Taste Memory** | Implement `.dotproj/taste/` repository (`taste.json`, `notes/<id>.json`, `revisions/<id>.json`, `media/<sha256>.*`), legacy snapshot migration, approval queue, `dotwork_taste_read` / `dotwork_taste_propose` MCP tools, Taste Memory Drawer (`Influence`, `Capture screen`, 1-click `Revert`, `Avoid` quarantine), unified composer strip (turn-only pause), and `⌘/` Spotlight actions. | Reopen, revert, stale approval rejection, missing-media placeholder, anti-reference quarantine, git merge, and zero-export-leak tests pass. |
+| **Wave 3 — Variation Tree (`↻`/`⊞`/`✓`) & Portable Portal Scope** | Add `EditingScopeKind::Portal` + `PortalScope` + `PopPortalScope` in `dotwork-designer-core` (updating `ScopePushed` dedup, `ScopeRemapped`, and `NativeStudioReducer.swift`); add `previewManifest` + isolated live token overlay over immutable `TreeView`; ship on-canvas `↻`/`⊞`/`✓` overlays, tidy-tree branch layout, and Breadcrumb Control Bar (`↻`/`✓`/`Esc`). | `W10_08 → W10_07` flow works end-to-end; identical `EscapeContext` / `PopPortalScope` fixtures pass across Rust, WASM, and Swift; live token edits update all device screens without touching `tokens.pc`. |
+| **Wave 4 — Atomic Promotion Plan & Conversational Calibration** | Extend `exploration_promote` with `PromotionPlan` + coordinated taste/token/screen commit + History receipt recovery; wire conversational Split → Gut Diff → Blind Multi-Device Proof → Lock loop into Chat. | End-to-end promotion and `⌘Z` Undo restore exact prior production + exploration state; preview-only stress-test screens never enter production files or exports. |
+
+Every wave exits 0 on `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all`.
+
+---
+
+## 5. Architecture Wall Compliance (`scripts/check-walls.mjs`)
+
+- [x] **Wall 1 (`.pc` grammar):** Zero Paperclip grammar changes in v1.
+- [x] **Wall 3 (`stage-protocol` & `paperclip` purity):** `stage-protocol` stays dependency-free; `paperclip` / `paperclip-html` / `paperclip-lsp` stay 100% free of `dotwork-*` dependencies.
+- [x] **Wall 15 / 15c (`dotwork-runtime` & `dotwork-designer-core` purity):** Zero I/O, server, compilation, or GPU code in `dotwork-runtime` or `dotwork-designer-core` (`#![forbid(unsafe_code)]`).
+- [x] **Wall 15d (Native Designer):** `DotworkNativeDesigner` stays SwiftUI/Metal; WebKit stays isolated in its dedicated surface.
+- [x] **Wall 20 (Target-agnostic Studio):** Studio discovers multi-device preview capabilities strictly through engine offers and preview manifests — zero concrete target-ID branching.
