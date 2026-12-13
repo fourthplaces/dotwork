@@ -1734,7 +1734,7 @@ async fn unified_workspace_doc_store_agent_js_and_pc_tx_reactors_and_undo_redo()
             undo_saw_code = true;
         }
         if ev.event_type == "pc_updated"
-            && ev.payload["htmlPatches"]
+            && ev.payload["htmlPatchesByCanvas"]["card.pc"]
                 .as_array()
                 .is_some_and(|arr| !arr.is_empty())
         {
@@ -3237,6 +3237,32 @@ async fn opening_exploded_studio_ui_dotproj_exposes_active_pc_path_and_streams_l
         .canonicalize()
         .expect("studio-ui.dotproj exists");
 
+    // The fixture's `project.json` declares exactly one active `pcEntries` path;
+    // the server must surface that exact path as `activePcPath`.
+    let project_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(studio_ui_dir.join("project.json"))
+            .expect("read studio-ui.dotproj/project.json"),
+    )
+    .expect("parse studio-ui.dotproj/project.json");
+    let active_pc_paths: Vec<String> = project_json["pcEntries"]
+        .as_array()
+        .expect("project.json pcEntries array")
+        .iter()
+        .filter(|entry| entry["active"].as_bool() == Some(true))
+        .map(|entry| {
+            entry["path"]
+                .as_str()
+                .expect("active pcEntries path string")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        active_pc_paths.len(),
+        1,
+        "expected exactly one active pcEntries path in project.json, got {active_pc_paths:?}"
+    );
+    let expected_active_pc_path = active_pc_paths[0].clone();
+
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
         AutoVisionProvider::from_env(),
@@ -3251,7 +3277,7 @@ async fn opening_exploded_studio_ui_dotproj_exposes_active_pc_path_and_streams_l
 
     // 1. Server is the single source of truth for `activePcPath`
     assert_eq!(snap["engine"], json!("html"));
-    assert_eq!(snap["activePcPath"], json!("desktop-window.pc"));
+    assert_eq!(snap["activePcPath"], json!(expected_active_pc_path));
 
     // 2. Initial compile succeeds cleanly and seeds `html_cache`
     let compiled = store

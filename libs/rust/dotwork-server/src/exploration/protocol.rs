@@ -643,6 +643,21 @@ pub trait HostCapabilities: Send + Sync {
 
     fn run_vision<'a>(&'a self, op: VisionOp, image_bytes: &'a [u8]) -> CapVisionFuture<'a>;
 
+    /// Hero-guided multiplane peel of one finished painting. Returns layers in back-to-front
+    /// order with safe unique ids `<role>_<index>` (`sky_base_0` opaque base first, then keyed
+    /// RGBA layers such as `clouds_1`, `far_2`, `mid_3`, `light_4`, `near_5`, `trunk_6`,
+    /// `canopy_7`, `tree_N`, `character_N`, `butterfly_N`, `bird_N`, `foreground_N`).
+    /// All-or-nothing; hosts without the capability return an error.
+    fn peel_hero<'a>(
+        &'a self,
+        _image_bytes: &'a [u8],
+        _max_concurrency: usize,
+    ) -> CapVisionFuture<'a> {
+        Box::pin(async {
+            Err("Hero-guided multiplane peeling is not supported by this host.".to_string())
+        })
+    }
+
     /// Side-effect-free validation of candidate `.pc` files (syntax/typecheck/lint).
     fn validate_pc_draft(&self, pc_files: &BTreeMap<String, String>) -> Result<Vec<String>, String>;
 
@@ -683,4 +698,77 @@ pub trait CreativeEngine: Send + Sync {
         req: &'a ExploreRequest,
         host: &'a dyn HostCapabilities,
     ) -> CreativeExploreFuture<'a>;
+}
+
+#[cfg(test)]
+mod hero_contract_tests {
+    use super::*;
+
+    /// Minimal host implementing only the required capabilities.
+    struct BareHost;
+
+    impl HostCapabilities for BareHost {
+        fn read_artifact(&self, _digest: &str) -> Result<(String, Vec<u8>), String> {
+            Err("none".to_string())
+        }
+        fn write_artifact(
+            &self,
+            _bytes: &[u8],
+            _filename: &str,
+            _media_type: &str,
+            _role: ArtifactRole,
+            _format: &str,
+            _format_version: u32,
+            _requires: Vec<String>,
+        ) -> Result<ArtifactRef, String> {
+            Err("none".to_string())
+        }
+        fn has_inference(&self) -> bool {
+            false
+        }
+        fn inference_json<'a>(
+            &'a self,
+            _system_prompt: &'a str,
+            _user_prompt: &'a str,
+            _images: &'a [VisionImageInput],
+        ) -> CapInferenceFuture<'a> {
+            Box::pin(async { Err("none".to_string()) })
+        }
+        fn has_image_generation(&self) -> bool {
+            false
+        }
+        fn generate_image<'a>(
+            &'a self,
+            _prompt: &'a str,
+            _reference_images: &'a [VisionImageInput],
+        ) -> CapImageFuture<'a> {
+            Box::pin(async { Err("none".to_string()) })
+        }
+        fn vision_guarantees(&self) -> VisionGuarantees {
+            VisionGuarantees::default()
+        }
+        fn run_vision<'a>(&'a self, _op: VisionOp, _image_bytes: &'a [u8]) -> CapVisionFuture<'a> {
+            Box::pin(async { Err("none".to_string()) })
+        }
+        fn validate_pc_draft(
+            &self,
+            _pc_files: &BTreeMap<String, String>,
+        ) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn cancellation(&self) -> CancellationSignal {
+            CancellationSignal::default()
+        }
+        fn budget(&self) -> ExecutionBudget {
+            ExecutionBudget::default()
+        }
+        fn emit(&self, _event: EngineEvent) {}
+    }
+
+    #[tokio::test]
+    async fn hero_peel_default_host_capability_is_unsupported() {
+        let host: &dyn HostCapabilities = &BareHost;
+        let err = host.peel_hero(b"png", 4).await.unwrap_err();
+        assert!(err.contains("not supported by this host"), "{err}");
+    }
 }

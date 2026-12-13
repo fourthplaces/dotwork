@@ -48,6 +48,11 @@ import type {
   VisionRunResult,
 } from './types.ts';
 
+import {
+  BRUSHWORK_TRANSFORM_COMMAND,
+  type BrushworkTransformParams,
+} from './brushworkTransform.ts';
+
 function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '');
 }
@@ -273,7 +278,12 @@ export class DotworkSessionClient {
     if (command !== 'context.sync') {
       if (command.startsWith('variations.')) {
         this.emitLiveSignal(['staging']);
-      } else if (command.startsWith('pc.') || command === 'undo' || command === 'redo') {
+      } else if (
+        command.startsWith('pc.') ||
+        command === 'undo' ||
+        command === 'redo' ||
+        command === BRUSHWORK_TRANSFORM_COMMAND
+      ) {
         this.emitLiveSignal(['pc']);
       } else {
         this.emitLiveSignal(['pc', 'staging']);
@@ -1499,6 +1509,14 @@ export class DotworkSessionClient {
     label?: string,
   ): Promise<StudioSessionSnapshot> {
     return this.dispatch('pc.mutate', { path, ops, ...(label ? { label } : {}) }, origin);
+  }
+
+  /** Persist a Brushwork hold move/resize/depth edit into its `.pc` call site as one undoable command. */
+  async transformBrushworkEntity(
+    params: BrushworkTransformParams,
+    origin: 'designer' | 'host' = 'designer',
+  ): Promise<StudioSessionSnapshot> {
+    return this.dispatch(BRUSHWORK_TRANSFORM_COMMAND, params, origin);
   }
 
   /**

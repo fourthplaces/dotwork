@@ -13,7 +13,7 @@ export { paletteOf } from './palette.js';
 export { sceneOf } from './scene.js';
 export { createHeld, shareOf } from './held.js';
 export { BOOK_NUMBERS, bookOf, dotsFor, dotsAt, madeBefore } from './book.js';
-export { PLAIN } from './turn.js';
+export { PLAIN, drawTurnChance } from './turn.js';
 export { createShow } from './show.js';
 export { rateFrom, ticksDue } from './clock.js';
 export { PAGE, fitOf } from './page.js';
@@ -34,3 +34,35 @@ export { createCard } from './card.js';
 export { SHAPES, described } from './described.js';
 export { STYLES, styleOf } from './styles.js';
 export { drawWays } from './ways.js';
+export { createFloatingGroup } from './motion/group.js';
+export { attract } from './motion/attraction.js';
+export { gestureField, GESTURE } from './motion/gestures.js';
+export { makeVibration } from './motion/vibration.js';
+export { createDabDrift } from './motion/drift.js';
+export { createStrokeTrails } from './motion/trails.js';
+export { bindParticleBehaviors } from './motion/behaviors.js';
+export { createStrokeFinish, lightAt } from './motion/finish.js';
+export {
+  PAINT_STUDIES,
+  STUDY_SCENE,
+  LOOKS,
+  DEFAULT_FILTER,
+  FILTERS,
+  FILTER_GROUPS,
+  FILTER_KEYS,
+  onStrokeGround,
+  mixStrokeLook
+} from './filters.js';
+export {
+  freezeStrokeFrame,
+  copyStrokeFrameInto,
+  createStrokeOrder,
+  createStrokeDepthOrder
+} from './motion/frames.js';
+export {
+  trackStrokeMotion,
+  planStrokeWind,
+  createStrokeTransition,
+  STROKE_WIND
+} from './motion/transition.js';
+export { createBrushworkPlayback } from './motion/playback.js';

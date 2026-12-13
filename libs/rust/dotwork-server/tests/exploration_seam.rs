@@ -2607,6 +2607,10 @@ async fn demo_doodle_brushwork_pipeline_live() {
         std::env::var("DEMO_OUT_DIR").expect("set DEMO_OUT_DIR"),
     );
     std::fs::create_dir_all(&out_dir).unwrap();
+    // DEMO_STICK_GHIBLI: the pre-rendered studies / Qwen layers depict a Ghibli hillside, so the
+    // interpretation, session title, and input label/instruction must describe that scene.
+    let stick_demo = std::env::var("DEMO_STICK_GHIBLI").is_ok();
+    let doodle_title = if stick_demo { "Studio Ghibli Hillside Doodle" } else { "Coastal Lighthouse Doodle" };
 
     // 1. Synthesize a charming hand-sketched doodle (640x480 warm paper canvas):
     //    coastal cliff + striped lighthouse with warm beam + pine trees + sailboat on waves + crescent moon + seagull + wind arrows!
@@ -2756,6 +2760,16 @@ async fn demo_doodle_brushwork_pipeline_live() {
             Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'a>,
         > {
             Box::pin(async {
+                if std::env::var("DEMO_STICK_GHIBLI").is_ok() {
+                    return Ok(json!({
+                        "interpretation": "Studio Ghibli-style sunlit grassy hillside with a figure whose hair streams in the summer breeze",
+                        "prompts": [
+                            "Warm luminous Japanese watercolor & gouache summer hillside with wind-swept hair",
+                            "Crisp indigo & terracotta Ukiyo-e woodblock print of a breezy grassy hillside",
+                            "Vibrant post-impressionist impasto oil & pointillist windswept hillside"
+                        ]
+                    }));
+                }
                 Ok(json!({
                     "interpretation": "Coastal lighthouse on a pine cliff with coral sailboat, crescent moon & gliding gull",
                     "prompts": [
@@ -2871,7 +2885,7 @@ async fn demo_doodle_brushwork_pipeline_live() {
     let store = SessionStore::new(designer, vision_provider, false);
     let opened = store
         .open_session(OpenSessionInput {
-            title: Some("Coastal Lighthouse Doodle".to_string()),
+            title: Some(doodle_title.to_string()),
             ..Default::default()
         })
         .unwrap();
@@ -2903,14 +2917,19 @@ async fn demo_doodle_brushwork_pipeline_live() {
                     kind: InputKind::Doodle,
                     digest: Some(doodle_art.digest.clone()),
                     media_type: Some("image/png".to_string()),
-                    label: Some("Coastal Lighthouse Doodle".to_string()),
+                    label: Some(doodle_title.to_string()),
                     text: None,
                     candidate_id: None,
                     candidate_revision: None,
                     metadata: None,
                 }],
                 instruction: Some(
-                    "Coastal lighthouse on a pine cliff with a coral sailboat, crescent moon, and gliding gull at twilight".to_string(),
+                    if stick_demo {
+                        "Studio Ghibli-style sunlit grassy hillside with a figure whose hair streams in the summer breeze"
+                    } else {
+                        "Coastal lighthouse on a pine cliff with a coral sailboat, crescent moon, and gliding gull at twilight"
+                    }
+                    .to_string(),
                 ),
                 count: Some(3),
                 nonce: Some("lighthouse-v1".to_string()),
@@ -3236,4 +3255,801 @@ async fn audit3_interaction_mode_and_brushwork_look_filter_parity() {
         "Live compiled brushwork payload must hydrate book.look from assets/book.json! got: {}",
         live_res["payload"]["look"]
     );
+}
+
+/// Hero-peel autonomous doodle-to-playable + living rigged actors on the real
+/// `BrushworkCreativeEngine`, driven through a fully mocked [`HostCapabilities`] so peel / blind
+/// vision call order, budget, cancellation, checkpoint reuse and generated `.pc` + native book
+/// parity are all observable.
+mod brushwork_peel_living_actors {
+    use std::collections::{BTreeMap, HashMap};
+    use std::io::Read as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use dotwork_server::designer::VisionImageInput;
+    use dotwork_server::exploration::{
+        ArtifactRef, ArtifactRole, BrushworkCreativeEngine, Candidate, CandidateDocPatch,
+        CandidateReadiness, CandidateRef, CancellationSignal, CapImageFuture, CapInferenceFuture,
+        CapVisionFuture, CreativeEngine, EngineEvent, ExecutionBudget, ExploreFidelity,
+        ExploreIntent, ExploreRequest, ExploreSteering, HostCapabilities, InputKind, InputRef,
+        InteractionMode, VisionGuarantees,
+    };
+    use dotwork_server::vision::{VisionLayerOutput, VisionOp, VisionResult};
+    use image::{Rgba, RgbaImage};
+    use serde_json::{Map, Value};
+
+    const W: u32 = 320;
+    const H: u32 = 240;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum PeelMode {
+        Hero,
+        Fail,
+        Hang,
+    }
+
+    struct PeelMockHost {
+        artifacts: Mutex<HashMap<String, (String, Vec<u8>)>>,
+        events: Mutex<Vec<EngineEvent>>,
+        peel_mode: Mutex<PeelMode>,
+        peel_calls: AtomicUsize,
+        peel_max_concurrency: AtomicUsize,
+        vision_calls: AtomicUsize,
+        hero_layers: Vec<(String, String, Vec<u8>)>,
+        blind_layers: Vec<(String, String, Vec<u8>)>,
+        cancel: CancellationSignal,
+        budget: ExecutionBudget,
+    }
+
+    impl PeelMockHost {
+        fn new(mode: PeelMode) -> Self {
+            Self {
+                artifacts: Mutex::new(HashMap::new()),
+                events: Mutex::new(Vec::new()),
+                peel_mode: Mutex::new(mode),
+                peel_calls: AtomicUsize::new(0),
+                peel_max_concurrency: AtomicUsize::new(0),
+                vision_calls: AtomicUsize::new(0),
+                hero_layers: hero_peel_layers(),
+                blind_layers: legacy_demo_layers(),
+                cancel: CancellationSignal::new(),
+                budget: ExecutionBudget {
+                    max_concurrency: 2,
+                    deadline_ms: 120_000,
+                },
+            }
+        }
+
+        fn set_mode(&self, mode: PeelMode) {
+            *self.peel_mode.lock().unwrap() = mode;
+        }
+
+        fn take_candidates(&self) -> Vec<(Candidate, CandidateDocPatch)> {
+            let mut out: Vec<(usize, Candidate, CandidateDocPatch)> = self
+                .events
+                .lock()
+                .unwrap()
+                .drain(..)
+                .filter_map(|e| match e {
+                    EngineEvent::Candidate {
+                        slot,
+                        candidate,
+                        doc_patch: Some(patch),
+                    } => Some((slot, candidate, patch)),
+                    _ => None,
+                })
+                .collect();
+            out.sort_by_key(|(slot, ..)| *slot);
+            out.into_iter().map(|(_, c, p)| (c, p)).collect()
+        }
+
+        fn bytes(&self, digest: &str) -> Vec<u8> {
+            self.read_artifact(digest).expect("artifact stored").1
+        }
+
+        fn json(&self, digest: &str) -> Value {
+            serde_json::from_slice(&self.bytes(digest)).expect("json artifact")
+        }
+    }
+
+    fn layers_result(layers: &[(String, String, Vec<u8>)]) -> VisionResult {
+        VisionResult {
+            provider: "mock-vision".to_string(),
+            mask_png: None,
+            cutout_png: None,
+            layers: layers
+                .iter()
+                .map(|(id, label, bytes)| VisionLayerOutput {
+                    id: id.clone(),
+                    label: label.clone(),
+                    mime_type: "image/png".to_string(),
+                    bytes: bytes.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    impl HostCapabilities for PeelMockHost {
+        fn read_artifact(&self, digest: &str) -> Result<(String, Vec<u8>), String> {
+            self.artifacts
+                .lock()
+                .unwrap()
+                .get(digest)
+                .cloned()
+                .ok_or_else(|| format!("missing artifact {digest}"))
+        }
+
+        fn write_artifact(
+            &self,
+            bytes: &[u8],
+            _filename: &str,
+            media_type: &str,
+            role: ArtifactRole,
+            format: &str,
+            format_version: u32,
+            requires: Vec<String>,
+        ) -> Result<ArtifactRef, String> {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in bytes {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            let digest = format!("fnv-{h:016x}-{}", bytes.len());
+            self.artifacts
+                .lock()
+                .unwrap()
+                .insert(digest.clone(), (media_type.to_string(), bytes.to_vec()));
+            Ok(ArtifactRef {
+                digest,
+                media_type: media_type.to_string(),
+                byte_length: bytes.len(),
+                role,
+                format: format.to_string(),
+                format_version,
+                requires,
+            })
+        }
+
+        fn has_inference(&self) -> bool {
+            false
+        }
+
+        fn inference_json<'a>(
+            &'a self,
+            _system_prompt: &'a str,
+            _user_prompt: &'a str,
+            _images: &'a [VisionImageInput],
+        ) -> CapInferenceFuture<'a> {
+            Box::pin(async { Err("offline".to_string()) })
+        }
+
+        fn has_image_generation(&self) -> bool {
+            false
+        }
+
+        fn generate_image<'a>(
+            &'a self,
+            _prompt: &'a str,
+            _reference_images: &'a [VisionImageInput],
+        ) -> CapImageFuture<'a> {
+            Box::pin(async { Err("offline".to_string()) })
+        }
+
+        fn vision_guarantees(&self) -> VisionGuarantees {
+            VisionGuarantees {
+                subject_cutout: true,
+                layer_decomposition: true,
+                max_layers: 12,
+                supports_independent_layers: true,
+            }
+        }
+
+        fn run_vision<'a>(&'a self, op: VisionOp, _image_bytes: &'a [u8]) -> CapVisionFuture<'a> {
+            self.vision_calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(op, VisionOp::Decompose, "blind fallback must prefer multi-layer decompose");
+            let res = layers_result(&self.blind_layers);
+            Box::pin(async move { Ok(res) })
+        }
+
+        fn peel_hero<'a>(&'a self, _image_bytes: &'a [u8], max_concurrency: usize) -> CapVisionFuture<'a> {
+            self.peel_calls.fetch_add(1, Ordering::SeqCst);
+            self.peel_max_concurrency.fetch_max(max_concurrency, Ordering::SeqCst);
+            let mode = *self.peel_mode.lock().unwrap();
+            let res = layers_result(&self.hero_layers);
+            Box::pin(async move {
+                match mode {
+                    PeelMode::Hero => Ok(res),
+                    PeelMode::Fail => Err("hero peel unavailable".to_string()),
+                    PeelMode::Hang => {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        Err("hero peel hung".to_string())
+                    }
+                }
+            })
+        }
+
+        fn validate_pc_draft(&self, pc_files: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+            Ok(pc_files
+                .iter()
+                .filter_map(|(p, s)| paperclip::parse_document(s, p).err().map(|e| format!("{p}: {e}")))
+                .collect())
+        }
+
+        fn cancellation(&self) -> CancellationSignal {
+            self.cancel.clone()
+        }
+
+        fn budget(&self) -> ExecutionBudget {
+            self.budget
+        }
+
+        fn emit(&self, event: EngineEvent) {
+            self.events.lock().unwrap().push(event);
+        }
+    }
+
+    // ----- synthetic painted RGBA layers ---------------------------------------------------
+
+    fn png(img: &RgbaImage) -> Vec<u8> {
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(img.clone())
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    }
+
+    fn layer(paint: impl Fn(u32, u32) -> Option<[u8; 3]>) -> Vec<u8> {
+        let mut img = RgbaImage::from_pixel(W, H, Rgba([0, 0, 0, 0]));
+        for y in 0..H {
+            for x in 0..W {
+                if let Some([r, g, b]) = paint(x, y) {
+                    // gentle painterly variation so strokes pick up real gradients
+                    let n = ((x * 7 + y * 13) % 23) as u8;
+                    img.put_pixel(x, y, Rgba([r.saturating_add(n), g.saturating_add(n / 2), b, 255]));
+                }
+            }
+        }
+        png(&img)
+    }
+
+    fn in_ellipse(x: u32, y: u32, cx: f32, cy: f32, rx: f32, ry: f32) -> bool {
+        let dx = (x as f32 - cx) / rx;
+        let dy = (y as f32 - cy) / ry;
+        dx * dx + dy * dy <= 1.0
+    }
+
+    fn sky() -> Vec<u8> {
+        layer(|_, y| Some([150 + (y / 4) as u8, 190 + (y / 8) as u8, 235]))
+    }
+    fn far_hills() -> Vec<u8> {
+        layer(|x, y| (y as f32 > 125.0 + 18.0 * ((x as f32) / 40.0).sin()).then_some([96, 128, 150]))
+    }
+    fn mid_cottage() -> Vec<u8> {
+        layer(|x, y| ((40..110).contains(&x) && (130..185).contains(&y)).then_some([196, 150, 112]))
+    }
+    fn oak_tree() -> Vec<u8> {
+        layer(|x, y| {
+            if in_ellipse(x, y, 158.0, 92.0, 58.0, 44.0) {
+                Some([58, 118, 62])
+            } else if (150..168).contains(&x) && (120..228).contains(&y) {
+                Some([104, 72, 44])
+            } else {
+                None
+            }
+        })
+    }
+    fn traveler() -> Vec<u8> {
+        layer(|x, y| {
+            if in_ellipse(x, y, 240.0, 142.0, 9.0, 10.0) {
+                Some([228, 190, 160])
+            } else if (230..251).contains(&x) && (152..194).contains(&y) {
+                Some([170, 60, 52])
+            } else if ((232..238).contains(&x) || (243..249).contains(&x)) && (194..226).contains(&y) {
+                Some([60, 52, 70])
+            } else {
+                None
+            }
+        })
+    }
+    fn butterfly() -> Vec<u8> {
+        layer(|x, y| {
+            if (88..93).contains(&x) && (48..76).contains(&y) {
+                Some([46, 36, 30])
+            } else if in_ellipse(x, y, 74.0, 58.0, 15.0, 11.0) || in_ellipse(x, y, 106.0, 58.0, 15.0, 11.0) {
+                Some([236, 170, 60])
+            } else {
+                None
+            }
+        })
+    }
+    fn wildflowers() -> Vec<u8> {
+        layer(|x, y| (y >= 214 || (y >= 204 && x % 17 < 4)).then_some([90, 150, 70]))
+    }
+
+    fn hero_peel_layers() -> Vec<(String, String, Vec<u8>)> {
+        vec![
+            ("sky_base_0".into(), "Sky base".into(), sky()),
+            ("far_2".into(), "Far hills".into(), far_hills()),
+            ("mid_3".into(), "Cottage".into(), mid_cottage()),
+            ("tree_6".into(), "Oak tree".into(), oak_tree()),
+            ("character_7".into(), "Traveler".into(), traveler()),
+            ("butterfly_9".into(), "Butterfly".into(), butterfly()),
+            ("foreground_10".into(), "Wildflowers".into(), wildflowers()),
+        ]
+    }
+
+    /// Warm window glow inside the `mid_cottage` walls.
+    fn cottage_windows() -> Vec<u8> {
+        layer(|x, y| {
+            (((52..64).contains(&x) || (86..98).contains(&x)) && (146..162).contains(&y)).then_some([250, 206, 118])
+        })
+    }
+
+    /// The Hero peel with the cottage's attached window light right after its parent (`mid_3` → `light_4`).
+    fn hero_peel_layers_with_light() -> Vec<(String, String, Vec<u8>)> {
+        let mut layers = hero_peel_layers();
+        let after_mid = layers.iter().position(|(id, ..)| id == "mid_3").expect("mid_3") + 1;
+        layers.insert(after_mid, ("light_4".into(), "Cottage windows".into(), cottage_windows()));
+        layers
+    }
+
+    fn legacy_demo_layers() -> Vec<(String, String, Vec<u8>)> {
+        vec![
+            ("layer_01_sky_base".into(), "Sky base".into(), sky()),
+            ("layer_03_far_valley_hills".into(), "Far valley hills".into(), far_hills()),
+            ("layer_04_mid_cottage".into(), "Cottage".into(), mid_cottage()),
+            ("layer_06_near_meadow_hill".into(), "Near meadow hill".into(), wildflowers()),
+            ("layer_07_foliage_oak_tree".into(), "Oak tree".into(), oak_tree()),
+            ("layer_08_subject_traveler".into(), "Traveler".into(), traveler()),
+            ("layer_09_foreground_wildflowers".into(), "Wildflowers".into(), wildflowers()),
+        ]
+    }
+
+    // ----- request / output helpers --------------------------------------------------------
+
+    fn request(
+        nonce: &str,
+        intent: ExploreIntent,
+        fidelity: ExploreFidelity,
+        count: usize,
+        inputs: Vec<InputRef>,
+        base: Option<CandidateRef>,
+    ) -> ExploreRequest {
+        ExploreRequest {
+            inputs,
+            base,
+            instruction: Some("Oak tree, traveler and butterfly on a meadow".to_string()),
+            turn_history: vec![],
+            taste: None,
+            count,
+            nonce: nonce.to_string(),
+            intent,
+            fidelity,
+            interaction_mode: InteractionMode::Autonomous,
+            steering: ExploreSteering::default(),
+            controls: BTreeMap::new(),
+            output_profiles: vec!["dotwork.brushwork.gpu.v1".to_string()],
+            interpretation_override: None,
+            clarifier_answers: BTreeMap::new(),
+            target_slot: None,
+            base_pc_files: BTreeMap::new(),
+        }
+    }
+
+    fn doodle_input(host: &PeelMockHost) -> InputRef {
+        let doodle = host
+            .write_artifact(&oak_tree(), "doodle.png", "image/png", ArtifactRole::Source, "image.doodle.v1", 1, vec![])
+            .unwrap();
+        InputRef {
+            kind: InputKind::Doodle,
+            digest: Some(doodle.digest),
+            media_type: Some("image/png".to_string()),
+            label: None,
+            text: None,
+            candidate_id: None,
+            candidate_revision: None,
+            metadata: None,
+        }
+    }
+
+    fn base_of(c: &Candidate) -> CandidateRef {
+        CandidateRef {
+            candidate_id: c.id.clone(),
+            revision: c.revision,
+            continuation: Some(c.continuation.clone()),
+        }
+    }
+
+    fn ckpt_digest(r: &str) -> &str {
+        r.strip_prefix("ckpt:bw:").expect("brushwork checkpoint ref")
+    }
+
+    /// Validate `brushwork.pc` against the real dotwork/brushwork schema and lower it to a book.
+    fn validate_and_lower_pc(
+        pc: &str,
+        paintings: &Map<String, Value>,
+    ) -> dotwork_runtime::schema::book::BookDocument {
+        let loader = paperclip::MemoryFileLoader::default().with_file("brushwork.pc", pc);
+        let graph = paperclip::PcGraph::load("brushwork.pc", &loader).expect("generated brushwork.pc parses");
+        let diags = paperclip::validate_graph(&graph, &dotwork_paperclip::dotwork_schema_registry());
+        let errors: Vec<_> = diags
+            .iter()
+            .filter(|d| d.severity == paperclip::DiagnosticSeverity::Error)
+            .collect();
+        assert!(errors.is_empty(), "generated brushwork.pc must validate: {errors:?}\n{pc}");
+        dotwork_paperclip::lower_book_with_paintings(&graph, Some("LivingStudy"), paintings)
+            .expect("generated brushwork.pc lowers to a BookDocument")
+    }
+
+    fn bundle_book(host: &PeelMockHost, patch: &CandidateDocPatch) -> Value {
+        let zip_bytes = host.bytes(&patch.asset_digests["brushwork.dotwork"]);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip_bytes)).expect("valid .dotwork zip");
+        let mut manifest = String::new();
+        archive
+            .by_name("bundle.json")
+            .expect("bundle.json")
+            .read_to_string(&mut manifest)
+            .unwrap();
+        let manifest: Value = serde_json::from_str(&manifest).unwrap();
+        assert!(manifest.get("portableGpu").is_some(), "living playable keeps compiled GPU passes");
+        manifest["skin"]["book"].clone()
+    }
+
+    fn swing_of(book: &Value, id: &str) -> Vec<Value> {
+        book["entities"][id]["forms"]["main"]["swing"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| panic!("native book entity `{id}` must carry a rigged swing: {}", book["entities"][id]))
+    }
+
+    fn living_hold_ids(book: &Value) -> Vec<String> {
+        let scenes = book["scenes"].as_array().expect("scenes");
+        let living = scenes.iter().find(|s| s["name"] == "living").expect("living scene");
+        match &living["holds"] {
+            Value::Object(m) => m.keys().cloned().collect(),
+            Value::Array(a) => a
+                .iter()
+                .filter_map(|h| h.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// `(entity id, hold)` for every hold in the named scene (object- or array-shaped holds).
+    fn scene_holds(book: &Value, scene: &str) -> Vec<(String, Value)> {
+        let scenes = book["scenes"].as_array().expect("scenes");
+        let s = scenes.iter().find(|s| s["name"] == scene).unwrap_or_else(|| panic!("`{scene}` scene"));
+        match &s["holds"] {
+            Value::Object(m) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            Value::Array(a) => a
+                .iter()
+                .filter_map(|h| h.get("id").and_then(Value::as_str).map(|id| (id.to_string(), h.clone())))
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    fn backplate_ids(book: &Value) -> Vec<String> {
+        book["backplates"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|b| b["id"].as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    }
+
+    /// The SAME swing data must drive the native book entity and the `.pc` `Bone`/`Joint` source.
+    fn assert_swing_parity(native: &[Value], lowered: &[Value], id: &str) {
+        assert_eq!(native.len(), lowered.len(), "`{id}` bone count differs between book and .pc");
+        for (n, l) in native.iter().zip(lowered) {
+            assert_eq!(n.get("part"), l.get("part"), "`{id}` bone part differs");
+            for key in ["angle", "duration", "phase", "lag"] {
+                assert_eq!(
+                    n.get(key).and_then(Value::as_f64),
+                    l.get(key).and_then(Value::as_f64),
+                    "`{id}` bone `{key}` differs between book and .pc"
+                );
+            }
+            let nj = n.get("joints").and_then(Value::as_array).map_or(0, Vec::len);
+            let lj = l.get("joints").and_then(Value::as_array).map_or(0, Vec::len);
+            assert_eq!(nj, lj, "`{id}` joint count differs between book and .pc");
+        }
+    }
+
+    fn assert_rigged_actor(
+        pc: &str,
+        book: &Value,
+        lowered: &dotwork_runtime::schema::book::BookDocument,
+        id: &str,
+    ) {
+        assert!(
+            !pc.contains(&format!("Backplate {id}(")),
+            "actor `{id}` must not ALSO render as a plane underneath:\n{pc}"
+        );
+        assert!(pc.contains(&format!(" {id}(at:")), "actor `{id}` must be held in the .pc scene:\n{pc}");
+        assert!(!backplate_ids(book).contains(&id.to_string()), "native book must not double-render `{id}`");
+        assert!(living_hold_ids(book).contains(&id.to_string()), "native living scene must hold actor `{id}`");
+        let native = swing_of(book, id);
+        assert!(!native.is_empty());
+        let ent = lowered
+            .entity(id)
+            .unwrap_or_else(|| panic!("lowered .pc book must contain actor `{id}`"));
+        let lowered_swing = ent
+            .unknown
+            .get("swing")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| panic!("lowered `{id}` must carry Bone swing data"));
+        assert_swing_parity(&native, &lowered_swing, id);
+    }
+
+    // ----- tests ---------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn peel_full_generate_autonomous_doodle_to_rigged_living_playable() {
+        let host = PeelMockHost::new(PeelMode::Hero);
+        let engine = BrushworkCreativeEngine::new();
+        let req = request(
+            "peel-full",
+            ExploreIntent::Generate,
+            ExploreFidelity::Full,
+            2,
+            vec![doodle_input(&host)],
+            None,
+        );
+        engine.explore(&req, &host).await.expect("full explore");
+
+        assert_eq!(host.peel_calls.load(Ordering::SeqCst), 2, "one Hero peel per illustration");
+        assert_eq!(host.vision_calls.load(Ordering::SeqCst), 0, "blind vision only on peel failure");
+        let peel_conc = host.peel_max_concurrency.load(Ordering::SeqCst);
+        assert!(
+            (1..=host.budget.max_concurrency).contains(&peel_conc),
+            "peel respects budget: {peel_conc}"
+        );
+
+        let cands = host.take_candidates();
+        assert_eq!(cands.len(), 2, "autonomous Full yields one playable per slot in ONE request");
+        let hero_ids: Vec<String> = host.hero_layers.iter().map(|(id, ..)| id.clone()).collect();
+        for (cand, patch) in &cands {
+            assert_eq!(cand.revision, 1);
+            assert_eq!(cand.readiness, CandidateReadiness::Ready);
+            assert!(cand.checkpoints.iter().any(|c| c.label == "Keep illustration"));
+            let depth_ckpt = cand
+                .checkpoints
+                .iter()
+                .find(|c| c.label == "Keep illustration & depth")
+                .expect("depth checkpoint");
+            assert_eq!(cand.continuation, depth_ckpt.checkpoint_ref);
+
+            // Immutable checkpoint layers: exact peel order, stored digests, mirrored asset digests.
+            let sliced = host.json(ckpt_digest(&cand.continuation));
+            assert_eq!(sliced["kind"], "sliced");
+            let layers = sliced["layers"].as_array().unwrap();
+            let ids: Vec<String> = layers.iter().map(|l| l["id"].as_str().unwrap().to_string()).collect();
+            assert_eq!(ids, hero_ids);
+            for l in layers {
+                let digest = l["digest"].as_str().unwrap();
+                assert!(host.read_artifact(digest).is_ok());
+                assert_eq!(patch.asset_digests[&format!("layers/{}.png", l["id"].as_str().unwrap())], digest);
+            }
+            assert_eq!(
+                sliced["illustrationDigest"],
+                cand.artifacts.iter().find(|a| a.role == ArtifactRole::Study).unwrap().digest
+            );
+
+            let pc = &patch.pc_files["brushwork.pc"];
+            let book: Value = host.json(&patch.asset_digests["book.json"]);
+            let paintings = book["paintings"].as_object().cloned().unwrap_or_default();
+            let lowered = validate_and_lower_pc(pc, &paintings);
+            assert!(pc.contains("Bone("), "rigged actors emit Bone elements:\n{pc}");
+            for actor in ["tree_6", "character_7", "butterfly_9"] {
+                assert_rigged_actor(pc, &book, &lowered, actor);
+            }
+            for scenery in ["sky_base_0", "far_2", "mid_3", "foreground_10"] {
+                assert!(pc.contains(&format!("Backplate {scenery}(")), "scenery `{scenery}` stays a backplate");
+                assert!(backplate_ids(&book).contains(&scenery.to_string()));
+            }
+            // Planned scene: only its explicit butterfly actor, never the decorative demo trio.
+            assert!(!pc.contains("SwallowtailButterfly") && !pc.contains("butterfly_gold"), "{pc}");
+            assert!(book["entities"].get("butterfly_gold").is_none());
+
+            // The compiled native bundle carries the same actors and loads into the real runtime.
+            let skin_book = bundle_book(&host, patch);
+            for actor in ["tree_6", "character_7", "butterfly_9"] {
+                assert!(!swing_of(&skin_book, actor).is_empty(), "bundle book keeps rig for `{actor}`");
+            }
+            let rt = dotwork_runtime::brushwork::BrushworkEngine::from_book_value(&skin_book, 32_768)
+                .expect("living book loads into the native Brushwork runtime");
+            assert!(rt.total_painting_dots() >= 500);
+        }
+    }
+
+    /// Only the attached light and its parent root carry `editGroup` (= the root's sanitized id),
+    /// on BOTH the living and calm holds; every other hold stays ungrouped.
+    fn assert_light_edit_group(book: &Value, root: &str, light: &str, what: &str) {
+        for scene in ["living", "calm"] {
+            let holds = scene_holds(book, scene);
+            for member in [root, light] {
+                assert!(holds.iter().any(|(id, _)| id == member), "{what}: `{scene}` must hold `{member}`");
+            }
+            for (id, hold) in &holds {
+                let expected = (id == root || id == light).then_some(root);
+                assert_eq!(
+                    hold.get("editGroup").and_then(Value::as_str),
+                    expected,
+                    "{what}: `{scene}` hold `{id}` editGroup: {hold}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn peel_hero_attached_light_shares_root_edit_group_in_book_manifest_and_bundle() {
+        let mut host = PeelMockHost::new(PeelMode::Hero);
+        host.hero_layers = hero_peel_layers_with_light();
+        let engine = BrushworkCreativeEngine::new();
+        let req = request(
+            "peel-light",
+            ExploreIntent::Generate,
+            ExploreFidelity::Full,
+            1,
+            vec![doodle_input(&host)],
+            None,
+        );
+        engine.explore(&req, &host).await.expect("full explore");
+        let (cand, patch) = host.take_candidates().remove(0);
+        assert_eq!(cand.readiness, CandidateReadiness::Ready);
+
+        // Stable identities: the checkpoint keeps the exact peel ids, light included.
+        let hero_ids: Vec<String> = host.hero_layers.iter().map(|(id, ..)| id.clone()).collect();
+        let sliced = host.json(ckpt_digest(&cand.continuation));
+        let ids: Vec<String> = sliced["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, hero_ids);
+
+        let book: Value = host.json(&patch.asset_digests["book.json"]);
+        // The grouping follows the REAL attachment: the light rides its parent's parallax.
+        let plate = |id: &str| {
+            book["backplates"]
+                .as_array()
+                .and_then(|a| a.iter().find(|b| b["id"] == id))
+                .cloned()
+                .unwrap_or_else(|| panic!("backplate `{id}`"))
+        };
+        assert_eq!(plate("light_4")["parallax"], plate("mid_3")["parallax"], "light shares mid_3's parallax");
+        assert!(plate("mid_3").get("editGroup").is_none(), "no backplate/appearance change");
+
+        // Serialized book.json: scope is exactly root + light, in both scenes.
+        assert_light_edit_group(&book, "mid_3", "light_4", "book.json");
+
+        // layeredManifest: same group on the two matching layers only, for web selection.
+        let manifest = book["layeredManifest"]["layers"].as_array().expect("layeredManifest.layers");
+        let mut grouped: Vec<&str> = Vec::new();
+        for layer in manifest {
+            let id = layer["id"].as_str().unwrap();
+            let expected = (id == "mid_3" || id == "light_4").then_some("mid_3");
+            assert_eq!(layer.get("editGroup").and_then(Value::as_str), expected, "manifest layer `{id}`");
+            if expected.is_some() {
+                grouped.push(id);
+            }
+        }
+        assert_eq!(grouped, ["mid_3", "light_4"]);
+
+        // The generated .pc is unchanged in language: it still validates and lowers.
+        let paintings = book["paintings"].as_object().cloned().unwrap_or_default();
+        let pc = &patch.pc_files["brushwork.pc"];
+        assert!(!pc.contains("editGroup"), "no new .pc language:\n{pc}");
+        validate_and_lower_pc(pc, &paintings);
+
+        // The packed .dotwork export keeps the group and still loads into the native runtime.
+        let skin_book = bundle_book(&host, &patch);
+        assert_light_edit_group(&skin_book, "mid_3", "light_4", "packed .dotwork skin book");
+        dotwork_runtime::brushwork::BrushworkEngine::from_book_value(&skin_book, 32_768)
+            .expect("grouped book loads into the native Brushwork runtime");
+    }
+
+    #[tokio::test]
+    async fn peel_preview_stays_cheap_continue_peels_first_then_blind_fallback_and_reuses_layers() {
+        let host = PeelMockHost::new(PeelMode::Fail);
+        let engine = BrushworkCreativeEngine::new();
+
+        // Cheap Preview: zero peel / vision calls.
+        let preview = request(
+            "peel-prev",
+            ExploreIntent::Generate,
+            ExploreFidelity::Preview,
+            1,
+            vec![doodle_input(&host)],
+            None,
+        );
+        engine.explore(&preview, &host).await.unwrap();
+        assert_eq!(host.peel_calls.load(Ordering::SeqCst), 0, "Preview must never peel");
+        assert_eq!(host.vision_calls.load(Ordering::SeqCst), 0, "Preview must never run vision");
+        let (r1, _) = host.take_candidates().remove(0);
+        assert_eq!(r1.readiness, CandidateReadiness::Preview);
+
+        // Continue: Hero peel is attempted FIRST, then the blind decompose fallback (legacy demo names).
+        let cont = request("peel-cont", ExploreIntent::Continue, ExploreFidelity::Full, 1, vec![], Some(base_of(&r1)));
+        engine.explore(&cont, &host).await.unwrap();
+        assert_eq!(host.peel_calls.load(Ordering::SeqCst), 1, "Continue calls peel_hero first");
+        assert_eq!(host.vision_calls.load(Ordering::SeqCst), 1, "failed peel falls back to blind vision");
+        let (r2, patch2) = host.take_candidates().remove(0);
+        assert_eq!((r2.id.as_str(), r2.revision), (r1.id.as_str(), 2));
+        assert_eq!(r2.readiness, CandidateReadiness::Ready);
+
+        let pc = &patch2.pc_files["brushwork.pc"];
+        let book: Value = host.json(&patch2.asset_digests["book.json"]);
+        let paintings = book["paintings"].as_object().cloned().unwrap_or_default();
+        let lowered = validate_and_lower_pc(pc, &paintings);
+        // Existing demo names still rig: foliage oak tree + subject traveler become living actors.
+        for actor in ["layer_07_foliage_oak_tree", "layer_08_subject_traveler"] {
+            assert_rigged_actor(pc, &book, &lowered, actor);
+        }
+        for scenery in ["layer_01_sky_base", "layer_03_far_valley_hills", "layer_09_foreground_wildflowers"] {
+            assert!(pc.contains(&format!("Backplate {scenery}(")), "scenery `{scenery}` stays a backplate");
+        }
+        // Legacy meadow demo keeps its butterflies, now via the shared wing rig and in the native book too.
+        for bf in ["butterfly_gold", "butterfly_cream", "butterfly_blue"] {
+            assert_rigged_actor(pc, &book, &lowered, bf);
+        }
+        assert!(book["entities"].get("sunlit_pollen").is_some(), "pollen actor exists natively too");
+
+        // Continue again on the sliced r2: reuse the immutable layers (no re-peel, no re-slice).
+        let r2_layers = host.json(ckpt_digest(&r2.continuation))["layers"].clone();
+        let again = request("peel-again", ExploreIntent::Continue, ExploreFidelity::Full, 1, vec![], Some(base_of(&r2)));
+        engine.explore(&again, &host).await.unwrap();
+        assert_eq!(host.peel_calls.load(Ordering::SeqCst), 1, "sliced base is reused, not re-peeled");
+        assert_eq!(host.vision_calls.load(Ordering::SeqCst), 1, "sliced base is reused, not re-sliced");
+        let (r3, patch3) = host.take_candidates().remove(0);
+        assert_eq!(r3.revision, 3);
+        assert_eq!(host.json(ckpt_digest(&r3.continuation))["layers"], r2_layers);
+        assert_eq!(
+            patch3.asset_digests.get("layers/layer_07_foliage_oak_tree.png"),
+            patch2.asset_digests.get("layers/layer_07_foliage_oak_tree.png")
+        );
+    }
+
+    #[tokio::test]
+    async fn peel_continue_prefers_hero_peel_and_cancellation_stops_a_hanging_peel() {
+        let host = PeelMockHost::new(PeelMode::Hero);
+        let engine = BrushworkCreativeEngine::new();
+        let preview = request(
+            "hero-prev",
+            ExploreIntent::Generate,
+            ExploreFidelity::Preview,
+            1,
+            vec![doodle_input(&host)],
+            None,
+        );
+        engine.explore(&preview, &host).await.unwrap();
+        let (r1, _) = host.take_candidates().remove(0);
+
+        let cont = request("hero-cont", ExploreIntent::Continue, ExploreFidelity::Full, 1, vec![], Some(base_of(&r1)));
+        engine.explore(&cont, &host).await.unwrap();
+        assert_eq!(host.peel_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(host.vision_calls.load(Ordering::SeqCst), 0, "successful peel never needs blind vision");
+        let (r2, patch2) = host.take_candidates().remove(0);
+        assert_eq!(r2.revision, 2);
+        assert!(patch2.pc_files["brushwork.pc"].contains("ActorTree6"));
+
+        // A hanging peel is abandoned promptly on cancellation, emitting nothing.
+        host.set_mode(PeelMode::Hang);
+        let hang = request("hero-hang", ExploreIntent::Continue, ExploreFidelity::Full, 1, vec![], Some(base_of(&r1)));
+        let explore = engine.explore(&hang, &host);
+        let canceller = async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            host.cancel.cancel();
+        };
+        let (res, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(explore, canceller) })
+            .await
+            .expect("cancellation must stop a hanging Hero peel promptly");
+        res.unwrap();
+        assert_eq!(host.peel_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(host.vision_calls.load(Ordering::SeqCst), 0, "cancelled run never falls back");
+        assert!(host.take_candidates().is_empty(), "cancelled run emits no candidate");
+    }
 }

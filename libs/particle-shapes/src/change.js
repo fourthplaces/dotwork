@@ -268,11 +268,25 @@ function change(from, to, told = {}, tick = 0) {
     get brush() {
       return made.brush;
     },
-    // ITS EASE AND ITS BRUSH MAY BE TURNED WHILE IT GOES: then it is retold.
+    // (and how much of a dot that leaves its thing for another is seen on its way: CHANGE_NUMBERS,
+    // "shows")
+    get shows() {
+      return made.shows;
+    },
+    // ITS EASE, ITS BRUSH AND HOW MUCH IT SHOWS MAY BE TURNED WHILE IT GOES: then it is retold.
+    // "shows" (0: unseen on its way; 1: all of it) turns only how much is seen. Which dot goes to
+    // which, and each dot's wait, time and rests, stay as they were settled at the tap. (So a
+    // change made showing all has no rests: told to show less afterwards, its dots go out of
+    // sight as they set out and come up as they land, at once. Make it showing less to have them.)
     set: turnedBy('A change', {
       ease: next => worked.eased(next),
       brush: ticks =>
-        worked.brushed(notLessThanNone(ticks, 'A change is told its brush, in ticks'))
+        worked.brushed(notLessThanNone(ticks, 'A change is told its brush, in ticks')),
+      shows: share => {
+        if (!(Number.isFinite(share) && share >= 0 && share <= 1))
+          throw new Error('A change is told how much it shows as a number from 0 to 1');
+        worked.showed(share);
+      }
     }),
     // (when it set out and how long it lasts: its record's)
     began: made.tap,
@@ -1098,18 +1112,26 @@ function apartWays(pairs, atTap, how, from, to, asides, drift, wait, takes, carr
       freq: 1.5 + 1.2 * chanceOf(how.chance * 47 + k, APART_CHANCE.vort),
       lane: (k / 7 - 0.5) * 1.4
     })),
+    // (THE EDDIES ARE ASKED TWO THINGS, each worked out alone: how high their stream stands at a
+    // place, at the tap; and which way they push there at a time. "flow" and "swirl" are written
+    // over at each asking, so that no step of a way makes a list of its own.)
+    psiAt = (x, y) => {
+      let psi = 0;
+      for (const e of eddies) psi += Math.sin(e.kx * x + e.ky * y + e.phase) * e.amp;
+      return psi;
+    },
+    flow = new Float64Array(2),
+    swirl = new Float64Array(2),
     curlAt = (x, y, t) => {
-      let psi = 0,
-        vx = 0,
+      let vx = 0,
         vy = 0;
       for (const e of eddies) {
-        const a = e.kx * x + e.ky * y + e.phase + t * 0.65,
-          c = Math.cos(a) * e.amp;
-        psi += Math.sin(a) * e.amp;
+        const c = Math.cos(e.kx * x + e.ky * y + e.phase + t * 0.65) * e.amp;
         vx += c * e.ky;
         vy -= c * e.kx;
       }
-      return [vx, vy, psi];
+      flow[0] = vx;
+      flow[1] = vy;
     },
     vortexAt = (x, y, t) => {
       let vx = 0,
@@ -1124,7 +1146,8 @@ function apartWays(pairs, atTap, how, from, to, asides, drift, wait, takes, carr
         vx += (-dy / r) * tang;
         vy += (dx / r) * tang;
       }
-      return [vx, vy];
+      swirl[0] = vx;
+      swirl[1] = vy;
     },
     ptsX = new Float32Array(K + 2),
     ptsY = new Float32Array(K + 2);
@@ -1139,8 +1162,10 @@ function apartWays(pairs, atTap, how, from, to, asides, drift, wait, takes, carr
     ptsX[0] = px;
     ptsY[0] = py;
     for (let s = 1; s <= totalSteps; s++) {
-      const t = s * dt,
-        [cx, cy] = curlAt(px, py, sign * t);
+      const t = s * dt;
+      curlAt(px, py, sign * t);
+      const cx = flow[0],
+        cy = flow[1];
       let wx = 0,
         wy = 0;
       if (isWave) {
@@ -1148,7 +1173,9 @@ function apartWays(pairs, atTap, how, from, to, asides, drift, wait, takes, carr
         wx = dirX + cx * curl * cw;
         wy = dirY + sign * (Math.max(-0.04, sign * cy * curl * cw * 0.45) + roll);
         if (mode === 'vortices') {
-          const [vvx, vvy] = vortexAt(px, py, t);
+          vortexAt(px, py, t);
+          const vvx = swirl[0],
+            vvy = swirl[1];
           wx += vvx * curl * 0.35;
           wy += sign * Math.max(-0.04, sign * vvy * curl * 0.14);
         }
@@ -1157,7 +1184,9 @@ function apartWays(pairs, atTap, how, from, to, asides, drift, wait, takes, carr
         wx = dirX * 0.95 + cx * curl * 1.15;
         wy = dirY * 0.3 + (wake + cy * 1.45) * curl;
       } else if (mode === 'vortices') {
-        const [vvx, vvy] = vortexAt(px, py, t);
+        vortexAt(px, py, t);
+        const vvx = swirl[0],
+          vvy = swirl[1];
         wx = dirX * 0.42 + (vvx * 1.75 + cx * 0.7) * curl;
         wy = dirY * 0.3 + (vvy * 1.75 + cy * 0.7) * curl;
       } else if (mode === 'tide') {
@@ -1258,7 +1287,7 @@ function apartWays(pairs, atTap, how, from, to, asides, drift, wait, takes, carr
         scale = isFlow
           ? 0.8 + 0.4 * chanceOf(i, APART_CHANCE.far)
           : 0.65 + 0.72 * chanceOf(i, APART_CHANCE.far),
-        [, , psi] = curlAt(px, py, 0),
+        psi = psiAt(px, py),
         flockId = Math.floor(Math.max(0, Math.min(0.99, 0.5 + psi * 2.5 + py * 0.45)) * 8);
       carry[i] = isFlow ? CARRY.flow : CARRY.body;
       let dxDir = bxDir,
@@ -1298,7 +1327,7 @@ function apartWays(pairs, atTap, how, from, to, asides, drift, wait, takes, carr
       winLen = Math.max(0.05, winEnd - winStart);
     for (const i of rows) {
       const r = rowOf[i],
-        [, , psi] = curlAt(xs[r], ys[r], 0),
+        psi = psiAt(xs[r], ys[r]),
         rand = chanceOf(i, APART_CHANCE.along),
         u = Math.max(0, Math.min(1, (0.5 + psi * 1.8) * 0.55 + rand * 0.45)),
         dur = (0.48 + 0.22 * chanceOf(i, APART_CHANCE.takes)) * winLen;

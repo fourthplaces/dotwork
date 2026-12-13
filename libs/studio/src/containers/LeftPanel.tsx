@@ -581,14 +581,18 @@ function LeftPanelOpen(props: LeftPanelProps) {
           const compName = mountNode?.componentRef ?? mountNode?.tagType ?? null;
           const matchedArt = findMountedArtifactEntry(mountedArtifacts, compName)?.[1] ?? null;
           const layerRow = split.canvasLayers?.find((l) => l.id === entityId) ?? null;
+          // Select the exact scoped row (`<mount>::scene:N:hold:her`), not the bare runtime id,
+          // so repeated runtime ids across scenes/mounts never alias. The engine still gets
+          // `runtimeId`/`mountPath` via the ref.
           send({
             type: 'ui/entitySelected',
-            entityId: parsedMountChild.childRuntimeId,
+            entityId,
             ref: {
               targetId: matchedArt?.targetId ?? 'unknown',
               surfaceId: 'main',
               mountPath: [parsedMountChild.mountVirtId],
               runtimeId: parsedMountChild.childRuntimeId,
+              virtId: entityId,
               sourceId: layerRow?.sourceId ?? parsedMountChild.childRuntimeId,
             },
             mode,

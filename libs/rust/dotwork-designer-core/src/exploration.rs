@@ -481,6 +481,9 @@ pub struct ExplorationUiState {
     pub drift: f64,
     #[serde(default = "default_reference_pull")]
     pub reference_pull: f64,
+    /// True once the user has chosen `reference_pull`, even if they chose the default value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference_pull_explicit: bool,
     #[serde(default)]
     pub selection_scope: Option<ExplorationSelectionRef>,
     #[serde(default)]
@@ -531,6 +534,7 @@ impl Default for ExplorationUiState {
             count: default_count(),
             drift: default_drift(),
             reference_pull: default_reference_pull(),
+            reference_pull_explicit: false,
             selection_scope: None,
             active_checkpoint_lock: None,
             focused_candidate_id: None,
@@ -943,6 +947,7 @@ pub fn transition_exploration(
             }
             if let Some(rp) = reference_pull {
                 next.reference_pull = rp.clamp(0.0, 1.0);
+                next.reference_pull_explicit = true;
             }
             if let Some(scope) = selection_scope {
                 next.selection_scope = scope;
@@ -1102,7 +1107,11 @@ pub fn select_build_start_request(
         fidelity,
         steering: ExplorationSteering {
             drift: Some(state.drift),
-            reference_pull: Some(state.reference_pull),
+            // Omitted unless chosen, so each engine applies its own default. A nondefault
+            // value without the flag comes from state saved before the flag existed.
+            reference_pull: (state.reference_pull_explicit
+                || state.reference_pull != default_reference_pull())
+            .then(|| state.reference_pull.clamp(0.0, 1.0)),
             selection: state.selection_scope.clone(),
             lock_checkpoint: state.active_checkpoint_lock.clone(),
         },
@@ -1110,4 +1119,71 @@ pub fn select_build_start_request(
         output_profiles: options.output_profiles.clone(),
         mute_taste: options.mute_taste,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn selected_state() -> ExplorationUiState {
+        ExplorationUiState {
+            selected_target_id: Some("any-target".into()),
+            ..Default::default()
+        }
+    }
+
+    fn requested_reference_pull(state: &ExplorationUiState) -> Option<f64> {
+        select_build_start_request(state, &BuildStartRequestOptions::default())
+            .expect("a target is selected")
+            .steering
+            .reference_pull
+    }
+
+    fn steer(
+        state: &ExplorationUiState,
+        drift: Option<f64>,
+        reference_pull: Option<f64>,
+    ) -> ExplorationUiState {
+        transition_exploration(
+            state,
+            ExplorationUiEvent::SteeringChanged {
+                count: None,
+                drift,
+                reference_pull,
+                selection_scope: None,
+            },
+        )
+    }
+
+    #[test]
+    fn fresh_state_omits_reference_pull() {
+        let state = selected_state();
+        assert_eq!(requested_reference_pull(&state), None);
+        let json = serde_json::to_value(&state).unwrap();
+        assert!(json.get("referencePullExplicit").is_none());
+    }
+
+    #[test]
+    fn manual_default_value_survives_serde_roundtrip() {
+        let state = steer(&selected_state(), None, Some(0.4));
+        let json = serde_json::to_string(&state).unwrap();
+        let restored: ExplorationUiState = serde_json::from_str(&json).unwrap();
+        assert!(restored.reference_pull_explicit);
+        assert_eq!(requested_reference_pull(&restored), Some(0.4));
+    }
+
+    #[test]
+    fn legacy_nondefault_value_is_sent() {
+        let mut json = serde_json::to_value(selected_state()).unwrap();
+        json["referencePull"] = 0.7.into();
+        let state: ExplorationUiState = serde_json::from_value(json).unwrap();
+        assert!(!state.reference_pull_explicit);
+        assert_eq!(requested_reference_pull(&state), Some(0.7));
+    }
+
+    #[test]
+    fn unrelated_steering_leaves_reference_pull_omitted() {
+        let state = steer(&selected_state(), Some(0.8), None);
+        assert_eq!(requested_reference_pull(&state), None);
+    }
 }

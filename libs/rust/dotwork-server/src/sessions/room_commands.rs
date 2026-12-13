@@ -1298,10 +1298,11 @@ impl SessionStore {
                     return Ok((rev, snap));
                 }
                 "brushwork.entity.transform" => {
+                    // Hold resolution loads from `pc/`-relative sources; accept `pc/x.pc` too.
                     let path = params
                         .get("path")
                         .and_then(Value::as_str)
-                        .map(str::to_string)
+                        .map(|p| p.trim().trim_start_matches('/').trim_start_matches("pc/").to_string())
                         .or_else(|| {
                             s.pc_entries
                                 .iter()
@@ -1309,20 +1310,74 @@ impl SessionStore {
                                 .map(|e| e.path.clone())
                         })
                         .unwrap_or_else(|| "brushwork.pc".to_string());
-                    let raw_id = params
-                        .get("holdId")
-                        .or_else(|| params.get("elementId"))
+                    let backplate_id = params
+                        .get("backplateId")
                         .and_then(Value::as_str)
-                        .filter(|v| !v.trim().is_empty())
-                        .ok_or_else(|| {
-                            "brushwork.entity.transform requires \"holdId\" (or \"elementId\")."
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty());
+                    // `group_edits`: explicit edit-group members that follow the root in the
+                    // same batch, so one reconcile and one undo cover the whole group.
+                    let (raw_id, element_id, group_edits) = if let Some(bp_id) = backplate_id {
+                        // Book-level plane: size only (planes have no `at`), never a hold edit.
+                        let stray = ["holdId", "elementId", "scene", "at", "depth", "style"]
+                            .into_iter()
+                            .find(|k| params.get(*k).is_some());
+                        if let Some(k) = stray {
+                            return Err(format!(
+                                "brushwork.entity.transform: \"backplateId\" takes only \"size\", not \"{k}\"."
+                            ));
+                        }
+                        let size = params.get("size").and_then(Value::as_f64).ok_or_else(|| {
+                            "brushwork.entity.transform: \"backplateId\" requires a numeric \"size\"."
                                 .to_string()
                         })?;
-                    let element_id = match params.get("scene").and_then(Value::as_str) {
-                        Some(scene) if !scene.trim().is_empty() && !raw_id.contains('/') => {
-                            format!("{}/{}", scene.trim(), raw_id.trim())
+                        let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
+                        let stored = brushwork_transforms::StoredGroups::read(&s.workspace);
+                        let (root, siblings) = brushwork_transforms::backplate_resize(
+                            &lowered, &stored, &path, bp_id, size,
+                        )?;
+                        (bp_id, root, siblings)
+                    } else {
+                        let raw_id = params
+                            .get("holdId")
+                            .or_else(|| params.get("elementId"))
+                            .and_then(Value::as_str)
+                            .filter(|v| !v.trim().is_empty())
+                            .ok_or_else(|| {
+                                "brushwork.entity.transform requires \"holdId\" (or \"elementId\")."
+                                    .to_string()
+                            })?;
+                        let scene_param = params
+                            .get("scene")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty());
+                        let raw_id = raw_id.trim();
+                        let is_stable_hold = params.get("holdId").and_then(Value::as_str).is_some()
+                            && !raw_id.contains('/');
+                        if is_stable_hold {
+                            // Genuine stable `holdId`: resolve strictly via the lowered source map.
+                            let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
+                            let (scene_idx, element_id) =
+                                resolve_brushwork_hold_element(&lowered, &path, scene_param, raw_id)?;
+                            let stored = brushwork_transforms::StoredGroups::read(&s.workspace);
+                            let group_edits = brushwork_transforms::hold_group_edits(
+                                &lowered,
+                                &stored,
+                                scene_idx,
+                                raw_id,
+                                params.get("at"),
+                                params.get("size").and_then(Value::as_f64),
+                            )?;
+                            (raw_id, element_id, group_edits)
+                        } else {
+                            // Legacy `elementId` / `scene/name` paths: unchanged name addressing.
+                            let element_id = match scene_param {
+                                Some(scene) if !raw_id.contains('/') => format!("{scene}/{raw_id}"),
+                                _ => raw_id.to_string(),
+                            };
+                            (raw_id, element_id, Vec::new())
                         }
-                        _ => raw_id.trim().to_string(),
                     };
                     let mut pc_ops = Vec::new();
                     if let Some(at) = params.get("at") {
@@ -1377,6 +1432,14 @@ impl SessionStore {
                                 .to_string(),
                         );
                     }
+                    pc_ops.extend(group_edits.into_iter().map(|(element_id, arg, v)| {
+                        paperclip::MutationOp::SetElementArg {
+                            element_id,
+                            arg: arg.to_string(),
+                            path: Vec::new(),
+                            value: json_value_to_pc_expr(&v),
+                        }
+                    }));
                     let ops: Vec<StateOp> = pc_ops
                         .into_iter()
                         .map(|op| StateOp::Pc {
@@ -1652,4 +1715,61 @@ impl SessionStore {
         Ok((cp, snap))
     }
 
+}
+
+/// Resolve a Studio `brushwork.entity.transform` target to a Paperclip mutation element id.
+///
+/// `holdId` is the lowered stable hold id (explicit `id:` arg, else instance name), which may
+/// differ from the local instance name (`lib.Bloom dawnRight(id: "right")`). The Book is
+/// lowered via `lower_book_with_source_map` so the hold maps to the exact call-site AST
+/// `ElementNode.id` inside the addressed scene, returned with that scene's index. `scene` may be
+/// the `Scene` element name or the lowered scene `name:`; it may be omitted when the Book has one
+/// scene or the hold id is unique across scenes. Unknown ids, unloadable graphs, and unlowerable
+/// Books are errors — never a name-based fallback that could edit a different local instance.
+fn resolve_brushwork_hold_element(
+    lowered: &dotwork_paperclip::LoweredBook,
+    path: &str,
+    scene: Option<&str>,
+    hold_id: &str,
+) -> Result<(usize, String), String> {
+    let fail = |why: String| format!("brushwork.entity.transform: {why}");
+    let scene_count = lowered.scene_source_ids.len();
+    let key = |i: usize| (i, hold_id.to_string());
+
+    let scene_idx = match scene {
+        Some(sc) => {
+            let matches: Vec<usize> = (0..scene_count)
+                .filter(|&i| {
+                    lowered.scene_aliases[i].as_deref() == Some(sc)
+                        || lowered.book.scenes[i].name.as_deref() == Some(sc)
+                })
+                .collect();
+            match matches.as_slice() {
+                [i] => *i,
+                [] => return Err(fail(format!("scene `{sc}` not found in `{path}`."))),
+                _ => return Err(fail(format!("scene `{sc}` is ambiguous in `{path}`."))),
+            }
+        }
+        None if scene_count == 1 => 0,
+        None => {
+            let matches: Vec<usize> = (0..scene_count)
+                .filter(|&i| lowered.hold_source_ids.contains_key(&key(i)))
+                .collect();
+            match matches.as_slice() {
+                [i] => *i,
+                [] => return Err(fail(format!("hold `{hold_id}` not found in `{path}`."))),
+                _ => {
+                    return Err(fail(format!(
+                        "hold `{hold_id}` appears in several scenes of `{path}`; pass \"scene\"."
+                    )))
+                }
+            }
+        }
+    };
+
+    lowered
+        .hold_source_ids
+        .get(&key(scene_idx))
+        .map(|id| (scene_idx, id.clone()))
+        .ok_or_else(|| fail(format!("hold `{hold_id}` not found in scene #{scene_idx} of `{path}`.")))
 }

@@ -63,6 +63,7 @@ use crate::workspace_store::{
 };
 
 
+mod brushwork_transforms;
 mod channel_ops;
 mod coordination;
 mod designer;

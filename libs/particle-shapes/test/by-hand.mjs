@@ -5,7 +5,7 @@ import {
   numbered,
   riverBetween
 } from '../src/index.js';
-import { sameChance as lcg } from './shared.mjs';
+import { sameChance as lcg } from './same-chance.mjs';
 
 // ---- PICTURES MADE BY HAND: each a list of dots, with whose they are. ----
 // "drift": how far across all of it goes in a tick.

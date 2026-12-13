@@ -1,55 +1,74 @@
 #[cfg(test)]
 mod brushwork_bundle_tests {
     use super::super::*;
-    use std::io::Read as _;
+    use dotwork_runtime::schema::RuntimeClass;
+
+    fn solid_png(rgba: [u8; 4]) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    }
 
     #[test]
-    fn packs_deterministic_brushwork_dotwork_zip_with_interface_and_poster() {
+    fn packs_canonical_brushwork_dotwork_roundtrip_with_assets_behavior_and_book() {
+        let sky = solid_png([40, 60, 120, 255]);
+        let poster = solid_png([250, 240, 220, 255]);
         let book = json!({
             "title": "Finding Light",
+            "interface": { "cues": [{ "id": "bloom", "label": "Bloom" }] },
             "entities": {
                 "butterfly": { "label": "Butterfly", "forms": { "main": {}, "lifting": {} } }
             },
             "scenes": [
-                { "name": "Zero" },
+                { "name": "Zero", "holds": { "butterfly": { "as": "main", "at": [0.4, 0.5], "size": 0.2 } } },
                 { "name": "Take Care" }
             ],
-            "cues": {
-                "bloom": { "label": "Bloom", "scene": "Take Care", "manner": "wind" }
-            },
-            "drivers": {
-                "scroll": { "label": "Scroll", "min": 0.0, "max": 1.0, "default": 0.0 }
-            }
+            "backplates": [
+                { "id": "sky", "imageUrl": "backplates/sky.png", "depth": 0.9, "size": 1.12 },
+                { "id": "far", "imageUrl": "https://example.com/far.png", "depth": 0.5, "size": 1.0 }
+            ],
+            "paintings": { "butterfly.main": { "dots": [[0.1, 0.2, 0.01]] } }
         });
-        let book_bytes = serde_json::to_vec(&book).unwrap();
-        let poster = [0x89u8, 0x50, 0x4E, 0x47];
-        let exported = pack_brushwork_dotwork(
-            "Fallback",
-            &book_bytes,
-            Some(&poster),
-            Some("export default {};"),
-        )
-        .expect("pack brushwork .dotwork");
-
+        let images = BTreeMap::from([("backplates/sky.png".to_string(), sky.clone())]);
+        let pack = || {
+            export::pack_brushwork_book("Fallback", book.clone(), &images, Some(&poster), Some("export default {};"))
+                .expect("pack brushwork .dotwork")
+        };
+        let exported = pack();
         assert_eq!(exported.filename, "finding-light.dotwork");
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&exported.bytes))
-            .expect("valid zip archive");
+        assert_eq!(exported.bytes, pack().bytes, "same Book makes the same bytes");
 
-        let mut manifest_str = String::new();
-        archive
-            .by_name("bundle.json")
-            .expect("bundle.json")
-            .read_to_string(&mut manifest_str)
-            .unwrap();
-        let manifest: Value = serde_json::from_str(&manifest_str).unwrap();
-        assert_eq!(manifest["kind"], "brushwork");
-        assert_eq!(manifest["requiredCapabilities"], json!(["brushwork-js"]));
-        assert_eq!(manifest["interface"]["scenes"].as_array().unwrap().len(), 2);
-        assert_eq!(manifest["interface"]["cues"][0]["id"], "bloom");
-        assert_eq!(manifest["interface"]["drivers"][0]["id"], "scroll");
-        assert!(archive.by_name("book.json").is_ok());
-        assert!(archive.by_name("poster.png").is_ok());
-        assert!(archive.by_name("behavior.js").is_ok());
+        let packed = PackedBundle::from_bytes(&exported.bytes, None, ReadLimits::default())
+            .expect("canonical reader accepts the export");
+        assert_eq!(packed.bundle.runtime_class, RuntimeClass::Brushwork);
+        assert_eq!(packed.bundle.skin_hash, exported.skin_hash);
+        assert!(packed.bundle.unknown.contains_key("portableGpu"), "GPU payload travels");
+        let caps = packed.bundle.required_capabilities().expect("capabilities");
+        assert!(caps.capabilities.iter().any(|c| c.as_str() == "brushwork-gpu"));
+        assert_eq!(packed.behavior_js.as_deref(), Some("export default {};"));
+        assert_eq!(packed.bundle.skin.document.interface.cues[0].id, "bloom");
+        assert_eq!(packed.bundle.skin.document.scenes.len(), 2);
+
+        let out = packed.bundle.skin.book.as_ref().expect("skin.book");
+        assert_eq!(out["title"], "Finding Light");
+        assert_eq!(out["scenes"][0]["holds"]["butterfly"]["size"], json!(0.2));
+        assert_eq!(out["paintings"]["butterfly.main"]["dots"][0][1], json!(0.2));
+        let sky_key = out["backplates"][0]["asset"].as_str().expect("baked backplate key");
+        assert_eq!(out["backplates"][0]["imageUrl"], sky_key);
+        assert_eq!(packed.assets.get(sky_key), Some(&sky));
+        assert_eq!(packed.bundle.baked.assets[sky_key].mime_type, "image/png");
+        assert_eq!(out["backplates"][1]["imageUrl"], "https://example.com/far.png");
+        assert!(out["backplates"][1].get("asset").is_none(), "remote refs stay as written");
+        let (mime, bytes) = packed.poster().expect("poster");
+        assert_eq!((mime, bytes), ("image/png", poster.as_slice()));
+
+        // The public wrapper keeps its signature and filename for a Book without images.
+        let legacy = pack_brushwork_dotwork("Fallback", br#"{"entities":{},"scenes":[{"name":"Only"}]}"#, None, None)
+            .expect("pack untitled book");
+        assert_eq!(legacy.filename, "fallback.dotwork");
+        PackedBundle::from_bytes(&legacy.bytes, None, ReadLimits::default()).expect("reads back");
     }
 
     fn test_session_store() -> Arc<SessionStore> {

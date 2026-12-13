@@ -67,6 +67,8 @@ export interface ExplorationUiState {
   count: number;
   drift: number;
   referencePull: number;
+  /** True once the user has chosen `referencePull`; otherwise each engine uses its own default. */
+  referencePullExplicit?: boolean;
   selectionScope: ExplorationSelectionRef | null;
   activeCheckpointLock: string | null;
   focusedCandidateId: string | null;

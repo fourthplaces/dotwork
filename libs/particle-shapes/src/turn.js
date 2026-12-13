@@ -163,9 +163,13 @@ function whirlBetween(free, places, chance, told) {
   };
 }
 
+// ONE FRESH CHANCE, from a source of numbers from 0 to 1. Told none (or null), the source is the
+// machine's: this is the one place in the engine that takes from it (chance.js).
+const drawTurnChance = random => 1 + Math.floor((random || Math.random)() * 1e6);
+
 // EVERY TURN IS ANOTHER CHANCE, AND ONE NUMBER IS ALL OF IT: which kind of river (if none was
 // named), how that river lies, and which dot goes to which place. Told neither, the number is
-// taken from the machine: this is the one place in the engine that does (chance.js).
+// drawn fresh ("drawTurnChance").
 // It gives the change, the kind of river it went by, and that number.
 function pageTurn(from, to, told = {}, tick = 0) {
   const how = toldOver(
@@ -178,7 +182,7 @@ function pageTurn(from, to, told = {}, tick = 0) {
   if (how.chance !== NOT_SAID && how.random)
     throw new Error('A page turn is told its chance, or where to take it from: not both');
   const named = riverNamed(how.river),
-    chance = how.chance !== NOT_SAID ? how.chance : 1 + Math.floor((how.random || Math.random)() * 1e6),
+    chance = how.chance !== NOT_SAID ? how.chance : drawTurnChance(how.random),
     went = named || RIVERS[Math.floor(chanceOf(chance, KIND_BY_CHANCE) * RIVERS.length)],
     ticks = seconds => ticksIn(seconds, how.rate);
   const normalizedByEntity = (() => {
@@ -240,4 +244,4 @@ function pageTurn(from, to, told = {}, tick = 0) {
   };
 }
 
-export { PLAIN, riverNamed, pageTurn };
+export { PLAIN, riverNamed, drawTurnChance, pageTurn };

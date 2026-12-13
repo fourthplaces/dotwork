@@ -111,6 +111,28 @@ fn both_containers_are_deterministic_and_read_back() {
     assert_eq!(names, ["glow.dotwork"], "no temporary file is left behind");
 }
 
+#[test]
+fn a_brushwork_zip_writes_a_compact_deterministic_manifest_that_reads_back() {
+    use std::io::Read;
+    fn manifest(zip: &[u8]) -> Vec<u8> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+        let mut text = Vec::new();
+        archive.by_name("bundle.json").unwrap().read_to_end(&mut text).unwrap();
+        text
+    }
+    let pretty = build("web,android");
+    assert!(manifest(&pretty.to_zip().unwrap()).starts_with(b"{\n"), "other kinds stay pretty");
+
+    let mut packed = pretty.clone();
+    packed.bundle.runtime_class = RuntimeClass::Brushwork;
+    let zip = packed.to_zip().unwrap();
+    assert_eq!(zip, packed.clone().to_zip().unwrap(), "the same bundle makes the same bytes");
+    let mut compact = serde_json::to_vec(&packed.sealed(Container::Zip).unwrap()).unwrap();
+    compact.push(b'\n');
+    assert_eq!(manifest(&zip), compact, "compact JSON with one trailing newline");
+    assert_eq!(PackedBundle::from_bytes(&zip, None, ReadLimits::default()).unwrap(), packed);
+}
+
 fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);

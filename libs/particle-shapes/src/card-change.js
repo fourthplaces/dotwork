@@ -31,6 +31,41 @@ const ASIDES_ACROSS = 1024,
   // (what a row's kind is said as, more, if it grows out of its own thing or is carried apart)
   GROWN = 8,
   CARRY_STEP = 16;
+// WHAT EVERY SUM ON THE CARD FOR A DOT ON ITS WAY SAYS THE SAME (this pass, and card-wind.js).
+// HOW FAR ALONG ITS WAY a dot is: by its time, and its ease, read between the numbers along its
+// curve ("easeTable", a grid EASE_ACROSS across).
+const EASED = `
+  uniform highp sampler2D ease;
+  float eased(float gone) {
+    float f = gone * ${EASE_STEPS}.0;
+    int k = min(${EASE_STEPS - 1}, int(floor(f)));
+    float a = texelFetch(ease, ivec2(k % ${EASE_ACROSS}, k / ${EASE_ACROSS}), 0).r;
+    float b = texelFetch(ease, ivec2((k + 1) % ${EASE_ACROSS}, (k + 1) / ${EASE_ACROSS}), 0).r;
+    return a + (b - a) * (f - float(k));
+  }
+  float shareOf(float since, float wait, float takes, float rest) {
+    float gone = (since - wait - rest) / max(${fine(SOONEST)}, takes - 2.0 * rest);
+    return gone <= 0.0 ? 0.0 : gone >= 1.0 ? 1.0 : eased(gone);
+  }`;
+// HOW A ROW CARRIED APART FADES (change-at.js, "changeAt"): how much of it is seen (x), how dark
+// it has gone (y), and how much of its size it keeps (z).
+const CARRIED = `
+  float smooth_(float t) { return t * t * (3.0 - 2.0 * t); }
+  vec3 carriedFade(float share, bool leaves, bool inSpot) {
+    float u = leaves ? share : 1.0 - share;
+    float dark = inSpot ? smooth_(clamp(u / 0.92, 0.0, 1.0))
+      : leaves ? smooth_(clamp((u - 0.08) / 0.46, 0.0, 1.0))
+      : smooth_(clamp((u - 0.02) / 0.44, 0.0, 1.0));
+    float vis = inSpot ? 1.0 - smooth_(clamp((u - 0.86) / 0.14, 0.0, 1.0))
+      : leaves ? 1.0 - smooth_(clamp((u - 0.52) / 0.18, 0.0, 1.0))
+      : 1.0 - smooth_(clamp((u - 0.46) / 0.14, 0.0, 1.0));
+    return vec3(vis, dark, 1.0 - (inSpot ? 0.35 : 0.48) * dark);
+  }`;
+// (the numbers along the curve of a way's ease, as "eased" reads them)
+function easeTable(made) {
+  const ease = easeOfWay(made);
+  return Float32Array.from({ length: EASE_STEPS + 1 }, (_, k) => ease(k / EASE_STEPS));
+}
 const CHANGE = `${HEAD}
   /* rows: which row it is of the scene left, and of the scene come to; which kind of dot.
      names: which dot each of those rows held at the tap; and the brush its row of the scene
@@ -57,7 +92,8 @@ const CHANGE = `${HEAD}
   uniform ivec2 sheet;
   uniform int base;
   uniform highp usampler2D fromPlace, fromLook, fromSight, toPlace, toLook, toSight;
-  uniform sampler2D asides, ease;
+  uniform sampler2D asides;
+  ${EASED}
   /* standsA, standsB: each end's standings, two cells to each: which way it is turned (four
      numbers); and where its middle is at the tick, and how many times deeper its scene is. */
   uniform sampler2D standsA, standsB;
@@ -109,7 +145,7 @@ const CHANGE = `${HEAD}
       : vec2(sin((1.0 - share) * angle), sin(share * angle)) / sine;
     return f.x * qa + way * f.y * qb;
   }
-  float smooth_(float t) { return t * t * (3.0 - 2.0 * t); }
+  ${CARRIED}
   /* how long a row's dot has been, from how long the dot whose name it has has been: a dot that
      only comes was no dot before the tap (change-at.js, "beenAs") */
   float beenAs(int kind, float been) { return kind == comes ? min(been, since) : been; }
@@ -143,13 +179,6 @@ const CHANGE = `${HEAD}
     if (ay > ax) a = TAU / 4.0 - a;
     if (x < 0.0) a = TAU / 2.0 - a;
     return y < 0.0 ? -a : a;
-  }
-  float eased(float gone) {
-    float f = gone * ${EASE_STEPS}.0;
-    int k = min(${EASE_STEPS - 1}, int(floor(f)));
-    float a = texelFetch(ease, ivec2(k % ${EASE_ACROSS}, k / ${EASE_ACROSS}), 0).r;
-    float b = texelFetch(ease, ivec2((k + 1) % ${EASE_ACROSS}, (k + 1) / ${EASE_ACROSS}), 0).r;
-    return a + (b - a) * (f - float(k));
   }
 
   void main() {
@@ -231,8 +260,7 @@ const CHANGE = `${HEAD}
       /* (a dot that leaves its thing for another, or moves apart as a particle: how far along
          it is, is its own, and read at its own moment. Any other is carried across: read now.) */
       float sinceOwn = (kind == became || carry > 0) ? since - before : since;
-      float gone = (sinceOwn - wait - rest) / max(${fine(SOONEST)}, takes - 2.0 * rest);
-      float share = gone <= 0.0 ? 0.0 : gone >= 1.0 ? 1.0 : eased(gone);
+      float share = shareOf(sinceOwn, wait, takes, rest);
       vec3 at = share <= 0.0 ? atA : share >= 1.0 ? atB : atA + (atB - atA) * share;
       /* A THING TURNED ANOTHER WAY AT THE ONE END THAN AT THE OTHER GOES ROUND (line.js,
          "rounded"): its middle goes straight, its turn the short way round, and where the dot
@@ -301,14 +329,8 @@ const CHANGE = `${HEAD}
       look = share <= 0.0 ? lookOfA : share >= 1.0 ? lookOfB : lookOfA + (lookOfB - lookOfA) * share;
       vec2 seen = share <= 0.0 ? seenA : share >= 1.0 ? seenB : seenA + (seenB - seenA) * share;
       if (carry > 0 && (kind == goes || kind == comes)) {
-        float u = kind == goes ? share : 1.0 - share;
-        bool inSpot = carry == 3;
-        float dark = inSpot ? smooth_(clamp(u / 0.92, 0.0, 1.0))
-          : kind == goes ? smooth_(clamp((u - 0.08) / 0.46, 0.0, 1.0))
-          : smooth_(clamp((u - 0.02) / 0.44, 0.0, 1.0));
-        float vis = inSpot ? 1.0 - smooth_(clamp((u - 0.86) / 0.14, 0.0, 1.0))
-          : kind == goes ? 1.0 - smooth_(clamp((u - 0.52) / 0.18, 0.0, 1.0))
-          : 1.0 - smooth_(clamp((u - 0.46) / 0.14, 0.0, 1.0));
+        vec3 fade = carriedFade(share, kind == goes, carry == 3);
+        float dark = fade.y;
         vec4 srcLook = kind == goes ? lookOfA : lookOfB;
         float srcSeen = kind == goes ? seenA.x : seenB.x;
         vec3 bg = vec3(${PAGE.colour.map(fine).join(', ')});
@@ -316,9 +338,9 @@ const CHANGE = `${HEAD}
         vec3 crushed = pow(max(rel, vec3(1e-5)), vec3(1.0 + 3.2 * dark)) * step(vec3(1e-5), rel);
         look = vec4(
           bg + (vec3(255.0) - bg) * crushed * (1.0 - dark),
-          srcLook.w * (1.0 - (inSpot ? 0.35 : 0.48) * dark)
+          srcLook.w * fade.z
         );
-        seen.x = srcSeen * vis;
+        seen.x = srcSeen * fade.x;
       }
       /* its brush: that of its two ends, as every number of a dot */
       float ofA = ownA ? sightA.z : sightB.z, ofB = ownB ? sightB.z : sightA.z;
@@ -511,13 +533,9 @@ function changeOn(kit) {
     }
     function easeNow() {
       if (change.retold === told) return;
-      const ease = easeOfWay(made);
+      const table = easeTable(made);
       letGo(eases);
-      eases = gridOf(
-        Float32Array.from({ length: EASE_STEPS + 1 }, (_, k) => ease(k / EASE_STEPS)),
-        EASE_ACROSS,
-        1
-      );
+      eases = gridOf(table, EASE_ACROSS, 1);
       told = change.retold;
     }
     // (the grids its two ends' ways are written into, and the grids that say whose reach a row
@@ -603,4 +621,4 @@ function changeOn(kit) {
   return changing;
 }
 
-export { changeOn };
+export { changeOn, EASED, CARRIED, EASE_ACROSS, easeTable };

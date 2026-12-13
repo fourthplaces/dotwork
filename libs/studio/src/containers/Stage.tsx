@@ -10,6 +10,7 @@ import {
   type Point,
   type RenderEngineRegistry,
   type SelectionManipulatorContext,
+  type SelectionGesturePhase,
   type SelectionTransformPlan,
   type StageHost,
   type Transform,
@@ -587,7 +588,10 @@ export function Stage(props: {
 
   const canMoveGroup = useMemo(() => canMoveSelectedGroup(multiMoveCtx), [multiMoveCtx]);
 
-  const commitTransformPlan = (plan: SelectionTransformPlan | null) => {
+  const commitTransformPlan = (
+    plan: SelectionTransformPlan | null,
+    gesturePhase?: SelectionGesturePhase,
+  ) => {
     if (!plan) return;
     if (plan.kind === 'pcMutate') {
       props.onPcLayerMutate?.(plan.ops, plan.label);
@@ -599,6 +603,7 @@ export function Stage(props: {
           controlId: u.controlId,
           value: u.value,
           ...(u.coalesceKey ? { coalesceKey: u.coalesceKey } : {}),
+          ...(gesturePhase ? { gesturePhase } : {}),
         });
       }
     }
@@ -1374,6 +1379,7 @@ export function Stage(props: {
                         { kind: 'move', dxScreen, dyScreen, phase, startBox, coalesceKey },
                         ctx,
                       ),
+                      phase,
                     );
                     if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
                   }
@@ -1389,7 +1395,7 @@ export function Stage(props: {
                       mode: 'move',
                     });
                     for (const plan of plans) {
-                      commitTransformPlan(plan);
+                      commitTransformPlan(plan, 'end');
                     }
                   }
                 : undefined
@@ -1416,6 +1422,7 @@ export function Stage(props: {
                         { kind: 'resizeBox', nextBox, phase },
                         liveManipulatorCtx()!,
                       ),
+                      phase,
                     );
                   }
                 : undefined
@@ -1865,6 +1872,7 @@ export function Stage(props: {
                         { kind: 'scale', scaleRatio, phase, startBox, coalesceKey },
                         ctx,
                       ),
+                      phase,
                     );
                     if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
                   }
@@ -1883,6 +1891,7 @@ export function Stage(props: {
                         { kind: 'rotate', deltaDeg, phase, startBox, coalesceKey },
                         ctx,
                       ),
+                      phase,
                     );
                     if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
                   }

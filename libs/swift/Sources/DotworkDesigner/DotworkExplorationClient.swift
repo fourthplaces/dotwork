@@ -320,6 +320,8 @@ public struct ExplorationUiState: Codable, Equatable, Sendable {
     public var count: Int
     public var drift: Double
     public var referencePull: Double
+    /// True once the user has chosen `referencePull`; otherwise each engine uses its own default.
+    public var referencePullExplicit: Bool?
     public var selectionScope: ExplorationSelectionRef?
     public var activeCheckpointLock: String?
     public var focusedCandidateId: String?
@@ -356,7 +358,8 @@ public struct ExplorationUiState: Codable, Equatable, Sendable {
         clarifier: ExplorationClarifierState? = nil,
         taste: ExplorationTasteSnapshot = ExplorationTasteSnapshot(),
         pendingTasteProposal: ExplorationTasteProposalState? = nil,
-        lastPromotion: ExplorationPromoteReceipt? = nil
+        lastPromotion: ExplorationPromoteReceipt? = nil,
+        referencePullExplicit: Bool? = nil
     ) {
         self.offers = offers
         self.selectedTargetId = selectedTargetId
@@ -367,6 +370,7 @@ public struct ExplorationUiState: Codable, Equatable, Sendable {
         self.count = count
         self.drift = drift
         self.referencePull = referencePull
+        self.referencePullExplicit = referencePullExplicit
         self.selectionScope = selectionScope
         self.activeCheckpointLock = activeCheckpointLock
         self.focusedCandidateId = focusedCandidateId

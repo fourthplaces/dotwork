@@ -80,4 +80,8 @@ const inTurn = (count, name) => {
 const roundSource = (seed, place, round) =>
   sourceOf(Math.imul(seed ^ (place + 1), MIXED.place) ^ Math.imul(round, MIXED.round));
 
-export { MIXED, seedOf, chanceOf, sourceOf, roundSource, ownBitsOf, ownOf, inTurn };
+// A ROW'S PLAIN CHANCE: the key of a mark whose frame says none, by its row. It is the same at
+// every stage (painting, drifting, keeping, carrying over), so such a mark keeps its own.
+const plainKey = i => Math.abs((Math.sin(i * 12.9898) * 43758.5453) % 1);
+
+export { MIXED, seedOf, chanceOf, sourceOf, roundSource, ownBitsOf, ownOf, inTurn, plainKey };

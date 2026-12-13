@@ -30,10 +30,19 @@ const overAt = made => made.tap + made.lasts;
 // where they were, the show and the graphics card all go by it.
 const leavingAt = (made, tick, back = 0) => tick - back < overAt(made);
 
+// THE ROWS OF "n" THAT "holds" SAYS YES TO, in order: counted into a typed list, so that no list
+// of every row is made on the way.
+function rowsWhere(n, holds) {
+  const rows = new Int32Array(n);
+  let count = 0;
+  for (let i = 0; i < n; i++) if (holds(i)) rows[count++] = i;
+  return rows.slice(0, count);
+}
+
 // A CHANGE AT A TICK. "made": what it is made of. "from", "to": the two things it goes between. It
-// gives at(tick): its dots then; how often it has been retold; its way, to be read; and "eased"
-// and "brushed": its ease and its brush turned, which are turned in the record, so that there is
-// one of each.
+// gives at(tick): its dots then; how often it has been retold; its way, to be read; and "eased",
+// "brushed" and "showed": its ease, its brush and how much it shows turned, which are turned in
+// the record, so that there is one of each.
 function changeAt(made, from, to) {
   // (a dot with no time of its own takes the whole of it)
   const wayOf = () => ({
@@ -62,16 +71,18 @@ function changeAt(made, from, to) {
   // ROWS CARRIED APART (whole bodies or flowing waves): stay opaque across visible travel and
   // fade by colour into the page's ground rather than through translucent alpha.
   const carry = made.carry,
-    carried = carry
-      ? Int32Array.from([...carry.keys()].filter(i => carry[i] > 0))
-      : new Int32Array(0),
+    carried = carry ? rowsWhere(carry.length, i => carry[i] > 0) : new Int32Array(0),
     [gr, gg, gb] = PAGE.colour,
     [GOES, COMES] = ['goes', 'comes'].map(name => made.kinds.indexOf(name)),
     clamp01 = t => (t <= 0 ? 0 : t >= 1 ? 1 : t),
     smooth = t => t * t * (3 - 2 * t),
     crush = (c, g, dark) => {
+      // (all the way dark is the page's ground, and so is a channel no brighter than it)
+      if (dark === 1 || c <= g) return g;
       const rel = clamp01((c - g) / Math.max(1, 255 - g));
-      return g + (255 - g) * (rel > 0 ? Math.pow(rel, 1 + 3.2 * dark) : 0) * (1 - dark);
+      if (!(rel > 0)) return g;
+      // (with no dark, the power is one: nothing to raise)
+      return g + (255 - g) * (dark === 0 ? rel : Math.pow(rel, 1 + 3.2 * dark)) * (1 - dark);
     };
   const at = carried.length
     ? sameAt(tick => {
@@ -126,6 +137,13 @@ function changeAt(made, from, to) {
     },
     brushed(ticks) {
       made.brush = ticks;
+      turned++;
+    },
+    // (how much of a travelling dot is seen on its way, turned: only its sight, "twoEnds". Its
+    // wait, time and rests are as they were settled.)
+    showed(share) {
+      if (made.shows === share) return;
+      made.shows = share;
       turned++;
     }
   };
@@ -321,9 +339,7 @@ function twoEnds(from, to, made) {
   // off as it fades, and the other blows in as it appears, by the line, as any dot goes.
   const drift = made.drift,
     adrift = [GOES, COMES].map(which =>
-      Int32Array.from(
-        [...kind.keys()].filter(i => kind[i] === which && (drift.x[i] !== 0 || drift.y[i] !== 0))
-      )
+      rowsWhere(n, i => kind[i] === which && (drift.x[i] !== 0 || drift.y[i] !== 0))
     );
   function drifted(a, b) {
     for (const i of adrift[0]) {
@@ -341,12 +357,13 @@ function twoEnds(from, to, made) {
   // way lets go of its old place where it is, and comes up in its new one where it lands: as it
   // lets go, its old end is less and less seen; and its new end is as little seen until it has
   // landed there. The line does the rest, as for any dot.
-  const shows = made.shows,
-    dims = shows < 1,
-    { wait, takes, rests } = made,
+  const { wait, takes, rests } = made,
     smooth = t => t * t * (3 - 2 * t);
   function sight(now) {
-    const As = A.dots.seen,
+    // (read from the record at each asking: it may be turned while the change goes, "showed")
+    const shows = made.shows,
+      dims = shows < 1,
+      As = A.dots.seen,
       Bs = B.dots.seen,
       since = now - tick;
     for (let i = 0; i < n; i++) {

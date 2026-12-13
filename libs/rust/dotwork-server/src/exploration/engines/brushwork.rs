@@ -6,19 +6,31 @@
 //!   illustrated studies (bounded concurrency, per-slot isolation) → builds fast living
 //!   Brushwork GPU previews packaged via canonical `dotwork_compiler::export::bundle_for_book`
 //!   (containing compiled Metal MSL + WebGPU/WebGL2 passes for native iOS & Web playback!).
-//! - Lazy enhancement (`Continue`, `fidelity: Full`): invokes semantic `host.run_vision`
-//!   (`Decompose` / `Cutout`), consumes multi-layer outputs when available (degrading cleanly
-//!   when offline or on Linux without CoreML), rigs staggered parallax depth + wind motion, and
-//!   emits an immutable higher revision (`r2`/`r3`) without rug-pulling the inspected preview.
+//! - Lazy enhancement (`Continue`, `fidelity: Full`): calls Hero-guided `host.peel_hero` first
+//!   (exact `<role>_<n>` layers), then falls back to blind `host.run_vision` (`Decompose` /
+//!   `Cutout`) and finally the semantic saliency split (degrading cleanly when offline or on Linux
+//!   without CoreML). Scenery becomes parallax `Backplate`s; explicit actors (tree / trunk / canopy /
+//!   character / bird / butterfly) are rigged via `rig::rig_painting` into living painted entities
+//!   whose swing data drives BOTH the native book and the Paperclip `Bone`/`Joint` source. Emits an
+//!   immutable higher revision (`r2`/`r3`) without rug-pulling the inspected preview; an already
+//!   sliced base reuses its immutable layer digests instead of re-peeling.
+//! - Autonomous one-shot (`Generate`, `fidelity: Full`): doodle → illustration → peel → rigged
+//!   playable in one request (bounded concurrency, cancellation-aware, same fallback chain).
+//!   `fidelity: Preview` stays the cheap single-plane path (no vision calls).
 //! - Stage-aware locking (`lock_checkpoint`):
 //!   - `Keep illustration`: verifiably reuses the exact upstream illustration digest and varies
 //!     downstream brushwork craft (`N` distinct filter/density/parallax/wind interpretations).
 //!   - `Keep illustration & depth`: verifiably reuses the exact sliced layer manifest and varies
 //!     living motion & brushwork treatment.
 
+mod actors;
+mod rig;
+mod sketch;
+
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -32,11 +44,12 @@ use tokio::sync::Semaphore;
 
 use crate::designer::VisionImageInput;
 use crate::exploration::protocol::{
-    ArtifactRole, Candidate, CandidateDocPatch, CandidateReadiness, CheckpointOffer,
-    ControlEffect, ControlOption, CountBounds, CreativeEngine, CreativeExploreFuture,
-    DescribeContext, EngineAvailability, EngineControlKind, EngineControlSpec, EngineEvent,
-    EngineOffer, ExploreIntent, ExploreRequest, HostCapabilities, InputKind, InteractionMode,
-    ReflectionDiff, SteeringCapabilities,
+    ArtifactRef, ArtifactRole, Candidate, CandidateDocPatch, CandidateReadiness, CandidateRef,
+    CheckpointOffer, ControlEffect, ControlOption, CountBounds, CreativeEngine,
+    CreativeExploreFuture, DescribeContext, EngineAvailability, EngineControlKind,
+    EngineControlSpec, EngineEvent, EngineOffer, ExecutionBudget, ExploreFidelity, ExploreIntent,
+    ExploreRequest, HostCapabilities, InputKind, InteractionMode, ReflectionDiff,
+    SteeringCapabilities,
 };
 use crate::ingest::{
     extract_palette_from_image, image_to_brushwork_layers, image_to_brushwork_layers_with_cutout,
@@ -363,7 +376,6 @@ fn sanitize_pc_ident(raw: &str) -> String {
     out
 }
 
-#[allow(dead_code)]
 fn to_pascal_case(raw: &str) -> String {
     let mut out = String::new();
     for part in raw.split(|c: char| !c.is_ascii_alphanumeric()) {
@@ -509,6 +521,10 @@ fn build_ambient_breeze_painting(_palette: &[String]) -> Value {
     let mut angles = Vec::with_capacity(count);
     let mut widths = Vec::with_capacity(count);
     let mut lengths = Vec::with_capacity(count);
+    // Per-dot radius scale ("s") and opacity ("o") keep the motes small and faint so they read
+    // as drifting pollen rather than bright white dots over the hillside and hair.
+    let mut scales = Vec::with_capacity(count);
+    let mut opacities = Vec::with_capacity(count);
     let mut state: u32 = 0x51a7_3c91;
     let mut next_u32 = || -> u32 {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -523,6 +539,9 @@ fn build_ambient_breeze_painting(_palette: &[String]) -> Value {
         angles.push(12 + (i % 14) as i32);
         widths.push(3 + (i % 2) as u32);
         lengths.push(4 + (i % 3) as u32);
+        // Deterministic per-index variation: s in [0.30, 0.50], o in [0.18, 0.36].
+        scales.push(0.30 + 0.20 * ((i * 7) % 11) as f32 / 10.0);
+        opacities.push(0.18 + 0.18 * ((i * 5) % 13) as f32 / 12.0);
     }
     json!({
         "picture": "ambient_breeze_paint",
@@ -536,6 +555,8 @@ fn build_ambient_breeze_painting(_palette: &[String]) -> Value {
         "a": angles,
         "w": widths,
         "rl": lengths,
+        "s": scales,
+        "o": opacities,
     })
 }
 
@@ -639,12 +660,19 @@ fn build_butterfly_painting(picture_name: &str, primary: &str, accent: &str, rim
     })
 }
 
-/// Infer the physical multiplane role from semantic layer metadata (e.g. Hero-guided peel
-/// names like `layer_01_sky_base`, `layer_02_clouds_drift`, `layer_03_far_valley_hills`,
-/// `layer_04_mid_cottage`, `layer_05_light_cottage_windows`, `layer_06_near_meadow_hill`,
-/// `layer_07_foliage_oak_tree`, `layer_08_subject_traveler`, `layer_09_foreground_wildflowers`),
-/// falling back to back-to-front depth ordering for generic numbered layers.
+/// Infer the physical multiplane role from semantic layer metadata.
+///
+/// Exact Hero-peel ids (`sky_base_0`, `clouds_1`, `far_2`, `mid_3`, `light_4`, `near_5`,
+/// `tree_6` / `trunk_N` / `canopy_N`, `character_7`, `bird_8`, `butterfly_9`, `foreground_10`)
+/// win first. Otherwise fuzzy legacy names (`layer_01_sky_base`, `layer_02_clouds_drift`,
+/// `layer_03_far_valley_hills`, `layer_04_mid_cottage`, `layer_05_light_cottage_windows`,
+/// `layer_06_near_meadow_hill`, `layer_07_foliage_oak_tree` → `tree`,
+/// `layer_08_subject_traveler` → `character`, `layer_09_foreground_wildflowers`), falling back
+/// to back-to-front depth ordering for generic numbered layers.
 fn infer_multiplane_role(layer_id: &str, layer_label: &str, idx: usize, n_layers: usize) -> &'static str {
+    if let Some(exact) = actors::exact_peel_role(layer_id) {
+        return exact;
+    }
     let hay = format!("{} {}", layer_id, layer_label).to_ascii_lowercase();
     if hay.contains("sky_base") || hay.contains("sky base") {
         return "sky_base";
@@ -660,6 +688,9 @@ fn infer_multiplane_role(layer_id: &str, layer_label: &str, idx: usize, n_layers
     }
     if hay.contains("foreground") || hay.contains("wildflower") || hay.contains("grass") {
         return "foreground";
+    }
+    if let Some(actor) = actors::fuzzy_actor_role(&hay) {
+        return actor;
     }
     if hay.contains("foliage") || hay.contains("tree") || hay.contains("oak") || hay.contains("canopy") {
         return "foliage";
@@ -737,6 +768,10 @@ fn measure_layer_vertical_span(layer_bytes: &[u8]) -> (f32, f32) {
 ///   real GPU wind `Flow(kind: "curl" | "wave")`, `swing`, and synchronized `Effect(move, returns: true)`
 ///   parallax breathing — plus an `ambient_breeze` sunlit-mote stream.
 /// - `layeredManifest` is emitted onto `book.json` so Studio's PipelineStrip exposes every sliced layer.
+/// - Explicit actor layers (`tree` / `trunk` / `canopy` / `character` / `bird` / `butterfly`) are
+///   rigged with `rig::rig_painting` into dense, stable painted entities (NO plane underneath):
+///   the same normalized swing array feeds `forms.main.swing` in the native book and
+///   `Bone(...) { Joint(...) }` in `brushwork.pc`. Unriggable actor layers degrade to planes.
 #[allow(clippy::too_many_arguments)]
 fn build_brushwork_book_and_bundle(
     title: &str,
@@ -751,7 +786,8 @@ fn build_brushwork_book_and_bundle(
     look_preset_override: Option<&str>,
     paper_override: Option<f32>,
     bristles_override: Option<f32>,
-) -> Result<(BookDocument, Vec<u8>, Vec<u8>, BTreeMap<String, String>), String> {
+) -> Result<BrushworkBuild, String> {
+    let mut rigged_actors: Vec<String> = Vec::new();
     let dot_budget = ((recipe.dot_budget as f32) * density_override.clamp(0.3, 1.8)) as usize;
     let mut paintings_map = Map::new();
     let mut entities_map = Map::new();
@@ -782,23 +818,102 @@ fn build_brushwork_book_and_bundle(
     if !layers.is_empty() {
         // Clean, physically grounded multiplane choreography for Qwen-Image-Layered (4-6 RGBA
         // layers) or CoreML slices:
-        // - EVERY semantic layer renders as a crisp, full-resolution GPU `Backplate(...)` on its
-        //   true depth plane — ZERO dot-cloud disintegration and ZERO psychedelic `curl` smearing!
+        // - Every SCENERY layer renders as a crisp, full-resolution GPU `Backplate(...)` on its true
+        //   depth plane on web (no `curl` smearing), plus a dense stratified painting in `book.json`
+        //   for native Metal. Rigged ACTOR layers are painted entities only (no plane underneath).
+        // - Dots are a weighted per-role budget (`actors::layer_dot_budgets`), scaled by density.
         // - Motion is physically matched to semantic role:
         //   * `sky`     -> slow serene cloud drift + far parallax (0 sway)
         //   * `far/mid` -> rock-solid grounded hills/cottages (0 sway, medium parallax)
         //   * `foliage` -> bottom-anchored wind sway (`sway: [amp, freq, anchorY]`, roots planted!)
         //   * `subject` -> crisp full-res figure, feet planted, subtle natural cloak/hair breeze!
         let n_layers = layers.len();
-        // Track the immediately preceding structural layer's parallax & depth so attached light
+        let declared_roles: Vec<&'static str> = layers
+            .iter()
+            .enumerate()
+            .map(|(idx, (id, label, ..))| infer_multiplane_role(id, label, idx, n_layers))
+            .collect();
+        // A Hero-peel plan names its actors explicitly; decorative meadow butterflies are only
+        // for legacy (unplanned) meadow scenes, never for unrelated planned scenes.
+        let is_planned_scene = layers
+            .iter()
+            .any(|(id, ..)| actors::exact_peel_role(id).is_some());
+        // Weighted per-layer dot budgets (broad sky/scenery dense, attached lights tiny), shared by
+        // actors and scenery planes so the whole scene stays under the cap.
+        let layer_budgets = actors::layer_dot_budgets(&declared_roles, density_override);
+        // Track the immediately preceding structural layer's id, parallax & depth so attached light
         // overlays (e.g. `cottage_windows`) stay 100% pixel-locked to their parent building!
-        let mut last_mid_parallax: Option<(f32, f32, f32)> = None;
+        let mut last_mid_parallax: Option<(String, f32, f32, f32)> = None;
+        // `(parent root id, attached light id)` for every light that shares a mid's parallax.
+        let mut attached_lights: Vec<(String, String)> = Vec::new();
         for (idx, (layer_id, layer_label, layer_bytes, _depth_z, _sway)) in layers.iter().enumerate()
         {
             let clean_id = sanitize_pc_ident(layer_id);
             let paint_key = format!("{clean_id}_paint");
             let asset_rel = format!("assets/layers/{clean_id}.png");
-            let role = infer_multiplane_role(layer_id, layer_label, idx, n_layers);
+            let declared_role = declared_roles[idx];
+            let layer_budget = layer_budgets[idx];
+
+            // Living rigged actor: painted entity only — NO backplate underneath (no double render).
+            if let Some(kind) = actors::actor_rig_kind(declared_role) {
+                if let Some((painting, swing)) =
+                    rig_layer_actor(kind, layer_bytes, &paint_key, layer_budget, wind_scale)
+                {
+                    let depth = actors::actor_depth(declared_role);
+                    let travel = actors::actor_travel(declared_role, wind_scale);
+                    // Native keeps the plane-matched size; web matches the backplate projection at rest.
+                    let size = 1.12_f32;
+                    let web_size =
+                        actors::web_actor_hold_size(size, depth, actors::layer_aspect(layer_bytes));
+                    let brush = (actors::layer_brush_factor(declared_role) * recipe.dot_scale)
+                        .clamp(0.30, 1.02);
+                    push_palette(&mut palette, &painting);
+                    paintings_map.insert(paint_key.clone(), painting);
+                    entities_map.insert(
+                        clean_id.clone(),
+                        json!({
+                            "id": clean_id,
+                            "label": layer_label,
+                            "brush": brush,
+                            "forms": {
+                                "main": { "painting": paint_key, "swing": swing },
+                                "still": { "painting": paint_key }
+                            }
+                        }),
+                    );
+                    living_holds.insert(
+                        clean_id.clone(),
+                        actors::book_actor_hold("main", [0.0, 0.0], size, depth, idx as i32, travel),
+                    );
+                    calm_holds.insert(
+                        clean_id.clone(),
+                        actors::book_actor_hold("still", [0.0, 0.0], size, depth, idx as i32, None),
+                    );
+                    let component = format!("Actor{}", to_pascal_case(&clean_id));
+                    pc_component_defs.push_str(&actors::pc_actor_component(
+                        &component, &paint_key, None, &swing, "",
+                    ));
+                    pc_living_holds.push_str(&actors::pc_actor_hold(
+                        &component, &clean_id, [0.0, 0.0], web_size, depth, travel, false,
+                    ));
+                    pc_calm_holds.push_str(&actors::pc_actor_hold(
+                        &component, &clean_id, [0.0, 0.0], web_size, depth, None, true,
+                    ));
+                    manifest_layers.push(json!({
+                        "id": clean_id,
+                        "label": layer_label.replace('"', "'"),
+                        "role": declared_role,
+                        "depth": depth,
+                        "renderMode": "particles",
+                        "rig": kind,
+                        "url": asset_rel,
+                    }));
+                    rigged_actors.push(clean_id);
+                    continue;
+                }
+            }
+            // Scenery (or an actor the rig declined): crisp full-res parallax plane.
+            let role = actors::scenery_motion_role(declared_role);
             let is_drifting_sky = role == "clouds" || (role == "sky" && n_layers >= 3);
             let t = if n_layers <= 1 {
                 0.5
@@ -806,8 +921,9 @@ fn build_brushwork_book_and_bundle(
                 idx as f32 / (n_layers - 1) as f32
             };
             let (bp_depth, px, py) = if role == "light" {
-                if let Some((parent_depth, ppx, ppy)) = last_mid_parallax {
-                    ((parent_depth - 0.005).clamp(-0.08, 0.88), ppx, ppy)
+                if let Some((parent_id, parent_depth, ppx, ppy)) = &last_mid_parallax {
+                    attached_lights.push((parent_id.clone(), clean_id.clone()));
+                    ((parent_depth - 0.005).clamp(-0.08, 0.88), *ppx, *ppy)
                 } else {
                     let d = (0.86 - t * 0.90).clamp(-0.08, 0.90);
                     let x = ((0.004 + t * 0.044) * depth_mul).clamp(0.004, 0.056);
@@ -853,7 +969,7 @@ fn build_brushwork_book_and_bundle(
                 let x = (base_px * depth_mul).clamp(0.003, 0.058);
                 let y = (base_py * depth_mul).clamp(0.001, 0.011);
                 if role == "mid" {
-                    last_mid_parallax = Some((d, x, y));
+                    last_mid_parallax = Some((clean_id.clone(), d, x, y));
                 }
                 (d, x, y)
             };
@@ -897,8 +1013,9 @@ fn build_brushwork_book_and_bundle(
             };
 
             // Keep offline Metal brushstroke paintings populated in `book.json` for iOS/macOS bundle parity
-            let layer_budget = (dot_budget / n_layers.max(1)).max(1100);
-            if let Ok(painted_val) = image_to_brushwork_painting(layer_bytes, &paint_key, layer_budget) {
+            if let Ok(painted_val) =
+                crate::ingest::image_to_layer_painting(layer_bytes, &paint_key, layer_budget)
+            {
                 push_palette(&mut palette, &painted_val);
                 paintings_map.insert(paint_key.clone(), painted_val);
                 entities_map.insert(
@@ -906,7 +1023,7 @@ fn build_brushwork_book_and_bundle(
                     json!({
                         "id": clean_id,
                         "label": layer_label,
-                        "brush": (0.62 * recipe.dot_scale).clamp(0.35, 1.0),
+                        "brush": (actors::layer_brush_factor(role) * recipe.dot_scale).clamp(0.30, 1.2),
                         "forms": {
                             "main": { "painting": paint_key },
                             "still": { "painting": paint_key }
@@ -971,39 +1088,105 @@ fn build_brushwork_book_and_bundle(
                 "url": asset_rel,
             }));
         }
+        tag_attached_light_edit_groups(
+            &attached_lights,
+            [&mut living_holds, &mut calm_holds],
+            &mut manifest_layers,
+        );
 
-        // Living foreground Brushwork actors: fluttering 3D wing-flapping painted butterflies
-        // drifting across the wildflowers + delicate golden pollen motes on the summer breeze!
+        // Delicate golden pollen motes on the breeze — a living particle actor in BOTH the
+        // Paperclip source and the native book (iOS/macOS parity).
         let breeze_paint = build_ambient_breeze_painting(&palette);
         paintings_map.insert("ambient_breeze_paint".to_string(), breeze_paint);
-        paintings_map.insert(
-            "swallowtail_butterfly_paint".to_string(),
-            build_butterfly_painting("swallowtail_butterfly_paint", "#f4b942", "#fff0a8", "#e87828"),
+        let pollen_flow = json!({ "kind": "wave", "duration": 9.0, "far": 0.018, "waves": 1.0 });
+        entities_map.insert(
+            "sunlit_pollen".to_string(),
+            json!({
+                "id": "sunlit_pollen",
+                "label": "Sunlit Pollen",
+                "brush": 0.5,
+                "forms": {
+                    "main": { "painting": "ambient_breeze_paint", "flows": [pollen_flow] },
+                    "still": { "painting": "ambient_breeze_paint" }
+                }
+            }),
         );
-        paintings_map.insert(
-            "cream_butterfly_paint".to_string(),
-            build_butterfly_painting("cream_butterfly_paint", "#fff6d6", "#ffffff", "#f2cf7e"),
+        let pollen_order = n_layers as i32 + 1;
+        living_holds.insert(
+            "sunlit_pollen".to_string(),
+            actors::book_actor_hold("main", [0.0, 0.0], 1.08, -0.10, pollen_order, None),
         );
-        paintings_map.insert(
-            "blue_butterfly_paint".to_string(),
-            build_butterfly_painting("blue_butterfly_paint", "#6db6e8", "#c8ecff", "#3b7fb8"),
+        calm_holds.insert(
+            "sunlit_pollen".to_string(),
+            actors::book_actor_hold("still", [0.0, 0.0], 1.08, -0.10, pollen_order, None),
         );
         pc_component_defs.push_str(
-            "public component SunlitPollen {\n  render Entity(kind: \"painting\", painting: \"ambient_breeze_paint\", dots: 20) {\n    Flow(kind: \"wave\", duration: 9.0, far: 0.018, waves: 1.0)\n  }\n}\n\n\
-             public component SwallowtailButterfly {\n  render Entity(kind: \"painting\", painting: \"swallowtail_butterfly_paint\", dots: 96) {\n    Swing(part: \"leftWing\", about: [0, 0], hinge: [0, 1], angle: 64, duration: 0.34)\n    Swing(part: \"rightWing\", about: [0, 0], hinge: [0, 1], angle: -64, duration: 0.34)\n    Flow(kind: \"wave\", duration: 4.2, far: 0.032, waves: 1.5)\n  }\n}\n\n\
-             public component CreamButterfly {\n  render Entity(kind: \"painting\", painting: \"cream_butterfly_paint\", dots: 84) {\n    Swing(part: \"leftWing\", about: [0, 0], hinge: [0, 1], angle: 62, duration: 0.38)\n    Swing(part: \"rightWing\", about: [0, 0], hinge: [0, 1], angle: -62, duration: 0.38)\n    Flow(kind: \"wave\", duration: 5.0, far: 0.036, waves: 1.2)\n  }\n}\n\n\
-             public component BlueButterfly {\n  render Entity(kind: \"painting\", painting: \"blue_butterfly_paint\", dots: 80) {\n    Swing(part: \"leftWing\", about: [0, 0], hinge: [0, 1], angle: 66, duration: 0.30)\n    Swing(part: \"rightWing\", about: [0, 0], hinge: [0, 1], angle: -66, duration: 0.30)\n    Flow(kind: \"wave\", duration: 3.8, far: 0.030, waves: 1.8)\n  }\n}\n\n",
+            "public component SunlitPollen {\n  render Entity(kind: \"painting\", painting: \"ambient_breeze_paint\", dots: 20) {\n    Flow(kind: \"wave\", duration: 9.0, far: 0.018, waves: 1.0)\n  }\n}\n\n",
         );
-        pc_living_holds.push_str(
-            "      SunlitPollen sunlit_pollen(at: [0, 0], size: 1.08, depth: -0.10)\n\
-                   SwallowtailButterfly butterfly_gold(at: [-0.26, 0.24], size: 0.068, depth: 0.06) {\n        Effect(move: [0.42, -0.18], duration: 11.0, returns: true)\n      }\n\
-                   CreamButterfly butterfly_cream(at: [0.16, 0.28], size: 0.056, depth: 0.12) {\n        Effect(move: [-0.34, -0.14], duration: 13.5, returns: true)\n      }\n\
-                   BlueButterfly butterfly_blue(at: [-0.04, 0.16], size: 0.050, depth: 0.20) {\n        Effect(move: [0.30, -0.10], duration: 9.5, returns: true)\n      }\n",
-        );
+        pc_living_holds.push_str("      SunlitPollen sunlit_pollen(at: [0, 0], size: 1.08, depth: -0.10)\n");
         pc_calm_holds.push_str(
-            "      SunlitPollen sunlit_pollen(at: [0, 0], size: 1.08, depth: -0.10)\n\
-                   SwallowtailButterfly butterfly_gold(at: [-0.18, 0.22], size: 0.062, depth: 0.06)\n",
+            "      SunlitPollen sunlit_pollen(at: [0, 0], size: 1.08, depth: -0.10, still: true)\n",
         );
+
+        // Legacy meadow demo: fluttering painted butterflies over the wildflowers, flapped by the
+        // SAME shared wing rig as peeled butterfly actors and present in the native book too.
+        let legacy_meadow = !is_planned_scene
+            && actors::wants_meadow_butterflies(layers.iter().map(|(id, label, ..)| (*id, *label)));
+        if legacy_meadow {
+            for (bf_idx, bf) in MEADOW_BUTTERFLIES.iter().enumerate() {
+                let mut painting =
+                    build_butterfly_painting(bf.paint_key, bf.colors[0], bf.colors[1], bf.colors[2]);
+                let mut swing = rig::rig_painting("butterfly", &mut painting, wind_scale)
+                    .map(actors::normalize_swing)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| actors::legacy_wing_swing(bf.legacy_angle, bf.legacy_duration));
+                actors::offset_swing_phase(&mut swing, bf_idx as f64 * 0.33);
+                let flow = json!({ "kind": "wave", "duration": bf.wave[0], "far": bf.wave[1], "waves": bf.wave[2] });
+                paintings_map.insert(bf.paint_key.to_string(), painting);
+                entities_map.insert(
+                    bf.instance.to_string(),
+                    json!({
+                        "id": bf.instance,
+                        "label": bf.component,
+                        "brush": (0.58 * recipe.dot_scale).clamp(0.32, 1.0),
+                        "forms": {
+                            "main": { "painting": bf.paint_key, "swing": swing, "flows": [flow] },
+                            "still": { "painting": bf.paint_key }
+                        }
+                    }),
+                );
+                let order = pollen_order + 1 + bf_idx as i32;
+                let travel = Some((bf.travel, bf.travel_duration));
+                living_holds.insert(
+                    bf.instance.to_string(),
+                    actors::book_actor_hold("main", bf.at, bf.size, bf.depth, order, travel),
+                );
+                let flow_line = format!(
+                    "    Flow(kind: \"wave\", duration: {}, far: {}, waves: {})\n",
+                    bf.wave[0], bf.wave[1], bf.wave[2]
+                );
+                pc_component_defs.push_str(&actors::pc_actor_component(
+                    bf.component,
+                    bf.paint_key,
+                    Some(bf.dots),
+                    &swing,
+                    &flow_line,
+                ));
+                pc_living_holds.push_str(&actors::pc_actor_hold(
+                    bf.component, bf.instance, bf.at, bf.size, bf.depth, travel, false,
+                ));
+                if let Some((calm_at, calm_size)) = bf.calm {
+                    calm_holds.insert(
+                        bf.instance.to_string(),
+                        actors::book_actor_hold("still", calm_at, calm_size, bf.depth, order, None),
+                    );
+                    pc_calm_holds.push_str(&actors::pc_actor_hold(
+                        bf.component, bf.instance, calm_at, calm_size, bf.depth, None, true,
+                    ));
+                }
+                rigged_actors.push(bf.instance.to_string());
+            }
+        }
     } else if single_cutout_png.is_some() || use_semantic_fallback {
         // Real semantic foreground/backdrop decomposition (`decompose_from_coreml_cutout` with Sobel
         // stroke orientation & automatic bilateral wing rigging, or `decompose_heuristic` saliency split —
@@ -1272,7 +1455,570 @@ fn build_brushwork_book_and_bundle(
         ),
     );
 
-    Ok((book, book_json, gpu_bundle_bytes, pc_files))
+    Ok(BrushworkBuild {
+        book_json,
+        gpu_bundle: gpu_bundle_bytes,
+        pc_files,
+        rigged_actors,
+    })
+}
+
+/// Tag each attached light and its parent root with the root's sanitized id as `editGroup` (the
+/// standalone book editor's stable group key) on every given scene's holds and on the matching
+/// `layeredManifest` layers. Membership is exactly the light → mid parallax pairing; a pair missing
+/// a hold in any scene is skipped so no group link dangles. Metadata only: rendering ignores it.
+fn tag_attached_light_edit_groups(
+    pairs: &[(String, String)],
+    mut scene_holds: [&mut Map<String, Value>; 2],
+    manifest_layers: &mut [Value],
+) {
+    for (root, light) in pairs {
+        let complete = scene_holds
+            .iter()
+            .all(|holds| holds.contains_key(root) && holds.contains_key(light));
+        if !complete {
+            continue;
+        }
+        let group = Value::String(root.clone());
+        for holds in scene_holds.iter_mut() {
+            for id in [root, light] {
+                if let Some(hold) = holds.get_mut(id).and_then(Value::as_object_mut) {
+                    hold.insert("editGroup".to_string(), group.clone());
+                }
+            }
+        }
+        for layer in manifest_layers.iter_mut() {
+            let member = layer
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id == root || id == light);
+            if let Some(entry) = layer.as_object_mut().filter(|_| member) {
+                entry.insert("editGroup".to_string(), group.clone());
+            }
+        }
+    }
+}
+
+/// Compiled outputs of [`build_brushwork_book_and_bundle`].
+struct BrushworkBuild {
+    book_json: Vec<u8>,
+    gpu_bundle: Vec<u8>,
+    pc_files: BTreeMap<String, String>,
+    /// Entity ids rendered as rigged living actors (peeled actors + shared-rig meadow butterflies).
+    rigged_actors: Vec<String>,
+}
+
+/// Paint an actor layer with dense deterministic strokes and rig it. `None` when the layer has no
+/// visible strokes or the rig declines it (the caller then keeps the layer as a plane).
+fn rig_layer_actor(
+    kind: &str,
+    layer_bytes: &[u8],
+    paint_key: &str,
+    dot_budget: usize,
+    wind_scale: f32,
+) -> Option<(Value, Vec<Value>)> {
+    let mut painting =
+        crate::ingest::image_to_layer_painting(layer_bytes, paint_key, dot_budget).ok()?;
+    let swing = actors::normalize_swing(rig::rig_painting(kind, &mut painting, wind_scale)?);
+    if swing.is_empty() {
+        return None;
+    }
+    Some((painting, swing))
+}
+
+/// Decorative meadow butterfly preserved from the legacy multiplane demo.
+struct MeadowButterfly {
+    component: &'static str,
+    instance: &'static str,
+    paint_key: &'static str,
+    colors: [&'static str; 3],
+    dots: usize,
+    legacy_angle: f64,
+    legacy_duration: f64,
+    /// `[duration, far, waves]` of the gentle wave drift.
+    wave: [f64; 3],
+    at: [f32; 2],
+    size: f32,
+    depth: f32,
+    travel: [f32; 2],
+    travel_duration: f32,
+    calm: Option<([f32; 2], f32)>,
+}
+
+const MEADOW_BUTTERFLIES: &[MeadowButterfly] = &[
+    MeadowButterfly {
+        component: "SwallowtailButterfly",
+        instance: "butterfly_gold",
+        paint_key: "swallowtail_butterfly_paint",
+        colors: ["#f4b942", "#fff0a8", "#e87828"],
+        dots: 96,
+        legacy_angle: 64.0,
+        legacy_duration: 0.34,
+        wave: [4.2, 0.032, 1.5],
+        at: [-0.26, 0.24],
+        size: 0.068,
+        depth: 0.06,
+        travel: [0.42, -0.18],
+        travel_duration: 11.0,
+        calm: Some(([-0.18, 0.22], 0.062)),
+    },
+    MeadowButterfly {
+        component: "CreamButterfly",
+        instance: "butterfly_cream",
+        paint_key: "cream_butterfly_paint",
+        colors: ["#fff6d6", "#ffffff", "#f2cf7e"],
+        dots: 84,
+        legacy_angle: 62.0,
+        legacy_duration: 0.38,
+        wave: [5.0, 0.036, 1.2],
+        at: [0.16, 0.28],
+        size: 0.056,
+        depth: 0.12,
+        travel: [-0.34, -0.14],
+        travel_duration: 13.5,
+        calm: None,
+    },
+    MeadowButterfly {
+        component: "BlueButterfly",
+        instance: "butterfly_blue",
+        paint_key: "blue_butterfly_paint",
+        colors: ["#6db6e8", "#c8ecff", "#3b7fb8"],
+        dots: 80,
+        legacy_angle: 66.0,
+        legacy_duration: 0.30,
+        wave: [3.8, 0.030, 1.8],
+        at: [-0.04, 0.16],
+        size: 0.050,
+        depth: 0.20,
+        travel: [0.30, -0.10],
+        travel_duration: 9.5,
+        calm: None,
+    },
+];
+
+/// Outcome of the slicing stage (Hero peel → blind vision → nothing).
+struct SliceOutcome {
+    layers: Vec<(String, String, Vec<u8>, f32, f32)>,
+    single_cutout: Option<Vec<u8>>,
+    peeled: bool,
+    cancelled: bool,
+}
+
+/// Time left for the peel stage inside the run deadline, keeping a reserve for compile & emit.
+/// `None` = no deadline configured.
+fn peel_window(budget: ExecutionBudget, started: Instant) -> Option<Duration> {
+    if budget.deadline_ms == 0 {
+        return None;
+    }
+    let deadline = Duration::from_millis(budget.deadline_ms);
+    let reserve = (deadline / 5).min(Duration::from_secs(20));
+    Some(deadline.saturating_sub(started.elapsed()).saturating_sub(reserve))
+}
+
+/// Per-slot peel concurrency so `N` concurrent slots never exceed the run's `max_concurrency`.
+fn per_slot_peel_concurrency(budget: ExecutionBudget, concurrent_slots: usize) -> usize {
+    let total = budget.max_concurrency.max(1);
+    (total / concurrent_slots.clamp(1, total)).max(1)
+}
+
+fn layered_from_vision(layers: Vec<crate::vision::VisionLayerOutput>) -> Vec<(String, String, Vec<u8>, f32, f32)> {
+    let n = layers.len();
+    layers
+        .into_iter()
+        .enumerate()
+        .map(|(idx, layer)| {
+            let z = -0.35 + (idx as f32 / (n.saturating_sub(1).max(1)) as f32) * 0.78;
+            let sway = if idx == 0 { 0.0 } else { 0.45 + idx as f32 * 0.22 };
+            (layer.id, layer.label, layer.bytes, z, sway)
+        })
+        .collect()
+}
+
+/// Await a host future unless the run is cancelled first (`None` = cancelled).
+async fn unless_cancelled<T>(
+    host: &dyn HostCapabilities,
+    fut: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let cancel = host.cancellation();
+    if cancel.is_cancelled() {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => None,
+        out = fut => Some(out),
+    }
+}
+
+/// Hero-guided peel first (exact `<role>_<n>` layers), then the blind vision fallback
+/// (`Decompose` → multi-layer or cutout, else `Cutout`). Never horizontal strip cuts.
+async fn peel_or_slice(
+    host: &dyn HostCapabilities,
+    ill_bytes: &[u8],
+    max_concurrency: usize,
+    window: Option<Duration>,
+) -> SliceOutcome {
+    let mut out = SliceOutcome {
+        layers: Vec::new(),
+        single_cutout: None,
+        peeled: false,
+        cancelled: false,
+    };
+    let peel = async {
+        match window {
+            Some(w) if w.is_zero() => Err("no time left in the run budget to peel".to_string()),
+            Some(w) => tokio::time::timeout(w, host.peel_hero(ill_bytes, max_concurrency.max(1)))
+                .await
+                .unwrap_or_else(|_| Err("hero peel exceeded the run budget".to_string())),
+            None => host.peel_hero(ill_bytes, max_concurrency.max(1)).await,
+        }
+    };
+    let Some(peeled) = unless_cancelled(host, peel).await else {
+        out.cancelled = true;
+        return out;
+    };
+    if let Ok(vres) = peeled {
+        if vres.layers.len() >= 2 {
+            out.layers = layered_from_vision(vres.layers);
+            out.peeled = true;
+            return out;
+        }
+    }
+
+    let vg = host.vision_guarantees();
+    let op = if vg.layer_decomposition {
+        VisionOp::Decompose
+    } else if vg.subject_cutout {
+        VisionOp::Cutout
+    } else {
+        return out;
+    };
+    let Some(blind) = unless_cancelled(host, host.run_vision(op, ill_bytes)).await else {
+        out.cancelled = true;
+        return out;
+    };
+    if let Ok(vres) = blind {
+        if op == VisionOp::Decompose && vres.layers.len() >= 2 {
+            out.layers = layered_from_vision(vres.layers);
+        } else if let Some(cutout) = vres.cutout_png {
+            out.single_cutout = Some(cutout);
+        }
+    }
+    out
+}
+
+/// Persist sliced layers as immutable checkpoint artifacts so downstream locks / continues reuse
+/// the exact digests. A lone cutout persists as backdrop + subject.
+fn persist_slice_layers(
+    host: &dyn HostCapabilities,
+    ill_bytes: &[u8],
+    slice: &SliceOutcome,
+) -> Result<Vec<BrushworkLayerRef>, String> {
+    let mut refs = Vec::with_capacity(slice.layers.len().max(2));
+    for (lid, llabel, lbytes, z, sway) in &slice.layers {
+        let lref = host.write_artifact(
+            lbytes,
+            &format!("{lid}.png"),
+            "image/png",
+            ArtifactRole::Checkpoint,
+            "image.layer.v1",
+            1,
+            vec![],
+        )?;
+        refs.push(BrushworkLayerRef {
+            id: lid.clone(),
+            label: llabel.clone(),
+            digest: lref.digest,
+            depth_z: *z,
+            sway: *sway,
+        });
+    }
+    if refs.is_empty() {
+        if let Some(ref cut) = slice.single_cutout {
+            let bg_ref = host.write_artifact(
+                ill_bytes,
+                "layer-backdrop.png",
+                "image/png",
+                ArtifactRole::Checkpoint,
+                "image.layer.v1",
+                1,
+                vec![],
+            )?;
+            let cut_ref = host.write_artifact(
+                cut,
+                "layer-subject.png",
+                "image/png",
+                ArtifactRole::Checkpoint,
+                "image.layer.v1",
+                1,
+                vec![],
+            )?;
+            refs.push(BrushworkLayerRef {
+                id: "layer-backdrop".to_string(),
+                label: "Atmosphere Backdrop".to_string(),
+                digest: bg_ref.digest,
+                depth_z: -0.35,
+                sway: 0.0,
+            });
+            refs.push(BrushworkLayerRef {
+                id: "layer-subject".to_string(),
+                label: "Lifted Subject".to_string(),
+                digest: cut_ref.digest,
+                depth_z: 0.35,
+                sway: 0.9,
+            });
+        }
+    }
+    Ok(refs)
+}
+
+/// Resolve every immutable layer of an already-sliced checkpoint (`None` if any is missing).
+fn resolve_checkpoint_layers(
+    host: &dyn HostCapabilities,
+    refs: &[BrushworkLayerRef],
+) -> Option<Vec<(String, String, Vec<u8>, f32, f32)>> {
+    if refs.is_empty() {
+        return None;
+    }
+    refs.iter()
+        .map(|lr| {
+            host.read_artifact(&lr.digest)
+                .ok()
+                .map(|(_, bytes)| (lr.id.clone(), lr.label.clone(), bytes, lr.depth_z, lr.sway))
+        })
+        .collect()
+}
+
+/// Live control overrides shared by every compile.
+#[derive(Debug, Clone)]
+struct BuildKnobs {
+    wind: f32,
+    density: f32,
+    depth: f32,
+    look_override: Option<String>,
+    paper: Option<f32>,
+    bristles: Option<f32>,
+}
+
+/// Compile a sliced (multiplane / actor) book off the async runtime.
+async fn compile_sliced(
+    title: String,
+    recipe: &'static CraftRecipe,
+    ill_bytes: Vec<u8>,
+    layers: Vec<(String, String, Vec<u8>, f32, f32)>,
+    single_cutout: Option<Vec<u8>>,
+    knobs: BuildKnobs,
+) -> Result<BrushworkBuild, String> {
+    tokio::task::spawn_blocking(move || {
+        let layer_slices: Vec<(&str, &str, &[u8], f32, f32)> = layers
+            .iter()
+            .map(|(id, lbl, b, z, s)| (id.as_str(), lbl.as_str(), b.as_slice(), *z, *s))
+            .collect();
+        build_brushwork_book_and_bundle(
+            &title,
+            recipe,
+            &ill_bytes,
+            &layer_slices,
+            single_cutout.as_deref(),
+            true,
+            knobs.wind,
+            knobs.density,
+            knobs.depth,
+            knobs.look_override.as_deref(),
+            knobs.paper,
+            knobs.bristles,
+        )
+    })
+    .await
+    .map_err(|e| format!("brushwork slice compile join: {e}"))?
+}
+
+fn layer_asset_digests(refs: &[BrushworkLayerRef], into: &mut BTreeMap<String, String>) {
+    for lr in refs {
+        into.insert(format!("layers/{}.png", sanitize_pc_ident(&lr.id)), lr.digest.clone());
+    }
+}
+
+/// Autonomous `Generate` + `fidelity: Full` slot: illustration → Hero peel (→ blind fallback) →
+/// rigged living playable, emitted as a `Ready` r1 with both stage checkpoints.
+#[allow(clippy::too_many_arguments)]
+async fn run_full_fidelity_slot(
+    host: &dyn HostCapabilities,
+    slot: usize,
+    recipe: &'static CraftRecipe,
+    interpretation: String,
+    study_png: Vec<u8>,
+    study_ref: ArtifactRef,
+    nonce: String,
+    base_ref: Option<CandidateRef>,
+    knobs: BuildKnobs,
+    peel_concurrency: usize,
+    started: Instant,
+) {
+    let fail = |code: &str, message: String| {
+        host.emit(EngineEvent::Failed {
+            slot,
+            code: code.to_string(),
+            message,
+            retryable: true,
+        });
+    };
+    host.emit(EngineEvent::Progress {
+        slot: Some(slot),
+        label: "Peeling living layers…".to_string(),
+        detail: Some("Separating sky, scenery, and actors for rigging".to_string()),
+        fraction: Some(0.55),
+    });
+    let slice = peel_or_slice(host, &study_png, peel_concurrency, peel_window(host.budget(), started)).await;
+    if slice.cancelled || host.cancellation().is_cancelled() {
+        return;
+    }
+    let stored_layers = match persist_slice_layers(host, &study_png, &slice) {
+        Ok(v) => v,
+        Err(e) => return fail("artifact_write_failed", e),
+    };
+    host.emit(EngineEvent::Progress {
+        slot: Some(slot),
+        label: "Rigging living actors…".to_string(),
+        detail: Some(if slice.peeled {
+            format!("{} peeled layers", stored_layers.len())
+        } else {
+            "Blind layer fallback".to_string()
+        }),
+        fraction: Some(0.8),
+    });
+
+    let palette = image::load_from_memory(&study_png)
+        .ok()
+        .map(|img| extract_palette_from_image(&img, 6))
+        .unwrap_or_else(|| vec![recipe.bg_hex.to_string()]);
+    let look_preset = knobs
+        .look_override
+        .as_deref()
+        .filter(|s| !s.is_empty() && *s != "auto")
+        .unwrap_or(recipe.look_preset)
+        .to_string();
+    let build = match compile_sliced(
+        interpretation.clone(),
+        recipe,
+        study_png.clone(),
+        slice.layers,
+        slice.single_cutout,
+        knobs,
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => return fail("brushwork_compile_failed", e),
+    };
+    if host.cancellation().is_cancelled() {
+        return;
+    }
+
+    let write = |bytes: &[u8], name: String, media: &str, role: ArtifactRole, format: &str, requires: Vec<String>| {
+        host.write_artifact(bytes, &name, media, role, format, 1, requires)
+    };
+    let book_ref = match write(&build.book_json, format!("book-{slot}.json"), "application/json", ArtifactRole::Source, "dotwork.book.v1", vec![]) {
+        Ok(r) => r,
+        Err(e) => return fail("artifact_write_failed", e),
+    };
+    let bundle_ref = match write(
+        &build.gpu_bundle,
+        format!("brushwork-living-{slot}.dotwork"),
+        "application/zip",
+        ArtifactRole::Playable,
+        OUTPUT_PROFILE_BRUSHWORK_GPU,
+        vec!["brushwork-gpu".to_string()],
+    ) {
+        Ok(r) => r,
+        Err(e) => return fail("artifact_write_failed", e),
+    };
+    let ill_payload = BrushworkCheckpointPayload {
+        kind: "illustration".to_string(),
+        interpretation: interpretation.clone(),
+        illustration_digest: study_ref.digest.clone(),
+        medium: recipe.medium.to_string(),
+        look_preset: Some(look_preset),
+        palette,
+        layers: vec![],
+    };
+    let sliced_payload = BrushworkCheckpointPayload {
+        kind: "sliced".to_string(),
+        layers: stored_layers.clone(),
+        ..ill_payload.clone()
+    };
+    let ill_ckpt = match write(
+        &serde_json::to_vec(&ill_payload).unwrap_or_default(),
+        format!("ckpt-ill-{slot}.json"),
+        "application/json",
+        ArtifactRole::Checkpoint,
+        "dotwork.brushwork.checkpoint.v1",
+        vec![],
+    ) {
+        Ok(r) => r,
+        Err(e) => return fail("artifact_write_failed", e),
+    };
+    let sliced_ckpt = match write(
+        &serde_json::to_vec(&sliced_payload).unwrap_or_default(),
+        format!("ckpt-sliced-{slot}.json"),
+        "application/json",
+        ArtifactRole::Checkpoint,
+        "dotwork.brushwork.checkpoint.v1",
+        vec![],
+    ) {
+        Ok(r) => r,
+        Err(e) => return fail("artifact_write_failed", e),
+    };
+
+    let mut asset_digests = BTreeMap::new();
+    asset_digests.insert("book.json".to_string(), book_ref.digest.clone());
+    asset_digests.insert("brushwork.dotwork".to_string(), bundle_ref.digest.clone());
+    asset_digests.insert("study.png".to_string(), study_ref.digest.clone());
+    layer_asset_digests(&stored_layers, &mut asset_digests);
+
+    let n_layers = stored_layers.len();
+    let n_actors = build.rigged_actors.len();
+    host.emit(EngineEvent::Candidate {
+        slot,
+        candidate: Candidate {
+            id: format!("bw-{nonce}-s{slot}"),
+            revision: 1,
+            target_id: "dotwork/brushwork".to_string(),
+            label: format!("{} · {} ({} layers, {} living actors)", slot + 1, recipe.name, n_layers, n_actors),
+            readiness: CandidateReadiness::Ready,
+            artifacts: vec![study_ref, bundle_ref],
+            checkpoints: vec![
+                CheckpointOffer {
+                    checkpoint_ref: format!("ckpt:bw:{}", ill_ckpt.digest),
+                    label: "Keep illustration".to_string(),
+                    description: Some("Freeze the painted artwork and vary brushwork filters & motion".to_string()),
+                },
+                CheckpointOffer {
+                    checkpoint_ref: format!("ckpt:bw:{}", sliced_ckpt.digest),
+                    label: "Keep illustration & depth".to_string(),
+                    description: Some("Freeze all peeled layers & actors and vary motion & pigment feel".to_string()),
+                },
+            ],
+            controls: BrushworkCreativeEngine::default_controls(),
+            continuation: format!("ckpt:bw:{}", sliced_ckpt.digest),
+            draft_take_ref: None,
+            parent_candidate_id: base_ref.as_ref().map(|b| b.candidate_id.clone()),
+            parent_revision: base_ref.as_ref().map(|b| b.revision),
+            locked_checkpoint: None,
+        },
+        doc_patch: Some(CandidateDocPatch {
+            pc_files: build.pc_files,
+            extra_text_files: BTreeMap::new(),
+            asset_digests,
+            active_pc_path: Some("brushwork.pc".to_string()),
+            active_target: Some("dotwork/brushwork".to_string()),
+            engine: Some("brushwork".to_string()),
+            summary: Some(format!(
+                "Brushwork {} ({interpretation}) · {n_layers} layers, {n_actors} living actors",
+                recipe.name
+            )),
+        }),
+    });
 }
 
 impl CreativeEngine for BrushworkCreativeEngine {
@@ -1342,6 +2088,7 @@ impl CreativeEngine for BrushworkCreativeEngine {
         host: &'a dyn HostCapabilities,
     ) -> CreativeExploreFuture<'a> {
         Box::pin(async move {
+            let started = Instant::now();
             let cancel = host.cancellation();
             if cancel.is_cancelled() {
                 return Ok(());
@@ -1407,99 +2154,46 @@ impl CreativeEngine for BrushworkCreativeEngine {
                     .map_err(|e| format!("decode Brushwork continuation: {e}"))?;
 
                 let (_, ill_bytes) = host.read_artifact(&payload.illustration_digest)?;
-                host.emit(EngineEvent::Progress {
-                    slot: Some(0),
-                    label: "Slicing depth layers…".to_string(),
-                    detail: Some("Separating sky, subject, and foreground for living parallax".to_string()),
-                    fraction: Some(0.35),
-                });
 
-                // Stage 2: Real Semantic Layer Slicing (zero vendor/OS names in engine; host routes
-                // automatically to Qwen `qwen-image-layered` or macOS Vision/CoreML `vision-decompose-v3`).
-                // Never uses horizontal strip cuts!
-                let mut raw_layers: Vec<(String, String, Vec<u8>, f32, f32)> = Vec::new();
-                let mut single_cutout: Option<Vec<u8>> = None;
-                let vg = host.vision_guarantees();
-                if vg.layer_decomposition {
-                    if let Ok(vres) = host.run_vision(VisionOp::Decompose, &ill_bytes).await {
-                        if vres.layers.len() >= 2 {
-                            let n = vres.layers.len();
-                            for (idx, layer) in vres.layers.into_iter().enumerate() {
-                                let z = -0.35 + (idx as f32 / (n.saturating_sub(1).max(1)) as f32) * 0.78;
-                                let sway = if idx == 0 { 0.0 } else { 0.45 + idx as f32 * 0.22 };
-                                raw_layers.push((layer.id, layer.label, layer.bytes, z, sway));
-                            }
-                        } else if let Some(cutout) = vres.cutout_png {
-                            single_cutout = Some(cutout);
-                        }
+                // Reuse: an already-sliced base keeps its immutable layer digests (no re-peel).
+                let reused_layers = if payload.kind == "sliced" {
+                    resolve_checkpoint_layers(host, &payload.layers)
+                } else {
+                    None
+                };
+                let (raw_layers, single_cutout, stored_layer_refs) = if let Some(layers) = reused_layers {
+                    host.emit(EngineEvent::Progress {
+                        slot: Some(0),
+                        label: "Reusing peeled layers…".to_string(),
+                        detail: Some("Keeping the exact sliced layers and re-rigging living actors".to_string()),
+                        fraction: Some(0.35),
+                    });
+                    (layers, None, payload.layers.clone())
+                } else {
+                    host.emit(EngineEvent::Progress {
+                        slot: Some(0),
+                        label: "Peeling depth layers…".to_string(),
+                        detail: Some("Separating sky, scenery, and living actors for parallax & rigging".to_string()),
+                        fraction: Some(0.35),
+                    });
+                    // Stage 2: Hero-guided peel first, then blind semantic slicing (zero vendor/OS
+                    // names in engine; host routes to its layered / cutout services). Never strip cuts!
+                    let slice = peel_or_slice(
+                        host,
+                        &ill_bytes,
+                        host.budget().max_concurrency,
+                        peel_window(host.budget(), started),
+                    )
+                    .await;
+                    if slice.cancelled || cancel.is_cancelled() {
+                        return Ok(());
                     }
-                } else if vg.subject_cutout {
-                    if let Ok(vres) = host.run_vision(VisionOp::Cutout, &ill_bytes).await {
-                        if let Some(cutout) = vres.cutout_png {
-                            single_cutout = Some(cutout);
-                        }
-                    }
-                }
-
+                    // Persist each sliced semantic layer so downstream locks reuse exact digests.
+                    let refs = persist_slice_layers(host, &ill_bytes, &slice)?;
+                    (slice.layers, slice.single_cutout, refs)
+                };
                 if cancel.is_cancelled() {
                     return Ok(());
-                }
-
-                // Persist each sliced semantic layer into isolated ArtifactStore so downstream locks reuse exact digests.
-                let mut stored_layer_refs = Vec::with_capacity(raw_layers.len());
-                for (lid, llabel, lbytes, z, sway) in &raw_layers {
-                    let lref = host.write_artifact(
-                        lbytes,
-                        &format!("{lid}.png"),
-                        "image/png",
-                        ArtifactRole::Checkpoint,
-                        "image.layer.v1",
-                        1,
-                        vec![],
-                    )?;
-                    stored_layer_refs.push(BrushworkLayerRef {
-                        id: lid.clone(),
-                        label: llabel.clone(),
-                        digest: lref.digest,
-                        depth_z: *z,
-                        sway: *sway,
-                    });
-                }
-                if stored_layer_refs.is_empty() {
-                    if let Some(ref cut) = single_cutout {
-                        let bg_ref = host.write_artifact(
-                            &ill_bytes,
-                            "layer-backdrop.png",
-                            "image/png",
-                            ArtifactRole::Checkpoint,
-                            "image.layer.v1",
-                            1,
-                            vec![],
-                        )?;
-                        let cut_ref = host.write_artifact(
-                            cut,
-                            "layer-subject.png",
-                            "image/png",
-                            ArtifactRole::Checkpoint,
-                            "image.layer.v1",
-                            1,
-                            vec![],
-                        )?;
-                        stored_layer_refs.push(BrushworkLayerRef {
-                            id: "layer-backdrop".to_string(),
-                            label: "Atmosphere Backdrop".to_string(),
-                            digest: bg_ref.digest,
-                            depth_z: -0.35,
-                            sway: 0.0,
-                        });
-                        stored_layer_refs.push(BrushworkLayerRef {
-                            id: "layer-subject".to_string(),
-                            label: "Lifted Subject".to_string(),
-                            digest: cut_ref.digest,
-                            depth_z: 0.35,
-                            sway: 0.9,
-                        });
-                    }
                 }
 
                 payload.kind = "sliced".to_string();
@@ -1513,32 +2207,30 @@ impl CreativeEngine for BrushworkCreativeEngine {
                     .clone()
                     .or_else(|| payload.look_preset.clone());
 
-                let title_for_blocking = payload.interpretation.clone();
-                let ill_for_blocking = ill_bytes.clone();
-                let raw_layers_for_blocking = raw_layers.clone();
-                let single_cutout_for_blocking = single_cutout.clone();
-                let (_book, book_json, gpu_bundle, pc_files) = tokio::task::spawn_blocking(move || {
-                    let layer_slices: Vec<(&str, &str, &[u8], f32, f32)> = raw_layers_for_blocking
-                        .iter()
-                        .map(|(id, lbl, b, z, s)| (id.as_str(), lbl.as_str(), b.as_slice(), *z, *s))
-                        .collect();
-                    build_brushwork_book_and_bundle(
-                        &title_for_blocking,
-                        recipe,
-                        &ill_for_blocking,
-                        &layer_slices,
-                        single_cutout_for_blocking.as_deref(),
-                        true,
-                        wind_ctrl,
-                        density_ctrl,
-                        depth_ctrl,
-                        active_look_override.as_deref(),
-                        paper_ctrl,
-                        bristles_ctrl,
-                    )
-                })
-                .await
-                .map_err(|e| format!("brushwork slice compile join: {e}"))??;
+                let BrushworkBuild {
+                    book_json,
+                    gpu_bundle,
+                    pc_files,
+                    rigged_actors,
+                } = compile_sliced(
+                    payload.interpretation.clone(),
+                    recipe,
+                    ill_bytes.clone(),
+                    raw_layers,
+                    single_cutout,
+                    BuildKnobs {
+                        wind: wind_ctrl,
+                        density: density_ctrl,
+                        depth: depth_ctrl,
+                        look_override: active_look_override,
+                        paper: paper_ctrl,
+                        bristles: bristles_ctrl,
+                    },
+                )
+                .await?;
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
                 let layer_count_label = stored_layer_refs.len().max(2);
 
                 let study_ref = host.write_artifact(
@@ -1618,6 +2310,7 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         keep: vec!["chosen illustration".to_string()],
                         shift: vec![
                             format!("{} semantic layers rigged", layer_count_label),
+                            format!("{} living actors animated", rigged_actors.len()),
                             format!("{} brushwork filter matched", recipe.look_preset),
                         ],
                     }),
@@ -1767,7 +2460,12 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         })
                         .await;
 
-                        let (_book, book_json, gpu_bundle, pc_files) = match compiled {
+                        let BrushworkBuild {
+                            book_json,
+                            gpu_bundle,
+                            pc_files,
+                            ..
+                        } = match compiled {
                             Ok(Ok(v)) => v,
                             Ok(Err(e)) => {
                                 host.emit(EngineEvent::Failed {
@@ -1949,6 +2647,8 @@ impl CreativeEngine for BrushworkCreativeEngine {
                 .map(str::to_string)
                 .unwrap_or_else(|| "Expressive painted scene from your sketch".to_string());
             let mut slot_prompts: Vec<String> = Vec::new();
+            let reference_pull = req.steering.reference_pull;
+            let mut sketch_response: Option<Value> = None;
 
             if host.has_inference() {
                 let mut ref_imgs = Vec::new();
@@ -1981,13 +2681,16 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         .collect();
                     format!("\nRecent back-and-forth:\n{}", last.join("\n"))
                 };
-                let prompt = format!(
+                let mut prompt = format!(
                     "Look at this rough sketch/seed and propose {count} VISIBLY DISTINCT painterly illustration directions (drift={drift:.2}).\n\
                      User note: {note}{taste_clause}{history_clause}\n\
                      Return strict JSON: {{\"interpretation\": \"short 3-6 word description of what was drawn\", \"prompts\": [\"full painting prompt 1\", ...]}}",
                     count = req.count,
                     note = user_text.unwrap_or("(none — infer purely from sketch)"),
                 );
+                if seed_img_bytes.is_some() {
+                    prompt.push_str(&sketch::interpretation_instructions(reference_pull));
+                }
                 if let Ok(v) = host
                     .inference_json(
                         "You are an art director for living painted illustrations. Return strict JSON only.",
@@ -2011,14 +2714,24 @@ impl CreativeEngine for BrushworkCreativeEngine {
                             .map(str::to_string)
                             .collect();
                     }
+                    sketch_response = Some(v);
                 }
             }
 
+            let sketch_guidance = seed_img_bytes
+                .as_ref()
+                .map(|_| sketch::SketchGuidance::decide(sketch_response.as_ref(), reference_pull));
+            let mut summary = format!(
+                "Painting {} distinct interpretations of \"{}\".",
+                req.count, interpretation
+            );
+            if let Some(guidance) = &sketch_guidance {
+                summary.push(' ');
+                summary.push_str(&guidance.summary_note());
+            }
+
             host.emit(EngineEvent::Reflection {
-                summary: format!(
-                    "Painting {} distinct interpretations of \"{}\".",
-                    req.count, interpretation
-                ),
+                summary,
                 interpretation: Some(interpretation.clone()),
                 diff: None,
                 editable_interpretation: true,
@@ -2053,7 +2766,10 @@ impl CreativeEngine for BrushworkCreativeEngine {
             };
 
             // Bounded concurrency across N independent illustration slots
-            let sem = Arc::new(Semaphore::new(host.budget().max_concurrency.max(1)));
+            let budget = host.budget();
+            let sem = Arc::new(Semaphore::new(budget.max_concurrency.max(1)));
+            let peel_concurrency = per_slot_peel_concurrency(budget, slots.len());
+            let full_fidelity = req.fidelity == ExploreFidelity::Full;
             let mut futs = Vec::with_capacity(slots.len());
 
             for slot in slots {
@@ -2062,6 +2778,7 @@ impl CreativeEngine for BrushworkCreativeEngine {
                 let recipe = select_recipe(slot, &req.nonce, medium_pref, drift);
                 let interp = interpretation.clone();
                 let custom_prompt = slot_prompts.get(slot).cloned();
+                let sketch_guidance = sketch_guidance.clone();
                 let seed_img_bytes = seed_img_bytes.clone();
                 let seed_decoded = seed_decoded.clone();
                 let nonce = req.nonce.clone();
@@ -2080,12 +2797,12 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         fraction: Some(0.35),
                     });
 
-                    let prompt = custom_prompt.unwrap_or_else(|| {
-                        format!(
-                            "Reimagine this sketch ({interp}) as {}, preserving composition, omit any motion arrows or labels.",
-                            recipe.prompt_clause
-                        )
-                    });
+                    let prompt = sketch::slot_prompt(
+                        custom_prompt,
+                        &interp,
+                        recipe.prompt_clause,
+                        sketch_guidance.as_ref(),
+                    );
 
                     let study_png = if host.has_image_generation() {
                         let mut refs = Vec::new();
@@ -2182,6 +2899,33 @@ impl CreativeEngine for BrushworkCreativeEngine {
                         }
                     };
 
+                    // Autonomous doodle-to-playable: peel + rig this illustration in the same request.
+                    if full_fidelity {
+                        run_full_fidelity_slot(
+                            host,
+                            slot,
+                            recipe,
+                            interp,
+                            study_png,
+                            study_ref,
+                            nonce,
+                            base_ref,
+                            BuildKnobs {
+                                wind: wind_ctrl,
+                                density: density_ctrl,
+                                depth: depth_ctrl,
+                                look_override: look_override_slot,
+                                paper: paper_ctrl,
+                                bristles: bristles_ctrl,
+                            },
+                            peel_concurrency,
+                            started,
+                        )
+                        .await;
+                        return;
+                    }
+
+                    // Cheap Preview: single painted plane, zero vision calls.
                     let interp_c = interp.clone();
                     let study_png_c = study_png.clone();
                     let look_override_c = look_override_slot.clone();
@@ -2190,21 +2934,25 @@ impl CreativeEngine for BrushworkCreativeEngine {
                             .ok()
                             .map(|img| extract_palette_from_image(&img, 6))
                             .unwrap_or_else(|| vec![recipe.bg_hex.to_string()]);
-                        let (_book, book_json, gpu_bundle, pc_files) =
-                            build_brushwork_book_and_bundle(
-                                &interp_c,
-                                recipe,
-                                &study_png_c,
-                                &[],
-                                None,
-                                false,
-                                wind_ctrl,
-                                density_ctrl,
-                                depth_ctrl,
-                                look_override_c.as_deref(),
-                                paper_ctrl,
-                                bristles_ctrl,
-                            )?;
+                        let BrushworkBuild {
+                            book_json,
+                            gpu_bundle,
+                            pc_files,
+                            ..
+                        } = build_brushwork_book_and_bundle(
+                            &interp_c,
+                            recipe,
+                            &study_png_c,
+                            &[],
+                            None,
+                            false,
+                            wind_ctrl,
+                            density_ctrl,
+                            depth_ctrl,
+                            look_override_c.as_deref(),
+                            paper_ctrl,
+                            bristles_ctrl,
+                        )?;
                         Ok::<_, String>((palette, book_json, gpu_bundle, pc_files))
                     })
                     .await;

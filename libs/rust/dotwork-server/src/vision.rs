@@ -17,6 +17,10 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::designer::DesignerProvider;
+
+pub mod hero;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VisionOp {
@@ -66,6 +70,19 @@ pub type VisionFuture<'a> = Pin<Box<dyn Future<Output = Result<VisionResult, Str
 pub trait VisionProvider: Send + Sync {
     fn capabilities(&self) -> VisionCapabilities;
     fn run<'a>(&'a self, op: VisionOp, image_bytes: &'a [u8]) -> VisionFuture<'a>;
+
+    /// Hero-guided multiplane peel: a strict Vision-LLM director plans back-to-front layers, then
+    /// bounded concurrent, order-preserving reference-conditioned raster edits of the SAME Hero
+    /// produce an opaque `sky_base` plus `#FF00FF`-keyed, despilled RGBA layers with ids
+    /// `<role>_<index>` (see [`hero`]). All-or-nothing: no partial results.
+    fn peel_hero<'a>(
+        &'a self,
+        designer: &'a dyn DesignerProvider,
+        image_bytes: &'a [u8],
+        max_concurrency: usize,
+    ) -> VisionFuture<'a> {
+        Box::pin(hero::peel_hero(designer, image_bytes, max_concurrency))
+    }
 }
 
 /// Auto-selecting Vision provider: uses native macOS CoreML/Vision when running on macOS
@@ -206,6 +223,27 @@ impl VisionProvider for AutoVisionProvider {
                 return self.run_qwen(op, image_bytes).await;
             }
             Err("No Vision provider is configured. On macOS, install QwenImageCLI (MLX) or CoreML Vision; on Linux/cloud servers, set FAL_KEY, REPLICATE_API_TOKEN, or DOTWORK_VISION_URL for Qwen.".to_string())
+        })
+    }
+
+    fn peel_hero<'a>(
+        &'a self,
+        designer: &'a dyn DesignerProvider,
+        image_bytes: &'a [u8],
+        max_concurrency: usize,
+    ) -> VisionFuture<'a> {
+        Box::pin(async move {
+            // An explicit DOTWORK_VISION_PROVIDER pin (e.g. `coreml`, `qwen`) is honoured: never
+            // silently route that user's vision work through the designer's image models.
+            if let Some(forced) = self.override_provider.as_deref() {
+                let lower = forced.trim().to_ascii_lowercase();
+                if !matches!(lower.as_str(), "auto" | "hero" | "hero-peel" | "hero-guided-peel") {
+                    return Err(format!(
+                        "Hero-guided peeling is disabled because DOTWORK_VISION_PROVIDER=\"{forced}\" pins vision to another provider (unset it, or set it to \"hero\" or \"auto\")."
+                    ));
+                }
+            }
+            hero::peel_hero(designer, image_bytes, max_concurrency).await
         })
     }
 }

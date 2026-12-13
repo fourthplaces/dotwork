@@ -74,6 +74,20 @@ Auditing Dotwork Studio today against the **Direct + Dial** standard reveals **9
 
 ---
 
+## 5. Brushwork Scenes and Names
+
+Each scene holds its own independent instances. A name is unique within its scene. When two scenes use the same name, such as `her`, Brushwork treats them as one subject for the transition between those scenes. Nothing else follows from a shared name.
+
+A shared definition such as `Gull` says what a subject looks like. It does not make two subjects the same. `her` and `mate` both use `Gull` and stay separate. Brushwork never matches by component or display label. Existing books may still give an explicit `id`, and that wins when present.
+
+There is no new grammar, singleton, registry or global state. A game that wants a subject to remember things across scenes keeps that state in its own host logic.
+
+In the designer, selecting and editing affects one appearance in one scene by default. Editing the shared component is a separate action. **All appearances** is an opt-in demo control. Copying an instance to another scene should keep its name when that name is free there. Duplicating within a scene gives the copy a fresh name.
+
+See [Brushwork architecture](brushwork-architecture.md) for identity, selection and the consolidation plan. The [Paperclip and Brushwork ownership](brushwork-architecture.md#paperclip-and-brushwork-ownership) decision assigns authoring, lowering, evaluation and live state to one owner each.
+
+---
+
 ## Related Plans
 
 - [lottie-designer-and-universal-motion-plan.md](lottie-designer-and-universal-motion-plan.md) — Concrete 3-wave execution plan applying this blueprint to `custom/lottie` and universal Studio primitives.

@@ -151,6 +151,147 @@ struct DotworkBrushworkBundleTests {
         #expect(bookObj["name"] as? String == "Voyage")
     }
 
+    @Test("Canonical inline skin.book without legacy interface derives the host interface from the book")
+    func canonicalBookDerivesInterface() throws {
+        let manifest = """
+        {
+          "format": "dotwork.bundle",
+          "version": 1,
+          "runtimeClass": "brushwork",
+          "skin": {
+            "document": {
+              "schema": "render-document/v2",
+              "id": "voyage",
+              "interface": { "drivers": [{ "id": "scroll", "kind": "scroll", "min": 0, "max": 1 }] }
+            },
+            "book": {
+              "name": "Voyage",
+              "interface": { "cues": [{ "id": "arrive", "label": "Arrive" }] },
+              "entities": {
+                "boat": { "label": "Little Boat", "forms": { "sailing": {}, "main": {} } },
+                "gull": { "forms": { "lifting": {} } }
+              },
+              "scenes": [{ "name": "harbor" }, { "holds": {} }]
+            }
+          }
+        }
+        """
+        let iface = try #require(try DotworkBundle(data: Data(manifest.utf8)).brushworkInterface)
+        #expect(iface.title == "Voyage")
+        #expect(iface.scenes == [
+            DotworkBrushworkSceneDescriptor(id: "harbor", label: "harbor", index: 0),
+            DotworkBrushworkSceneDescriptor(id: "scene-1", label: "scene-1", index: 1),
+        ])
+        #expect(iface.entities == [
+            DotworkBrushworkEntityDescriptor(id: "boat", label: "Little Boat", forms: ["main", "sailing"]),
+            DotworkBrushworkEntityDescriptor(id: "gull", label: "gull", forms: ["lifting"]),
+        ])
+        #expect(iface.cues == [DotworkBrushworkCueDescriptor(id: "arrive", label: "Arrive")])
+        // `book.interface` wins over `skin.document.interface`, so its absent drivers stay empty.
+        #expect(iface.drivers.isEmpty)
+
+        let documentOnly = manifest.replacingOccurrences(
+            of: #""interface": { "cues": [{ "id": "arrive", "label": "Arrive" }] },"#,
+            with: ""
+        )
+        let fromDocument = try #require(try DotworkBundle(data: Data(documentOnly.utf8)).brushworkInterface)
+        #expect(fromDocument.cues.isEmpty)
+        #expect(fromDocument.drivers == [DotworkBrushworkDriverDescriptor(id: "scroll", label: "scroll", min: 0, max: 1)])
+    }
+
+    @Test("Legacy top-level interface still wins over a canonical inline skin.book")
+    func legacyInterfaceWinsOverInlineBook() throws {
+        let manifest = """
+        {
+          "format": "dotwork.bundle",
+          "version": 1,
+          "runtimeClass": "brushwork",
+          "title": "Header Title",
+          "interface": { "scenes": [{ "id": "only", "label": "Only", "index": 0 }], "cues": [], "drivers": [], "entities": [] },
+          "skin": { "book": { "name": "Voyage", "entities": { "orb": {} }, "scenes": [{ "name": "a" }, { "name": "b" }] } }
+        }
+        """
+        let iface = try #require(try DotworkBundle(data: Data(manifest.utf8)).brushworkInterface)
+        #expect(iface.title == "Header Title")
+        #expect(iface.scenes.map(\.id) == ["only"])
+        #expect(iface.entities.isEmpty)
+    }
+
+    @Test("Resolves canonical PackedBundle ZIP assets and PNG poster through baked.assets[key].chunk")
+    func loadCanonicalPackedZipAssets() throws {
+        let posterHex = String(repeating: "a", count: 64)
+        let imageHex = String(repeating: "b", count: 64)
+        let posterKey = "sha256:\(posterHex)"
+        let imageKey = "sha256:\(imageHex)"
+        let poster = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01])
+        let image = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x02, 0x03])
+        let manifest = """
+        {
+          "format": "dotwork.bundle",
+          "version": 1,
+          "runtimeClass": "brushwork",
+          "capabilities": ["brushwork-gpu"],
+          "skin": { "book": { "name": "Packed", "entities": {}, "scenes": [] } },
+          "baked": {
+            "poster": "\(posterKey)",
+            "assets": {
+              "\(posterKey)": { "mimeType": "image/png", "hash": "\(posterKey)", "chunk": "assets/\(posterHex).png", "bytes": \(poster.count) },
+              "\(imageKey)": { "mimeType": "image/png", "hash": "\(imageKey)", "chunk": "assets/\(imageHex).png", "bytes": \(image.count) }
+            }
+          }
+        }
+        """
+        let behavior = "export default { update() {} };"
+        let zip = makeTestZip([
+            ("bundle.json", Data(manifest.utf8)),
+            ("behavior.js", Data(behavior.utf8)),
+            ("assets/\(posterHex).png", poster),
+            ("assets/\(imageHex).png", image),
+        ])
+
+        let bundle = try DotworkBundle(data: zip)
+        #expect(bundle.kind == .brushwork)
+        #expect(bundle.posterData == poster)
+        #expect(bundle.assetData(forKey: posterKey) == poster)
+        #expect(bundle.assetData(forKey: imageKey) == image)
+        #expect(bundle.assetData(forKey: "assets/\(imageHex).png") == image)
+        #expect(bundle.assetData(forKey: "\(imageHex).png") == image)
+        #expect(bundle.assetData(forKey: "sha256:\(String(repeating: "c", count: 64))") == nil)
+        #expect(bundle.behaviorJS == behavior)
+        let bookData = try #require(bundle.brushworkBookJSON)
+        let bookObj = try #require(try JSONSerialization.jsonObject(with: bookData) as? [String: Any])
+        #expect(bookObj["name"] as? String == "Packed")
+    }
+
+    @Test("Canonical WebP poster chunk resolves by baked.poster and legacy poster.webp fallback stays")
+    func loadCanonicalWebpPoster() throws {
+        let hex = String(repeating: "d", count: 64)
+        let key = "sha256:\(hex)"
+        let poster = Data([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50])
+        let canonical = """
+        {
+          "format": "dotwork.bundle",
+          "version": 1,
+          "baked": {
+            "poster": "\(key)",
+            "assets": { "\(key)": { "mimeType": "image/webp", "hash": "\(key)", "chunk": "poster.webp", "bytes": \(poster.count) } }
+          }
+        }
+        """
+        let bundle = try DotworkBundle(data: makeTestZip([
+            ("bundle.json", Data(canonical.utf8)),
+            ("poster.webp", poster),
+        ]))
+        #expect(bundle.posterData == poster)
+        #expect(bundle.assetData(forKey: key) == poster)
+
+        let legacy = try DotworkBundle(data: makeTestZip([
+            ("bundle.json", Data(#"{"format":"dotwork","version":1}"#.utf8)),
+            ("poster.webp", poster),
+        ]))
+        #expect(legacy.posterData == poster)
+    }
+
     @Test("Native Metal Brushwork engine decodes paintings, morphs scenes via storyboard driver, and renders non-blank Metal pixels")
     func nativeMetalBrushworkRendersRealPixels() throws {
         let strokesMsl = """

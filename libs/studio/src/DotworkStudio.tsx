@@ -117,6 +117,10 @@ import { channelEngine, type ChannelEngineDeps } from './domains/session/channel
 import { App } from './containers/App.tsx';
 import { SessionOverlays } from './containers/SessionOverlays.tsx';
 import { DotworkSessionClient } from './session/client.ts';
+import {
+  buildBrushworkTransformParams,
+  createHoldTransformCommitter,
+} from './session/brushworkTransform.ts';
 import { hostBridgeEngine, type HostBridgeEngineDeps } from './session/hostBridgeEngine.ts';
 import {
   resolveComponentInsertPlan,
@@ -441,6 +445,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
       >;
     }>({ inFlight: false, timer: null, flush: null, pending: new Map() });
+    const holdTransformCommitterRef = useRef<ReturnType<typeof createHoldTransformCommitter> | null>(
+      null,
+    );
 
     const handleControlDragStateChange = useCallback((controlId: string, dragging: boolean) => {
       const st = machineRef.current?.getState();
@@ -489,6 +496,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       if (shouldFlush) {
         queue.flush?.();
       }
+      holdTransformCommitterRef.current?.flush();
       const host = hostRef.current;
       if (!host?.authoring) return;
       const ctrlBare = controlId.includes('.') ? (controlId.split('.').pop() ?? controlId) : controlId;
@@ -688,6 +696,74 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const machineDispatchRef = useRef<((ev: DotworkEvent) => void) | null>(null);
     const projectRef = useRef(project);
     projectRef.current = project;
+
+    // Session-routed Brushwork placement: recompile the routed `.pc` into the canonical Book so the
+    // stage, inspector, and later edits never build on a stale (or preview-only) Book.
+    const reloadRoutedBookGenRef = useRef(0);
+    const reloadRoutedBook = useCallback(async () => {
+      const m = machineRef.current;
+      const route = m?.getState().stage.holdTransformRoute;
+      if (!sessionClient || !m || !route) return;
+      const gen = ++reloadRoutedBookGenRef.current;
+      const compiled = await sessionClient.compilePcFile(route.path).catch(() => null);
+      const book = compiled?.payload as BookDocument | null | undefined;
+      const st = m.getState();
+      const current = st.stage.holdTransformRoute;
+      if (
+        gen !== reloadRoutedBookGenRef.current ||
+        machineRef.current !== m ||
+        current?.projectId !== route.projectId ||
+        current.path !== route.path ||
+        !book ||
+        !Array.isArray(book.scenes)
+      ) {
+        return;
+      }
+      m.dispatch({
+        type: 'catalog/bookLoaded',
+        projectId: route.projectId,
+        branchId: selectActiveBranch(st).id,
+        book,
+        sceneIndex: Math.max(0, Math.min(st.stage.sceneIndex, book.scenes.length - 1)),
+      });
+    }, [sessionClient]);
+    const reloadRoutedBookRef = useRef(reloadRoutedBook);
+    reloadRoutedBookRef.current = reloadRoutedBook;
+
+    const holdTransformCommitter = useMemo(
+      () =>
+        sessionClient
+          ? createHoldTransformCommitter({
+              send: (params) => sessionClient.transformBrushworkEntity(params),
+              onCommitted: async (commit, snap) => {
+                syncSnapshotRef.current?.(snap);
+                await reloadRoutedBookRef.current();
+                machineRef.current?.dispatch({
+                  type: 'stage/holdTransformSettled',
+                  key: commit.key,
+                  seq: commit.seq,
+                });
+              },
+              onFailed: (commit, err) => {
+                // Drop the preview so the canvas visibly reverts to the canonical placement.
+                machineRef.current?.dispatch({
+                  type: 'stage/holdTransformSettled',
+                  key: commit.key,
+                  seq: commit.seq,
+                });
+                machineRef.current?.dispatch({
+                  type: 'store/noticeShown',
+                  kind: 'error',
+                  text: `Could not save ${commit.params.holdId} placement: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`,
+                });
+              },
+            })
+          : null,
+      [sessionClient],
+    );
+    holdTransformCommitterRef.current = holdTransformCommitter;
     const createdMachinesRef = useRef<
       Set<ReturnType<typeof createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>>>
     >(new Set());
@@ -889,6 +965,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!sessionClient) return;
             const res = await sessionClient.undo();
             syncSnapshotRef.current?.(res.snapshot);
+            void reloadRoutedBookRef.current();
             if (res.restored) {
               notifySessionMutated(res.snapshot, 'restored');
             }
@@ -897,6 +974,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!sessionClient) return;
             const res = await sessionClient.redo();
             syncSnapshotRef.current?.(res.snapshot);
+            void reloadRoutedBookRef.current();
             if (res.restored) {
               notifySessionMutated(res.snapshot, 'restored');
             }
@@ -905,6 +983,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!sessionClient) return;
             const res = await sessionClient.restoreHistory({ cursor });
             syncSnapshotRef.current?.(res.snapshot);
+            void reloadRoutedBookRef.current();
             if (res.restored) {
               notifySessionMutated(res.snapshot, 'restored');
             }
@@ -1175,6 +1254,35 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           onPcLayerMutate: (ops, label) => {
             if (machineRef.current !== createdMachine) return;
             handlePcLayerMutateRef.current?.(ops, label);
+          },
+          onHoldTransform: ({ key, entry, controlId, coalesceKey, gesturePhase }) => {
+            const committer = holdTransformCommitterRef.current;
+            if (!committer || machineRef.current !== createdMachine) return;
+            if (!entry) {
+              committer.cancel(key);
+              return;
+            }
+            const st = createdMachine.getState();
+            const route = st.stage.holdTransformRoute;
+            // Path and Book scene name are captured now, so later scene switches never retarget it.
+            const params = route
+              ? buildBrushworkTransformParams(route.path, st.stage.baseBook, entry)
+              : null;
+            if (!params) {
+              committer.cancel(key);
+              createdMachine.dispatch({ type: 'stage/holdTransformSettled', key, seq: entry.seq });
+              createdMachine.dispatch({
+                type: 'store/noticeShown',
+                kind: 'error',
+                text: `Could not save ${entry.entityId} placement: not found in the loaded Book.`,
+              });
+              return;
+            }
+            // Canvas gestures commit on `end`; inspector scrubs commit on slider release (flush).
+            const final = gesturePhase
+              ? gesturePhase === 'end'
+              : !(coalesceKey && draggingControlsRef.current.has(controlId));
+            committer.submit({ key, seq: entry.seq, params }, final);
           },
           onRoomCreateThread: async (req) => {
             if (!sessionClient) return;
@@ -1911,6 +2019,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                     book: payload,
                     sceneIndex: activeProject.sceneIndex ?? 0,
                     suggestedLook: payloadPreset || activeProject.defaultLook || 'brushed',
+                  });
+                  // A session-compiled Brushwork Book persists placement edits into this `.pc`.
+                  machine.dispatch({
+                    type: 'stage/holdTransformRouteSynced',
+                    route:
+                      registeredPlugin === brushworkEnginePlugin
+                        ? { projectId: activeProject.id, path: initialPcPath }
+                        : null,
                   });
                   created.send({ kind: 'applyPayload', payload });
                 }

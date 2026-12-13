@@ -9,6 +9,11 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Stroke controls, stroke poses and the instance pointer on `WasmBrushworkEngine`.
+# Off by default so these exports do not count against the `pkg-player` size limit.
+stroke-motion = []
+
 [dependencies]
 dotwork-runtime = { workspace = true, default-features = false }
 serde.workspace = true
@@ -19,4 +24,6 @@ wasm-bindgen = "=0.2.130"
 unsafe_code = "deny"
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-Oz", "--converge", "--dce", "--vacuum", "--low-memory-unused", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--strip-debug"]
+# Order matters: merge similar functions before `-Oz` optimizes them; reordering
+# by name clusters similar function code, which improves compressed (gzip) size.
+wasm-opt = ["--merge-similar-functions", "-Oz", "--converge", "--dce", "--vacuum", "--low-memory-unused", "--reorder-functions-by-name", "--enable-bulk-memory","--enable-nontrapping-float-to-int", "--enable-sign-ext", "--strip-debug"]

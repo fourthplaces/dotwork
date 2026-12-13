@@ -883,9 +883,10 @@ export function projectBook(
     );
     book.backplates = book.backplates.map((bp) => ({
       ...bp,
-      visible: focusedEntityId
-        ? bp.id === focusedEntityId && !hiddenIds.has(bp.id)
-        : !hiddenIds.has(bp.id),
+      visible:
+        bp.visible !== false &&
+        !hiddenIds.has(bp.id) &&
+        (!focusedEntityId || bp.id === focusedEntityId),
     }));
     if (focusIsBackplate) {
       // Keep scene holds filtered normally; highlight mask in rendererCore hides foreground particles cleanly

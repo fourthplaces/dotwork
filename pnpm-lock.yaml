@@ -185,7 +185,11 @@ importers:
         specifier: workspace:*
         version: link:../stage-protocol
 
-  libs/particle-shapes: {}
+  libs/particle-shapes:
+    devDependencies:
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
 
   libs/player:
     dependencies:

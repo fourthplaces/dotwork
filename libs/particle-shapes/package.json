@@ -14,5 +14,8 @@
     "test": "node --test test/*.test.mjs",
     "checks": "node checks/run.mjs",
     "measure": "node measure/swap.mjs && node --max-old-space-size=6000 measure/follows.mjs && node --max-old-space-size=6000 measure/cost.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

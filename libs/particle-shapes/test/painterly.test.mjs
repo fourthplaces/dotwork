@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { STYLES, styleOf } from '../src/styles.js';
+import { FILTERS, onStrokeGround } from '../src/filters.js';
 import { generateColdPressPaper } from '../src/painterly-paper.js';
 import { mixPigmentsKM } from '../src/painterly-pigment.js';
 
@@ -23,6 +24,33 @@ test('styleOf validates native painterly options and gallery oil preset', () => 
     assert.equal(typeof resolved.depthBrush, 'number');
     assert.equal(typeof resolved.pigmentMix, 'number');
   }
+});
+
+test('gallery oil is flat brushed paint: no relief, from the preset or the filter', () => {
+  const { wear } = FILTERS['gallery oil'];
+  for (const look of [styleOf('gallery oil'), styleOf(wear)]) {
+    assert.equal(look.relief, 0);
+    assert.equal(look.paper, 0.16);
+    assert.equal(look.painterly, 1);
+    assert.equal(look.pigmentMix, 1);
+    assert.equal(look.accumulate, 1);
+  }
+
+  // a filter laid on a scene's ground drops history, and keeps the rest
+  for (const ground of [[242, 236, 224], [7, 12, 20]]) {
+    const look = styleOf(onStrokeGround(wear, ground));
+    assert.deepEqual(look.ground, ground);
+    assert.equal(look.relief, 0);
+    assert.equal(look.paper, 0.16);
+    assert.equal(look.painterly, 1);
+    assert.equal(look.pigmentMix, 1);
+    assert.equal(look.accumulate, 0);
+  }
+});
+
+test('impasto keeps its relief', () => {
+  assert.ok(styleOf('impasto').relief > 0);
+  assert.ok(styleOf(FILTERS.impasto.wear).relief > 0);
 });
 
 test('generateColdPressPaper is deterministic, full-range, and seamless', () => {

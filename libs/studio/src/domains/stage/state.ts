@@ -166,6 +166,14 @@ export type StageState = {
     { value: import('@dotwork/stage-protocol').InspectorControlValue; seq: number }
   >;
   liveControlSeq: number;
+  /**
+   * Host-declared session route for hold placement edits (`at` / `size` / `depth`): when set for
+   * the open project, those edits persist through the session `.pc` command at `path` instead of
+   * the local override op log.
+   */
+  holdTransformRoute: { projectId: string; path: string } | null;
+  /** Transient previews of routed hold transforms (keyed `sceneIndex|entityId`) until the Book resyncs. */
+  pendingHoldTransforms: Record<string, import('../../session/brushworkTransform.ts').PendingHoldTransform>;
 };
 
 export const initialStageState: StageState = {
@@ -222,4 +230,6 @@ export const initialStageState: StageState = {
   mountedArtifacts: {},
   liveControlOverrides: {},
   liveControlSeq: 0,
+  holdTransformRoute: null,
+  pendingHoldTransforms: {},
 };

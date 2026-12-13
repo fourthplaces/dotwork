@@ -1617,3 +1617,20 @@ Bring Dotwork to mobile as a zero-prompt consumer/creator **Mini Studio** where 
 
 ### Done when
 (1) Both Wave 0 Brushwork engine bugs (`wave.along` synthesis crash and per-mount `style.*` look/filter forwarding) are fixed with regression tests and all 6 mounted Brushwork looks render visibly distinct in `projects/mobile-studio.dotproj/pc/brushwork-studio.pc`; (2) a user on iPhone Safari (or mobile viewport) can doodle → browse live engine variations across a branching breadcrumb tree → tap a subject and speak a polish edit → compare/undo → save/share their finished living art piece end-to-end against `dotwork-server`; and (3) `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all` exits 0.
+
+---
+
+## T74 — Shared Gallery for Published Artifacts and Reusable Techniques
+**Priority:** Low (P3) · **Tags:** `priority: low`, `area: designer`, `gallery`
+
+### Goal
+Let creators browse work published by others and borrow a specific technique for any project. For example, “Use the way the grass moves in this painting for my trees, but keep my colors.”
+
+### Requirements
+- [ ] Let creators publish a live preview with attribution, a version, and permissions for reusing the underlying source.
+- [ ] Let users browse the Gallery from any project and point to a region or moment in a work, or describe the aspect they want in chat.
+- [ ] Retrieve the permitted code and dependencies behind the selected technique, adapt them to the target painting, and preview the result before applying it.
+- [ ] Keep accepted changes editable and undoable, with a reference to the original creator and version.
+
+### Done when
+One creator can publish a painting and another can reuse its wind motion in a different project without manually copying code. The target painting retains its palette and composition. Dismissing the preview or undoing the edit restores the original painting.

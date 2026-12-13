@@ -37,6 +37,7 @@ struct VsOut {
     @location(1) capsule_dims: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) seed_glow: vec2<f32>,
+    @location(4) bend_seg: vec2<f32>,
 };
 
 @vertex
@@ -70,9 +71,13 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstanceIn) -> VsOut {
     let half_len = mix(dab_half, min(seg_len * 0.5 + radius * 0.2, radius * 4.5), moving);
     let center = mix(inst.p1, (inst.p0 + inst.p1) * 0.5, moving);
 
+    // Moving dabs: brush.y (unused as rest angle) encodes signed tail bend in
+    // units of rendered radius, neutral 128/255. At rest, no bend.
+    let bend_px = moving * clamp((inst.brush.y * 255.0 - 128.0) / 127.0, -1.0, 1.0) * radius;
+
     let pad = 1.5;
     let extent_x = half_len + radius + pad;
-    let extent_y = radius + pad;
+    let extent_y = radius + abs(bend_px) + pad;
     let local_px = vec2<f32>(corner.x * extent_x, corner.y * extent_y);
     let world_px = center + dir * local_px.x + perp * local_px.y;
 
@@ -91,6 +96,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstanceIn) -> VsOut {
     out.capsule_dims = vec2<f32>(half_len, radius);
     out.color = vec4<f32>(shaded_rgb, alpha);
     out.seed_glow = vec2<f32>(inst.brush.z, params.glow);
+    out.bend_seg = vec2<f32>(bend_px, seg_len);
     return out;
 }
 
@@ -101,12 +107,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // Exact signed capsule distance in pixel space.
     let qx = max(abs(in.local_px.x) - half_len, 0.0);
-    let qy = in.local_px.y;
+    // Quadratic tail bend: zero offset and zero slope at the tip (p1, u=0),
+    // full bend at the tail (p0, u=1).
+    let bend_px = in.bend_seg.x;
+    let u = clamp(0.5 - in.local_px.x / max(in.bend_seg.y, 0.35), 0.0, 1.0);
+    let qy = in.local_px.y - bend_px * u * u;
     let dist = length(vec2<f32>(qx, qy)) - radius;
 
     // Subtle deterministic painterly bristle tooth along the stroke length.
     let seed = in.seed_glow.x * 6.2831853;
-    let ny = in.local_px.y / max(radius, 1.0);
+    let ny = qy / max(radius, 1.0);
     let nx = in.local_px.x / max(half_len + radius, 1.0);
     let bristle = 0.92 + 0.08 * sin(ny * 7.5 + seed * 3.0) * cos(nx * 3.0 - seed);
 

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Layers · Brushwork</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/layers.css">
+  <script type="module" src="/layers.js"></script>
+</head>
+<body>
+  <main class="studio">
+    <header class="bar">
+      <a class="back" href="/#w=native-hillside">← Comparison</a>
+      <h1 id="title">Layers</h1>
+      <label class="work">Work
+        <select id="work">
+          <option value="hillside">Hillside</option>
+          <option value="voyage">Voyage</option>
+        </select>
+      </label>
+      <span id="saved" class="quiet" role="status"></span>
+    </header>
+
+    <section class="canvas-area" aria-label="Painting">
+      <div id="stage" class="stage" data-state="loading">
+        <canvas id="paint" width="960" height="720" role="img" aria-label="The painting"></canvas>
+        <svg id="overlay" class="overlay" viewBox="0 0 960 720" preserveAspectRatio="none" aria-hidden="true">
+          <rect id="hover-box" class="hover-box" hidden></rect>
+          <rect id="sel-box" class="sel-box" hidden></rect>
+          <g id="pivot" class="pivot" hidden><path d="M-6 0H6M0 -6V6"></path></g>
+        </svg>
+        <p id="status" class="status" role="status">Loading…</p>
+      </div>
+      <nav id="scenes" class="scenes" aria-label="Scenes" hidden></nav>
+      <div class="transport">
+        <button id="play" type="button">Pause</button>
+        <span id="clock" class="quiet tabular">0.0 s</span>
+        <div class="seg" role="radiogroup" aria-label="Density">
+          <label><input type="radio" name="budget" value="full" checked><span>Full density</span></label>
+          <label><input type="radio" name="budget" value="export"><span>Export limit</span></label>
+        </div>
+        <span id="marks" class="quiet tabular"></span>
+      </div>
+    </section>
+
+    <aside class="panel" aria-label="Layers and edits">
+      <section id="transition" class="transition" aria-labelledby="tr-title" hidden>
+        <div class="tr-head">
+          <h2 id="tr-title">Transition</h2>
+          <!-- options are built from TRANSITION_GROUPS in layer-edits.js -->
+          <select id="tr-mode" aria-label="Transition style"></select>
+        </div>
+        <div id="tr-controls" class="tr-rows">
+          <label class="field" id="tr-duration-row">Duration <input id="tr-duration" type="range" min="1" max="10" step="0.5" value="4"><output id="tr-duration-out" class="tabular">4 s</output></label>
+          <label class="field" id="tr-strength-row">Strength <input id="tr-strength" type="range" min="0" max="2" step="0.05" value="1"><output id="tr-strength-out" class="tabular">1.00</output></label>
+          <label class="field" id="tr-fade-row">Fade <input id="tr-fade" type="range" min="0" max="1" step="0.05" value="0.45"><output id="tr-fade-out" class="tabular">0.45</output></label>
+        </div>
+        <p id="tr-legacy" class="quiet hint" hidden>This build plays its built-in change. Run build.sh for transition styles.</p>
+        <div class="tr-actions">
+          <button id="tr-replay" type="button" class="primary">Replay</button>
+          <button id="tr-seed" type="button" title="Same transition, a new random gust">New gust</button>
+        </div>
+        <p id="tr-note" class="quiet hint" aria-live="polite"></p>
+      </section>
+
+      <details id="swirls" class="swirls" hidden>
+        <summary><h2>Swirls</h2></summary>
+        <!-- rows are built from swirlControls() in layer-edits.js -->
+        <div id="sw-rows"></div>
+        <p id="sw-note" class="quiet hint">Preview only. To keep your settings, edit the skyPaint tokens in brushwork.pc.</p>
+        <div class="tr-actions"><button id="sw-reset" type="button">Reset to source</button></div>
+      </details>
+
+      <section>
+        <h2>Layers <span class="quiet">front first</span></h2>
+        <ol id="layers" class="layers"></ol>
+      </section>
+
+      <section id="inspector" class="inspector">
+        <h2 id="sel-name">Nothing selected</h2>
+        <p id="empty" class="quiet">Click a mark in the painting, or choose a layer.</p>
+        <div id="edit" hidden>
+          <div id="scope" class="seg" role="radiogroup" aria-label="Edit scope">
+            <label><input type="radio" name="scope" value="group"><span id="scope-group">Group</span></label>
+            <label><input type="radio" name="scope" value="layer"><span>This layer</span></label>
+          </div>
+          <label id="all-row" class="check" hidden><input id="all" type="checkbox"> <span id="all-label">All appearances</span></label>
+          <p id="scope-note" class="quiet hint">Edits change this scene only.</p>
+          <label class="field">Size <input id="scale" type="range" min="0.25" max="3" step="0.01" value="1"><output id="scale-out" class="tabular">1.00×</output></label>
+          <label class="field">X <input id="dx" type="number" step="1" value="0"><span class="quiet">px</span></label>
+          <label class="field">Y <input id="dy" type="number" step="1" value="0"><span class="quiet">px</span></label>
+          <p class="quiet hint">Drag the selection to move it. Arrows nudge, Enter applies, Esc cancels.</p>
+          <div id="pending" class="pending" hidden>
+            <span>Previewing — not yet applied</span>
+            <button id="apply" type="button" class="primary">Apply</button>
+            <button id="cancel" type="button">Cancel</button>
+          </div>
+          <button id="duplicate" type="button">Duplicate in this scene</button>
+        </div>
+      </section>
+
+      <section class="history">
+        <button id="undo" type="button" disabled>Undo</button>
+        <button id="redo" type="button" disabled>Redo</button>
+        <button id="download" type="button" disabled>Download book</button>
+      </section>
+      <p id="notice" class="notice" role="status"></p>
+    </aside>
+  </main>
+</body>
+</html>

@@ -2,10 +2,20 @@
 // Dispatches ONLY stage/* facts. Never loads books, never imports particle-shapes directly.
 
 import type { EngineCreator } from '@fourthplaces/machine';
-import type { InspectorControlValue, PcMutationOp, StageHost } from '@dotwork/stage-protocol';
+import type {
+  InspectorControlValue,
+  PcMutationOp,
+  SelectionGesturePhase,
+  StageHost,
+} from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { findStyleSchemaForControl } from '../../app/inspector.ts';
+import {
+  applyHoldTransformPreviews,
+  holdTransformKey,
+  type PendingHoldTransform,
+} from '../../session/brushworkTransform.ts';
 import { publishStageTelemetry, resetStageTelemetry } from '../../app/telemetryBus.ts';
 import {
   selectActiveComponentScope,
@@ -40,6 +50,17 @@ export type StageEngineDeps = {
   onPcControlReset?: (targetId: string | null, controlId: string) => void | Promise<void>;
   onPcComponentInsert?: (componentName: string) => void | Promise<void>;
   onPcLayerMutate?: (ops: PcMutationOp[], label?: string) => void;
+  /**
+   * Session-routed hold placement edit (see `stage.holdTransformRoute`). `entry` is the cumulative
+   * pending transform for `key`, or `null` when the gesture was cancelled.
+   */
+  onHoldTransform?: (change: {
+    key: string;
+    entry: PendingHoldTransform | null;
+    controlId: string;
+    coalesceKey?: string;
+    gesturePhase?: SelectionGesturePhase;
+  }) => void;
 };
 
 export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineDeps> = (
@@ -609,7 +630,15 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     const host = reconcileHost();
     if (!host) return;
 
-    const projected = selectProjectedBook(state);
+    const baseProjected = selectProjectedBook(state);
+    const projected =
+      baseProjected && Object.keys(state.stage.pendingHoldTransforms).length > 0
+        ? applyHoldTransformPreviews(
+            baseProjected,
+            state.stage.pendingHoldTransforms,
+            state.workspace.openProjectId,
+          )
+        : baseProjected;
     const style = selectRenderStyle(state);
     const styleJson = JSON.stringify(style);
 
@@ -683,6 +712,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       if (
         event.type === 'catalog/bookLoaded' ||
         state.stage.overridesByProject !== before.stage.overridesByProject ||
+        state.stage.pendingHoldTransforms !== before.stage.pendingHoldTransforms ||
         state.stage.runtimePaintings !== before.stage.runtimePaintings ||
         state.selection.focusedEntityId !== before.selection.focusedEntityId
       ) {
@@ -895,6 +925,21 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
               seq,
             );
             return;
+          }
+          if (event.targetId) {
+            // The reducer turned this into a session-routed hold transform preview (or cancelled it).
+            const key = holdTransformKey(state.stage.sceneIndex, event.targetId);
+            const entry = state.stage.pendingHoldTransforms[key];
+            if (entry !== before.stage.pendingHoldTransforms[key]) {
+              deps.onHoldTransform?.({
+                key,
+                entry: entry ?? null,
+                controlId: event.controlId,
+                coalesceKey: event.coalesceKey,
+                gesturePhase: event.gesturePhase,
+              });
+              return;
+            }
           }
           if (host.authoring?.setControl) {
             host.authoring.setControl(event.controlId, event.value, event.targetId);

@@ -1146,7 +1146,10 @@ impl WorkspaceReactor for BrushworkReactor {
         let rels = changed_pc_rel_paths(changed_paths);
         let mem = pc_loader_from_workspace(ctx.workspace);
 
-        let mut brushwork_entries = Vec::new();
+        // Candidate Books: directly-changed Brushwork files plus every Brushwork entry whose
+        // (transitive) import graph contains a changed `.pc` — so editing a shared component
+        // library or theme token file re-lowers the importing Book.
+        let mut direct = Vec::new();
         let mut include_all = false;
         for rel in &rels {
             let target = ctx
@@ -1156,53 +1159,57 @@ impl WorkspaceReactor for BrushworkReactor {
                 .map(|e| e.target.as_str())
                 .unwrap_or(TARGET_ANY);
             if is_brushwork_target(target) {
-                if !brushwork_entries.contains(rel) {
-                    brushwork_entries.push(rel.clone());
+                if !direct.contains(rel) {
+                    direct.push(rel.clone());
                 }
             } else if is_token_only_target(target) {
                 include_all = true;
             }
         }
-        if include_all {
-            for entry in ctx.pc_entries.iter() {
-                if is_brushwork_target(&entry.target) && !brushwork_entries.contains(&entry.path) {
-                    brushwork_entries.push(entry.path.clone());
+        let all_brushwork: Vec<(String, bool)> = ctx
+            .pc_entries
+            .iter()
+            .filter(|e| is_brushwork_target(&e.target))
+            .map(|e| (e.path.clone(), e.active))
+            .collect();
+        let changed_norm: Vec<String> = rels.iter().map(|r| paperclip::semantic::normalize_path(r)).collect();
+        let mut dependents = Vec::new();
+        for (path, _) in &all_brushwork {
+            if direct.contains(path) {
+                continue;
+            }
+            if let Ok(graph) = paperclip::PcGraph::load_cached(path, &mem, ctx.pc_ast_cache) {
+                if changed_norm.iter().any(|c| graph.documents.contains_key(c)) {
+                    dependents.push(path.clone());
                 }
             }
         }
+        let mut brushwork_entries: Vec<String> = direct.clone();
+        brushwork_entries.extend(dependents);
+        if include_all && brushwork_entries.is_empty() {
+            brushwork_entries = all_brushwork.iter().map(|(p, _)| p.clone()).collect();
+        }
+        // Single `assets/book.json`: prefer the active entry, then directly-edited files, then
+        // dependents; the first candidate that lowers to a non-empty Book wins so an unrelated
+        // (or Book-less library) entry never clobbers it.
+        let is_active =
+            |p: &String| all_brushwork.iter().any(|(path, active)| path == p && *active);
+        brushwork_entries.sort_by_key(|p| (!is_active(p), !direct.contains(p)));
 
         for bw_path in brushwork_entries {
             if let Ok(graph) = paperclip::PcGraph::load_cached(&bw_path, &mem, ctx.pc_ast_cache) {
-                let existing_book_val = ctx
-                    .workspace
-                    .read_bytes("assets/book.json")
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-                let existing_paintings = existing_book_val
-                    .as_ref()
-                    .and_then(|v| v.get("paintings").and_then(Value::as_object).cloned())
-                    .unwrap_or_default();
                 if let Ok(book) = dotwork_paperclip::lower_book_with_paintings(
                     &graph,
                     None,
-                    &existing_paintings,
+                    &serde_json::Map::new(),
                 ) {
                     if !book.scenes.is_empty() {
-                        // Preserve authored `look` (warm paper, tooth, nib settings) and `changes`
-                        // across `.pc` hot-reloads so live token/layout edits don't reset the canvas ground.
+                        // Fill sampled paintings, calibrated `look` / `changes`, multiplane
+                        // `backplates`, `layeredManifest`, and `editGroup` links the source
+                        // doesn't author, so hot-reloads never drop linked assets.
                         let mut merged_json = serde_json::from_str::<Value>(&book.to_json())
                             .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
-                        if let (Some(dst), Some(prev)) = (
-                            merged_json.as_object_mut(),
-                            existing_book_val.as_ref().and_then(Value::as_object),
-                        ) {
-                            for key in ["look", "changes"] {
-                                if !dst.contains_key(key) {
-                                    if let Some(val) = prev.get(key) {
-                                        dst.insert(key.to_string(), val.clone());
-                                    }
-                                }
-                            }
-                        }
+                        crate::brushwork_assets::hydrate(&mut merged_json, &*ctx.workspace);
                         let serialized = serde_json::to_vec(&merged_json)
                             .unwrap_or_else(|_| book.to_json().into_bytes());
                         let attach = ctx.reason == WorkspaceChangeReason::Commit;
@@ -1222,6 +1229,7 @@ impl WorkspaceReactor for BrushworkReactor {
                                 "sceneCount": book.scenes.len(),
                             }),
                         );
+                        break;
                     }
                 }
             }

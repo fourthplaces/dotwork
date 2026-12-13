@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Seek, Write};
 use std::path::Path;
 
-use dotwork_runtime::schema::{BundleAsset, DotworkBundle, Preload, ScriptArtifact, ScriptRole};
+use dotwork_runtime::schema::{BundleAsset, DotworkBundle, Preload, RuntimeClass, ScriptArtifact, ScriptRole};
 use serde_json::{json, Map, Value};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -279,10 +279,26 @@ impl PackedBundle {
         Ok(format!("{}\n", bundle.to_json()))
     }
 
-    /// The ZIP container, byte for byte the same for the same bundle.
+    /// The ZIP container, byte for byte the same for the same bundle. A brushwork bundle's
+    /// `bundle.json` is compact JSON (its book is large), refused if a default reader couldn't take it.
     pub fn to_zip(&self) -> Result<Vec<u8>> {
         self.check()?;
         let bundle = self.sealed(Container::Zip)?;
+        let manifest = if bundle.runtime_class == RuntimeClass::Brushwork {
+            let mut bytes = serde_json::to_vec(&bundle)
+                .map_err(|error| ExportError::Container(format!("Couldn't write {BUNDLE_ENTRY}: {error}.")))?;
+            bytes.push(b'\n');
+            let max = ReadLimits::default().max_manifest_bytes;
+            if bytes.len() as u64 > max {
+                return Err(ExportError::Container(format!(
+                    "{BUNDLE_ENTRY} would be {} bytes; a reader takes at most {max}.",
+                    bytes.len()
+                )));
+            }
+            bytes
+        } else {
+            format!("{}\n", bundle.to_json()).into_bytes()
+        };
         let mut entries: BTreeMap<String, &[u8]> = BTreeMap::new();
         for (key, asset) in &bundle.baked.assets {
             let path = asset.chunk.clone().unwrap_or_default();
@@ -297,7 +313,7 @@ impl PackedBundle {
                 .unix_permissions(0o644);
             let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
             zip.start_file(BUNDLE_ENTRY, options)?;
-            zip.write_all(format!("{}\n", bundle.to_json()).as_bytes())?;
+            zip.write_all(&manifest)?;
             let mut wrote_behavior = false;
             for script in &bundle.scripts {
                 if let Some(src) = self.scripts.get(&script.entry).or_else(|| {

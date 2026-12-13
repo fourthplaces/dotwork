@@ -9,7 +9,8 @@ export const CHECKS = [
   ['card-scene-test.html', 'a scene on the card, against the processor'],
   ['card-change-test.html', 'a change on the card, against the processor'],
   ['card-strokes-test.html', 'the strokes on the card, against the processor'],
-  ['card-picture-test.html', 'the picture from the card, against the picture from the processor']
+  ['card-picture-test.html', 'the picture from the card, against the picture from the processor'],
+  ['card-wind-test.html', 'a turn’s wind on the card, against the processor']
 ];
 // HOW NEAR THE CARD MUST BE TO THE PROCESSOR to be the same:
 //   place    a ten-thousandth of the page, for where a dot is, and for a stroke's places and length

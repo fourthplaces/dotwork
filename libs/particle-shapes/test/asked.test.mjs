@@ -37,7 +37,7 @@ const MUST = ['n', 'at', 'was'],
       ...MUST,
       ...MAY,
       ...['began', 'lasts', 'leaving', 'from', 'to', 'fromRow', 'toRow'],
-      ...['kindOf', 'count', 'way', 'ease', 'brush', 'river', 'set']
+      ...['kindOf', 'count', 'way', 'ease', 'brush', 'river', 'set', 'shows']
     ]
   },
   isA = (row, kind) => !!row && row.constructor.name === kind;
@@ -150,6 +150,7 @@ test('each kind of thing says exactly what is written for it: every name there, 
       sorted(SAYS[what]),
       what
     );
+  assert.equal(toSea.shows, 1);
 });
 // A CHANGE, DRAWN STILL (ways.js) reads of a change only what a change says. It is given a canvas
 // that takes any drawing and keeps none.

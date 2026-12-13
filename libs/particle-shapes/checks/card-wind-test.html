@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The wind on the card, checked</title>
+<!-- A TURN'S WIND ON THE CARD, CHECKED AGAINST THE PROCESSOR.
+
+     The painter's "wind" works a planned turn out on its own graphics card. It is held against the plan's own "at",
+     for every way the wind may blow, at ticks out of order and again. Then brushwork is played twice over, with the
+     card's wind and without, through a turn, a pause, a redirect and a landing, and every frame is compared.
+
+     The painter paints on the same card in between, and every sample asked of the card must come from it: one that
+     was refused, or worked out on the processor instead, is a no. -->
+<style>
+  body {
+    margin: 24px;
+    background: #0b0c0f;
+    color: #d8d7d2;
+    font:
+      15px/1.6 ui-monospace,
+      Menlo,
+      monospace;
+  }
+  h1 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0 0 12px;
+  }
+  .yes {
+    color: #8fd19e;
+  }
+  .no {
+    color: #f08a7b;
+  }
+  p {
+    margin: 4px 0;
+  }
+  small {
+    color: #8b8b93;
+  }
+  canvas {
+    width: 320px;
+    height: 240px;
+  }
+</style>
+<h1 id="all">working the wind out on the card …</h1>
+<div id="says"></div>
+<canvas id="canvas"></canvas>
+<script type="module">
+import { strokePainter, planStrokeWind, createBrushworkPlayback, STROKE_WIND } from '/engine/index.js';
+import { NEAR } from './list.mjs';
+
+const says = document.getElementById('says'),
+  all = document.getElementById('all');
+let yeses = 0,
+  asked = 0;
+const said = (ok, what, found) => {
+  asked++;
+  if (ok) yeses++;
+  const line = document.createElement('p');
+  line.innerHTML =
+    '<span class="' + (ok ? 'yes">yes' : 'no">no ') + '</span> &nbsp;' + what +
+    ' &nbsp;<small>' + found + '</small>';
+  says.appendChild(line);
+};
+
+const MODES = ['starry', 'trade', 'vortices', 'tide', 'gather', 'still'],
+  COUNTS = [200, 731];
+
+// A STROKE FRAME BY FORMULA: the same for the same things asked. "shape" is which picture.
+function strokes(n, places, shape, t = 0) {
+  const now = Object.fromEntries(
+      ['seen', 'here', 'size', 'z', 'r', 'g', 'b'].map(name => [name, new Float32Array(n)])
+    ),
+    frame = {
+      n,
+      places,
+      path: new Float32Array(n * places * 2),
+      long: new Float32Array(n),
+      keys: new Float32Array(n),
+      now
+    };
+  for (let i = 0; i < n; i++) {
+    const turn = i * 2.39996 + shape * 1.7 + t * (0.4 + 0.1 * shape),
+      out = 0.15 + 0.75 * Math.sqrt((i + 0.5) / n),
+      x = Math.cos(turn) * out * (0.9 - 0.12 * shape),
+      y = Math.sin(turn) * out * 0.6 + 0.08 * shape;
+    let long = 0;
+    for (let k = 0; k < places; k++) {
+      const back = 1 - k / (places - 1),
+        at = (i * places + k) * 2;
+      frame.path[at] = x - back * 0.05 * Math.cos(turn);
+      frame.path[at + 1] = y - back * 0.04 * Math.sin(turn) + 0.015 * Math.sin(back * Math.PI);
+      if (k)
+        long += Math.hypot(
+          frame.path[at] - frame.path[at - 2],
+          frame.path[at + 1] - frame.path[at - 1]
+        );
+    }
+    frame.long[i] = long;
+    frame.keys[i] = ((i * 37 + 11) % 101) / 101;
+    now.seen[i] = i % 13 === 5 ? 0 : 0.6 + 0.4 * ((i % 7) / 6);
+    now.here[i] = 1;
+    now.size[i] = 0.5 + (i % 5) * 0.2;
+    now.z[i] = 0.5 * Math.sin(i * 0.7 + shape + t * 3);
+    now.r[i] = 40 + (i % 200);
+    now.g[i] = 60 + shape * 50;
+    now.b[i] = 220 - (i % 180);
+  }
+  return frame;
+}
+
+// The same picture with its rows sorted by depth at each asking, each row saying which it is.
+function sorted(frame) {
+  const { n, places, now } = frame,
+    ids = Int32Array.from({ length: n }, (_, i) => i).sort((a, b) => now.z[b] - now.z[a] || a - b),
+    span = places * 2;
+  const pick = (from, size = 1) => {
+    const to = new Float32Array(n * size);
+    ids.forEach((id, row) => to.set(from.subarray(id * size, (id + 1) * size), row * size));
+    return to;
+  };
+  return {
+    n,
+    places,
+    ids,
+    path: pick(frame.path, span),
+    long: pick(frame.long),
+    keys: pick(frame.keys),
+    now: Object.fromEntries(Object.entries(now).map(([name, from]) => [name, pick(from)]))
+  };
+}
+
+const painter = strokePainter(document.getElementById('canvas')),
+  gl = document.getElementById('canvas').getContext('webgl2'),
+  wind = painter.wind,
+  between = strokes(64, 3, 1),
+  paintBetween = () => painter.paint(between);
+
+const worstOf = (worst, got, is, n, by = 1) => {
+  if (!got || got.length < n) return Infinity;
+  for (let i = 0; i < n; i++) {
+    const off = Math.abs(got[i] - is[i]) / by;
+    // (a number that is none is as far off as can be)
+    if (!(off <= worst)) worst = Number.isNaN(off) ? Infinity : off;
+  }
+  return worst;
+};
+
+// ONE PLAN, at some ticks, out of order and one of them again.
+function held(count, mode) {
+  const planned = () =>
+      planStrokeWind(strokes(count, 3, 0), strokes(count, 5, 1), {
+        chance: 11,
+        windMode: mode,
+        ease: STROKE_WIND.ease
+      }),
+    plan = planned(),
+    // (the processor's, from a plan of its own: nothing is shared with the card's)
+    reference = planned(),
+    n = plan.change.n,
+    ticks = [0.5, 37.25, 75, 75, 149.5, 20, plan.ticks * 0.9];
+  let places = 0,
+    looks = 0,
+    reads = 0;
+  for (const tick of ticks) {
+    paintBetween();
+    if (wind.launch(plan, tick) !== true) continue;
+    paintBetween();
+    const got = wind.read();
+    if (!got) continue;
+    reads++;
+    const is = reference.change.at(tick);
+    places = worstOf(worstOf(places, got.x, is.x, n), got.y, is.y, n);
+    looks = worstOf(worstOf(looks, got.seen, is.seen, n), got.size, is.size, n);
+  }
+  const error = gl.getError();
+  said(
+    reads === ticks.length && places <= NEAR.place && looks <= NEAR.look && error === gl.NO_ERROR,
+    count + ' marks a side, the ' + mode + ' wind: the card’s is where the processor says',
+    reads + ' of ' + ticks.length + ' samples from the card; the most a place is off: ' +
+      places.toExponential(1) + ' of the page; a look: ' + looks.toExponential(1) +
+      '; GL error: ' + error
+  );
+}
+
+const planOf = () =>
+  planStrokeWind(strokes(COUNTS[0], 3, 0), strokes(COUNTS[0], 5, 1), {
+    chance: 11,
+    windMode: 'starry',
+    ease: STROKE_WIND.ease
+  });
+
+// WHAT IS CHANGED ON THE PAINTER'S CARD IS PUT BACK: what a transform feedback writes into, too.
+function putBack() {
+  const mine = gl.createBuffer(),
+    plan = planOf(),
+    bound = () => gl.getParameter(gl.TRANSFORM_FEEDBACK_BUFFER_BINDING) === mine;
+  gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, mine);
+  // (the first puts the plan on the card; the second finds it there)
+  const first = wind.launch(plan, 20) === true && bound(),
+    again = wind.launch(plan, 37.25) === true && bound(),
+    read = !!wind.read() && bound();
+  gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+  gl.deleteBuffer(mine);
+  const error = gl.getError();
+  said(
+    first && again && read && error === gl.NO_ERROR,
+    'what the card’s wind binds for its writing is put back',
+    'first ' + first + ', again ' + again + ', read ' + read + '; GL error: ' + error
+  );
+}
+
+// WHAT THE CARD CANNOT BE ASKED IS THE PROCESSOR'S, and nothing older is read for it.
+function leftToProcessor() {
+  const plan = planOf();
+  for (const [what, tick] of [
+    ['a tick before the flight', -1],
+    ['its first tick', 0],
+    ['its last tick', plan.ticks]
+  ]) {
+    const before = wind.launch(plan, 20) === true,
+      took = wind.launch(plan, tick),
+      got = wind.read();
+    said(
+      before && took === false && got === null,
+      what + ' is left to the processor',
+      'launched before ' + before + '; launched ' + took + '; read ' + (got && 'rows')
+    );
+  }
+  // (a plan prepared elsewhere may have no "done": no throw, and the last asking is not read)
+  const before = wind.launch(plan, 20) === true,
+    took = wind.launch({ ...plan, change: { ...plan.change, done: undefined } }, 20),
+    got = wind.read();
+  said(
+    before && took === false && got === null,
+    'a plan that cannot say it is done is left to the processor',
+    'launched before ' + before + '; launched ' + took + '; read ' + (got && 'rows')
+  );
+}
+
+// ANOTHER'S TRANSFORM FEEDBACK, under way or paused, is left as it is.
+function othersFeedback() {
+  const program = gl.createProgram();
+  for (const [type, text] of [
+    [
+      gl.VERTEX_SHADER,
+      '#version 300 es\nout float o; void main() { o = 0.0; gl_Position = vec4(0.0); }'
+    ],
+    [gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float; void main() {}']
+  ]) {
+    const half = gl.createShader(type);
+    gl.shaderSource(half, text);
+    gl.compileShader(half);
+    gl.attachShader(program, half);
+    gl.deleteShader(half);
+  }
+  gl.transformFeedbackVaryings(program, ['o'], gl.SEPARATE_ATTRIBS);
+  gl.linkProgram(program);
+  const feedback = gl.createTransformFeedback(),
+    buffer = gl.createBuffer(),
+    plan = planOf();
+  gl.useProgram(program);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback);
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, buffer);
+  gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 4, gl.DYNAMIC_READ);
+  gl.beginTransformFeedback(gl.POINTS);
+  const under = wind.launch(plan, 20);
+  gl.pauseTransformFeedback();
+  const paused = wind.launch(plan, 20),
+    kept = gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING) === feedback;
+  gl.resumeTransformFeedback();
+  gl.endTransformFeedback();
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+  gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+  gl.useProgram(null);
+  gl.deleteTransformFeedback(feedback);
+  gl.deleteBuffer(buffer);
+  gl.deleteProgram(program);
+  const after = wind.launch(plan, 20),
+    error = gl.getError();
+  said(
+    under === false && paused === false && kept && after === true && error === gl.NO_ERROR,
+    'another’s transform feedback is left as it is',
+    'under way ' + under + ', paused ' + paused + ', kept ' + kept + ', after ' + after +
+      '; GL error: ' + error
+  );
+}
+
+// A CARD THAT SAYS SOMETHING WENT WRONG gives no rows, and that plan is not asked of it again.
+function refusedOnError() {
+  const plan = planOf(),
+    launched = wind.launch(plan, 20);
+  // (no such thing to enable: an error left for the reading to find)
+  gl.enable(0);
+  const got = wind.read(),
+    again = wind.launch(plan, 37.25),
+    next = wind.launch(planOf(), 20) === true && !!wind.read();
+  said(
+    launched === true && got === null && again === false && next,
+    'after an error on the card, its plan is the processor’s, and the next is the card’s',
+    'launched ' + launched + ', read ' + (got && 'rows') + ', again ' + again + ', next ' + next
+  );
+}
+
+// (chance by a seed, so that two playbacks draw the same)
+function seeded(seed) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const scenesOf = (count, beside) =>
+  [
+    [count, 3],
+    [count + 29, 5],
+    [count, 3]
+  ].map(([n, places], shape) => ({
+    ground: [8, 9, 12],
+    look: {},
+    frame: t => {
+      beside?.();
+      return sorted(strokes(n, places, shape, t));
+    }
+  }));
+
+// How two frames differ: places of the page, and looks. Infinity if they are not of one shape.
+function apart(got, is) {
+  if (got.n !== is.n || got.places !== is.places) return { places: Infinity, looks: Infinity };
+  const n = got.n,
+    places = worstOf(
+      worstOf(0, got.path, is.path, n * got.places * 2),
+      got.long,
+      is.long,
+      n
+    );
+  let looks = worstOf(0, got.keys, is.keys, n);
+  for (const name of ['seen', 'here', 'size', 'z', 'r', 'g', 'b'])
+    looks = worstOf(looks, got.now[name], is.now[name], n, 'rgb'.includes(name) ? 255 : 1);
+  return { places, looks };
+}
+
+// A TURN PLAYED, PAUSED, REDIRECTED AND LANDED, with the card's wind and without.
+function played(count, mode) {
+  let launches = 0,
+    refused = 0,
+    reads = 0,
+    failed = '';
+  const asking = (name, ask) => {
+    try {
+      return ask();
+    } catch (error) {
+      // (playback would work it out on the processor and say nothing: so it is said here)
+      failed ||= name + ': ' + error.message;
+      throw error;
+    }
+  };
+  const counted = {
+      launch(plan, tick) {
+        const took = asking('launch', () => wind.launch(plan, tick));
+        if (took === true) launches++;
+        else refused++;
+        return took;
+      },
+      read() {
+        const got = asking('read', () => wind.read());
+        if (got) reads++;
+        return got;
+      }
+    },
+    card = createBrushworkPlayback({ random: seeded(5), wind: counted }),
+    reference = createBrushworkPlayback({ random: seeded(5) }),
+    cardScenes = scenesOf(count, paintBetween),
+    referenceScenes = scenesOf(count),
+    settings = { playing: true, turn: 1.2, speed: 1, trail: 1, windMode: mode };
+  let places = 0,
+    looks = 0,
+    frames = 0,
+    unlike = 0,
+    last = null;
+  const compare = (got, is) => {
+    if (!got || !is) {
+      if (got !== is) unlike++;
+      return;
+    }
+    const off = apart(got.frame, is.frame);
+    places = Math.max(places, off.places);
+    looks = Math.max(looks, off.looks);
+    frames++;
+    last = got.frame;
+    painter.paint(got.frame);
+  };
+  const show = (scene, told) =>
+    compare(card.show(cardScenes[scene], told), reference.show(referenceScenes[scene], told));
+  const step = (times, told) => {
+    for (let k = 0; k < times; k++) compare(card.step(0.1, told), reference.step(0.1, told));
+  };
+
+  show(0, settings);
+  step(3, settings);
+  show(1, settings);
+  step(5, settings);
+  step(3, { ...settings, playing: false });
+  step(1, settings);
+  show(2, settings);
+  step(20, settings);
+
+  const error = gl.getError(),
+    landed = last?.n === count && last.places === 3;
+  said(
+    frames >= 30 && unlike === 0 && places <= NEAR.place && looks <= NEAR.look,
+    count + ' marks, played by the ' + mode + ' wind: every frame is the processor’s',
+    frames + ' frames; the most a place is off: ' + places.toExponential(1) +
+      ' of the page; a look: ' + looks.toExponential(1)
+  );
+  said(
+    reads >= 18 && reads === launches && refused === 0 && !failed && error === gl.NO_ERROR,
+    count + ' marks: every sample of the turns came from the card',
+    reads + ' read of ' + launches + ' launched, ' + refused + ' refused; GL error: ' + error +
+      (failed ? '; ' + failed : '')
+  );
+  said(
+    landed,
+    count + ' marks: the redirected turn lands on its scene',
+    (last?.n ?? 0) + ' rows of ' + (last?.places ?? 0) + ' places'
+  );
+}
+
+try {
+  said(
+    typeof wind?.launch === 'function' && typeof wind?.read === 'function',
+    'the painter has a wind to launch and read',
+    typeof wind
+  );
+  for (const count of COUNTS) for (const mode of MODES) held(count, mode);
+  putBack();
+  leftToProcessor();
+  othersFeedback();
+  refusedOnError();
+  played(COUNTS[0], 'starry');
+  played(COUNTS[1], 'vortices');
+} catch (error) {
+  said(false, 'the page ran to its end', String(error?.stack || error));
+}
+all.textContent =
+  (yeses === asked ? 'all ' + asked + ' yes' : yeses + ' of ' + asked + ' yes') +
+  ': the wind on the card, checked';
+document.title = all.textContent;
+</script>
+</html>

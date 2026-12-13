@@ -166,6 +166,27 @@ impl HostCapabilities for SessionCapabilitiesHost {
         self.store.vision.run(op, image_bytes)
     }
 
+    fn peel_hero<'a>(
+        &'a self,
+        image_bytes: &'a [u8],
+        max_concurrency: usize,
+    ) -> CapVisionFuture<'a> {
+        // The run budget bounds fan-out; the VisionProvider owns the peel and borrows the
+        // designer's director (vision_json) + raster edit capabilities. Cancelling the run drops
+        // every in-flight edit, so nothing partial escapes.
+        let limit = max_concurrency.clamp(1, self.budget.max_concurrency.max(1));
+        let cancellation = self.cancellation.clone();
+        Box::pin(async move {
+            if cancellation.is_cancelled() {
+                return Err("Hero peel cancelled.".to_string());
+            }
+            tokio::select! {
+                res = self.store.vision.peel_hero(self.store.designer.as_ref(), image_bytes, limit) => res,
+                _ = cancellation.cancelled() => Err("Hero peel cancelled.".to_string()),
+            }
+        })
+    }
+
     fn validate_pc_draft(&self, pc_files: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
         let mut errors = Vec::new();
         for (path, source) in pc_files {
@@ -766,5 +787,107 @@ fn normalize_extra_workspace_path(raw: &str) -> Option<String> {
         Some(clean.to_string())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod hero_peel_host_tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::vision::hero::test_support::{hero_png, layer, plan, FakeEdit, FakeHeroDesigner};
+    use crate::vision::{VisionCapabilities, VisionFuture, VisionProvider};
+
+    /// Vision provider relying on the trait's default Hero peel (designer-driven).
+    struct DefaultPeelVision;
+
+    impl VisionProvider for DefaultPeelVision {
+        fn capabilities(&self) -> VisionCapabilities {
+            VisionCapabilities {
+                ready: false,
+                provider: "none".to_string(),
+                coreml_available: false,
+                qwen_available: false,
+                ops: Vec::new(),
+            }
+        }
+        fn run<'a>(&'a self, _op: VisionOp, _image_bytes: &'a [u8]) -> VisionFuture<'a> {
+            Box::pin(async { Err("unused".to_string()) })
+        }
+    }
+
+    fn host_with(designer: Arc<FakeHeroDesigner>, max_concurrency: usize) -> SessionCapabilitiesHost {
+        let store = SessionStore::new(designer, Arc::new(DefaultPeelVision), false);
+        SessionCapabilitiesHost {
+            store,
+            workspace_id: "ws-hero".to_string(),
+            exploration_id: "exp-hero".to_string(),
+            run_id: "run-hero".to_string(),
+            generation: 1,
+            attempt: 0,
+            cancellation: CancellationSignal::new(),
+            budget: ExecutionBudget {
+                max_concurrency,
+                deadline_ms: 60_000,
+            },
+        }
+    }
+
+    fn five_layer_plan() -> Value {
+        plan(vec![
+            layer("sky_base", "Sky"),
+            layer("far", "Far hills"),
+            layer("mid", "Village"),
+            layer("light", "Village windows"),
+            layer("character", "Wanderer"),
+        ])
+    }
+
+    #[tokio::test]
+    async fn hero_session_host_delegates_peel_through_vision_provider_with_designer() {
+        let fake = FakeHeroDesigner::with_delay(
+            vec![Ok(five_layer_plan())],
+            |_| FakeEdit::Correct { w: 80, h: 60 },
+            |idx| (6 - idx as u64) * 3,
+        );
+        let host = host_with(Arc::clone(&fake), 2);
+        let res = host.peel_hero(&hero_png(80, 60), 8).await.unwrap();
+        let ids: Vec<&str> = res.layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, vec!["sky_base_0", "far_1", "mid_2", "light_3", "character_4"]);
+        assert_eq!(fake.director_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.edit_calls.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            fake.max_in_flight.load(Ordering::SeqCst),
+            2,
+            "requested fan-out is clamped to the run budget"
+        );
+    }
+
+    #[tokio::test]
+    async fn hero_session_host_peel_honours_cancellation() {
+        let fake = FakeHeroDesigner::new(vec![Ok(five_layer_plan())], |_| FakeEdit::Correct {
+            w: 80,
+            h: 60,
+        });
+        let host = host_with(Arc::clone(&fake), 3);
+        host.cancellation.cancel();
+        let err = host.peel_hero(&hero_png(80, 60), 3).await.unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert_eq!(fake.director_calls.load(Ordering::SeqCst), 0);
+
+        let slow = FakeHeroDesigner::with_delay(
+            vec![Ok(five_layer_plan())],
+            |_| FakeEdit::Correct { w: 80, h: 60 },
+            |_| 30_000,
+        );
+        let host = host_with(Arc::clone(&slow), 3);
+        let signal = host.cancellation.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            signal.cancel();
+        });
+        let err = host.peel_hero(&hero_png(80, 60), 3).await.unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(slow.edit_calls.load(Ordering::SeqCst) >= 1, "edits were in flight");
     }
 }

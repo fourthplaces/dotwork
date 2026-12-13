@@ -12,6 +12,7 @@ import type {
   PlaytestStateSnapshot,
   RenderedEntity,
   RollMode,
+  SelectionGesturePhase,
   Swatch,
   TimelineEditCommand,
 } from '@dotwork/stage-protocol';
@@ -35,6 +36,8 @@ export type StageEvent =
       controlId: string;
       value: InspectorControlValue;
       coalesceKey?: string;
+      /** Canvas selection gesture phase when the change comes from a manipulator plan. */
+      gesturePhase?: SelectionGesturePhase;
     }
   | { type: 'ui/historyUndone' }
   | { type: 'ui/historyRedone' }
@@ -121,5 +124,8 @@ export type StageEvent =
   | { type: 'ui/docVariantToggled'; name: string; exclusivePeers?: string[] }
   | { type: 'ui/previewViewportWidthSelected'; widthPx: number | null }
   | { type: 'stage/liveControlCommitted'; key: string; seq: number }
+  | { type: 'stage/holdTransformRouteSynced'; route: { projectId: string; path: string } | null }
+  /** A routed hold transform finished (persisted + Book resynced, or failed); drops its preview up to `seq`. */
+  | { type: 'stage/holdTransformSettled'; key: string; seq: number }
   | { type: 'stage/cutoutFinished'; ok: boolean; text: string }
   | { type: 'stage/exportFinished'; ok: boolean; text: string };

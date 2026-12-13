@@ -10,8 +10,12 @@ import {
   resolveHistoryElementTarget,
   resolvePcNodeByRuntimeId,
   resolveScopedInspectVirtId,
+  parseMountedChildLayerId,
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
+import { createMachine } from '@fourthplaces/machine';
+import type { CompiledMountArtifact, LayerNode } from '@dotwork/stage-protocol';
+import { rootReducer } from '../src/app/reducer.ts';
 import { evaluatedValueToPcExpr } from '../src/session/pcExpr.ts';
 import { selectNodeDisplayLabel } from '../src/app/selectors.ts';
 import { initialState } from '../src/app/state.ts';
@@ -736,5 +740,117 @@ describe('Paperclip Figma-style Layers AST projection', () => {
       }),
       { kind: 'number', value: 13 },
     );
+  });
+
+  describe('mounted Brushwork rows with the same runtime id in several scenes', () => {
+    const artifact: CompiledMountArtifact = {
+      artifactKey: { sourceFile: 'book.pc', componentName: 'StoryBook', contentHash: 'h1' },
+      targetId: 'dotwork/brushwork',
+      capabilities: {
+        targetId: 'dotwork/brushwork',
+        label: 'Dotwork Brushwork',
+        categoryLabel: 'Brushwork',
+        surfaceKind: 'canvas',
+        supportsNodeRects: true,
+        supportsComputedProps: true,
+        supportsVariants: true,
+        supportsTimeline: true,
+        supportsScenes: true,
+        supportsDrivers: true,
+        supportsCues: true,
+        supportsRollSweep: false,
+        supportsCutout: true,
+        supportsMultiSurface: false,
+        supportsChildMounts: false,
+        supportsBundleExport: true,
+      },
+      nodes: [
+        { id: 'scene:0:hold:her', sourceId: 'her', label: 'her', kind: 'Entity' },
+        { id: 'scene:0:hold:fox', sourceId: 'fox', label: 'fox', kind: 'Entity' },
+        { id: 'scene:1:hold:her', sourceId: 'her', label: 'her', kind: 'Entity' },
+        { id: 'scene:2:hold:her', sourceId: 'her', label: 'her', kind: 'Entity' },
+      ],
+      payload: {},
+      interface: { targetId: 'dotwork/brushwork', componentName: 'StoryBook', params: [] },
+      readOnly: false,
+    };
+    const tree: PcLayerTree = {
+      entry: 'page.pc',
+      target: 'html',
+      nodes: [
+        {
+          virtId: 'Page',
+          sourceId: 'Page',
+          kind: 'component',
+          label: 'Page',
+          children: [
+            { virtId: 'mA', sourceId: 'mA', kind: 'instance', label: 'StoryBook', componentRef: 'StoryBook' },
+            { virtId: 'mB', sourceId: 'mB', kind: 'instance', label: 'StoryBook', componentRef: 'StoryBook' },
+          ],
+        },
+      ],
+    };
+    const mountedArtifacts = { 'book.pc::StoryBook': artifact };
+    const project = (selectedEntityId: string | null, activeSceneIndex = 0, focusedEntityId: string | null = null) => {
+      const opts = { entities: [], selectedEntityId, focusedEntityId, activeSceneIndex, mountedArtifacts };
+      const pick = (rows: LayerNode[], flag: 'selected' | 'focused') =>
+        rows.filter((r) => r[flag] && r.id.includes('::')).map((r) => r.id).sort();
+      const flat = flattenPcLayerTree(tree, opts);
+      const split = splitPcLayerTree(tree, null, opts).canvasLayers;
+      return {
+        flat: pick(flat, 'selected'),
+        split: pick(split, 'selected'),
+        flatFocus: pick(flat, 'focused'),
+        splitFocus: pick(split, 'focused'),
+      };
+    };
+
+    it('exact scoped row id selects only that row, even off the active scene', () => {
+      const r = project('mA::scene:1:hold:her', 0, 'mA::scene:2:hold:her');
+      assert.deepEqual(r.flat, ['mA::scene:1:hold:her']);
+      assert.deepEqual(r.split, ['mA::scene:1:hold:her']);
+      assert.deepEqual(r.flatFocus, ['mA::scene:2:hold:her']);
+      assert.deepEqual(r.splitFocus, ['mA::scene:2:hold:her']);
+    });
+
+    it('companion and second-mount rows select exactly', () => {
+      assert.deepEqual(project('mA::scene:0:hold:fox').split, ['mA::scene:0:hold:fox']);
+      const second = project('mB::scene:2:hold:her', 0);
+      assert.deepEqual(second.flat, ['mB::scene:2:hold:her']);
+      assert.deepEqual(second.split, ['mB::scene:2:hold:her']);
+    });
+
+    it('legacy bare runtime key only lights the active scene rows', () => {
+      const r = project('her', 1, 'her');
+      assert.deepEqual(r.split, ['mA::scene:1:hold:her', 'mB::scene:1:hold:her']);
+      assert.deepEqual(r.flat, ['mA::scene:1:hold:her', 'mB::scene:1:hold:her']);
+      assert.deepEqual(r.splitFocus, ['mA::scene:1:hold:her', 'mB::scene:1:hold:her']);
+    });
+
+    it('round-trips a LeftPanel mounted-row click through the selection reducer', () => {
+      const m = createMachine({ initialState, reducer: rootReducer });
+      const rowId = 'mB::scene:1:hold:her';
+      const parsed = parseMountedChildLayerId(rowId)!;
+      // Mirrors LeftPanel `onSelectEntity` for mounted rows.
+      m.dispatch({
+        type: 'ui/entitySelected',
+        entityId: rowId,
+        ref: {
+          targetId: 'dotwork/brushwork',
+          surfaceId: 'main',
+          mountPath: [parsed.mountVirtId],
+          runtimeId: parsed.childRuntimeId,
+          virtId: rowId,
+          sourceId: 'her',
+        },
+        mode: 'replace',
+      });
+      const sel = m.getState().selection;
+      assert.equal(sel.entityId, rowId);
+      assert.equal(sel.selectedRef?.runtimeId, 'her');
+      assert.equal(sel.selectedRef?.virtId, rowId);
+      assert.deepEqual(sel.selectedRef?.mountPath, ['mB']);
+      assert.deepEqual(project(sel.entityId, 0).split, [rowId]);
+    });
   });
 });

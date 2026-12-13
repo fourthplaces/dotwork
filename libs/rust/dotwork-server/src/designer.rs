@@ -179,6 +179,75 @@ pub trait DesignerProvider: Send + Sync {
     ) -> GenerateImageFuture<'a> {
         Box::pin(async { Err("Image generation is not supported by this provider.".to_string()) })
     }
+
+    /// Reference-conditioned RASTER edit: applies `prompt` to `reference_images[0]` with a real
+    /// image model and returns encoded raster bytes (PNG/JPEG/WebP). Unlike [`Self::generate_image`]
+    /// it must never fall back to vector/SVG illustration; providers without a raster editor fail.
+    fn edit_image<'a>(
+        &'a self,
+        _prompt: &'a str,
+        _reference_images: &'a [VisionImageInput],
+    ) -> GenerateImageFuture<'a> {
+        Box::pin(async {
+            Err("Reference-conditioned raster image editing is not supported by this provider."
+                .to_string())
+        })
+    }
+}
+
+/// Default Gemini raster image models tried in order when `DOTWORK_IMAGE_MODEL` is not pinned.
+const GEMINI_IMAGE_FALLBACK_MODELS: [&str; 2] = [
+    "gemini-2.0-flash-preview-image-generation",
+    "gemini-2.0-flash-exp-image-generation",
+];
+
+/// Gemini image models to try: an explicitly pinned `DOTWORK_IMAGE_MODEL` is used alone (no
+/// silent substitution); otherwise the configured default followed by the legacy fallbacks.
+fn gemini_image_model_candidates(configured: &str, explicit: bool) -> Vec<String> {
+    let configured = configured.trim();
+    let mut out: Vec<String> = Vec::new();
+    if !configured.is_empty() {
+        out.push(configured.to_string());
+    }
+    if !explicit || out.is_empty() {
+        for m in GEMINI_IMAGE_FALLBACK_MODELS {
+            if !out.iter().any(|e| e == m) {
+                out.push(m.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Sniff encoded raster bytes; `None` for SVG, text, or anything not a decodable raster format.
+fn sniff_raster_mime(bytes: &[u8]) -> Option<&'static str> {
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => Some("image/png"),
+        image::ImageFormat::Jpeg => Some("image/jpeg"),
+        image::ImageFormat::WebP => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// First inline raster image in a Gemini `generateContent` response body.
+fn extract_gemini_inline_raster(body: &Value) -> Option<Vec<u8>> {
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+
+    let parts = body.pointer("/candidates/0/content/parts")?.as_array()?;
+    parts.iter().find_map(|part| {
+        let inline = part.get("inlineData").or_else(|| part.get("inline_data"))?;
+        let mime = inline
+            .get("mimeType")
+            .or_else(|| inline.get("mime_type"))
+            .and_then(Value::as_str)
+            .unwrap_or("image/png");
+        if !mime.to_ascii_lowercase().starts_with("image/") {
+            return None;
+        }
+        let bytes = B64.decode(inline.get("data")?.as_str()?).ok()?;
+        sniff_raster_mime(&bytes).map(|_| bytes)
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -989,6 +1058,27 @@ impl DesignerProvider for LlmDesignerProvider {
             Err("No image-capable agent or API key available for sketch illustration.".to_string())
         })
     }
+
+    fn edit_image<'a>(
+        &'a self,
+        prompt: &'a str,
+        reference_images: &'a [VisionImageInput],
+    ) -> GenerateImageFuture<'a> {
+        Box::pin(async move {
+            if reference_images.is_empty() {
+                return Err("Raster image editing requires a reference image.".to_string());
+            }
+            let cfg = self.resolve();
+            let Some(ref key) = cfg.gemini_key else {
+                return Err("Reference-conditioned raster editing requires GEMINI_API_KEY / GOOGLE_API_KEY (no SVG fallback).".to_string());
+            };
+            let explicit = read_env_or_dotenv("DOTWORK_IMAGE_MODEL").is_some();
+            let models = gemini_image_model_candidates(&cfg.image_model, explicit);
+            // Low temperature: edits must stay faithful to the reference's framing and style.
+            self.call_gemini_image_models(key, &models, prompt, &reference_images[..1], 0.4)
+                .await
+        })
+    }
 }
 
 impl LlmDesignerProvider {
@@ -1398,9 +1488,21 @@ impl LlmDesignerProvider {
         prompt: &str,
         reference_images: &[VisionImageInput],
     ) -> Result<Vec<u8>, String> {
-        use base64::engine::general_purpose::STANDARD as B64;
-        use base64::Engine as _;
+        let models = gemini_image_model_candidates(&cfg.image_model, false);
+        self.call_gemini_image_models(key, &models, prompt, reference_images, 0.65)
+            .await
+    }
 
+    /// Shared Gemini raster path (generation + reference-conditioned edits): tries `models` in
+    /// order and returns the first inline raster image (never text/SVG).
+    async fn call_gemini_image_models(
+        &self,
+        key: &str,
+        models: &[String],
+        prompt: &str,
+        reference_images: &[VisionImageInput],
+        temperature: f32,
+    ) -> Result<Vec<u8>, String> {
         let mut parts = vec![json!({ "text": prompt })];
         for img in reference_images.iter().take(2) {
             let clean = img.data_base64.split(',').next_back().unwrap_or(&img.data_base64);
@@ -1411,13 +1513,8 @@ impl LlmDesignerProvider {
             }
         }
 
-        let candidates = [
-            cfg.image_model.as_str(),
-            "gemini-2.0-flash-preview-image-generation",
-            "gemini-2.0-flash-exp-image-generation",
-        ];
-        let mut last_err = String::new();
-        for model in candidates {
+        let mut last_err = "No Gemini image model configured.".to_string();
+        for model in models {
             let url = format!(
                 "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             );
@@ -1429,7 +1526,7 @@ impl LlmDesignerProvider {
                     "contents": [{ "role": "user", "parts": parts }],
                     "generationConfig": {
                         "responseModalities": ["IMAGE", "TEXT"],
-                        "temperature": 0.65
+                        "temperature": temperature
                     }
                 }))
                 .send()
@@ -1447,26 +1544,17 @@ impl LlmDesignerProvider {
                 last_err = format!("Gemini image ({model}) returned {status}: {txt}");
                 continue;
             }
-            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-            if let Some(parts_arr) = body
-                .pointer("/candidates/0/content/parts")
-                .and_then(Value::as_array)
-            {
-                for part in parts_arr {
-                    let b64 = part
-                        .pointer("/inlineData/data")
-                        .or_else(|| part.pointer("/inline_data/data"))
-                        .and_then(Value::as_str);
-                    if let Some(data_str) = b64 {
-                        if let Ok(bytes) = B64.decode(data_str) {
-                            if !bytes.is_empty() {
-                                return Ok(bytes);
-                            }
-                        }
-                    }
+            let body: Value = match resp.json().await {
+                Ok(b) => b,
+                Err(e) => {
+                    last_err = format!("Gemini image ({model}) JSON decode failed: {e}");
+                    continue;
                 }
+            };
+            if let Some(bytes) = extract_gemini_inline_raster(&body) {
+                return Ok(bytes);
             }
-            last_err = format!("Gemini image ({model}) returned no image bytes.");
+            last_err = format!("Gemini image ({model}) returned no raster image bytes.");
         }
         Err(last_err)
     }
@@ -2326,5 +2414,83 @@ EMPTY_KEY=
 
         let err_bad = cfg.with_model_override("unknown:foo").unwrap_err();
         assert!(err_bad.contains("Unsupported provider"), "{err_bad}");
+    }
+
+    struct TextOnlyProvider;
+
+    impl DesignerProvider for TextOnlyProvider {
+        fn capabilities(&self) -> DesignerCapabilities {
+            DesignerCapabilities::default()
+        }
+        fn turn<'a>(&'a self, _input: &'a DesignerTurnInput) -> DesignerFuture<'a> {
+            Box::pin(async { Err("unused".to_string()) })
+        }
+        fn generate_image<'a>(
+            &'a self,
+            _prompt: &'a str,
+            _reference_images: &'a [VisionImageInput],
+        ) -> GenerateImageFuture<'a> {
+            // Simulates the SVG-illustration fallback that edits must never route through.
+            Box::pin(async { Ok(b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn hero_edit_image_defaults_to_unsupported_without_svg_fallback() {
+        let refs = [VisionImageInput {
+            mime_type: "image/png".to_string(),
+            data_base64: "AAAA".to_string(),
+        }];
+        let err = TextOnlyProvider.edit_image("isolate the oak", &refs).await.unwrap_err();
+        assert!(err.contains("raster image editing is not supported"), "{err}");
+    }
+
+    #[test]
+    fn hero_gemini_image_models_respect_explicit_pin() {
+        assert_eq!(
+            gemini_image_model_candidates("gemini-2.5-flash-image", true),
+            vec!["gemini-2.5-flash-image".to_string()]
+        );
+        let auto = gemini_image_model_candidates("gemini-2.5-flash-image", false);
+        assert_eq!(auto[0], "gemini-2.5-flash-image");
+        assert_eq!(auto.len(), 1 + GEMINI_IMAGE_FALLBACK_MODELS.len());
+        let dedup = gemini_image_model_candidates(GEMINI_IMAGE_FALLBACK_MODELS[0], false);
+        assert_eq!(dedup.len(), GEMINI_IMAGE_FALLBACK_MODELS.len());
+    }
+
+    #[test]
+    fn hero_gemini_inline_extraction_accepts_only_raster_images() {
+        use base64::engine::general_purpose::STANDARD as B64;
+        use base64::Engine as _;
+
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(2, 2))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let body = |parts: Value| json!({ "candidates": [{ "content": { "parts": parts } }] });
+
+        let ok = body(json!([
+            { "text": "here you go" },
+            { "inlineData": { "mimeType": "image/png", "data": B64.encode(&png) } }
+        ]));
+        assert_eq!(extract_gemini_inline_raster(&ok), Some(png.clone()));
+        let snake = body(json!([{ "inline_data": { "mime_type": "image/png", "data": B64.encode(&png) } }]));
+        assert_eq!(extract_gemini_inline_raster(&snake), Some(png.clone()));
+
+        let svg = B64.encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>");
+        assert!(extract_gemini_inline_raster(&body(json!([
+            { "inlineData": { "mimeType": "image/svg+xml", "data": svg } }
+        ])))
+        .is_none());
+        assert!(extract_gemini_inline_raster(&body(json!([
+            { "inlineData": { "mimeType": "image/png", "data": svg } }
+        ])))
+        .is_none());
+        assert!(extract_gemini_inline_raster(&body(json!([
+            { "inlineData": { "mimeType": "text/plain", "data": B64.encode(&png) } }
+        ])))
+        .is_none());
+        assert!(extract_gemini_inline_raster(&body(json!([{ "text": "sorry" }]))).is_none());
+        assert_eq!(sniff_raster_mime(&png), Some("image/png"));
     }
 }

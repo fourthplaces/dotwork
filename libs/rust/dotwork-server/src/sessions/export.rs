@@ -51,34 +51,25 @@ impl SessionStore {
         design_id: Option<&str>,
         targets: Option<Vec<String>>,
     ) -> Result<ExportedDotwork, String> {
+        // Snapshot the Book (lowered from the live `.pc`, hydrated from the workspace) and the
+        // bytes it names under the lock; the canonical compiler runs after it is released.
         let brushwork_export = {
             let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            let is_brushwork = s.engine.as_deref() == Some("particle")
-                || (s.render_module_id.is_none()
-                    && s.designs.is_empty()
-                    && s.workspace.exists("assets/book.json"));
-            if is_brushwork {
-                let book_bytes = s
-                    .workspace
-                    .read_bytes("assets/book.json")
-                    .map(|b| b.to_vec());
-                let poster_bytes = s
-                    .workspace
-                    .read_bytes("preview.png")
-                    .map(|b| b.to_vec());
-                let title = s.title.clone();
-                book_bytes.map(|bytes| (title, bytes, poster_bytes))
-            } else {
-                None
-            }
+            brushwork_export_source(s)?
         };
 
-        if let Some((title, book_bytes, poster_bytes)) = brushwork_export {
+        if let Some(source) = brushwork_export {
             let behavior_js = self.bundle_session_behavior_js(session_id)?;
-            return pack_brushwork_dotwork(&title, &book_bytes, poster_bytes.as_deref(), behavior_js.as_deref());
+            return pack_brushwork_book(
+                &source.title,
+                source.book,
+                &source.images,
+                source.poster_png.as_deref(),
+                behavior_js.as_deref(),
+            );
         }
 
         let design = {
@@ -722,176 +713,192 @@ impl SessionStore {
 
 }
 
-/// Pack a `target dotwork/brushwork` project into a canonical deterministic ZIP `.dotwork` bundle
-/// carrying `bundle.json` (with `kind: "brushwork"`, `requiredCapabilities: ["brushwork-js"]`, and
-/// public `interface`), `book.json`, optional `poster.png`, and optional `behavior.js`.
+/// What a Brushwork `.dotwork` export reads from a session while its lock is held.
+struct BrushworkExportSource {
+    title: String,
+    /// The hydrated Book: lowered from the live `.pc` when it lowers, else `assets/book.json`.
+    book: Value,
+    /// Backplate image bytes from the workspace, by the exact ref the Book names them with.
+    images: BTreeMap<String, Vec<u8>>,
+    poster_png: Option<Vec<u8>>,
+}
+
+/// The Brushwork export source for a session, or `None` when the session isn't Brushwork (or has
+/// no Book at all), so the design export runs as before.
+fn brushwork_export_source(s: &Session) -> Result<Option<BrushworkExportSource>, String> {
+    let mut entries: Vec<&PcEntrypoint> = s
+        .pc_entries
+        .iter()
+        .filter(|e| crate::engine_policy::is_brushwork_target(&e.target))
+        .collect();
+    entries.sort_by_key(|e| !e.active);
+    let is_brushwork = matches!(s.engine.as_deref(), Some("particle" | "brushwork"))
+        || (s.render_module_id.is_none()
+            && s.designs.is_empty()
+            && (!entries.is_empty() || s.workspace.exists("assets/book.json")));
+    if !is_brushwork {
+        return Ok(None);
+    }
+    let lowered = lower_workspace_book(&s.workspace, &entries)?;
+    let from_pc = lowered.is_some();
+    let mut book = match lowered {
+        Some(book) => book,
+        None => match s.workspace.read_bytes("assets/book.json") {
+            Some(bytes) => serde_json::from_slice::<Value>(&bytes)
+                .map_err(|e| format!("Invalid Brushwork book.json: {e}"))?,
+            None => return Ok(None),
+        },
+    };
+    crate::brushwork_assets::hydrate(&mut book, &s.workspace);
+    let mut images = BTreeMap::new();
+    for plate in book.get("backplates").and_then(Value::as_array).into_iter().flatten() {
+        let Some(raw) = backplate_ref(plate) else { continue };
+        if images.contains_key(raw) || is_external_ref(raw) {
+            continue;
+        }
+        let bytes = workspace_asset_path(raw).and_then(|p| s.workspace.read_bytes(&p).map(|b| (p, b.to_vec())));
+        match bytes {
+            Some((_, bytes)) if !from_pc || image_mime(&bytes).is_some() => {
+                images.insert(raw.to_string(), bytes);
+            }
+            // A Book fresh from the `.pc` must not ship a relative ref the player can't resolve.
+            Some((path, _)) => {
+                return Err(format!(
+                    "Brushwork export: backplate image `{path}` is not a PNG, JPEG, WebP or GIF image."
+                ))
+            }
+            None if from_pc => {
+                return Err(format!(
+                    "Brushwork export: backplate image `{raw}` is missing from the workspace assets."
+                ))
+            }
+            None => {}
+        }
+    }
+    Ok(Some(BrushworkExportSource {
+        title: s.title.clone(),
+        book,
+        images,
+        poster_png: s.workspace.read_bytes("preview.png").map(|b| b.to_vec()),
+    }))
+}
+
+/// The Book of the first Brushwork `.pc` entry (active first) that renders one, so an export never
+/// ships a stale `assets/book.json` when the source it came from is right there. `Ok(None)` when
+/// no entry renders a `Book` (no `.pc`, or component libraries only). An active entry that fails to
+/// load, or whose `Book` fails to lower or has no scenes, is an error rather than a silent fallback
+/// to a different Book.
+fn lower_workspace_book(
+    workspace: &WorkspaceDocumentStore,
+    entries: &[&PcEntrypoint],
+) -> Result<Option<Value>, String> {
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let loader = workspace
+        .text_map_under("pc/")
+        .into_iter()
+        .fold(paperclip::MemoryFileLoader::default(), |loader, (rel, text)| loader.with_file(rel, text));
+    for entry in entries {
+        let lowered = paperclip::PcGraph::load(&entry.path, &loader).and_then(|graph| {
+            let renders_book = graph
+                .entry_doc()?
+                .components
+                .iter()
+                .any(|c| c.render.as_ref().is_some_and(|r| r.tag == "Book"));
+            if !renders_book {
+                return Ok(None);
+            }
+            let book = dotwork_paperclip::lower_book(&graph, None)?;
+            if book.scenes.is_empty() {
+                return Err("its Book has no scenes".to_string());
+            }
+            serde_json::to_value(&book).map(Some).map_err(|e| e.to_string())
+        });
+        match lowered {
+            Ok(Some(book)) => return Ok(Some(book)),
+            Err(e) if entry.active => {
+                return Err(format!("Brushwork export: `pc/{}` can't be exported: {e}", entry.path))
+            }
+            Ok(None) | Err(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+/// The image a backplate names, as the web player reads it: `asset`, else `imageUrl`.
+fn backplate_ref(plate: &Value) -> Option<&str> {
+    plate
+        .get("asset")
+        .and_then(Value::as_str)
+        .or_else(|| plate.get("imageUrl").and_then(Value::as_str))
+        .filter(|r| !r.trim().is_empty())
+}
+
+/// The workspace path (`assets/...`) a backplate ref names; `None` for remote, inline, route or
+/// escaping refs, which are left as they are.
+fn workspace_asset_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if is_external_ref(trimmed) {
+        return None;
+    }
+    let rel = trimmed.trim_start_matches("./").trim_start_matches('/');
+    if rel.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return None;
+    }
+    Some(if rel.starts_with("assets/") { rel.to_string() } else { format!("assets/{rel}") })
+}
+
+/// A remote, inline or server-route ref the export leaves as it is.
+fn is_external_ref(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.contains("://") || trimmed.starts_with("data:") || trimmed.starts_with("blob:") || trimmed.starts_with("/api/")
+}
+
+/// The media type of image bytes a `.dotwork` may carry.
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => Some("image/png"),
+        image::ImageFormat::Jpeg => Some("image/jpeg"),
+        image::ImageFormat::WebP => Some("image/webp"),
+        image::ImageFormat::Gif => Some("image/gif"),
+        _ => None,
+    }
+}
+
+/// Pack a Brushwork `book.json` into the canonical `runtimeClass: "brushwork"` `.dotwork`
+/// ([`dotwork_compiler::export::bundle_for_book`]: the Book at `skin.book`, its `interface`, and the
+/// `portableGpu` payload), with an optional poster and `behavior.js`.
 pub fn pack_brushwork_dotwork(
     title: &str,
     book_bytes: &[u8],
     poster_png: Option<&[u8]>,
     behavior_js: Option<&str>,
 ) -> Result<ExportedDotwork, String> {
-    use std::io::Write as _;
-    use zip::write::SimpleFileOptions;
-    use zip::{CompressionMethod, DateTime, ZipWriter};
-
-    let book_val: Value = serde_json::from_slice(book_bytes)
+    let book: Value = serde_json::from_slice(book_bytes)
         .map_err(|e| format!("Invalid Brushwork book.json: {e}"))?;
+    pack_brushwork_book(title, book, &BTreeMap::new(), poster_png, behavior_js)
+}
 
-    let resolved_title = book_val
+/// [`pack_brushwork_dotwork`] for a parsed Book, baking each backplate image in `images` (keyed by
+/// the ref the Book names it with) as a bundle asset and pointing that backplate's `asset` and
+/// `imageUrl` at the asset key. Only the exported copy is rewritten.
+pub(super) fn pack_brushwork_book(
+    title: &str,
+    book: Value,
+    images: &BTreeMap<String, Vec<u8>>,
+    poster_png: Option<&[u8]>,
+    behavior_js: Option<&str>,
+) -> Result<ExportedDotwork, String> {
+    let resolved_title = book
         .get("title")
-        .or_else(|| book_val.get("name"))
+        .or_else(|| book.get("name"))
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(title)
         .to_string();
-
-    let scenes: Vec<Value> = book_val
-        .get("scenes")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .map(|(index, sc)| {
-                    let label = sc
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| format!("Scene {}", index + 1));
-                    let id = sc
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| {
-                            label
-                                .to_lowercase()
-                                .chars()
-                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                                .collect::<String>()
-                                .trim_matches('-')
-                                .to_string()
-                        });
-                    json!({ "id": id, "label": label, "index": index })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let cues: Vec<Value> = book_val
-        .get("cues")
-        .and_then(Value::as_object)
-        .map(|obj| {
-            obj.iter()
-                .map(|(id, spec)| {
-                    let label = spec
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or(id.as_str());
-                    let scene = spec.get("scene").and_then(Value::as_str);
-                    let manner = spec.get("manner").and_then(Value::as_str);
-                    json!({ "id": id, "label": label, "scene": scene, "manner": manner })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let drivers: Vec<Value> = book_val
-        .get("drivers")
-        .and_then(Value::as_object)
-        .map(|obj| {
-            obj.iter()
-                .map(|(id, spec)| {
-                    let label = spec
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or(id.as_str());
-                    json!({
-                        "id": id,
-                        "label": label,
-                        "min": spec.get("min").and_then(Value::as_f64).unwrap_or(0.0),
-                        "max": spec.get("max").and_then(Value::as_f64).unwrap_or(1.0),
-                        "default": spec.get("default").and_then(Value::as_f64).unwrap_or(0.0),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let entities: Vec<Value> = book_val
-        .get("entities")
-        .and_then(Value::as_object)
-        .map(|obj| {
-            obj.iter()
-                .map(|(id, spec)| {
-                    let label = spec
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or(id.as_str());
-                    let forms: Vec<String> = spec
-                        .get("forms")
-                        .and_then(Value::as_object)
-                        .map(|fm| fm.keys().cloned().collect())
-                        .unwrap_or_default();
-                    json!({ "id": id, "label": label, "forms": forms })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let manifest = json!({
-        "format": "dotwork",
-        "version": 1,
-        "kind": "brushwork",
-        "requiredCapabilities": ["brushwork-js"],
-        "title": resolved_title,
-        "interface": {
-            "title": resolved_title,
-            "scenes": scenes,
-            "cues": cues,
-            "drivers": drivers,
-            "entities": entities,
-        },
-        "brushwork": {
-            "bookPath": "book.json",
-            "hasBehaviorScript": behavior_js.is_some(),
-        }
-    });
-    let manifest_bytes =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| format!("serialize bundle.json: {e}"))?;
-
-    let mut buf = Vec::new();
-    {
-        let mut cursor = std::io::Cursor::new(&mut buf);
-        let mut zip = ZipWriter::new(&mut cursor);
-        let opts = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated)
-            .last_modified_time(DateTime::default());
-
-        zip.start_file("bundle.json", opts)
-            .map_err(|e| format!("zip bundle.json: {e}"))?;
-        zip.write_all(&manifest_bytes)
-            .map_err(|e| format!("write bundle.json: {e}"))?;
-
-        zip.start_file("book.json", opts)
-            .map_err(|e| format!("zip book.json: {e}"))?;
-        zip.write_all(book_bytes)
-            .map_err(|e| format!("write book.json: {e}"))?;
-
-        if let Some(poster) = poster_png {
-            zip.start_file("poster.png", opts)
-                .map_err(|e| format!("zip poster.png: {e}"))?;
-            zip.write_all(poster)
-                .map_err(|e| format!("write poster.png: {e}"))?;
-        }
-        if let Some(js) = behavior_js {
-            zip.start_file("behavior.js", opts)
-                .map_err(|e| format!("zip behavior.js: {e}"))?;
-            zip.write_all(js.as_bytes())
-                .map_err(|e| format!("write behavior.js: {e}"))?;
-        }
-        zip.finish().map_err(|e| format!("finish brushwork .dotwork zip: {e}"))?;
-    }
-
+    let typed: dotwork_runtime::schema::BookDocument =
+        serde_json::from_value(book).map_err(|e| format!("Invalid Brushwork book.json: {e}"))?;
     let slug: String = resolved_title
         .to_lowercase()
         .chars()
@@ -899,12 +906,53 @@ pub fn pack_brushwork_dotwork(
         .collect::<String>()
         .trim_matches('-')
         .to_string();
-    let filename = format!("{}.dotwork", if slug.is_empty() { "brushwork" } else { &slug });
-    let skin_hash = sha256_hex(book_bytes);
+    let slug = if slug.is_empty() { "brushwork".to_string() } else { slug };
+    let options = BuildOptions { platforms: Vec::new(), ..BuildOptions::default() };
+    let mut packed = dotwork_compiler::export::bundle_for_book(&typed, &slug, &options)
+        .map_err(|e| format!("pack Brushwork .dotwork: {e}"))?;
+    if typed.name.is_none() {
+        packed
+            .bundle
+            .skin
+            .document
+            .unknown
+            .insert("name".to_string(), Value::String(resolved_title.clone()));
+    }
+
+    let mut keys: BTreeMap<&str, String> = BTreeMap::new();
+    for (raw, bytes) in images {
+        if let Some(mime) = image_mime(bytes) {
+            keys.insert(raw.as_str(), packed.add_asset(mime, bytes.clone(), None, None));
+        }
+    }
+    if let Some(plates) = packed
+        .bundle
+        .skin
+        .book
+        .as_mut()
+        .and_then(|b| b.get_mut("backplates"))
+        .and_then(Value::as_array_mut)
+    {
+        for plate in plates.iter_mut() {
+            let Some(key) = backplate_ref(plate).and_then(|raw| keys.get(raw)).cloned() else { continue };
+            if let Some(obj) = plate.as_object_mut() {
+                obj.insert("asset".to_string(), Value::String(key.clone()));
+                obj.insert("imageUrl".to_string(), Value::String(key));
+            }
+        }
+    }
+    if let Some((poster, mime)) = poster_png.and_then(|p| image_mime(p).map(|m| (p, m))) {
+        let key = packed.add_asset(mime, poster.to_vec(), None, None);
+        packed.bundle.baked.poster = Some(key);
+    }
+    packed.behavior_js = behavior_js.map(str::to_string);
+    packed.rehash_skin();
+
+    let bytes = packed.to_zip().map_err(|e| format!("pack Brushwork .dotwork: {e}"))?;
     Ok(ExportedDotwork {
-        filename,
-        skin_hash,
-        bytes: buf,
+        filename: format!("{slug}.dotwork"),
+        skin_hash: packed.bundle.skin_hash.clone(),
+        bytes,
     })
 }
 

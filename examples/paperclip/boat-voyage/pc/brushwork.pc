@@ -134,18 +134,31 @@ public namespace motion {
 }
 
 /**
+ * Sky swirl paint controls for TheSky's three swirl arrows. `*Speed` is how fast dots travel
+ * the swirl (lower = slower); `*Width` is the stroke thickness (lower = thinner). The swirl's
+ * own radius stays on `swirl.size` in TheSky.
+ */
+public namespace skyPaint {
+  public token leftSpeed = 0.005
+  public token leftWidth = 0.64
+  public token upperRightSpeed = 0.004
+  public token upperRightWidth = 0.60
+  public token lowerRightSpeed = 0.0035
+  public token lowerRightWidth = 0.66
+}
+
+/**
  * @id("sky")
  */
 public component TheSky {
   render Entity(label: "the sky") {
     style {
-      density: 0.5
       density: 1.1
       painting: asset("paintings/starry.sky.json")
     }
-    Arrow(reach: 0.05, speed: 0.016089, swirl: { at: [-0.11, -0.1275], size: 0.2, turns: 1.75 })
-    Arrow(reach: 0.04, speed: 0.01379, swirl: { at: [0.3, -0.195], size: 0.14, turns: 1.5 })
-    Arrow(reach: 0.03, speed: 0.011491, swirl: { at: [0.29, 0.0225], size: 0.08, turns: 1.25 })
+    Arrow(reach: 0.05, size: [skyPaint.leftWidth], speed: skyPaint.leftSpeed, swirl: { at: [-0.11, -0.1275], size: 0.2, turns: 1.75 })
+    Arrow(reach: 0.04, size: [skyPaint.upperRightWidth], speed: skyPaint.upperRightSpeed, swirl: { at: [0.3, -0.195], size: 0.14, turns: 1.5 })
+    Arrow(reach: 0.03, size: [skyPaint.lowerRightWidth], speed: skyPaint.lowerRightSpeed, swirl: { at: [0.29, 0.0225], size: 0.08, turns: 1.25 })
     Arrow(path: [[-0.5, 0], [-0.35, 0.0375], [-0.18, 0.075], [-0.02, 0.045], [0.1, -0.0225], [0.18, -0.06]], reach: 0.045, speed: 0.01379)
   }
 }
@@ -316,29 +329,17 @@ public component TheBoatAndTheGull {
     Scene boat(name: "boat") {
       TheSky sky(size: 1.35, depth: 0.375)
       TheClouds clouds(at: [0, -0.175], size: 1.1, depth: 0.375)
-      TheFarWave wave_far(at: [0, 0.15], size: 1.3, depth: 0.104167) {
-        Effect(duration: 6, move: [0.0625, 0], returns: true)
-      }
-      TheMiddleWave wave_mid(at: [0, 0.25], size: 1.3, depth: -0.125) {
-        Effect(duration: 6, move: [0.125, 0], returns: true)
-      }
-      TheNearWave wave_near(at: [0, 0.35], size: 1.3, depth: -0.270833) {
-        Effect(duration: 6, move: [0.208333, 0], returns: true)
-      }
+      TheFarWave wave_far(at: [0, 0.15], size: 1.3, depth: 0.104167)
+      TheMiddleWave wave_mid(at: [0, 0.25], size: 1.3, depth: -0.125)
+      TheNearWave wave_near(at: [0, 0.35], size: 1.3, depth: -0.270833)
       TheBoat boat(at: [0, -0.008], size: 0.62)
     }
     Scene boatNear(name: "boat, near") {
       TheSky sky(size: 1.35, depth: 0.375)
       TheClouds clouds(at: [0, -0.175], size: 1.1, depth: 0.375)
-      TheFarWave wave_far(at: [0, 0.15], size: 1.3, depth: 0.104167) {
-        Effect(duration: 6, move: [0.0625, 0], returns: true)
-      }
-      TheMiddleWave wave_mid(at: [0, 0.25], size: 1.3, depth: -0.125) {
-        Effect(duration: 6, move: [0.125, 0], returns: true)
-      }
-      TheNearWave wave_near(at: [0, 0.35], size: 1.3, depth: -0.270833) {
-        Effect(duration: 6, move: [0.208333, 0], returns: true)
-      }
+      TheFarWave wave_far(at: [0, 0.15], size: 1.3, depth: 0.104167)
+      TheMiddleWave wave_mid(at: [0, 0.25], size: 1.3, depth: -0.125)
+      TheNearWave wave_near(at: [0, 0.35], size: 1.3, depth: -0.270833)
       TheBoat boat(v180: true, at: [0, -0.025], size: 0.9)
     }
     Scene gullLifting(name: "gull, lifting") {
@@ -354,29 +355,17 @@ public component TheBoatAndTheGull {
     Scene gullSkimming(name: "gull, skimming") {
       TheSky sky(size: 1.35, depth: 0.375)
       TheClouds clouds(at: [0, -0.175], size: 1.1, depth: 0.375)
-      TheFarWave wave_far(at: [0, 0.15], size: 1.3, depth: 0.104167) {
-        Effect(duration: 6, move: [0.0625, 0], returns: true)
-      }
-      TheMiddleWave wave_mid(at: [0, 0.25], size: 1.3, depth: -0.125) {
-        Effect(duration: 6, move: [0.125, 0], returns: true)
-      }
-      TheNearWave wave_near(at: [0, 0.35], size: 1.3, depth: -0.270833) {
-        Effect(duration: 6, move: [0.208333, 0], returns: true)
-      }
+      TheFarWave wave_far(at: [0, 0.15], size: 1.3, depth: 0.104167)
+      TheMiddleWave wave_mid(at: [0, 0.25], size: 1.3, depth: -0.125)
+      TheNearWave wave_near(at: [0, 0.35], size: 1.3, depth: -0.270833)
       TheBird her(skimming: true, at: [0, -0.02], size: 0.7)
     }
     Scene both(name: "both") {
       TheSky sky(size: 1.35, depth: 0.375)
       TheClouds clouds(at: [0, -0.175], size: 1.1, depth: 0.375)
-      TheFarWave wave_far(at: [0, 0.15], size: 1.3, depth: 0.104167) {
-        Effect(duration: 6, move: [0.0625, 0], returns: true)
-      }
-      TheMiddleWave wave_mid(at: [0, 0.25], size: 1.3, depth: -0.125) {
-        Effect(duration: 6, move: [0.125, 0], returns: true)
-      }
-      TheNearWave wave_near(at: [0, 0.35], size: 1.3, depth: -0.270833) {
-        Effect(duration: 6, move: [0.208333, 0], returns: true)
-      }
+      TheFarWave wave_far(at: [0, 0.15], size: 1.3, depth: 0.104167)
+      TheMiddleWave wave_mid(at: [0, 0.25], size: 1.3, depth: -0.125)
+      TheNearWave wave_near(at: [0, 0.35], size: 1.3, depth: -0.270833)
       TheBoat boat(at: [-0.08, 0.02], size: 0.55)
       TheBird her(gliding: true, at: [0.22, -0.2], size: 0.26, depth: 0.25)
     }

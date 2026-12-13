@@ -181,12 +181,13 @@ const STYLES = {
     ...{ accumulate: 1, depthBrush: 0.68, flowOrient: 0.35, pigmentMix: 0.92, lightX: 1.2, lightY: 1.2, lightHeight: 0.5, outlines: 0 }
   },
   // High-fidelity Maxime Heckel painting9 study: bold progressive layered oil strokes,
-  // Kubelka-Munk spectral pigment mixing, true depth-adaptive brush, raking light, deckled mat.
+  // Kubelka-Munk spectral pigment mixing, true depth-adaptive brush, deckled mat. Brushed paint lies
+  // flat (relief 0): no embossed shadows along the strokes, which read as dark engraving on moving art.
   'gallery oil': {
     ...{ mark: 'brush', ground: [18, 22, 32], wideBy: 1.85, vary: 0.3, strength: 1.0 },
     ...{ fat: 2.25, bristles: 6, dry: 0.42, grain: 0.32, dab: 0.56, big: 1.44, longest: 7.5 },
     ...{ vivid: 1.22, glow: 0.12, glowWide: 2.8 },
-    ...{ painterly: 1.0, brushScale: 1.3, relief: 0.72, paper: 0.16, bend: 0.34, framed: 1 },
+    ...{ painterly: 1.0, brushScale: 1.3, relief: 0, paper: 0.16, bend: 0.34, framed: 1 },
     ...{ accumulate: 1, depthBrush: 0.72, flowOrient: 0.35, pigmentMix: 1.0, lightX: 1.2, lightY: 1.2, lightHeight: 0.5, outlines: 0 }
   },
   // Crisp multiplane illustration view (zero painterly smear) for inspecting layered depth & natural sway.

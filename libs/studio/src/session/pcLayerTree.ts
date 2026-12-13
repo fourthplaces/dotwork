@@ -274,6 +274,47 @@ export function parseMountedChildLayerId(
   return { mountVirtId, childRuntimeId, rawNodeId };
 }
 
+/**
+ * Mounted row match. A scoped row id (`<mount>::scene:N:hold:her`) only ever matches its exact
+ * row, so the same runtime id held in several scenes (or under a second mount) never lights up
+ * siblings. A legacy bare runtime key (`her`) only matches rows held by the active scene.
+ */
+function matchesMountedRow(
+  id: string | null,
+  childId: string,
+  rn: RenderedNode,
+  runtimeKey: string,
+  activeSceneIndex: number | null | undefined,
+): boolean {
+  if (!id) return false;
+  if (id === childId) return true;
+  if (parseMountedChildLayerId(id)) return false;
+  if (id !== rn.id && id !== runtimeKey && id !== rn.label) return false;
+  const scene = /^scene:(\d+):hold:/.exec(rn.id);
+  if (!scene || id === rn.id) return true;
+  return typeof activeSceneIndex === 'number' && Number(scene[1]) === activeSceneIndex;
+}
+
+/** Keep exact mounted row ids verbatim instead of letting runtime fallbacks rewrite them. */
+function canonicalSelectionId(
+  tree: PcLayerTree,
+  id: string | null,
+  activeSceneIndex: number,
+): string | null {
+  const parsed = parseMountedChildLayerId(id);
+  const mountNode = parsed ? resolvePcNodeByRuntimeId(tree, parsed.mountVirtId) : null;
+  if (
+    parsed &&
+    mountNode &&
+    mountNode.kind !== 'component' &&
+    mountNode.virtId === parsed.mountVirtId &&
+    !parsed.rawNodeId.includes('/')
+  ) {
+    return id;
+  }
+  return resolvePcNodeByRuntimeId(tree, id, activeSceneIndex)?.virtId ?? id;
+}
+
 function projectMountedRenderedNodes(
   nodes: readonly RenderedNode[],
   mountId: string,
@@ -283,6 +324,7 @@ function projectMountedRenderedNodes(
   selectedEntityId: string | null,
   focusedEntityId: string | null,
   out: LayerNode[],
+  activeSceneIndex?: number | null,
 ): void {
   for (const rn of nodes) {
     const childId = `${mountId}::${rn.id}`;
@@ -302,16 +344,8 @@ function projectMountedRenderedNodes(
       indent: startIndent,
       hasChildren: childList.length > 0,
       hidden: false,
-      selected:
-        selectedEntityId === childId ||
-        selectedEntityId === rn.id ||
-        selectedEntityId === runtimeKey ||
-        selectedEntityId === rn.label,
-      focused:
-        focusedEntityId === childId ||
-        focusedEntityId === rn.id ||
-        focusedEntityId === runtimeKey ||
-        focusedEntityId === rn.label,
+      selected: matchesMountedRow(selectedEntityId, childId, rn, runtimeKey, activeSceneIndex),
+      focused: matchesMountedRow(focusedEntityId, childId, rn, runtimeKey, activeSceneIndex),
       toggleable: false,
       focusable: true,
       deletable: false,
@@ -326,6 +360,7 @@ function projectMountedRenderedNodes(
         selectedEntityId,
         focusedEntityId,
         out,
+        activeSceneIndex,
       );
     }
   }
@@ -538,6 +573,7 @@ function projectNodes(
         options.selectedEntityId,
         options.focusedEntityId,
         out,
+        options.activeSceneIndex,
       );
     }
   }
@@ -727,12 +763,10 @@ export function flattenPcLayerTree(
   tree: PcLayerTree,
   options: FlattenPcTreeOptions,
 ): LayerNode[] {
-  const resolvedSel = resolvePcNodeByRuntimeId(tree, options.selectedEntityId, options.activeSceneIndex);
-  const resolvedFocus = resolvePcNodeByRuntimeId(tree, options.focusedEntityId, options.activeSceneIndex);
   const effectiveOpts: FlattenPcTreeOptions = {
     ...options,
-    selectedEntityId: resolvedSel?.virtId ?? options.selectedEntityId,
-    focusedEntityId: resolvedFocus?.virtId ?? options.focusedEntityId,
+    selectedEntityId: canonicalSelectionId(tree, options.selectedEntityId, options.activeSceneIndex),
+    focusedEntityId: canonicalSelectionId(tree, options.focusedEntityId, options.activeSceneIndex),
   };
   const byId = new Map<string, LeftEntityItem>();
   for (const ent of effectiveOpts.entities) {
@@ -768,12 +802,10 @@ export function splitPcLayerTree(
   pcInterface: PcGraphInterface | null,
   rawOptions: FlattenPcTreeOptions,
 ): SplitPcLayerTreeResult {
-  const resolvedSel = resolvePcNodeByRuntimeId(tree, rawOptions.selectedEntityId, rawOptions.activeSceneIndex);
-  const resolvedFocus = resolvePcNodeByRuntimeId(tree, rawOptions.focusedEntityId, rawOptions.activeSceneIndex);
   const options: FlattenPcTreeOptions = {
     ...rawOptions,
-    selectedEntityId: resolvedSel?.virtId ?? rawOptions.selectedEntityId,
-    focusedEntityId: resolvedFocus?.virtId ?? rawOptions.focusedEntityId,
+    selectedEntityId: canonicalSelectionId(tree, rawOptions.selectedEntityId, rawOptions.activeSceneIndex),
+    focusedEntityId: canonicalSelectionId(tree, rawOptions.focusedEntityId, rawOptions.activeSceneIndex),
   };
   const byId = new Map<string, LeftEntityItem>();
   for (const ent of options.entities) {

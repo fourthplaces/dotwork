@@ -11,6 +11,15 @@ import {
 import { assignReconciled, assignReconciledKeyed } from '../../app/reconcile.ts';
 import type { OpEntry, PatchOp, ProjectOverrides, VariationBranch } from './state.ts';
 import { prettyEntityName, projectBook, resolveBranchStateAtCursor } from './projectBook.ts';
+import {
+  applyHoldTransformPreviews,
+  asBackplateSize,
+  asHoldTransform,
+  findBookHold,
+  findUniqueVisibleBackplate,
+  holdTransformKey,
+  mergeHoldTransform,
+} from '../../session/brushworkTransform.ts';
 
 function defaultBranchForProject(
   draft: DotworkState,
@@ -193,6 +202,8 @@ export const stageReducer = (
       st.progressDetail = 'Preparing workspace…';
       st.progressValue = 0.08;
       st.liveControlOverrides = {};
+      st.holdTransformRoute = null;
+      st.pendingHoldTransforms = {};
       st.loadedBranchKey = null;
       st.baseBook = null;
       st.entities = [];
@@ -717,6 +728,16 @@ export const stageReducer = (
       st.runtimeLayers = [];
       return;
     }
+    case 'stage/holdTransformRouteSynced': {
+      st.holdTransformRoute = event.route;
+      if (!event.route) st.pendingHoldTransforms = {};
+      return;
+    }
+    case 'stage/holdTransformSettled': {
+      const entry = st.pendingHoldTransforms[event.key];
+      if (entry && entry.seq <= event.seq) delete st.pendingHoldTransforms[event.key];
+      return;
+    }
     case 'stage/liveControlCommitted': {
       if (st.liveControlOverrides[event.key]?.seq === event.seq) {
         delete st.liveControlOverrides[event.key];
@@ -739,7 +760,43 @@ export const stageReducer = (
       if (!pid || !st.baseBook) return;
       const ov = ensureOverrides(draft, pid);
       const { branch, look, styleOverrides } = resolveBranchStateAtCursor(ov, st.sceneIndex);
-      const projected = projectBook(st.baseBook, st.sceneIndex, ov, null);
+      const routed = st.holdTransformRoute?.projectId === pid;
+      const projected = routed
+        ? applyHoldTransformPreviews(
+            projectBook(st.baseBook, st.sceneIndex, ov, null),
+            st.pendingHoldTransforms,
+            pid,
+          )
+        : projectBook(st.baseBook, st.sceneIndex, ov, null);
+
+      // Session-routed size of a selected Book-level backplate: same transient preview and
+      // coalesced commit path as holds. A hold with this id in the current scene always wins.
+      if (
+        routed &&
+        event.targetId &&
+        event.controlId === 'entity.size' &&
+        !findBookHold(projected.scenes[st.sceneIndex]?.holds, event.targetId) &&
+        findUniqueVisibleBackplate(projected, event.targetId)
+      ) {
+        const key = holdTransformKey(st.sceneIndex, event.targetId);
+        if (event.gesturePhase === 'cancel') {
+          delete st.pendingHoldTransforms[key];
+          return;
+        }
+        const size = asBackplateSize(event.value);
+        if (size !== null) {
+          st.liveControlSeq += 1;
+          st.pendingHoldTransforms[key] = {
+            projectId: pid,
+            sceneIndex: st.sceneIndex,
+            entityId: event.targetId,
+            backplateSize: size,
+            seq: st.liveControlSeq,
+          };
+        }
+        return;
+      }
+
       const activeProj = draft.workspace.projects.find((p) => p.id === pid);
       const adapter = getInspectorAdapter(activeProj?.targetId);
       if (!adapter) return;
@@ -752,6 +809,29 @@ export const stageReducer = (
         event.value,
       );
       if (!patch || (st.hasAuthoring && patch.kind === 'style')) return;
+
+      // Session-routed placement (`at` / `size` / `depth`): keep only a transient preview; the
+      // stage engine persists it via the session command and the canonical Book replaces it.
+      const transform = routed && patch.kind === 'hold' ? asHoldTransform(patch.hold) : null;
+      if (transform && patch.kind === 'hold') {
+        const key = holdTransformKey(st.sceneIndex, patch.entityId);
+        if (event.gesturePhase === 'cancel') {
+          delete st.pendingHoldTransforms[key];
+          return;
+        }
+        const current = findBookHold(projected.scenes[st.sceneIndex]?.holds, patch.entityId);
+        if (current) {
+          st.liveControlSeq += 1;
+          st.pendingHoldTransforms[key] = {
+            projectId: pid,
+            sceneIndex: st.sceneIndex,
+            entityId: patch.entityId,
+            hold: mergeHoldTransform(st.pendingHoldTransforms[key]?.hold, current.at, transform),
+            seq: st.liveControlSeq,
+          };
+        }
+        return;
+      }
 
       const toOp = (p: Exclude<typeof patch, { kind: 'batch' }>): PatchOp => {
         if (p.kind === 'style') {

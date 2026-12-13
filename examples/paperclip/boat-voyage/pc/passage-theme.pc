@@ -1,0 +1,27 @@
+target any
+
+/**
+ * Shared gull palette for the voyage passage. Each token keeps one colour of the original
+ * `bird.starry` painting so a palette built from them preserves the starry gull's look.
+ */
+public namespace gull {
+  public token slate = #434e5a
+  public token feather = #d0d2dc
+  public token mist = #8998ac
+  public token dusk = #6e8094
+  public token night = #282f37
+  public token beak = #a77f29
+  public token tide = #576a7d
+  public token silver = #adb6c5
+}
+
+/**
+ * Shared motion presets for the passage. `starlight` gathers a figure out of a starry wind.
+ */
+public namespace motion {
+  public transition starlight {
+    kind: wind
+    windMode: starry
+    duration: 3.8s
+  }
+}

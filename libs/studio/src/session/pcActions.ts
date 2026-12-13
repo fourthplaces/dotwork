@@ -1,7 +1,9 @@
+import { brushworkEnginePlugin } from '@dotwork/particle-host';
+import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type { DropSource, DropTarget, RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
 import type { SaveColorTokenRequest, SaveColorTokenResult } from '@dotwork/ui';
 import type { DotworkEvent } from '../app/events.ts';
-import { selectActiveProject } from '../app/selectors.ts';
+import { selectActiveBranch, selectActiveProject } from '../app/selectors.ts';
 import type { DotworkState } from '../app/state.ts';
 import type { PendingCanvasFit } from '../domains/canvas/state.ts';
 import { pruneNestedTransformRoots } from '../domains/stage/propResolution.ts';
@@ -478,10 +480,16 @@ export function createPcActions(deps: PcActionsDeps) {
     }
     deps.dispatch({ type: 'session/activePcPathChanged', path: clean });
     deps.dispatch({ type: 'ui/entitySelected', entityId: focusNodeId ?? null });
+    // Placements must never persist into the previously selected `.pc`: drop its Brushwork
+    // route (and transient previews) now; it is re-established once this page compiles.
+    if (deps.getState().stage.holdTransformRoute) {
+      deps.dispatch({ type: 'stage/holdTransformRouteSynced', route: null });
+    }
 
     const st = deps.getState();
     const targetEntry = st.session.pcPages.find((e) => e.path === clean);
     const activeProj = selectActiveProject(st) ?? deps.getProject();
+    const projectId = activeProj.id;
     const currentTarget = deps.getActiveEngineId() ?? activeProj.targetId ?? null;
 
     void sessionClient
@@ -548,6 +556,27 @@ export function createPcActions(deps: PcActionsDeps) {
             !Array.isArray(compiled.payload)
               ? { ...(compiled.payload as Record<string, unknown>), pcPath: clean }
               : compiled.payload;
+          const book = compiled.payload as BookDocument;
+          const cur = deps.getState();
+          if (
+            currentTarget === brushworkEnginePlugin.targetId &&
+            Array.isArray(book.scenes) &&
+            (selectActiveProject(cur) ?? deps.getProject()).id === projectId
+          ) {
+            // The compiled page becomes the canonical base Book, and session-routed placement
+            // edits persist into this page only.
+            deps.dispatch({
+              type: 'catalog/bookLoaded',
+              projectId,
+              branchId: selectActiveBranch(cur).id,
+              book,
+              sceneIndex: Math.max(0, Math.min(cur.stage.sceneIndex, book.scenes.length - 1)),
+            });
+            deps.dispatch({
+              type: 'stage/holdTransformRouteSynced',
+              route: { projectId, path: clean },
+            });
+          }
           deps.getHost()?.send({ kind: 'applyPayload', payload: payloadWithPath });
           if (Array.isArray(compiled.diagnostics)) {
             deps.dispatch({

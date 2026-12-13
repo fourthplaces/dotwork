@@ -1544,7 +1544,8 @@ impl<'a> Parser<'a> {
                         let path = self.parse_ref_path()?;
                         self.skip_horizontal_ws();
                         if self.peek() == Some('(') && path.segments.len() == 1 {
-                            let args = self.parse_call_args()?;
+                            self.advance();
+                            let args = self.with_depth(|this| this.parse_call_args())?;
                             TriggerAtom::Call {
                                 name: path.segments[0].clone(),
                                 args,

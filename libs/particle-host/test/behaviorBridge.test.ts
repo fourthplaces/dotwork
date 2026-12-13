@@ -137,3 +137,124 @@ test('ParticleBehaviorBridge moves live orb dot clouds, tethers Thread ribbons, 
   bridge.step(fakeRunner, 0.016, { time: 0.14, pointerX: 0.505, pointerY: 0.65, pointerDown: false });
   assert.equal(lastHit, 'orb_a');
 });
+
+// One shared `gull` painting placed twice under stable ids `her` and `mate` via `of`.
+function studyBook(): BookDocument {
+  const her = { of: 'gull', at: [-0.2, 0] as [number, number], size: 0.24 };
+  const mate = { of: 'gull', at: [0.25, 0.1] as [number, number], size: 0.2 };
+  return {
+    entities: {
+      gull: { forms: { main: { painting: { shape: 'ball', count: 200, colours: ['#e8e4da'] } } } },
+    },
+    scenes: [
+      { name: 'shore', holds: { her, mate } },
+      { name: 'cliff', holds: { her: { ...her, at: [0.1, -0.1] }, mate } },
+      { name: 'empty', holds: { mate } },
+      { name: 'return', holds: { her, mate } },
+    ],
+  } as BookDocument;
+}
+
+/** Base (untransformed) rect centre for `id` in `scene`, from a throwaway bridge. */
+function baseCx(book: BookDocument, scene: number, id: string): number | undefined {
+  const probe = createParticleBehaviorBridge();
+  probe.setScene(book, scene);
+  return rectCx(probe, id);
+}
+
+/** Behavior runner owning its own state keyed by the stable actor id `her`. */
+function herRunner() {
+  const state = { herX: 0.4, sawHer: [] as boolean[] };
+  let present = false;
+  return {
+    state,
+    runner: {
+      setActorSnapshot(actors: Array<{ id: string }>) {
+        present = actors.some((a) => a.id === 'her');
+      },
+      tick() {
+        state.sawHer.push(present);
+        if (!present) return [];
+        state.herX = Math.round((state.herX + 0.05) * 100) / 100;
+        return [{ kind: 'setActorTransform' as const, id: 'her', transform: { x: state.herX, y: 0.5 } }];
+      },
+    },
+  };
+}
+
+function rectCx(bridge: ReturnType<typeof createParticleBehaviorBridge>, id: string): number | undefined {
+  const r = bridge.getActorRects().find((a) => a.id === id);
+  return r ? r.x + r.width / 2 : undefined;
+}
+
+test('bridge keeps stable-id behavior state across scenes, absence, return, and reset', () => {
+  const book = studyBook();
+  const compiled = bookOf({ book: book as unknown as Record<string, unknown> }, { rate: 60 });
+  const herId = compiled.entityId('her');
+  const mateId = compiled.entityId('mate');
+  assert.notEqual(herId, mateId, 'her and mate are distinct actors sharing gull');
+  const bridge = createParticleBehaviorBridge();
+  const { runner, state } = herRunner();
+  const input = { time: 0 };
+
+  bridge.setScene(book, 0);
+  bridge.step(runner, 0.016, input);
+  bridge.step(runner, 0.016, input);
+  assert.ok(Math.abs(rectCx(bridge, 'her')! - 0.5) < 1e-6);
+  assert.ok(Math.abs(rectCx(bridge, 'mate')! - baseCx(book, 0, 'mate')!) < 1e-6, 'mate untouched');
+
+  // Scene 1: same stable id, different base placement; absolute transform persists.
+  bridge.setScene(book, 1);
+  bridge.step(runner, 0.016, input);
+  assert.ok(Math.abs(rectCx(bridge, 'her')! - 0.55) < 1e-6);
+  const pic1 = compiled.picture(1);
+  const f1 = pic1.at(0);
+  const out1 = bridge.applyToFrame(f1, compiled, pic1.entity);
+  const base1 = entityCentroid(f1, pic1.entity, herId);
+  const moved1 = entityCentroid(out1, pic1.entity, herId);
+  const expectDx = 0.55 - baseCx(book, 1, 'her')!;
+  assert.ok(moved1.count > 0);
+  assert.ok(Math.abs(moved1.cx - base1.cx - expectDx) < 1e-3, `her particles follow (dx=${moved1.cx - base1.cx}, want ${expectDx})`);
+  const mate1 = entityCentroid(f1, pic1.entity, mateId);
+  const mateOut1 = entityCentroid(out1, pic1.entity, mateId);
+  assert.ok(mate1.count > 0 && Math.abs(mateOut1.cx - mate1.cx) < 1e-6, 'shared-gull mate particles stay put');
+
+  // Scene 2: her absent; no rect, runner emits nothing, transform retained.
+  bridge.setScene(book, 2);
+  bridge.step(runner, 0.016, input);
+  assert.equal(rectCx(bridge, 'her'), undefined);
+  assert.equal(state.herX, 0.55);
+  assert.ok(bridge.getActorTransforms().her);
+
+  // Scene 3: her returns and resumes from runner-owned state.
+  bridge.setScene(book, 3);
+  bridge.step(runner, 0.016, input);
+  assert.ok(Math.abs(rectCx(bridge, 'her')! - 0.6) < 1e-6);
+  assert.deepEqual(state.sawHer, [true, true, true, false, true]);
+
+  bridge.reset();
+  assert.deepEqual(bridge.getActorTransforms(), {});
+  assert.equal(bridge.hasActiveTransforms(), false);
+  const pic3 = compiled.picture(3);
+  const f3 = pic3.at(0);
+  assert.equal(bridge.applyToFrame(f3, compiled, pic3.entity), f3);
+  assert.ok(Math.abs(rectCx(bridge, 'her')! - baseCx(book, 3, 'her')!) < 1e-6);
+});
+
+test('concurrent bridge instances do not share state', () => {
+  const book = studyBook();
+  const a = createParticleBehaviorBridge();
+  const b = createParticleBehaviorBridge();
+  a.setScene(book, 0);
+  b.setScene(book, 1);
+  a.applyCommands([
+    { kind: 'setActorTransform', id: 'her', transform: { x: 0.9 } },
+    { kind: 'snapThread', id: 'mate', x: 0.1, y: 0.1 },
+  ]);
+  assert.equal(b.hasActiveTransforms(), false);
+  assert.deepEqual(b.getActorTransforms(), {});
+  assert.ok(Math.abs(rectCx(b, 'her')! - baseCx(book, 1, 'her')!) < 1e-6);
+  b.reset();
+  assert.equal(a.getActorTransforms().her?.x, 0.9);
+  assert.equal(a.hasActiveTransforms(), true);
+});

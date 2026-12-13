@@ -5,6 +5,7 @@
 
 import { STYLES, styleOf } from '@dotwork/particle-shapes';
 import type {
+  BookBackplate,
   BookDocument,
   BookHold,
   InspectorAdapter,
@@ -678,6 +679,42 @@ export function inspectSceneSections(
   ];
 }
 
+function entitySizeSlider(size: number): InspectorControlSpec {
+  return {
+    kind: 'slider',
+    id: 'entity.size',
+    label: 'Size',
+    value: round(clamp(size, 0.05, 2.2), 2),
+    min: 0.05,
+    max: 2.2,
+    step: 0.02,
+  };
+}
+
+/** The single visible Book backplate with this id, or null when absent, hidden, or ambiguous. */
+function findUniqueVisibleBackplate(book: BookDocument, id: string): BookBackplate | null {
+  const matches = (Array.isArray(book.backplates) ? book.backplates : []).filter((bp) => bp?.id === id);
+  if (matches.length !== 1 || matches[0].visible === false) return null;
+  return matches[0];
+}
+
+// Backplates are Book-level planes (not scene holds), so their size is shared by every scene.
+// Move/depth are intentionally omitted: only size is editable through this inspector.
+function inspectBackplateSections(backplate: BookBackplate): InspectorSection[] {
+  const size = typeof backplate.size === 'number' && Number.isFinite(backplate.size) ? backplate.size : 1.0;
+  return [
+    {
+      id: 'entity-placement',
+      title: 'Placement · All scenes',
+      summary: 'Applies to all scenes in this book',
+      scope: 'entity',
+      role: 'dials',
+      targetId: backplate.id,
+      controls: [entitySizeSlider(size)],
+    },
+  ];
+}
+
 function inspectEntitySections(
   book: BookDocument,
   sceneIndex: number,
@@ -1068,15 +1105,7 @@ function inspectEntitySections(
     : 0;
 
   const placementControls: InspectorControlSpec[] = [
-      {
-        kind: 'slider',
-        id: 'entity.size',
-        label: 'Size',
-        value: round(clamp(size, 0.05, 2.2), 2),
-        min: 0.05,
-        max: 2.2,
-        step: 0.02,
-      },
+      entitySizeSlider(size),
       {
         kind: 'slider',
         id: 'entity.depth',
@@ -1634,6 +1663,10 @@ export const particleInspectorAdapter: InspectorAdapter<BookDocument> = {
       const target = resolveTarget(book, sceneIndex, selectedEntityId);
       if (target) {
         return inspectEntitySections(book, sceneIndex, target, context);
+      }
+      const backplate = findUniqueVisibleBackplate(book, selectedEntityId);
+      if (backplate) {
+        return inspectBackplateSections(backplate);
       }
     }
     return inspectSceneSections(style, undefined, (book as { look?: unknown } | undefined)?.look);

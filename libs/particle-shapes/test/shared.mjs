@@ -7,12 +7,7 @@ import { linesBy } from '../../../docs/demos/transition-room/lines.js';
 // a line use (the engine makes a line only inside a change).
 export const { still, through, between } = linesBy(lineOf);
 
-// A source of chance that says the same things in the same order every time: so that a test, or
-// two runs of a measuring script, can be set side by side.
-export const sameChance =
-  (seed = 31) =>
-  () =>
-    (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+export { sameChance } from './same-chance.mjs';
 
 // EVERYTHING A PAGE HOLDS: each shape of each of its things (a page is a thing made of things,
 // each a picture with a top layer of its own: book.js). For each: whose it is ("entity"), which

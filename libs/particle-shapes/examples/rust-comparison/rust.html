@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Rust comparison · Brushwork</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/rust.css">
+  <script type="module" src="/rust.js"></script>
+</head>
+<body>
+  <main class="room">
+    <header class="masthead">
+      <div class="identity">
+        <a id="back" class="back" href="/" hidden>← Gallery</a>
+        <h1 id="title">Rust comparison</h1>
+        <span id="baseline" class="baseline" hidden></span>
+        <a id="edit-layers" class="edit-layers" href="/layers" hidden>Edit layers</a>
+      </div>
+      <nav class="picker" aria-label="Choose a work">
+        <input id="search" type="search" placeholder="Search works" aria-label="Search works" autocomplete="off">
+        <select id="works" aria-label="Work" disabled></select>
+        <button id="prev" type="button" aria-label="Previous work" title="Previous work (left arrow)" disabled>←</button>
+        <button id="next" type="button" aria-label="Next work" title="Next work (right arrow)" disabled>→</button>
+      </nav>
+    </header>
+
+    <div id="shortcuts" class="shortcuts" role="group" aria-label="Quick works"></div>
+
+    <section id="paintings" class="paintings" aria-label="Paintings">
+      <figure class="view">
+        <div id="before-stage" class="stage"></div>
+        <figcaption>
+          <span class="name">Original Rust</span>
+          <span id="before-count" class="count"></span>
+          <button class="enlarge" type="button" aria-label="Enlarge Original Rust">Enlarge</button>
+        </figcaption>
+      </figure>
+      <figure class="view">
+        <div id="after-stage" class="stage"></div>
+        <figcaption>
+          <span class="name revised">Revised Rust</span>
+          <span id="after-count" class="count"></span>
+          <button class="enlarge" type="button" aria-label="Enlarge Revised Rust">Enlarge</button>
+        </figcaption>
+      </figure>
+      <figure id="reference-view" class="view reference" hidden>
+        <div id="reference-stage" class="stage"></div>
+        <figcaption>
+          <span class="name">JavaScript reference</span>
+          <span class="count"></span>
+          <button class="enlarge" type="button" aria-label="Enlarge JavaScript reference">Enlarge</button>
+        </figcaption>
+      </figure>
+    </section>
+
+    <div class="messages">
+      <p id="status" role="status"></p>
+      <button id="retry" type="button" hidden>Reload and try again</button>
+      <p id="parity" class="parity" role="status" hidden></p>
+      <p id="budget-note" role="status" hidden></p>
+    </div>
+
+    <div class="words">
+      <p class="caption">The same opening pose, side by side.</p>
+      <p id="mode-note" class="note"></p>
+    </div>
+
+    <section class="console" aria-label="Studio controls">
+      <div class="transport">
+        <button id="play" type="button">Play</button>
+        <button id="reset" type="button" title="Return to the opening pose and default settings">Reset</button>
+        <input id="time" type="range" min="0" max="36" step="0.01" value="0" aria-label="Time in seconds, both paintings">
+        <span id="clock" class="clock">0.0 s</span>
+        <label class="speed">Speed
+          <select id="speed">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2×</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="settings">
+        <fieldset class="modes">
+          <legend class="hidden-label">Comparison mode</legend>
+          <label><input type="radio" name="mode" value="same" checked><span>Same book</span></label>
+          <label><input type="radio" name="mode" value="live"><span>Live poses</span></label>
+          <label><input type="radio" name="mode" value="control"><span>Parity check</span></label>
+        </fieldset>
+
+        <fieldset id="knobs" class="knobs">
+          <legend>Revised only</legend>
+          <label class="knob">Life
+            <input type="range" name="life" min="0" max="2" step="0.05" value="1">
+            <span class="value">1.00×</span>
+          </label>
+          <label class="knob">Length
+            <input type="range" name="length" min="0.15" max="2" step="0.05" value="1">
+            <span class="value">1.00×</span>
+          </label>
+          <label class="knob">Size
+            <input type="range" name="size" min="0.4" max="2" step="0.05" value="1">
+            <span class="value">1.00×</span>
+          </label>
+        </fieldset>
+
+        <label class="check"><input id="reference" type="checkbox">JS reference</label>
+      </div>
+
+      <div class="record">
+        <div class="budget">
+          <span id="budget-label">Both Rust views</span>
+          <div class="modes" role="radiogroup" aria-labelledby="budget-label">
+            <label><input type="radio" name="budget" value="full" checked><span>Full density</span></label>
+            <label><input type="radio" name="budget" value="export"><span>Export limit (65,536)</span></label>
+          </div>
+        </div>
+        <button id="copy" type="button" title="A link that reopens this moment, paused" disabled>Copy comparison link</button>
+        <details id="details" class="details">
+          <summary>Run details</summary>
+          <dl>
+            <dt>Work</dt><dd id="run-work">—</dd>
+            <dt>Baseline</dt><dd id="run-baseline">—</dd>
+            <dt>Builds</dt><dd id="run-builds">—</dd>
+            <dt>Book</dt><dd id="run-book">—</dd>
+            <dt>Pose source</dt><dd id="run-pose">—</dd>
+            <dt>Seed</dt><dd>No global override. Seeds are scene-defined; drift seed 17.</dd>
+            <dt>Camera</dt><dd>960 × 720, fixed</dd>
+            <dt>Style</dt><dd>Rust engine brush. The JavaScript reference wears the work’s authored look.</dd>
+            <dt>Time</dt><dd id="run-time">—</dd>
+            <dt>Controls</dt><dd id="run-controls">—</dd>
+            <dt>Budget</dt><dd id="run-budget">—</dd>
+            <dt>Emitted</dt><dd id="run-emitted">—</dd>
+          </dl>
+        </details>
+      </div>
+    </section>
+
+    <noscript><p class="note">This comparison needs JavaScript.</p></noscript>
+  </main>
+</body>
+</html>

@@ -20,11 +20,13 @@
    ============================================================ */
 import { EYE } from './page.js';
 import { sizedTo } from './canvas.js';
+import { plainKey } from './chance.js';
 // (how many across a sheet of dots is; and how many across the grid of ways: the painter's own
 // grid of ways, from the processor, is as many across as the card's)
 import { ACROSS, fine } from './sheets.js';
 import { WAYS_ACROSS } from './card-strokes.js';
 import { createCard } from './card.js';
+import { createCardWind } from './card-wind.js';
 import { toldOver, turnedBy, notLessThanNone } from './told.js';
 import { styleOf } from './styles.js';
 import { createPaperTexture } from './painterly-paper.js';
@@ -439,7 +441,9 @@ const PAINT = `#version 300 es
 //   settings        same when it is made
 //   strokes(told)   a maker of strokes that are worked out on this painter's card: for a show to
 //                   be told (show.js, "strokes")
-//   card            the card itself, for whoever checks it
+//   wind            a turn's wind worked out ahead on this painter's card (card-wind.js): for a
+//                   playback to be told (motion/playback.js, "wind"). Made when first asked for
+//   card           the card itself, for whoever checks it
 // A STROKE IS ONE RIBBON ALONG THE WAY ITS DOT CAME: from where it was, through every place it is
 // given, to where it is. Round at both ends, and as wide all along. Craig: "they're a
 // little bit stiff and so they need to curve to their path." (One ribbon, not pieces end to end:
@@ -480,9 +484,7 @@ function strokePainter(canvas, told = {}) {
       if (s.keys) return s.keys;
       if (plainKeys.n < s.n) {
         plainKeys.n = s.n;
-        plainKeys.keys = Float32Array.from({ length: s.n }, (_, i) =>
-          Math.abs((Math.sin(i * 12.9898) * 43758.5453) % 1)
-        );
+        plainKeys.keys = Float32Array.from({ length: s.n }, (_, i) => plainKey(i));
       }
       return plainKeys.keys;
     },
@@ -792,7 +794,8 @@ function strokePainter(canvas, told = {}) {
   // the processor. (The card is made when it is first wanted.)
   let card = null,
     sheets = null,
-    corners = null;
+    corners = null,
+    wind = null;
   // (the chances last given to the card, and for how many dots: given again only when another)
   const keyed = { buffer: null, keys: null, n: 0 };
   const cardOf = () => {
@@ -877,6 +880,7 @@ function strokePainter(canvas, told = {}) {
       if (sheets) gl.deleteProgram(sheets.program);
       if (corners) gl.deleteVertexArray(corners);
       if (keyed.buffer) gl.deleteBuffer(keyed.buffer);
+      wind?.dispose();
       activeSurface = null;
     },
     // HOW DEPTH IS SEEN MAY BE TURNED WHILE IT PLAYS, by name: heard at the next painting.
@@ -935,6 +939,9 @@ function strokePainter(canvas, told = {}) {
     },
     get card() {
       return cardOf();
+    },
+    get wind() {
+      return (wind ??= createCardWind(gl));
     }
   };
 }

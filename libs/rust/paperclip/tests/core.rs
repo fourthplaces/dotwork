@@ -518,3 +518,95 @@ public component Article {
         "undoing all slot/global/mixin-nested ops must restore exact original document"
     );
 }
+
+#[test]
+fn trigger_call_atoms_parse_in_named_and_inline_triggers_and_reparse() {
+    use paperclip::{CallArg, TriggerAtom, VariantKind};
+
+    fn call(name: &str, arg_name: Option<&str>, value: &str) -> TriggerAtom {
+        TriggerAtom::Call {
+            name: name.to_string(),
+            args: vec![CallArg {
+                name: arg_name.map(str::to_string),
+                value: Expr::Str(value.to_string()),
+            }],
+        }
+    }
+
+    let src = r#"
+public trigger lifted { cue("lift"), scene(name: "flight") + ":hover" }
+public component Wings {
+  variant lift trigger { cue("lift") }
+  variant pose = rest | flight trigger { scene("flight"), cue( "lift" , ) }
+  render Stage main {}
+}
+"#;
+    let doc = parse_document(src, "wings.pc").expect("parse trigger call atoms");
+
+    let named = &doc.triggers[0].combos;
+    assert_eq!(
+        named,
+        &vec![
+            vec![call("cue", None, "lift")],
+            vec![
+                call("scene", Some("name"), "flight"),
+                TriggerAtom::Str(":hover".to_string()),
+            ],
+        ]
+    );
+
+    let inline: Vec<&Vec<Vec<TriggerAtom>>> = doc.components[0]
+        .variants
+        .iter()
+        .map(|v| match &v.kind {
+            VariantKind::Boolean { triggers, .. } => triggers,
+            VariantKind::Exclusive { triggers, .. } => triggers,
+        })
+        .collect();
+    assert_eq!(inline[0], &vec![vec![call("cue", None, "lift")]]);
+    assert_eq!(
+        inline[1],
+        &vec![
+            vec![call("scene", None, "flight")],
+            vec![call("cue", None, "lift")],
+        ]
+    );
+
+    let serialized = serialize_document(&doc);
+    assert!(serialized.contains(r#"cue("lift")"#), "{serialized}");
+    assert!(serialized.contains(r#"scene(name: "flight")"#), "{serialized}");
+    let reparsed = parse_document(&serialized, "wings.pc").expect("reparse serialized triggers");
+    assert_eq!(reparsed.triggers[0].combos, doc.triggers[0].combos);
+    assert_eq!(reparsed.components[0].variants.len(), 2);
+    for (a, b) in reparsed.components[0]
+        .variants
+        .iter()
+        .zip(&doc.components[0].variants)
+    {
+        assert_eq!(a.kind, b.kind);
+    }
+}
+
+#[test]
+fn malformed_trigger_call_atoms_are_rejected() {
+    for src in [
+        "public trigger t { cue(\"lift\" }\n",
+        "public trigger t { cue(\"lift\",, \"x\") }\n",
+        "public trigger t { cue(\"lift\"\n",
+        "public component C {\n  variant lift trigger { scene(, ) }\n}\n",
+    ] {
+        assert!(parse_document(src, "bad.pc").is_err(), "expected parse error for {src:?}");
+    }
+
+    // Nested call arguments stay bounded by the shared parser depth guard.
+    let nested = format!(
+        "public trigger t {{ cue({}1{}) }}\n",
+        "f(".repeat(400),
+        ")".repeat(400)
+    );
+    let err = parse_document(&nested, "deep.pc").expect_err("deep nesting must error");
+    assert!(
+        format!("{err:?}").contains("maximum nesting depth exceeded"),
+        "{err:?}"
+    );
+}

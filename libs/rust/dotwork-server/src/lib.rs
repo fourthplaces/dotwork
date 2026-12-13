@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod brushwork_assets;
 pub mod cdp_pool;
 pub mod channel;
 pub mod channel_client;

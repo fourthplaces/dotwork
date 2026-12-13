@@ -154,6 +154,50 @@ test('entity inspection dynamically adapts to arrows, flows, spin, and thread', 
   assert.ok(threadSections.some((s) => s.id === 'entity-thread'));
 });
 
+test('selected Book backplate without a hold gets an all-scenes size-only placement inspector', () => {
+  const book: BookDocument = {
+    ...sampleBook(),
+    backplates: [
+      { id: 'far_hills', depth: 0.6, size: 1.3 },
+      { id: 'hidden_sky', depth: 0.9, size: 1.1, visible: false },
+      { id: 'twin', depth: 0.2, size: 1 },
+      { id: 'twin', depth: 0.3, size: 1 },
+      { id: 'river', depth: 0.5, size: 1.5 },
+    ],
+  };
+
+  const sections = particleInspectorAdapter.inspect(book, 0, DEFAULT_STYLE, 'far_hills');
+  assert.equal(sections.length, 1);
+  const [placement] = sections;
+  assert.equal(placement.scope, 'entity');
+  assert.equal(placement.targetId, 'far_hills');
+  assert.match(`${placement.title} ${placement.summary}`, /all scenes/i);
+  assert.deepEqual(placement.controls, [
+    { kind: 'slider', id: 'entity.size', label: 'Size', value: 1.3, min: 0.05, max: 2.2, step: 0.02 },
+  ]);
+
+  // Same size spec as the hold placement slider; no move/depth for planes
+  const riverSize = particleInspectorAdapter
+    .inspect(sampleBook(), 0, DEFAULT_STYLE, 'river')
+    .find((s) => s.id === 'entity-placement')!
+    .controls.find((c) => c.id === 'entity.size');
+  assert.deepEqual({ ...placement.controls[0], value: 0 }, { ...riverSize!, value: 0 });
+
+  // Hidden or ambiguous backplates fall back to scene inspection
+  for (const id of ['hidden_sky', 'twin']) {
+    const ids = particleInspectorAdapter.inspect(book, 0, DEFAULT_STYLE, id).map((s) => s.id);
+    assert.ok(ids.includes('scene-look'), `${id} should fall back to scene sections`);
+  }
+
+  // A matching hold keeps priority over a same-id backplate
+  const riverIds = particleInspectorAdapter.inspect(book, 0, DEFAULT_STYLE, 'river').map((s) => s.id);
+  assert.ok(riverIds.includes('entity-particles'));
+  const riverPlacement = particleInspectorAdapter
+    .inspect(book, 0, DEFAULT_STYLE, 'river')
+    .find((s) => s.id === 'entity-placement')!;
+  assert.ok(riverPlacement.controls.some((c) => c.id === 'entity.x'));
+});
+
 test('translateChange produces valid style and hold patches for dots, color, and look', () => {
   const book = sampleBook();
 

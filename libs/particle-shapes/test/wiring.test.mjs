@@ -16,17 +16,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 
 const src = new URL('../src/', import.meta.url),
-  files = fs.readdirSync(src).filter(name => name.endsWith('.js')),
+  // (every file, in folders too, named from src/ with forward slashes)
+  files = fs
+    .readdirSync(src, { recursive: true })
+    .map(name => name.split(path.sep).join('/'))
+    .filter(name => name.endsWith('.js')),
   textOf = name => fs.readFileSync(new URL(name, src), 'utf8'),
-  // (every way a file may take from another: "from", an import by itself, and one made as it runs)
+  // (every way a file may take from another: "from", an import by itself, and one made as it runs;
+  // what is taken is named from src/, as the files are)
   takenBy = name =>
     [
       ...textOf(name)
         .replace(/\/\*[\s\S]*?\*\//g, '')
-        .matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)'\.\/([^']+)'/g)
-    ].map(m => m[1]);
+        .matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.\.?\/[^'"\n]+)\1/g)
+    ].map(m => path.posix.join(path.posix.dirname(name), m[2]));
 
 // WHAT EACH FILE MAY TAKE FROM. The layers, from the bottom:
 const MAY = {
@@ -53,6 +59,8 @@ const MAY = {
   'formula.js': [],
   // (and the ways a painter may paint the same dots: styles.js)
   'styles.js': [],
+  // (and named looks made of those ways)
+  'filters.js': ['styles.js'],
   // (and where the earth's land is: land.js)
   'land.js': [],
   'described.js': ['chance.js', 'formula.js', 'land.js'],
@@ -94,7 +102,8 @@ const MAY = {
   'painterly.js': ['painterly-shaders.js'],
   'painter.js': [
     ...['page.js', 'canvas.js', 'sheets.js', 'card.js', 'card-strokes.js', 'told.js', 'styles.js'],
-    ...['painterly-paper.js', 'impasto.js', 'painterly.js', 'backplates.js']
+    ...['painterly-paper.js', 'impasto.js', 'painterly.js', 'backplates.js', 'chance.js'],
+    'card-wind.js'
   ],
   'ways.js': ['canvas.js', 'page.js', 'told.js'],
   // THE GRAPHICS CARD. Sheets know nothing of a layer. Each layer's pass takes the sheets, and
@@ -109,6 +118,8 @@ const MAY = {
   'card-things.js': ['made.js'],
   'card-change.js': ['sheets.js', 'made.js', 'line.js', 'page.js', 'standing.js'],
   'card-strokes.js': ['sheets.js', 'strokes.js', 'told.js'],
+  // (a planned stroke wind at a tick: its ease and fade are the change pass's own)
+  'card-wind.js': ['sheets.js', 'card-change.js'],
   'card.js': [
     ...['sheets.js', 'card-scene.js', 'card-things.js', 'card-change.js', 'card-strokes.js']
   ],
@@ -119,7 +130,34 @@ const MAY = {
   ],
   'turn.js': ['change.js', 'rivers.js', 'river-kinds.js', 'chance.js', 'told.js', 'clock.js'],
   // (change-at.js: the one place that says when a change is over, asked of a turn's own record)
-  'show.js': ['turn.js', 'change-at.js', 'strokes.js', 'told.js', 'clock.js']
+  'show.js': ['turn.js', 'change-at.js', 'strokes.js', 'told.js', 'clock.js'],
+  // MOTION: bodies that float, and what moves a painted frame's marks. It takes nothing of a book,
+  // a scene or a painter; only the finger-drawn currents take the drawn line, and only the stroke
+  // transition takes a change (playback takes a turn's way of drawing its chance, and no more).
+  'motion/common.js': [],
+  'motion/float.js': ['motion/common.js'],
+  'motion/clusters.js': ['motion/common.js'],
+  'motion/thread.js': ['motion/common.js'],
+  'motion/group.js': ['motion/float.js', 'motion/clusters.js', 'motion/thread.js'],
+  'motion/attraction.js': [],
+  'motion/gestures.js': ['drawn-line.js'],
+  'motion/vibration.js': [],
+  'motion/drift.js': ['chance.js'],
+  'motion/trails.js': [],
+  // (many behaviours over one set of marks; and the last touches on a frame of strokes)
+  'motion/behaviors.js': [],
+  'motion/finish.js': ['motion/drift.js', 'motion/frames.js'],
+  // (stroke frames kept, copied and put in order; and paint carried from one to another, on the
+  // wind of a change)
+  'motion/frames.js': ['chance.js'],
+  'motion/transition.js': [
+    ...['dots.js', 'change.js', 'chance.js', 'motion/trails.js', 'motion/frames.js']
+  ],
+  // (coded scenes played one after another, and turned)
+  'motion/playback.js': [
+    ...['motion/finish.js', 'motion/frames.js', 'motion/transition.js'],
+    ...['turn.js', 'filters.js']
+  ]
 };
 
 test('every file of the engine has its place, and takes only from the files its place allows', () => {
@@ -148,7 +186,7 @@ test('nothing takes in a circle: every file takes only from files that could be 
 test('the front door gives what the files give, and makes nothing of its own', () => {
   const code = textOf('index.js')
     .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/export \{[^}]*\} from '\.\/[^']+';/g, '')
+    .replace(/export \{[^}]*\} from (['"])\.\/[^'"\n]+\1;/g, '')
     .trim();
   assert.equal(code, '', 'index.js does more than hand on: ' + code.slice(0, 80));
   for (const from of takenBy('index.js')) assert.ok(files.includes(from), from + ' is not there');
@@ -179,7 +217,7 @@ test('the engine reads no file from outside itself: the book is handed to it', (
     const code = textOf(name)
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\/\/[^\n]*/g, '');
-    assert.doesNotMatch(code, /'node:|docs\/demos|layers\/|\.json'/, name + ' reads a file');
+    assert.doesNotMatch(code, /['"]node:|docs\/demos|layers\/|\.json['"]/, name + ' reads a file');
     assert.doesNotMatch(textOf(name), /particle-game\//, name + ' names the older engine');
   }
 });
@@ -199,7 +237,8 @@ test("the book's own names are touched by no file of the engine, and the screen'
     const code = textOf(name)
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .replace(/\/\/[^\n]*/g, '')
-        .replace(/'(?:[^'\\\n]|\\.)*'/g, "''"),
+        // (one pass for both quotes, so a quote of one kind inside the other opens nothing)
+        .replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, "''"),
       found = [...new Set([...code.matchAll(names)].map(m => m[1]))].sort(),
       allowed = (DOORS[name] || []).slice().sort();
     assert.deepEqual(found, allowed, name + ' reaches for ' + found.join(', '));

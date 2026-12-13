@@ -27,10 +27,14 @@ pub struct LoweredBook {
     pub book_source_id: String,
     /// AST `ElementNode.id` of each `Scene` element in scene order.
     pub scene_source_ids: Vec<String>,
+    /// Authored `Scene <alias>` element name of each scene (aligned with `scene_source_ids`).
+    pub scene_aliases: Vec<Option<String>>,
     /// Maps each emitted `book.entities` key -> its component's root `render` `ElementNode.id`.
     pub entity_source_ids: BTreeMap<String, String>,
     /// Maps `(scene_index, hold_id)` -> the call-site `ElementNode.id` inside `Scene`.
     pub hold_source_ids: BTreeMap<(usize, String), String>,
+    /// AST `ElementNode.id` of each book-level `Backplate`, aligned with `book.backplates`.
+    pub backplate_source_ids: Vec<String>,
 }
 
 /// Lower a `target dotwork/brushwork` `.pc` graph into a canonical [`BookDocument`].
@@ -156,9 +160,11 @@ pub fn lower_book_with_source_map(
     let mut entity_source_ids: BTreeMap<String, String> = BTreeMap::new();
     let mut hold_source_ids: BTreeMap<(usize, String), String> = BTreeMap::new();
     let mut scene_source_ids: Vec<String> = Vec::new();
+    let mut scene_aliases: Vec<Option<String>> = Vec::new();
     let mut scenes: Vec<BookScene> = Vec::new();
     let mut scenes_by_alias: BTreeMap<String, BookScene> = BTreeMap::new();
     let mut backplates: Vec<BookBackplate> = Vec::new();
+    let mut backplate_source_ids: Vec<String> = Vec::new();
 
     for child in &render.children {
         let ChildNode::Element(el) = child else {
@@ -167,6 +173,7 @@ pub fn lower_book_with_source_map(
         match el.tag.as_str() {
             "Backplate" => {
                 backplates.push(lower_backplate(graph, &graph.entry, el));
+                backplate_source_ids.push(el.id.clone());
             }
             "Scene" => {
                 let mut scene = if let Some(ref base_alias) = el.extends {
@@ -197,6 +204,9 @@ pub fn lower_book_with_source_map(
                     let resolved = graph.resolve_expr(&graph.entry, v);
                     if k == "name" {
                         scene.name = resolved.as_str_like().map(str::to_string);
+                    } else if k == "duration" {
+                        // Timing only: `4500ms` -> 4.5 seconds, plain numbers as written.
+                        scene.unknown.insert(k.clone(), timed_prop_json(k, &resolved));
                     } else {
                         scene.unknown.insert(k.clone(), expr_to_json_value(&resolved));
                     }
@@ -206,7 +216,12 @@ pub fn lower_book_with_source_map(
                 for style in &el.styles {
                     if style.variant_combos.is_empty() {
                         for (k, v) in graph.flatten_style_block(&graph.entry, style) {
-                            scene.unknown.insert(k, expr_to_json_value(&v));
+                            let val = if k == "duration" {
+                                timed_prop_json(&k, &v)
+                            } else {
+                                expr_to_json_value(&v)
+                            };
+                            scene.unknown.insert(k, val);
                         }
                     }
                 }
@@ -219,6 +234,22 @@ pub fn lower_book_with_source_map(
                     .unwrap_or_default();
 
                 let scene_idx = scenes.len();
+                let scene_label = el
+                    .name
+                    .clone()
+                    .or_else(|| scene.name.as_ref().map(|n| format!("\"{n}\"")))
+                    .unwrap_or_else(|| format!("#{scene_idx}"));
+                let mut ctx = LowerSceneCtx {
+                    scene_idx,
+                    entities: &mut entities,
+                    entity_index: &mut entity_index,
+                    specialized_entities: &mut specialized_entities,
+                    entity_source_ids: &mut entity_source_ids,
+                    hold_source_ids: &mut hold_source_ids,
+                    scene_label,
+                    seen_names: BTreeMap::new(),
+                    seen_hold_ids: BTreeMap::new(),
+                };
                 for sc_child in &el.children {
                     if let ChildNode::Element(inst) = sc_child {
                         if inst.tag == "Remove" {
@@ -231,16 +262,10 @@ pub fn lower_book_with_source_map(
                             }
                             continue;
                         }
-                        let mut ctx = LowerSceneCtx {
-                            scene_idx,
-                            entities: &mut entities,
-                            entity_index: &mut entity_index,
-                            specialized_entities: &mut specialized_entities,
-                            entity_source_ids: &mut entity_source_ids,
-                            hold_source_ids: &mut hold_source_ids,
-                        };
+                        // Inherited (`Scene extends`) holds are not in `seen_hold_ids`, so exactly one
+                        // override per inherited id merges; a second one in this scene errors.
                         let (ent_id, hold) =
-                            lower_scene_instance(graph, &graph.entry, inst, &mut ctx)?;
+                            lower_scene_instance(graph, &graph.entry, inst, &holds_vec, &mut ctx)?;
                         if let Some((_, existing)) = holds_vec.iter_mut().find(|(id, _)| id == &ent_id)
                         {
                             merge_hold(existing, hold);
@@ -258,6 +283,7 @@ pub fn lower_book_with_source_map(
                     scenes_by_alias.insert(alias.clone(), scene.clone());
                 }
                 scene_source_ids.push(el.id.clone());
+                scene_aliases.push(el.name.clone());
                 scenes.push(scene);
             }
             _ => {}
@@ -283,12 +309,6 @@ pub fn lower_book_with_source_map(
     }
     if let Some(ch) = book_change {
         unknown.insert("change".to_string(), Value::String(ch));
-    }
-    if !existing_paintings.is_empty() {
-        unknown.insert(
-            "paintings".to_string(),
-            Value::Object(existing_paintings.clone()),
-        );
     }
 
     // Lower root `Book` component `prop`s (and their `role`, `range`, `step`, `label` constraints)
@@ -409,7 +429,7 @@ pub fn lower_book_with_source_map(
         })
     };
 
-    let book = BookDocument {
+    let mut book = BookDocument {
         name: book_name,
         palette: if palette.is_empty() {
             None
@@ -426,13 +446,17 @@ pub fn lower_book_with_source_map(
         },
         unknown,
     };
+    // Authored inline `paintings` keys win and sampled paintings only fill missing keys.
+    crate::hydrate_book_paintings(&mut book, existing_paintings);
 
     Ok(LoweredBook {
         book,
         book_source_id: render.id.clone(),
         scene_source_ids,
+        scene_aliases,
         entity_source_ids,
         hold_source_ids,
+        backplate_source_ids,
     })
 }
 
@@ -443,6 +467,12 @@ struct LowerSceneCtx<'a> {
     specialized_entities: &'a mut BTreeMap<(String, String), String>,
     entity_source_ids: &'a mut BTreeMap<String, String>,
     hold_source_ids: &'a mut BTreeMap<(usize, String), String>,
+    /// Human-readable scene label for diagnostics (alias, name, or index).
+    scene_label: String,
+    /// Authored instance names seen in this scene -> source element id.
+    seen_names: BTreeMap<String, String>,
+    /// Effective hold ids seen in this scene (all nesting depths) -> source element id.
+    seen_hold_ids: BTreeMap<String, String>,
 }
 
 fn expand_palette_value(val: Value) -> Value {
@@ -470,21 +500,61 @@ fn lower_scene_instance(
     graph: &PcGraph,
     file: &str,
     inst: &ElementNode,
+    // Same-level holds inherited via `Scene extends` (empty when none); looked up by hold id.
+    inherited: &[(String, BookHold)],
     ctx: &mut LowerSceneCtx<'_>,
 ) -> Result<(String, BookHold), String> {
     let empty_props = BTreeMap::new();
-    // Explicit `id:` arg or `as alias` or lowercased tag
-    let hold_id = inst
-        .args
-        .iter()
-        .find(|(k, _)| k == "id")
-        .and_then(|(_, v)| {
-            eval_expr_with_props(graph, file, v, &empty_props)
-                .as_str_like()
-                .map(str::to_string)
-        })
+    // Authored instance names must be unique within one scene (incl. nested holds),
+    // even when the instances carry different explicit stable `id:`s.
+    if let Some(ref nm) = inst.name {
+        if let Some(prev_src) = ctx.seen_names.get(nm) {
+            return Err(format!(
+                "scene {}: duplicate instance name `{nm}` (element `{}` conflicts with element `{prev_src}`); \
+                 instance names must be unique within a scene",
+                ctx.scene_label, inst.id
+            ));
+        }
+        ctx.seen_names.insert(nm.clone(), inst.id.clone());
+    }
+
+    // Explicit stable `id:` arg (wins, independent of the instance name), else `as alias`, else lowercased tag.
+    let explicit_id = match inst.args.iter().find(|(k, _)| k == "id") {
+        Some((_, v)) => {
+            let resolved = eval_expr_with_props(graph, file, v, &empty_props);
+            match resolved.as_str_like().map(str::trim) {
+                Some(s) if !s.is_empty() => Some(s.to_string()),
+                Some(_) => {
+                    return Err(format!(
+                        "scene {}: element `{}` (`{}`) has an empty explicit `id`; stable ids must be non-empty strings",
+                        ctx.scene_label, inst.id, inst.tag
+                    ))
+                }
+                None => {
+                    return Err(format!(
+                        "scene {}: element `{}` (`{}`) has a non-string explicit `id`; stable ids must be non-empty strings",
+                        ctx.scene_label, inst.id, inst.tag
+                    ))
+                }
+            }
+        }
+        None => None,
+    };
+    let hold_id = explicit_id
         .or_else(|| inst.name.clone())
         .unwrap_or_else(|| inst.tag.to_lowercase());
+
+    // Effective hold ids (explicit, alias-derived, or implicit tag-derived, at any nesting depth)
+    // must be unique within one scene. Never silently merge or rename.
+    if let Some(prev_src) = ctx.seen_hold_ids.get(&hold_id) {
+        return Err(format!(
+            "scene {}: duplicate hold id `{hold_id}` (element `{}` conflicts with element `{prev_src}`); \
+             give each actor a distinct `id:` or instance name",
+            ctx.scene_label, inst.id
+        ));
+    }
+    ctx.seen_hold_ids.insert(hold_id.clone(), inst.id.clone());
+    let inherited_hold = inherited.iter().find(|(id, _)| id == &hold_id).map(|(_, h)| h);
 
     ctx.hold_source_ids
         .insert((ctx.scene_idx, hold_id.clone()), inst.id.clone());
@@ -599,7 +669,7 @@ fn lower_scene_instance(
                                 }
                                 for (ak, av) in &cel.args {
                                     let ev = eval_expr_with_props(graph, file, av, &empty_props);
-                                    arrow_obj.insert(ak.clone(), expr_to_json_value(&ev));
+                                    arrow_obj.insert(ak.clone(), timed_prop_json(ak, &ev));
                                 }
                                 arrows.push(Value::Object(arrow_obj));
                             }
@@ -715,6 +785,8 @@ fn lower_scene_instance(
             .insert("of".to_string(), Value::String(emitted_ent_id.clone()));
     }
     let mut transition_props: Vec<(String, Value)> = Vec::new();
+    // Explicit pose choices from instance args: `(arg, pose)` (`gliding: true`, `form: "damaged"`).
+    let mut explicit_poses: Vec<(String, String)> = Vec::new();
 
     for (k, v) in &inst.args {
         if declared_props.contains(k) {
@@ -723,6 +795,7 @@ fn lower_scene_instance(
         let resolved = eval_expr_with_props(graph, file, v, &empty_props);
         match k.as_str() {
             "id" => {}
+            "as" => explicit_poses.push(("as".to_string(), pose_name(&resolved, inst, ctx)?)),
             "at" => hold.at = expr_to_pair(&resolved),
             "size" => hold.size = resolved.as_f64(),
             "on" => hold.on = resolved.as_str_like().map(str::to_string),
@@ -731,7 +804,7 @@ fn lower_scene_instance(
                 hold.palette = Some(expand_palette_value(expr_to_json_value(&resolved)));
             }
             "enter" | "exit" | "change" => {
-                transition_props.push((k.clone(), expr_to_json_value(&resolved)));
+                transition_props.push((k.clone(), hold_transition_json(graph, file, v, &resolved)));
             }
             other => {
                 // Classic Paperclip boolean variant flag (`Her her(gliding: true)`) or exclusive
@@ -744,31 +817,30 @@ fn lower_scene_instance(
                         })
                     });
                     if is_bool_variant {
-                        if is_legacy_kind_entity {
-                            hold.unknown
-                                .insert("form".to_string(), Value::String(other.to_string()));
-                        }
-                        hold.unknown
-                            .insert("as".to_string(), Value::String(other.to_string()));
+                        explicit_poses.push((other.to_string(), other.to_string()));
                         continue;
                     }
                 } else if let Some(chosen_state) = resolved.as_str_like() {
-                    let is_exclusive_variant = resolved_comp.as_ref().is_some_and(|(_, comp)| {
-                        comp.variants.iter().any(|var| {
-                            matches!(
-                                &var.kind,
-                                VariantKind::Exclusive { group, states, .. }
-                                if group == other && states.iter().any(|s| s == chosen_state)
-                            )
+                    let group_states = resolved_comp.as_ref().and_then(|(_, comp)| {
+                        comp.variants.iter().find_map(|var| match &var.kind {
+                            VariantKind::Exclusive { group, states, .. } if group == other => {
+                                Some(states.clone())
+                            }
+                            _ => None,
                         })
                     });
-                    if is_exclusive_variant {
-                        if is_legacy_kind_entity {
-                            hold.unknown
-                                .insert("form".to_string(), Value::String(chosen_state.to_string()));
+                    if let Some(states) = group_states {
+                        if !states.iter().any(|s| s == chosen_state) {
+                            return Err(format!(
+                                "scene {}: `{}` (element `{}`) sets variant group `{other}` to unknown state \
+                                 \"{chosen_state}\"; expected one of: {}",
+                                ctx.scene_label,
+                                inst.tag,
+                                inst.id,
+                                states.join(", ")
+                            ));
                         }
-                        hold.unknown
-                            .insert("as".to_string(), Value::String(chosen_state.to_string()));
+                        explicit_poses.push((other.to_string(), chosen_state.to_string()));
                         continue;
                     }
                 }
@@ -782,6 +854,7 @@ fn lower_scene_instance(
         if style.variant_combos.is_empty() {
             for (k, v) in eval_style_block_with_props(graph, file, style, &empty_props) {
                 match k.as_str() {
+                    "as" => explicit_poses.push(("as".to_string(), pose_name(&v, inst, ctx)?)),
                     "at" => hold.at = expr_to_pair(&v),
                     "size" => hold.size = v.as_f64(),
                     "on" => hold.on = v.as_str_like().map(str::to_string),
@@ -789,7 +862,8 @@ fn lower_scene_instance(
                         hold.palette = Some(expand_palette_value(expr_to_json_value(&v)));
                     }
                     "enter" | "exit" | "change" => {
-                        transition_props.push((k, expr_to_json_value(&v)));
+                        let json = hold_transition_json(graph, file, &v, &v);
+                        transition_props.push((k, json));
                     }
                     other => {
                         hold.unknown
@@ -800,8 +874,37 @@ fn lower_scene_instance(
         }
     }
 
-    // Honor `override root { variant stormy }` variant activation on the hold when no explicit form arg was passed.
-    if !inst.overrides.is_empty() && !hold.unknown.contains_key("as") {
+    // Pose selection. A Brushwork hold shows exactly one form, so at most one explicit choice may
+    // be made per instance; compound multi-axis poses (e.g. `stormy` AND `v180` at once) have no
+    // single-form lowering and are rejected instead of silently picking the last one.
+    //   1. explicit choices (`v180: true`, `form: "damaged"`, `as: "lifting"` arg or inline style)
+    //   2. `override root { variant stormy }` (must agree with any explicit choice)
+    //   3. else keep the pose of the inherited (`Scene extends`) hold, if it has one
+    //   4. else (non-legacy only) the implicit default: the sole exclusive group's `initial`
+    //      (explicit `default` or first state), or `main` when only boolean variants exist.
+    if explicit_poses.iter().any(|(_, p)| p != &explicit_poses[0].1) {
+        let listed: Vec<String> = explicit_poses
+            .iter()
+            .map(|(arg, pose)| {
+                if arg == pose {
+                    format!("`{arg}: true`")
+                } else {
+                    format!("`{arg}: \"{pose}\"`")
+                }
+            })
+            .collect();
+        return Err(format!(
+            "scene {}: `{}` (element `{}`) selects multiple variant poses at once ({}); a Brushwork \
+             sprite shows one form at a time, so pick exactly one",
+            ctx.scene_label,
+            inst.tag,
+            inst.id,
+            listed.join(", ")
+        ));
+    }
+    let mut chosen_pose: Option<String> = explicit_poses.pop().map(|(_, pose)| pose);
+
+    if !inst.overrides.is_empty() {
         if let Some((ref comp_file, comp)) = resolved_comp {
             let resolved_ov = paperclip::resolve_instance_overrides(
                 graph,
@@ -809,39 +912,79 @@ fn lower_scene_instance(
                 comp,
                 &inst.overrides,
             );
-            if !resolved_ov.root_variants.is_empty() {
-                let acts =
-                    paperclip::resolve_variant_activations(comp, &resolved_ov.root_variants);
-                let chosen = acts
-                    .exclusive_variants
-                    .values()
-                    .next()
-                    .cloned()
-                    .or_else(|| acts.bool_variants.keys().next().cloned());
-                if let Some(form_name) = chosen {
-                    if is_legacy_kind_entity {
-                        hold.unknown
-                            .insert("form".to_string(), Value::String(form_name.clone()));
-                    }
-                    hold.unknown
-                        .insert("as".to_string(), Value::String(form_name));
+            let mut ov_poses: Vec<String> = Vec::new();
+            for v in &resolved_ov.root_variants {
+                let is_pose = comp.variants.iter().any(|vd| match &vd.kind {
+                    VariantKind::Boolean { name, .. } => name == v,
+                    VariantKind::Exclusive { states, .. } => states.iter().any(|s| s == v),
+                });
+                if is_pose && !ov_poses.contains(v) {
+                    ov_poses.push(v.clone());
                 }
+            }
+            if ov_poses.len() > 1 {
+                return Err(format!(
+                    "scene {}: `{}` (element `{}`) activates multiple variant poses via `override` ({}); \
+                     a Brushwork sprite shows one form at a time, so activate exactly one",
+                    ctx.scene_label,
+                    inst.tag,
+                    inst.id,
+                    ov_poses.join(", ")
+                ));
+            }
+            match (chosen_pose.as_ref(), ov_poses.pop()) {
+                (Some(explicit), Some(ov)) if explicit != &ov => {
+                    return Err(format!(
+                        "scene {}: `{}` (element `{}`) selects pose \"{explicit}\" but its `override` \
+                         activates \"{ov}\"; a Brushwork sprite shows one form at a time, so pick one",
+                        ctx.scene_label, inst.tag, inst.id
+                    ));
+                }
+                (None, ov) => chosen_pose = ov,
+                _ => {}
             }
         }
     }
+    let inherits_pose = inherited_hold.is_some_and(|h| h.unknown.contains_key("as"));
 
-    // For multi-form Brushwork components (non-legacy `kind:`), explicitly bind `as: "main"`
-    // when no variant flag was passed so `serde_json::Map` alphabetical key ordering on `forms`
-    // can never cause `said.js` to pick an alphabetically earlier variant (like `baby` or `gliding`)
-    // ahead of the base pose `main`!
-    if !is_legacy_kind_entity
-        && !hold.unknown.contains_key("as")
-        && resolved_comp
-            .as_ref()
-            .is_some_and(|(_, c)| !c.variants.is_empty())
-    {
-        hold.unknown
-            .insert("as".to_string(), Value::String("main".to_string()));
+    if let Some(pose) = chosen_pose {
+        if is_legacy_kind_entity {
+            hold.unknown
+                .insert("form".to_string(), Value::String(pose.clone()));
+        }
+        hold.unknown.insert("as".to_string(), Value::String(pose));
+    } else if !is_legacy_kind_entity && !inherits_pose {
+        // Always bind `as` for multi-form components so `serde_json::Map` alphabetical key
+        // ordering on `forms` can never make `said.js` pick an arbitrary pose.
+        if let Some((_, comp)) = resolved_comp.as_ref().filter(|(_, c)| !c.variants.is_empty()) {
+            let initials: Vec<(&String, &String)> = comp
+                .variants
+                .iter()
+                .filter_map(|vd| match &vd.kind {
+                    VariantKind::Exclusive { group, initial, .. } => Some((group, initial)),
+                    VariantKind::Boolean { .. } => None,
+                })
+                .collect();
+            let default_pose = match initials.as_slice() {
+                [] => "main".to_string(),
+                [(_, initial)] => (*initial).clone(),
+                many => {
+                    // Several exclusive groups: no single default form exists.
+                    let groups: Vec<String> =
+                        many.iter().map(|(g, i)| format!("`{g}` (default `{i}`)")).collect();
+                    return Err(format!(
+                        "scene {}: `{}` (element `{}`) declares several exclusive variant groups ({}) \
+                         but selects none; a Brushwork sprite shows one form at a time, so pass \
+                         exactly one explicit choice",
+                        ctx.scene_label,
+                        inst.tag,
+                        inst.id,
+                        groups.join(", ")
+                    ));
+                }
+            };
+            hold.unknown.insert("as".to_string(), Value::String(default_pose));
+        }
     }
 
     if !transition_props.is_empty() {
@@ -858,19 +1001,27 @@ fn lower_scene_instance(
                 for (ek, ev) in &ch_el.args {
                     eobj.insert(
                         ek.clone(),
-                        expr_to_json_value(&eval_expr_with_props(graph, file, ev, &empty_props)),
+                        timed_prop_json(
+                            ek,
+                            &eval_expr_with_props(graph, file, ev, &empty_props),
+                        ),
                     );
                 }
                 for s in &ch_el.styles {
                     if s.variant_combos.is_empty() {
                         for (ek, ev) in eval_style_block_with_props(graph, file, s, &empty_props) {
-                            eobj.insert(ek, expr_to_json_value(&ev));
+                            let val = timed_prop_json(&ek, &ev);
+                            eobj.insert(ek, val);
                         }
                     }
                 }
                 effects.push(Value::Object(eobj));
             } else {
-                let (ch_id, ch_hold) = lower_scene_instance(graph, file, ch_el, ctx)?;
+                let inherited_children = inherited_hold
+                    .and_then(|h| h.children.as_ref())
+                    .map_or(&[][..], |kl| kl.0.as_slice());
+                let (ch_id, ch_hold) =
+                    lower_scene_instance(graph, file, ch_el, inherited_children, ctx)?;
                 child_holds.push((ch_id, ch_hold));
             }
         }
@@ -1025,7 +1176,8 @@ fn lower_entity_component_with_props(
                 let bindings_ref = if *use_comp_props { &prop_bindings } else { &empty_props };
                 for (k, v) in eval_style_block_with_props(graph, style_file, style, bindings_ref) {
                     if matches!(k.as_str(), "enter" | "exit" | "change") {
-                        transition_props.push((k, expr_to_json_value(&v)));
+                        let json = hold_transition_json(graph, style_file, &v, &v);
+                        transition_props.push((k, json));
                     } else if is_thread_elem && is_thread_prop_key(&k) {
                         let val = if k == "palette" {
                             expand_palette_value(expr_to_json_value(&v))
@@ -1191,6 +1343,16 @@ fn lower_entity_component_with_props(
         for ch in &render.children {
             if let ChildNode::Element(ch_el) = ch {
                 let ch_ov = overrides_by_el_id.get(&ch_el.id);
+                // `Flow`, `Arrow`/`Path` and `Bone`/`Swing` timings lower to seconds like transitions.
+                let is_timed_part =
+                    matches!(ch_el.tag.as_str(), "Flow" | "Arrow" | "Path" | "Bone" | "Swing");
+                let part_json = |k: &str, v: &Expr| {
+                    if is_timed_part {
+                        timed_prop_json(k, v)
+                    } else {
+                        expr_to_json_value(v)
+                    }
+                };
                 let mut arg_obj = Map::new();
                 if is_legacy_kind {
                     if let Some(ref el_name) = ch_el.name {
@@ -1200,19 +1362,14 @@ fn lower_entity_component_with_props(
                 for (k, v) in &ch_el.args {
                     arg_obj.insert(
                         k.clone(),
-                        expr_to_json_value(&eval_expr_with_props(graph, file, v, &prop_bindings)),
+                        part_json(k, &eval_expr_with_props(graph, file, v, &prop_bindings)),
                     );
                 }
                 if let Some(cov) = ch_ov {
                     for (k, v) in &cov.attrs {
                         arg_obj.insert(
                             k.clone(),
-                            expr_to_json_value(&eval_expr_with_props(
-                                graph,
-                                caller_file,
-                                v,
-                                &empty_props,
-                            )),
+                            part_json(k, &eval_expr_with_props(graph, caller_file, v, &empty_props)),
                         );
                     }
                 }
@@ -1299,7 +1456,8 @@ fn lower_entity_component_with_props(
                         let bindings_ref =
                             if *use_comp_props { &prop_bindings } else { &empty_props };
                         for (k, v) in eval_style_block_with_props(graph, sf, s, bindings_ref) {
-                            base_obj.insert(k, expr_to_json_value(&v));
+                            let val = part_json(&k, &v);
+                            base_obj.insert(k, val);
                         }
                     }
                 }
@@ -1315,7 +1473,8 @@ fn lower_entity_component_with_props(
                             let bindings_ref =
                                 if *use_comp_props { &prop_bindings } else { &empty_props };
                             for (k, v) in eval_style_block_with_props(graph, sf, vs, bindings_ref) {
-                                vobj.insert(k, expr_to_json_value(&v));
+                                let val = part_json(&k, &v);
+                                vobj.insert(k, val);
                             }
                             for combo in &vs.variant_combos {
                                 if combo.len() == 1 {
@@ -1336,7 +1495,8 @@ fn lower_entity_component_with_props(
                             let bindings_ref =
                                 if *use_comp_props { &prop_bindings } else { &empty_props };
                             for (k, v) in eval_style_block_with_props(graph, sf, vs, bindings_ref) {
-                                vobj.insert(k, expr_to_json_value(&v));
+                                let val = part_json(&k, &v);
+                                vobj.insert(k, val);
                             }
                             for combo in &vs.variant_combos {
                                 if combo.len() == 1 {
@@ -1357,7 +1517,8 @@ fn lower_entity_component_with_props(
                             let bindings_ref =
                                 if *use_comp_props { &prop_bindings } else { &empty_props };
                             for (k, v) in eval_style_block_with_props(graph, sf, vs, bindings_ref) {
-                                vobj.insert(k, expr_to_json_value(&v));
+                                let val = part_json(&k, &v);
+                                vobj.insert(k, val);
                             }
                             for combo in &vs.variant_combos {
                                 if combo.len() == 1 {
@@ -1470,14 +1631,22 @@ fn lower_entity_component_with_props(
 
     // Component-level `transition` declarations -> `NodeTransitionConfig`
     for tr in &comp.transitions {
+        // `transition * -> enter extends theme.motion.starlight { delay: 200ms }`: the preset's
+        // props (resolved in the preset's own file) come first, then local overrides win.
+        let base = tr.extends.as_ref().and_then(|p| graph.resolve_transition(file, p));
+        let mut decls: Vec<(&str, &Decl)> = Vec::new();
+        if let Some((base_file, base_tr)) = &base {
+            decls.extend(base_tr.props.iter().map(|d| (base_file.as_str(), d)));
+        }
+        decls.extend(tr.props.iter().map(|d| (file, d)));
         if tr.from == "*" && tr.to == "enter" || tr.to == "present" {
-            if let Some(ov) = parse_phase_from_decls(graph, file, &tr.props) {
+            if let Some(ov) = parse_phase_from_decls(graph, &decls) {
                 ent.transition
                     .get_or_insert_with(NodeTransitionConfig::default)
                     .enter = Some(ov);
             }
         } else if tr.to == "exit" || tr.to == "absent" {
-            if let Some(ov) = parse_phase_from_decls(graph, file, &tr.props) {
+            if let Some(ov) = parse_phase_from_decls(graph, &decls) {
                 ent.transition
                     .get_or_insert_with(NodeTransitionConfig::default)
                     .exit = Some(ov);
@@ -1485,14 +1654,14 @@ fn lower_entity_component_with_props(
         } else {
             let mut values = Map::new();
             let mut kind = "River".to_string();
-            for d in &tr.props {
+            for &(file, d) in &decls {
                 let resolved = graph.resolve_expr(file, &d.value);
                 if d.name == "family" || d.name == "kind" {
                     if let Some(s) = resolved.as_str_like() {
                         kind = s.to_string();
                     }
                 } else {
-                    values.insert(d.name.clone(), expr_to_json_value(&resolved));
+                    values.insert(d.name.clone(), timed_prop_json(&d.name, &resolved));
                 }
             }
             ent.transition
@@ -1566,9 +1735,40 @@ fn lower_named_transition(graph: &PcGraph, file: &str, tr: &NamedTransitionDecl)
     let mut map = Map::new();
     for d in &tr.props {
         let resolved = graph.resolve_expr(file, &d.value);
-        map.insert(d.name.clone(), expr_to_json_value(&resolved));
+        map.insert(d.name.clone(), timed_prop_json(&d.name, &resolved));
     }
     Value::Object(map)
+}
+
+/// A transition, part (`Flow`, `Arrow`, `Bone`/`Swing`), `Effect` or `Scene` prop as JSON. Only
+/// the timing fields `duration` and `delay` change: their measurements lower to numeric seconds
+/// (`400ms` -> 0.4, `3.8s` -> 3.8) exactly as phase overrides do. Plain numbers and every other
+/// prop stay as written.
+fn timed_prop_json(name: &str, value: &Expr) -> Value {
+    match (name, value) {
+        ("duration" | "delay", Expr::Measurement { .. }) => {
+            expr_to_seconds(value).map_or_else(|| expr_to_json_value(value), Value::from)
+        }
+        _ => expr_to_json_value(value),
+    }
+}
+
+/// A hold's `enter:` / `exit:` / `change:` arg: a named preset reference (through any import
+/// alias) lowers like the preset itself; inline `{ duration: 400ms }` timings become seconds.
+fn hold_transition_json(graph: &PcGraph, file: &str, raw: &Expr, resolved: &Expr) -> Value {
+    if let Expr::Reference(path) = raw {
+        if let Some((tr_file, tr)) = graph.resolve_transition(file, path) {
+            return lower_named_transition(graph, &tr_file, tr);
+        }
+    }
+    if let Expr::Map(entries) = resolved {
+        let mut map = Map::new();
+        for (k, v) in entries {
+            map.insert(k.clone(), timed_prop_json(k, v));
+        }
+        return Value::Object(map);
+    }
+    expr_to_json_value(resolved)
 }
 
 fn resolve_transition_arg(
@@ -1603,16 +1803,17 @@ fn resolve_transition_arg(
     }
 }
 
+/// Lower ordered `(file, decl)` pairs (inherited preset props first, local overrides last) into a
+/// phase override; each value resolves in the file that declared it.
 fn parse_phase_from_decls(
     graph: &PcGraph,
-    file: &str,
-    decls: &[Decl],
+    decls: &[(&str, &Decl)],
 ) -> Option<PhaseTransitionOverride> {
     let mut kind = PhaseTransitionKind::Inherit;
     let mut wind_mode = None;
     let mut duration = None;
     let mut delay = None;
-    for d in decls {
+    for &(file, d) in decls {
         let val = graph.resolve_expr(file, &d.value);
         match d.name.as_str() {
             "kind" | "motion" => {
@@ -1751,7 +1952,10 @@ fn lower_backplate(graph: &PcGraph, file: &str, el: &ElementNode) -> BookBackpla
             "imageUrl" | "image_url" | "image" => {
                 bp.image_url = resolved.as_str_like().map(str::to_string)
             }
-            "parallaxDuration" | "parallax_duration" => bp.parallax_duration = resolved.as_f64(),
+            // Seconds, like `duration`: `6500ms` -> 6.5, plain numbers as written.
+            "parallaxDuration" | "parallax_duration" => {
+                bp.parallax_duration = expr_to_seconds(&resolved).or_else(|| resolved.as_f64())
+            }
             "color" => bp.color = resolved.as_str_like().map(str::to_string),
             "width" => bp.width = resolved.as_f64(),
             "height" => bp.height = resolved.as_f64(),
@@ -1777,6 +1981,17 @@ fn lower_backplate(graph: &PcGraph, file: &str, el: &ElementNode) -> BookBackpla
         }
     }
     bp
+}
+
+/// Explicit `as:` pose name (instance arg or inline style); must be a non-empty string.
+fn pose_name(v: &Expr, inst: &ElementNode, ctx: &LowerSceneCtx<'_>) -> Result<String, String> {
+    match v.as_str_like().map(str::trim) {
+        Some(s) if !s.is_empty() => Ok(s.to_string()),
+        _ => Err(format!(
+            "scene {}: `{}` (element `{}`) has a non-string or empty `as`; poses are named strings",
+            ctx.scene_label, inst.tag, inst.id
+        )),
+    }
 }
 
 fn merge_hold(dst: &mut BookHold, src: BookHold) {
@@ -2378,6 +2593,38 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
             }
         }
 
+        // Typed entity `change` override -> base style `change: { kind: River, ... }`; typed
+        // `enter` / `exit` overrides -> real `transition * -> enter|exit { ... }` declarations.
+        let mut entity_transitions: Vec<TransitionDecl> = Vec::new();
+        if let Some(cfg) = ent.transition.as_ref() {
+            if let Some(ch) = cfg.change.as_ref() {
+                seq += 1;
+                base_style_decls.push(Decl {
+                    id: format!("ech-{seq}"),
+                    name: "change".to_string(),
+                    value: change_transition_to_expr(ch),
+                    span: Span::default(),
+                });
+            }
+            for (phase, ov) in [("enter", cfg.enter.as_ref()), ("exit", cfg.exit.as_ref())] {
+                if let Some(ov) = ov {
+                    seq += 1;
+                    let tr_id = format!("etr-{seq}");
+                    entity_transitions.push(TransitionDecl {
+                        id: tr_id,
+                        from: "*".to_string(),
+                        to: phase.to_string(),
+                        bidirectional: false,
+                        on_trigger: None,
+                        extends: None,
+                        props: phase_override_to_decls(ov, &mut seq),
+                        stops: Vec::new(),
+                        span: Span::default(),
+                    });
+                }
+            }
+        }
+
         if !base_style_decls.is_empty() {
             seq += 1;
             style_blocks.push(StyleBlock {
@@ -2526,7 +2773,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
             props: Vec::new(),
             namespaces: Vec::new(),
             variants: variant_decls,
-            transitions: Vec::new(),
+            transitions: entity_transitions,
             blends: Vec::new(),
             render: Some(ElementNode {
                 id: format!("ent-{seq}"),
@@ -2639,6 +2886,18 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         }
         if let Some(ref pal) = hold.palette {
             args.push(("palette".to_string(), crate::skin::json_value_to_expr(pal)));
+        }
+        // Scene-local Enter / Exit / Change overrides -> hold `enter:` / `exit:` / `change:` args
+        if let Some(cfg) = hold.transition.as_ref() {
+            if let Some(ov) = cfg.enter.as_ref() {
+                args.push(("enter".to_string(), phase_override_to_expr(ov)));
+            }
+            if let Some(ov) = cfg.exit.as_ref() {
+                args.push(("exit".to_string(), phase_override_to_expr(ov)));
+            }
+            if let Some(ch) = cfg.change.as_ref() {
+                args.push(("change".to_string(), change_transition_to_expr(ch)));
+            }
         }
         let mut child_nodes: Vec<ChildNode> = Vec::new();
         // Merge any book-level `cast` defaults underneath the hold's explicit fields
@@ -2795,38 +3054,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
     let mut book_children: Vec<ChildNode> = Vec::new();
     if let Some(ref backplates) = book.backplates {
         for bp in backplates {
-            let mut bp_args = Vec::new();
-            if let Some(ref lbl) = bp.label {
-                bp_args.push(("label".to_string(), Expr::Str(lbl.clone())));
-            }
-            if let Some(ref c) = bp.color {
-                bp_args.push(("color".to_string(), Expr::HexColor(c.clone())));
-            }
-            bp_args.push(("depth".to_string(), Expr::Number(bp.depth)));
-            bp_args.push(("size".to_string(), Expr::Number(bp.size)));
-            if let Some([px, py]) = bp.parallax {
-                bp_args.push((
-                    "parallax".to_string(),
-                    Expr::List(vec![Expr::Number(px), Expr::Number(py)]),
-                ));
-            }
-            if let Some(op) = bp.opacity {
-                bp_args.push(("opacity".to_string(), Expr::Number(op)));
-            }
-            seq += 1;
-            book_children.push(ChildNode::Element(ElementNode {
-                id: format!("bp-{seq}"),
-                namespace: None,
-                tag: "Backplate".to_string(),
-                name: is_valid_pc_ident(&bp.id).then(|| bp.id.clone()),
-                extends: None,
-                args: bp_args,
-                styles: Vec::new(),
-                overrides: Vec::new(),
-                children: Vec::new(),
-                doc: None,
-                span: Span::default(),
-            }));
+            book_children.push(ChildNode::Element(backplate_to_element(bp, &mut seq)));
         }
     }
 
@@ -2982,6 +3210,136 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         components,
         frames: Vec::new(),
         lint_allows: Vec::new(),
+    }
+}
+
+/// A bare word (`wind`, `starry`, `River`) as a keyword when it is a plain identifier, else a string.
+fn pc_word_expr(word: &str) -> Expr {
+    if is_valid_pc_ident(word) {
+        Expr::Keyword(word.to_string())
+    } else {
+        Expr::Str(word.to_string())
+    }
+}
+
+/// Seconds as a `<n>s` measurement (`expr_to_seconds` reads it back as the same number).
+fn seconds_expr(secs: f64) -> Expr {
+    Expr::Measurement {
+        value: secs,
+        unit: "s".to_string(),
+    }
+}
+
+/// The typed fields of a phase override, in the names both lowering paths read
+/// (`parse_phase_from_decls` for `transition * -> enter`, `value_to_phase_override` for hold args).
+/// `kind` is always written: the two paths default a missing kind differently.
+fn phase_override_entries(ov: &PhaseTransitionOverride) -> Vec<(String, Expr)> {
+    let mut out = vec![("kind".to_string(), pc_word_expr(ov.kind.as_str()))];
+    if let Some(ref mode) = ov.wind_mode {
+        out.push(("windMode".to_string(), pc_word_expr(mode.as_str())));
+    }
+    if let Some(d) = ov.duration {
+        out.push(("duration".to_string(), seconds_expr(d)));
+    }
+    if let Some(d) = ov.delay {
+        out.push(("delay".to_string(), seconds_expr(d)));
+    }
+    out
+}
+
+fn phase_override_to_decls(ov: &PhaseTransitionOverride, seq: &mut usize) -> Vec<Decl> {
+    phase_override_entries(ov)
+        .into_iter()
+        .map(|(name, value)| {
+            *seq += 1;
+            Decl {
+                id: format!("etp-{seq}"),
+                name,
+                value,
+                span: Span::default(),
+            }
+        })
+        .collect()
+}
+
+fn phase_override_to_expr(ov: &PhaseTransitionOverride) -> Expr {
+    Expr::Map(phase_override_entries(ov))
+}
+
+/// `{ kind: "River", <values...> }`, the shape `build_node_transition_config` reads for `change`.
+/// The family stays a string: PascalCase words read as component references.
+fn change_transition_to_expr(ch: &ChangeTransition) -> Expr {
+    let mut entries = vec![("kind".to_string(), Expr::Str(ch.kind.clone()))];
+    for (k, v) in &ch.values {
+        if k != "kind" {
+            entries.push((k.clone(), crate::skin::json_value_to_expr(v)));
+        }
+    }
+    Expr::Map(entries)
+}
+
+/// A `Backplate` with every field its element schema declares. The id rides as the element name
+/// when it is a plain identifier, else as an explicit `id:` arg (`lower_backplate` reads both).
+/// Derived/in-memory fields (`width`, `height`, `bbox`, `pixels`) are not part of the syntax.
+fn backplate_to_element(bp: &BookBackplate, seq: &mut usize) -> ElementNode {
+    let mut args: Vec<(String, Expr)> = Vec::new();
+    let name = if is_valid_pc_ident(&bp.id) {
+        Some(bp.id.clone())
+    } else {
+        args.push(("id".to_string(), Expr::Str(bp.id.clone())));
+        None
+    };
+    if let Some(ref lbl) = bp.label {
+        args.push(("label".to_string(), Expr::Str(lbl.clone())));
+    }
+    if let Some(ref role) = bp.role {
+        args.push(("role".to_string(), Expr::Str(role.clone())));
+    }
+    if let Some(ref url) = bp.image_url {
+        args.push(("imageUrl".to_string(), Expr::Str(url.clone())));
+    }
+    if let Some(ref c) = bp.color {
+        args.push(("color".to_string(), Expr::HexColor(c.clone())));
+    }
+    args.push(("depth".to_string(), Expr::Number(bp.depth)));
+    args.push(("size".to_string(), Expr::Number(bp.size)));
+    let pair = |[a, b]: [f64; 2]| Expr::List(vec![Expr::Number(a), Expr::Number(b)]);
+    if let Some(p) = bp.parallax {
+        args.push(("parallax".to_string(), pair(p)));
+    }
+    if let Some(d) = bp.parallax_duration {
+        args.push(("parallaxDuration".to_string(), Expr::Number(d)));
+    }
+    if let Some(d) = bp.drift {
+        args.push(("drift".to_string(), pair(d)));
+    }
+    for key in ["sway", "pulse"] {
+        if let Some(v) = bp.unknown.get(key) {
+            args.push((key.to_string(), crate::skin::json_value_to_expr(v)));
+        }
+    }
+    if let Some(w) = bp.wrap {
+        args.push(("wrap".to_string(), Expr::Bool(w)));
+    }
+    if let Some(op) = bp.opacity {
+        args.push(("opacity".to_string(), Expr::Number(op)));
+    }
+    if let Some(v) = bp.visible {
+        args.push(("visible".to_string(), Expr::Bool(v)));
+    }
+    *seq += 1;
+    ElementNode {
+        id: format!("bp-{seq}"),
+        namespace: None,
+        tag: "Backplate".to_string(),
+        name,
+        extends: None,
+        args,
+        styles: Vec::new(),
+        overrides: Vec::new(),
+        children: Vec::new(),
+        doc: None,
+        span: Span::default(),
     }
 }
 

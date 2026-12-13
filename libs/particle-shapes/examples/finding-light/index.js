@@ -6,6 +6,7 @@ export { createEddyBook } from './eddy-book.js';
 export { createReflectionsBook } from './reflections-book.js';
 export { createEntitiesBook } from './entities-book.js';
 export { createSketchesBook } from './sketches-book.js';
+export { createHillsideGestures } from './hillside-gestures.js';
 export * as entities from './entities.js';
 export * as paintLayer from './paint-layer.js';
 
@@ -57,6 +58,14 @@ export const FINDING_LIGHT_EXAMPLES = [
     entry: './eddy-book.js',
     exportName: 'createEddyBook',
     scenes: ['River & Eddies', 'Upper Eddy, Near', 'Lower Eddy, Near'],
+  },
+  {
+    id: 'hillside-gestures',
+    title: 'Wind on the Hillside',
+    kind: 'js',
+    entry: './hillside-gestures.js',
+    exportName: 'createHillsideGestures',
+    scenes: ['breeze'],
   },
   {
     id: 'boat-and-waves',

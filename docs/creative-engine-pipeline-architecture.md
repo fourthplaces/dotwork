@@ -1,5 +1,7 @@
 # Architecture — Universal Creative Engine Exploration & Synthesis Seam
 
+The [Brushwork architecture and consolidation plan](brushwork-architecture.md) follows a selected candidate through editing, playback and export.
+
 > **Homework Doc:** [creative-engine-pipeline-homework.md](./creative-engine-pipeline-homework.md)
 > **Independent Audit:** Incorporates GPT Astra 6.3's repo seam audit (5 P0 findings + 2-verb reduction + 3-axis capability separation + native iOS Metal bundle unification).
 > **Architectural Walls Preserved:** Zero `.pc` grammar changes (Wall 1); `dotwork-runtime` stays pure zero-I/O/GPU (Wall 2); `paperclip` / `paperclip-html` / `paperclip-lsp` stay 100% `dotwork-*`-free (Wall 3); zero cross-designer imports (Wall 4); zero `src/` deep imports (Wall 5); `DotworkPlayer` stays zero-WebKit (Wall 15b); target-agnostic Studio & UI shell extended to exploration orchestration (Wall 20).
@@ -357,6 +359,7 @@ Every wave keeps `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Content
   - Deterministic mock single-stage & multi-stage test engines proving all core invariants (`N = 1, 3, 6`, 10 rolls with zero live workspace diff, slot-3 failure + single-slot retry, out-of-order generation fencing, `continue` revision upgrade without rug-pull, disconnect/reconnect snapshot restore, idempotent start & promote, stale-epoch promotion rejection).
 
 ### Wave 2 — Brushwork Vertical Slice Through the Seam (+ Native iOS Metal Bundle Parity)
+- Use the [Brushwork motion and paint acceptance scenes](./brushwork-motion-and-paint.md) to check how an artist's arrows guide particles through a labelled sketch.
 - Refactor Brushwork behind `BrushworkCreativeEngine` implementing `CreativeEngine`:
   - `doodle + motion arrows → interpret once → N independent illustrated studies → quick live brushwork-gpu preview` (no mandatory clarification gate).
   - Lazy `intent: "continue", fidelity: "full"` on a picked candidate: invokes semantic `host.vision.layerDecomposition` (actually consuming multi-layer outputs when available, degrading cleanly when only cutout or local ink-wash is available!), rigs depth/motion, emits immutable `r3` + opaque `CheckpointOffer`s (*"Keep illustration"*, *"Keep illustration & depth"*).

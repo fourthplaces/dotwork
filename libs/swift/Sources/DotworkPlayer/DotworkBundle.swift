@@ -139,6 +139,9 @@ public struct DotworkBundle: Sendable {
     /// Decoded portable-GPU pass graph & `ScriptArtifact` JS for `kind == .portableGpu` bundles.
     public let portableGpuSpec: DotworkPortableGpuBundleSpec?
     private let entries: [String: Data]
+    /// `baked.assets[key].chunk` for ZIP bundles, read once from `bundle.json` so canonical
+    /// content-hashed entries (`assets/<hex>.<ext>`) resolve by asset key without re-parsing.
+    private let assetChunks: [String: String]
 
     public var allAssetKeys: [String] {
         entries.keys.sorted()
@@ -152,7 +155,12 @@ public struct DotworkBundle: Sendable {
             }
             self.bundleJSON = manifest
             self.entries = files
-            self.posterData = files["poster.webp"] ?? files["poster.png"]
+            let baked = (try? JSONDecoder().decode(BakedEnvelope.self, from: manifest))?.baked
+            let chunks = (baked?.assets ?? [:]).compactMapValues(\.chunk)
+            self.assetChunks = chunks
+            self.posterData = baked?.poster.flatMap { chunks[$0] }.flatMap { files[$0] }
+                ?? files["poster.webp"]
+                ?? files["poster.png"]
             if let jsData = files["behavior.js"] {
                 self.behaviorJS = String(data: jsData, encoding: .utf8)
             } else {
@@ -171,6 +179,7 @@ public struct DotworkBundle: Sendable {
         } else {
             self.bundleJSON = data
             self.entries = [:]
+            self.assetChunks = [:]
             self.posterData = Self.extractInlinePoster(from: data)
             self.behaviorJS = nil
             self.brushworkRuntimeJS = nil
@@ -237,6 +246,20 @@ public struct DotworkBundle: Sendable {
 
     private struct BrushworkInterfaceEnvelope: Decodable {
         let interface: DotworkBrushworkInterface?
+    }
+
+    /// Only `baked.poster` and each `baked.assets[key].chunk` of a canonical Rust `PackedBundle` ZIP.
+    private struct BakedEnvelope: Decodable {
+        let baked: Baked?
+
+        struct Baked: Decodable {
+            let poster: String?
+            let assets: [String: Asset]?
+        }
+
+        struct Asset: Decodable {
+            let chunk: String?
+        }
     }
 
     private static func parseBundleManifest(
@@ -322,11 +345,13 @@ public struct DotworkBundle: Sendable {
         // Support both ZIP-chunked `book.json` (`bookPath`) and canonical `DotworkBundle` inline `skin.book`.
         let bookPath = header.brushwork?.bookPath ?? "book.json"
         var bookData = entries[bookPath] ?? entries["assets/\(bookPath)"]
+        var inlineSkin: [String: Any]?
         if bookData == nil,
            let root = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
            let skin = root["skin"] as? [String: Any],
            let inlineBook = skin["book"],
            JSONSerialization.isValidJSONObject(inlineBook) {
+            inlineSkin = skin
             bookData = try? JSONSerialization.data(withJSONObject: inlineBook)
         }
         let iface: DotworkBrushworkInterface?
@@ -338,10 +363,68 @@ public struct DotworkBundle: Sendable {
                 drivers: explicit.drivers,
                 entities: explicit.entities
             )
+        } else if let skin = inlineSkin, let book = skin["book"] as? [String: Any] {
+            iface = canonicalInterface(book: book, skin: skin, fallbackTitle: header.title)
         } else {
             iface = nil
         }
         return (.brushwork, bookData, iface, decodedPortableGpu)
+    }
+
+    /// Host interface for a canonical `bundle_for_book` bundle without a legacy top-level `interface`,
+    /// derived from the already parsed inline `skin.book` (cues/drivers from `book.interface`, else
+    /// `skin.document.interface`). Scene ids mirror the exporter: `name`, else `scene-<index>`.
+    /// Entities and forms are JSON objects, so their ids are sorted for a deterministic order.
+    private static func canonicalInterface(
+        book: [String: Any],
+        skin: [String: Any],
+        fallbackTitle: String?
+    ) -> DotworkBrushworkInterface {
+        func text(_ value: Any?) -> String? {
+            (value as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        }
+        let scenes = (book["scenes"] as? [[String: Any]] ?? []).enumerated().map { index, scene in
+            let id = text(scene["name"]) ?? "scene-\(index)"
+            return DotworkBrushworkSceneDescriptor(id: id, label: id, index: index)
+        }
+        let cast = book["entities"] as? [String: Any] ?? [:]
+        let entities = cast.keys.sorted().map { id in
+            let entity = cast[id] as? [String: Any] ?? [:]
+            let forms = (entity["forms"] as? [String: Any])?.keys.sorted() ?? []
+            return DotworkBrushworkEntityDescriptor(
+                id: id,
+                label: text(entity["label"]) ?? text(entity["name"]) ?? id,
+                forms: forms
+            )
+        }
+        let document = skin["document"] as? [String: Any]
+        let publicInterface = book["interface"] as? [String: Any] ?? document?["interface"] as? [String: Any] ?? [:]
+        let cues = (publicInterface["cues"] as? [[String: Any]] ?? []).compactMap { cue -> DotworkBrushworkCueDescriptor? in
+            guard let id = text(cue["id"]) else { return nil }
+            return DotworkBrushworkCueDescriptor(
+                id: id,
+                label: text(cue["label"]) ?? id,
+                scene: text(cue["scene"]),
+                manner: text(cue["manner"])
+            )
+        }
+        let drivers = (publicInterface["drivers"] as? [[String: Any]] ?? []).compactMap { driver -> DotworkBrushworkDriverDescriptor? in
+            guard let id = text(driver["id"]) else { return nil }
+            return DotworkBrushworkDriverDescriptor(
+                id: id,
+                label: text(driver["label"]) ?? id,
+                min: (driver["min"] as? NSNumber)?.doubleValue,
+                max: (driver["max"] as? NSNumber)?.doubleValue,
+                default: (driver["default"] as? NSNumber)?.doubleValue
+            )
+        }
+        return DotworkBrushworkInterface(
+            title: text(book["title"]) ?? text(book["name"]) ?? text(document?["name"]) ?? fallbackTitle,
+            scenes: scenes,
+            cues: cues,
+            drivers: drivers,
+            entities: entities
+        )
     }
 
     public init(url: URL) throws {
@@ -372,6 +455,9 @@ public struct DotworkBundle: Sendable {
         }
         if let prefixed = entries["assets/\(key)"] {
             return prefixed
+        }
+        if let chunk = assetChunks[key] {
+            return entries[chunk]
         }
         return nil
     }
