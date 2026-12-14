@@ -16,7 +16,7 @@ import {
   viewBrushworkInstances,
   viewBrushworkParams,
   type WasmBrushworkEngine,
-} from '@dotwork/render-host/brushwork-wasm';
+} from '@dotwork/particle-host/brushwork-wasm';
 import {
   PortableGpuWebGL2Runner,
   PortableGpuWebGPURunner,

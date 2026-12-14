@@ -6,6 +6,7 @@
 resolver = "2"
 members = [
     "dotwork-runtime",
+    "dotwork-brushwork",
     "dotwork-compiler",
     "dotwork-headless-render",
     "dotwork-wasm",
@@ -69,6 +70,7 @@ naga = { version = "24", features = ["wgsl-in", "msl-out", "glsl-out", "spv-out"
 bytemuck = { version = "1.21", features = ["derive"] }
 
 dotwork-runtime = { path = "dotwork-runtime", default-features = false }
+dotwork-brushwork = { path = "dotwork-brushwork" }
 dotwork-designer-core = { path = "dotwork-designer-core" }
 dotwork-compiler = { path = "dotwork-compiler" }
 dotwork-headless-render = { path = "dotwork-headless-render", default-features = false }

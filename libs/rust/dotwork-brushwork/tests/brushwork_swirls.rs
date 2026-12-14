@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use dotwork_runtime::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES};
+use dotwork_brushwork::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES};
 use serde_json::{json, Value};
 
 const TOL: f32 = 1e-3;

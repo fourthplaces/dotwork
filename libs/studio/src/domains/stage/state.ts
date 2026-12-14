@@ -1,6 +1,6 @@
+import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type {
   BoardCanvasItem,
-  BookDocument,
   Box,
   CompiledMountArtifact,
   InspectorSection,

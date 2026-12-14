@@ -12,7 +12,7 @@ import { build } from 'esbuild';
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..');
 const playerWasmPath = resolve(pkgRoot, '../render-host/wasm/pkg-player/player_wasm_bg.wasm');
-const brushworkWasmPath = resolve(pkgRoot, '../render-host/wasm/pkg-brushwork/brushwork_wasm_bg.wasm');
+const brushworkWasmPath = resolve(pkgRoot, '../particle-host/wasm/pkg-brushwork/brushwork_wasm_bg.wasm');
 
 const shared = {
   bundle: true,
@@ -26,6 +26,7 @@ const shared = {
     'react-dom',
     'react-dom/server',
     '@dotwork/particle-host',
+    '@dotwork/particle-host/*',
     '@dotwork/render-host',
     '@dotwork/render-host/*',
   ],

@@ -31,7 +31,7 @@ mod stream;
 mod stroke_motion;
 mod transition;
 
-use crate::eval::motion::Phase;
+use dotwork_runtime::eval::motion::Phase;
 use bones::SwingMotion;
 use fields::{
     apply_flows, apply_root_pin, sample_catmull_rom, FlowOp, MaterialProfile, ThreadSpec,

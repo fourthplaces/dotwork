@@ -449,6 +449,8 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
     createHost(): StageHost & SnapshotCapableHost {
       const stepper = createPortableGpuStepper(spec);
       let canvas: HTMLCanvasElement | null = null;
+      let ownedCanvas: HTMLCanvasElement | null = null;
+      let ownedContainer: HTMLElement | null = null;
       let ctx2d: CanvasRenderingContext2D | null = null;
       let glRunner: PortableGpuWebGL2RunnerHandle | null = null;
       const frameUniformScratch = new Float32Array(4);
@@ -716,15 +718,23 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
             mountCanvas(el);
           },
           attachSurfaceElement(_surfaceId, el) {
+            if (ownedCanvas && ownedContainer && ownedCanvas.parentElement === ownedContainer) {
+              ownedCanvas.remove();
+            }
+            ownedCanvas = null;
+            ownedContainer = null;
             if (!el) return;
             if (typeof HTMLCanvasElement !== 'undefined' && el instanceof HTMLCanvasElement) {
               mountCanvas(el);
             } else if (typeof document !== 'undefined') {
-              const c = document.createElement('canvas');
+              const doc = el.ownerDocument ?? document;
+              const c = doc.createElement('canvas');
               c.style.width = '100%';
               c.style.height = '100%';
               c.style.display = 'block';
               el.appendChild(c);
+              ownedCanvas = c;
+              ownedContainer = el;
               mountCanvas(c, el.clientWidth || 640, el.clientHeight || 420);
             }
           },
@@ -778,6 +788,11 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
           }
           glRunner?.dispose();
           glRunner = null;
+          if (ownedCanvas && ownedContainer && ownedCanvas.parentElement === ownedContainer) {
+            ownedCanvas.remove();
+          }
+          ownedCanvas = null;
+          ownedContainer = null;
           stepper.dispose();
           geometry.dispose();
           listeners.clear();

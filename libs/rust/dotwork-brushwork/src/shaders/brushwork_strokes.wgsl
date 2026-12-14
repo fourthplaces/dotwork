@@ -143,8 +143,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
 
-    // Gentle impasto ridge highlight along the stroke spine.
+    // Gentle impasto ridge highlight along the stroke spine + material-driven HDR luminance lift
+    // (`in.bend_seg.w` carries `glow_mul`: 0.50 is neutral 1x; >0.50 lifts emissive/loose strokes into rgba16float bloom).
     let ridge = (1.0 - clamp(abs(ny), 0.0, 1.0)) * 0.06 * in.bend_seg.z;
-    let rgb = clamp(in.color.rgb * (0.97 + ridge), vec3<f32>(0.0), vec3<f32>(1.0));
+    let glow_boost = 1.0 + max(in.bend_seg.w - 0.5, 0.0) * 0.72;
+    let rgb = clamp(in.color.rgb * (0.97 + ridge), vec3<f32>(0.0), vec3<f32>(1.0)) * glow_boost;
     return vec4<f32>(rgb * alpha, alpha);
 }

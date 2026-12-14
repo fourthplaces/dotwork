@@ -166,7 +166,7 @@ fn header_struct_fields(struct_name: &str) -> Vec<(String, String)> {
 
 #[test]
 fn brushwork_entity_range_layout_matches_c_header() {
-    use dotwork_runtime::brushwork::BrushworkEntityRange;
+    use dotwork_brushwork::brushwork::BrushworkEntityRange;
     use std::mem::{align_of, offset_of, size_of};
 
     // Header side: exactly three uint32_t fields, in this order.

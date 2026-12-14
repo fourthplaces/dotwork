@@ -1,4 +1,3 @@
-import { brushworkEnginePlugin } from '@dotwork/particle-host';
 import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type { DropSource, DropTarget, RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
 import type { SaveColorTokenRequest, SaveColorTokenResult } from '@dotwork/ui';
@@ -556,25 +555,27 @@ export function createPcActions(deps: PcActionsDeps) {
             !Array.isArray(compiled.payload)
               ? { ...(compiled.payload as Record<string, unknown>), pcPath: clean }
               : compiled.payload;
-          const book = compiled.payload as BookDocument;
           const cur = deps.getState();
+          const currentPlugin = currentTarget ? deps.getEnginePlugin?.(currentTarget) : undefined;
+          const described = currentPlugin?.describeCompiledPayload?.(compiled.payload, clean);
           if (
-            currentTarget === brushworkEnginePlugin.targetId &&
-            Array.isArray(book.scenes) &&
+            described?.document &&
             (selectActiveProject(cur) ?? deps.getProject()).id === projectId
           ) {
-            // The compiled page becomes the canonical base Book, and session-routed placement
-            // edits persist into this page only.
+            const doc = described.document as BookDocument;
+            const scenesCount = Array.isArray(doc.scenes) ? doc.scenes.length : 0;
             deps.dispatch({
               type: 'catalog/bookLoaded',
               projectId,
               branchId: selectActiveBranch(cur).id,
-              book,
-              sceneIndex: Math.max(0, Math.min(cur.stage.sceneIndex, book.scenes.length - 1)),
+              book: doc,
+              sceneIndex:
+                scenesCount > 0 ? Math.max(0, Math.min(cur.stage.sceneIndex, scenesCount - 1)) : 0,
+              ...(described.suggestedLook ? { suggestedLook: described.suggestedLook } : {}),
             });
             deps.dispatch({
               type: 'stage/holdTransformRouteSynced',
-              route: { projectId, path: clean },
+              route: described.routePath ? { projectId, path: described.routePath } : null,
             });
           }
           deps.getHost()?.send({ kind: 'applyPayload', payload: payloadWithPath });

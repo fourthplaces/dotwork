@@ -8,7 +8,7 @@ import type { DotworkSessionClient } from '../src/session/client.ts';
 import { createPcActions } from '../src/session/pcActions.ts';
 
 const PROJECT = { id: 'p1', title: 'P1', pcPath: 'old.pc' } as unknown as ProjectSummary;
-const bookFor = (path: string) => ({ scenes: [{ id: `scene-${path}`, holds: [] }] });
+const bookFor = (path: string) => ({ entities: {}, scenes: [{ id: `scene-${path}`, holds: [] }] });
 
 function setup(engineId: string) {
   let state: DotworkState = {
@@ -41,6 +41,7 @@ function setup(engineId: string) {
     getProject: () => PROJECT,
     getHost: () => null,
     getActiveEngineId: () => engineId,
+    getEnginePlugin: (id) => (id === brushworkEnginePlugin.targetId ? brushworkEnginePlugin : undefined),
     syncSnapshot: () => {},
     recordRecentEdit: () => {},
     clearDragAndFlush: () => {},

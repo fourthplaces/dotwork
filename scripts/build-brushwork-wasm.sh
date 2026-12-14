@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build `libs/rust/dotwork-brushwork-wasm` into the dedicated Brushwork WASM package:
 #
-#   libs/render-host/wasm/pkg-brushwork (`brushwork_wasm.js` + `brushwork_wasm_bg.wasm`)
+#   libs/particle-host/wasm/pkg-brushwork (`brushwork_wasm.js` + `brushwork_wasm_bg.wasm`)
 #                                        `WasmBrushworkEngine` ONLY over pure `dotwork-runtime`.
 #
 # Kept strictly separate from lean `pkg-player` (< 1 MB) so shader-only players never carry
@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE="$ROOT/libs/rust/dotwork-brushwork-wasm"
 LOCK="$ROOT/libs/rust/Cargo.lock"
-WASM_DIR="$ROOT/libs/render-host/wasm"
+WASM_DIR="$ROOT/libs/particle-host/wasm"
 OUT_NAME="brushwork_wasm"
 WASM_BINDGEN_VERSION="0.2.130"
 PROFILE="${DOTWORK_WASM_PROFILE:-release}"
@@ -91,4 +91,4 @@ if ! mv "$STAGE/next-pkg-brushwork" "$WASM_DIR/pkg-brushwork"; then
   [ -e "$STAGE/old-pkg-brushwork" ] && mv "$STAGE/old-pkg-brushwork" "$WASM_DIR/pkg-brushwork"
   die "couldn't move pkg-brushwork into place; the previous package is back."
 fi
-echo "build-brushwork-wasm: wrote libs/render-host/wasm/pkg-brushwork (${raw_bytes} bytes raw / ${gzip_bytes} bytes gzip)"
+echo "build-brushwork-wasm: wrote libs/particle-host/wasm/pkg-brushwork (${raw_bytes} bytes raw / ${gzip_bytes} bytes gzip)"

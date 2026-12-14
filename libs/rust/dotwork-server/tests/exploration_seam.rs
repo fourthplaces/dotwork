@@ -898,7 +898,7 @@ async fn wave2_brushwork_n_illustrations_lazy_slicing_locked_craft_and_metal_gpu
         );
         assert!(manifest.to_string().contains("metalMsl"));
         // Verify the embedded `skin.book` + `.dwpt` painting chunks load into the real Metal Brushwork runtime!
-        let rt_engine = dotwork_runtime::brushwork::BrushworkEngine::from_book_with_assets(
+        let rt_engine = dotwork_brushwork::brushwork::BrushworkEngine::from_book_with_assets(
             &manifest["skin"]["book"],
             |k| packed.assets.get(k).map(Vec::as_slice),
             32_768,
@@ -3020,7 +3020,7 @@ async fn demo_doodle_brushwork_pipeline_live() {
     archive.by_name("bundle.json").unwrap().read_to_string(&mut manifest_str).unwrap();
     let manifest: serde_json::Value = serde_json::from_str(&manifest_str).unwrap();
     let book_val = &manifest["skin"]["book"];
-    let rt = dotwork_runtime::brushwork::BrushworkEngine::from_book_value(book_val, 32_768).unwrap();
+    let rt = dotwork_brushwork::brushwork::BrushworkEngine::from_book_value(book_val, 32_768).unwrap();
     println!(
         "  BrushworkEngine verified: {} live brushstrokes, {} semantic entities ({:?}), look={}",
         rt.total_painting_dots(),
@@ -3941,7 +3941,7 @@ mod brushwork_peel_living_actors {
             for actor in ["tree_3", "character_4", "butterfly_5"] {
                 assert!(!swing_of(&skin_book, actor).is_empty(), "bundle book keeps rig for `{actor}`");
             }
-            let rt = dotwork_runtime::brushwork::BrushworkEngine::from_book_with_assets(
+            let rt = dotwork_brushwork::brushwork::BrushworkEngine::from_book_with_assets(
                 &skin_book,
                 |k| packed.assets.get(k).map(Vec::as_slice),
                 32_768,
@@ -4010,7 +4010,7 @@ mod brushwork_peel_living_actors {
 
     /// Instances each entity emitted in one frame of `scene` (fully arrived), by entity id.
     fn emitted_by_entity(
-        rt: &mut dotwork_runtime::brushwork::BrushworkEngine,
+        rt: &mut dotwork_brushwork::brushwork::BrushworkEngine,
         scene: &str,
         calm: bool,
     ) -> BTreeMap<String, u32> {
@@ -4029,7 +4029,7 @@ mod brushwork_peel_living_actors {
         out
     }
 
-    fn entity_width(rt: &dotwork_runtime::brushwork::BrushworkEngine, id: &str) -> f32 {
+    fn entity_width(rt: &dotwork_brushwork::brushwork::BrushworkEngine, id: &str) -> f32 {
         let idx = rt.entity_index_of(id).unwrap_or_else(|| panic!("entity `{id}`"));
         let b = rt
             .entity_bounds()
@@ -4147,7 +4147,7 @@ mod brushwork_peel_living_actors {
         assert_eq!(plane_repr(&out_book, &plane_ids), cand_planes, "re-exported planes match the candidate");
 
         let load = |book: &Value, packed: &dotwork_compiler::export::PackedBundle| {
-            dotwork_runtime::brushwork::BrushworkEngine::from_book_with_assets(
+            dotwork_brushwork::brushwork::BrushworkEngine::from_book_with_assets(
                 book,
                 |k| packed.assets.get(k).map(Vec::as_slice),
                 // Far above the sampled total, so no shared budget ever trims a plane.
@@ -4272,7 +4272,7 @@ mod brushwork_peel_living_actors {
         // parent's hold in both scenes, and loads into the native runtime.
         let (skin_book, packed) = bundle_packed(&host, &patch);
         assert_light_nested_under_parent(&skin_book, "mid_2", "light_3", "packed .dotwork skin book");
-        dotwork_runtime::brushwork::BrushworkEngine::from_book_with_assets(
+        dotwork_brushwork::brushwork::BrushworkEngine::from_book_with_assets(
             &skin_book,
             |k| packed.assets.get(k).map(Vec::as_slice),
             32_768,

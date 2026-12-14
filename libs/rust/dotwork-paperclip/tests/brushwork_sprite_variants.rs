@@ -71,7 +71,7 @@ fn pose(lowered: &LoweredBook, scene: usize, id: &str) -> Value {
 
 /// Raw instance bytes drawn for hold `id` after one runtime step at `time` in `scene`.
 fn rendered(lowered: &LoweredBook, scene: usize, id: &str, time: f64) -> Vec<u8> {
-    use dotwork_runtime::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES as S};
+    use dotwork_brushwork::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES as S};
     let json = book_json(lowered);
     let mut eng = BrushworkEngine::from_book_value(&json, 1 << 20).expect("runtime loads book");
     let last = lowered.book.scenes.len().saturating_sub(1).max(1);

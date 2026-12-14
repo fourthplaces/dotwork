@@ -391,7 +391,7 @@ fn layer_painting(cx: f64, brush: f64) -> Value {
 }
 
 /// Instances each entity id emitted in one frame of scene `to` (fully arrived).
-fn emitted(rt: &mut dotwork_runtime::brushwork::BrushworkEngine, to: usize, calm: bool) -> std::collections::BTreeMap<String, u32> {
+fn emitted(rt: &mut dotwork_brushwork::brushwork::BrushworkEngine, to: usize, calm: bool) -> std::collections::BTreeMap<String, u32> {
     let from = (to + 1) % rt.scene_names().len();
     let _ = rt.step_between(2.0, 1.0 / 60.0, 800.0, 600.0, from, to, 1.0, calm);
     rt.entity_ranges()
@@ -436,7 +436,7 @@ fn bound_backplates_export_nested_painted_planes_and_skip_missing_bindings() {
         }
     };
     let rust_widths = |b: &Value, packed: &PackedBundle| {
-        let mut rt = dotwork_runtime::brushwork::BrushworkEngine::from_book_with_assets(
+        let mut rt = dotwork_brushwork::brushwork::BrushworkEngine::from_book_with_assets(
             b,
             |k| packed.assets.get(k).map(Vec::as_slice),
             65_536,

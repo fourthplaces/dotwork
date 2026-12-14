@@ -8,7 +8,6 @@
     ".": "./src/index.ts",
     "./gpu": "./src/gpu/index.ts",
     "./player-wasm": "./src/playerWasm.ts",
-    "./brushwork-wasm": "./src/brushworkWasm.ts",
     "./engines/*": "./src/runtime/*-engine.ts"
   },
   "scripts": {

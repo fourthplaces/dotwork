@@ -258,3 +258,35 @@ test('wall 18d + wall 20c/20d prevent target arg leaks, hero-peel protocol leaks
   assert.match(run.output, /wall 20 .*brushwork_transforms\.rs/, run.output);
   assert.match(run.output, /wall 20 .*brushworkTransform\.ts/, run.output);
 });
+
+test('wall 20e + wall 3b enforce Studio Bring-Your-Own-View and Brushwork-free render-host', () => {
+  const run = check({
+    'libs/studio/src/DotworkStudio.tsx': 'const onCanvasMount = () => createMainStageHost({});\n',
+    'libs/studio/src/containers/Stage.tsx': 'export const Stage = (p: { onCanvasMount: () => void }) => p;\n',
+    'libs/studio/src/session/pcActions.ts': 'export const x = brushworkEnginePlugin.targetId;\n',
+    'libs/studio/src/session/wsSessionSync.ts': 'export const x = activeProj.engine === "particle";\n',
+    'libs/render-host/src/brushworkWasm.ts': 'export const x = "pkg-brushwork";\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 20 .*DotworkStudio\.tsx/, run.output);
+  assert.match(run.output, /wall 20 .*Stage\.tsx/, run.output);
+  assert.match(run.output, /wall 20 .*pcActions\.ts/, run.output);
+  assert.match(run.output, /wall 20 .*wsSessionSync\.ts/, run.output);
+  assert.match(run.output, /wall 3 .*render-host\/src\/brushworkWasm\.ts/, run.output);
+});
+
+test('wall 15e + wall 19b keep dotwork-runtime Brushwork-free, dotwork-brushwork pure, and stage-protocol BookDocument-free', () => {
+  const run = check({
+    'libs/rust/dotwork-runtime/Cargo.toml': '[dependencies]\ndotwork-brushwork.workspace = true\n',
+    'libs/rust/dotwork-runtime/src/lib.rs': 'pub mod brushwork;\n',
+    'libs/rust/dotwork-brushwork/src/bad.rs': 'use std::fs;\nuse wgpu::Device;\n',
+    'libs/rust/dotwork-wasm/Cargo.toml': '[dependencies]\ndotwork-brushwork.workspace = true\n',
+    'libs/stage-protocol/src/protocol.ts': 'export type BookDocument = { scenes: unknown[] };\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 15 .*dotwork-runtime\/Cargo\.toml/, run.output);
+  assert.match(run.output, /wall 15 .*dotwork-runtime\/src\/lib\.rs/, run.output);
+  assert.match(run.output, /wall 15 .*dotwork-brushwork\/src\/bad\.rs/, run.output);
+  assert.match(run.output, /wall 15 .*dotwork-wasm\/Cargo\.toml/, run.output);
+  assert.match(run.output, /wall 19 .*stage-protocol\/src\/protocol\.ts.*BookDocument/, run.output);
+});

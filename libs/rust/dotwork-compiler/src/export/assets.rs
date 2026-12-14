@@ -3,7 +3,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use dotwork_runtime::dwpt::{validate_dwpt, DWPT_MIME_TYPE};
+use dotwork_brushwork::dwpt::{validate_dwpt, DWPT_MIME_TYPE};
 use dotwork_runtime::schema::{BundleAsset, RuntimeClass, SpirvTarget, SPIRV_MIME_TYPE};
 use image::ImageFormat;
 

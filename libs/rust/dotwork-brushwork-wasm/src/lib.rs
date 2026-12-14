@@ -1,5 +1,5 @@
-//! Dedicated `wasm-bindgen` wrapper over [`dotwork_runtime::brushwork::BrushworkEngine`]
-//! (`libs/render-host/wasm/pkg-brushwork`).
+//! Dedicated `wasm-bindgen` wrapper over [`dotwork_brushwork::BrushworkEngine`]
+//! (`libs/particle-host/wasm/pkg-brushwork`).
 //!
 //! Kept strictly separate from lean `dotwork-wasm` (`pkg-player`, < 1 MB) so shader-only players
 //! never pay for Brushwork, while Brushwork web players and Studio get the full Rust simulation,
@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use dotwork_runtime::brushwork::{
+use dotwork_brushwork::brushwork::{
     BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES, BRUSHWORK_PARAMS_F32_COUNT,
 };
 use wasm_bindgen::prelude::*;

@@ -4,8 +4,8 @@ import {
   restoreEngineSnapshot,
 } from '@dotwork/code-runtime';
 import type { HtmlCssOutput } from '@dotwork/html-host';
+import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type {
-  BookDocument,
   EngineAiFixError,
   PersistedBoardSnapshot,
   RenderEngineRegistry,
@@ -556,14 +556,14 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                 });
                 if (nextHost) {
                   deps.setHost(nextHost);
-                  if (
+                  if (surfaceEl && nextHost.authoring?.attachSurfaceElement) {
+                    nextHost.authoring.attachSurfaceElement('main', surfaceEl);
+                  } else if (
                     reloadedPlugin.capabilities.surfaceKind === 'canvas' &&
                     canvasEl &&
                     nextHost.authoring?.attachCanvasElement
                   ) {
                     nextHost.authoring.attachCanvasElement('main', canvasEl);
-                  } else if (surfaceEl && nextHost.authoring?.attachSurfaceElement) {
-                    nextHost.authoring.attachSurfaceElement('main', surfaceEl);
                   } else if (canvasEl && nextHost.authoring?.attachSurfaceElement) {
                     nextHost.authoring.attachSurfaceElement('main', canvasEl);
                   }
@@ -696,40 +696,36 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         } else if (
           activeEntryPath &&
           payload.streaming !== true &&
-          activeProj.engine === 'particle'
+          (projCaps?.supportsNodeRects ||
+            activeProj.engine === 'custom' ||
+            Boolean(activeProj.targetId && deps.engineRegistry.get(activeProj.targetId)?.describeCompiledPayload))
         ) {
           const reqGen = ++htmlPatchGen;
           const expectedProjId = activeProj.id;
+          const activePlugin = activeProj.targetId
+            ? deps.engineRegistry.get(activeProj.targetId)
+            : undefined;
           void sessionClient
             .compilePcFile(activeEntryPath)
             .then((compiled) => {
-              const book = compiled?.payload as BookDocument | null | undefined;
+              if (!compiled || disposed || reqGen !== htmlPatchGen) return;
               const st = deps.getState();
-              if (
-                !disposed &&
-                reqGen === htmlPatchGen &&
-                st.workspace.openProjectId === expectedProjId &&
-                book &&
-                Array.isArray(book.scenes)
-              ) {
+              const described = activePlugin?.describeCompiledPayload?.(
+                compiled.payload,
+                activeEntryPath,
+              );
+              if (described?.document && st.workspace.openProjectId === expectedProjId) {
+                const doc = described.document as BookDocument;
+                const scenesCount = Array.isArray(doc.scenes) ? doc.scenes.length : 0;
                 deps.dispatch({
                   type: 'catalog/bookLoaded',
                   projectId: expectedProjId,
-                  book,
-                  sceneIndex: Math.max(0, Math.min(st.stage.sceneIndex, book.scenes.length - 1)),
+                  book: doc,
+                  sceneIndex:
+                    scenesCount > 0 ? Math.max(0, Math.min(st.stage.sceneIndex, scenesCount - 1)) : 0,
+                  ...(described.suggestedLook ? { suggestedLook: described.suggestedLook } : {}),
                 });
-              }
-            })
-            .catch(() => {});
-        } else if (
-          host &&
-          activeEntryPath &&
-          (projCaps?.supportsNodeRects || activeProj.engine === 'custom')
-        ) {
-          void sessionClient
-            .compilePcFile(activeEntryPath)
-            .then((compiled) => {
-              if (compiled && deps.getHost() === host) {
+              } else if (host && deps.getHost() === host) {
                 host.send({ kind: 'applyPayload', payload: compiled.payload });
               }
             })

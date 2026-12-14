@@ -58,3 +58,21 @@ export {
   STORYBOARD_TRANSITION_SECS,
   type StoryboardTimeline,
 } from './storyboard.ts';
+export {
+  BRUSHWORK_TRANSFORM_COMMAND,
+  holdTransformKey,
+  asBackplateSize,
+  findUniqueVisibleBackplate,
+  backplateChildIds,
+  asHoldTransform,
+  findBookHold,
+  mergeHoldTransform,
+  applyHoldTransformPreviews,
+  buildBrushworkTransformParams,
+  createHoldTransformCommitter,
+  type HoldTransform,
+  type TransformTarget,
+  type PendingHoldTransform,
+  type BrushworkTransformParams,
+  type HoldTransformCommit,
+} from './transforms.ts';

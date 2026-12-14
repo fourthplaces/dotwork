@@ -25,7 +25,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use dotwork_compiler::export::{PackedBundle, ReadLimits};
-use dotwork_runtime::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES as STRIDE};
+use dotwork_brushwork::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES as STRIDE};
 use dotwork_runtime::schema::RuntimeClass;
 use dotwork_server::ingest::image_to_brushwork_painting;
 use dotwork_server::{

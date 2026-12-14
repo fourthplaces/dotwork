@@ -1,6 +1,7 @@
 // Public TypeScript interfaces & engine dependency union for `<DotworkStudio />`.
 
-import type { BookDocument, PersistedBoardSnapshot, RenderEnginePlugin } from '@dotwork/stage-protocol';
+import type { BookDocument } from '@dotwork/particle-host/protocol';
+import type { PersistedBoardSnapshot, RenderEnginePlugin } from '@dotwork/stage-protocol';
 import type { CatalogEngineDeps } from '../domains/catalog/engine.ts';
 import type { ChannelEngineDeps } from '../domains/session/channelEngine.ts';
 import type { DesignerEngineDeps } from '../domains/designer/engine.ts';

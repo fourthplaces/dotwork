@@ -1405,12 +1405,11 @@ pub fn compile_portable_gpu_engine_dir(
     compile_portable_gpu_engine_files(&files)
 }
 
-/// Canonical single-source WGSL shaders for `dotwork/brushwork` 4-pass instanced brushstrokes.
-pub const BRUSHWORK_STROKES_WGSL: &str = include_str!("brushwork_strokes.wgsl");
-pub const BRUSHWORK_BLOOM_H_WGSL: &str = include_str!("brushwork_bloom_h.wgsl");
-pub const BRUSHWORK_BLOOM_V_WGSL: &str = include_str!("brushwork_bloom_v.wgsl");
-pub const BRUSHWORK_PRESENT_WGSL: &str = include_str!("brushwork_present.wgsl");
-pub const BRUSHWORK_MAX_INSTANCES: usize = 65_536;
+/// Canonical single-source WGSL shaders owned by `dotwork-brushwork` (re-exported for compiler callers).
+pub use dotwork_brushwork::shaders::{
+    BRUSHWORK_BLOOM_H_WGSL, BRUSHWORK_BLOOM_V_WGSL, BRUSHWORK_MAX_INSTANCES,
+    BRUSHWORK_PRESENT_WGSL, BRUSHWORK_STROKES_WGSL,
+};
 
 /// Compiles the canonical 4-pass Brushwork WGSL pipeline (`brushwork-strokes` -> `brushwork-bloom-h`
 /// -> `brushwork-bloom-v` -> `brushwork-present`) through Naga into Apple Metal (MSL 2.4), WebGPU

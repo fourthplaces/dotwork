@@ -292,7 +292,8 @@ for (const f of all) {
   // Paperclip nested `Backplate` and nested entity hold AST hierarchy.
   if (
     (f.rel.startsWith('libs/rust/dotwork-server/src/') ||
-      f.rel.startsWith('libs/studio/src/')) &&
+      f.rel.startsWith('libs/studio/src/') ||
+      f.rel.startsWith('libs/particle-host/src/')) &&
     !f.rel.includes('/test/')
   ) {
     const editGroupLeak = f.code.match(/\b(?:carry_edit_groups|hold_group_edits|backplateGroupSiblings|previewHoldGroup|tag_attached_light_edit_groups)\b/);
@@ -301,6 +302,35 @@ for (const f of all) {
         20,
         f,
         `re-introduced retired shadow editGroup helper (${editGroupLeak[0]}); use native Paperclip AST nesting`,
+      );
+    }
+  }
+  // Wall 20e: Studio uses universal Bring-Your-Own-View (`onSurfaceMount` + `engineRegistry.createHost`)
+  // — never re-introduce Studio-owned root `<canvas>` (`onCanvasMount`) or hardcoded root host factories.
+  if (
+    f.rel === 'libs/studio/src/DotworkStudio.tsx' ||
+    f.rel === 'libs/studio/src/containers/Stage.tsx' ||
+    f.rel === 'libs/studio/src/containers/App.tsx'
+  ) {
+    const byovLeak = f.code.match(/\b(?:onCanvasMount|createMainStageHost|createSkinStageHost)\b/);
+    if (byovLeak) {
+      fail(
+        20,
+        f,
+        `Studio root stage bypasses Bring-Your-Own-View (${byovLeak[0]}); mount all engines via onSurfaceMount + engineRegistry.createHost`,
+      );
+    }
+  }
+  if (
+    f.rel === 'libs/studio/src/session/pcActions.ts' ||
+    f.rel === 'libs/studio/src/session/wsSessionSync.ts'
+  ) {
+    const pluginHardcode = f.code.match(/\bbrushworkEnginePlugin\b|\.engine\s*===\s*['"]particle['"]/);
+    if (pluginHardcode) {
+      fail(
+        20,
+        f,
+        `Studio session sync hardcodes Brushwork (${pluginHardcode[0]}); resolve plugins dynamically via engineRegistry + describeCompiledPayload`,
       );
     }
   }
@@ -349,29 +379,57 @@ for (const f of all) {
   // and libs/rust/dotwork-wasm must never depend on dotwork-player-ffi (uses dotwork-runtime directly).
   if (f.rel.startsWith('libs/rust/dotwork-runtime/')) {
     if (f.rel.endsWith('Cargo.toml')) {
-      for (const bad of ['dotwork-studio', 'dotwork-compiler', 'dotwork-headless-render', 'naga', 'zip', 'image', 'wgpu', 'winit', 'tokio', 'reqwest']) {
+      for (const bad of ['dotwork-brushwork', 'dotwork-studio', 'dotwork-compiler', 'dotwork-headless-render', 'naga', 'zip', 'image', 'wgpu', 'winit', 'tokio', 'reqwest']) {
         if (new RegExp(`^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])`, 'm').test(f.text)) {
-          fail(15, f, `dotwork-runtime Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
+          fail(15, f, `dotwork-runtime Cargo.toml depends on ${bad} (must stay pure zero-I/O & Brushwork-free)`);
         }
       }
     } else if (f.rel.startsWith('libs/rust/dotwork-runtime/src/') && f.rel.endsWith('.rs')) {
+      if (f.rel.includes('/brushwork') || f.rel.endsWith('/dwpt.rs')) {
+        fail(15, f, 'Brushwork/DWPT modules belong in peer crate dotwork-brushwork, never inside dotwork-runtime');
+      }
       for (const [label, re] of [
         ['std::fs', /\bstd::(?:fs\b|\{[^}]*\bfs\b)/],
         ['std::net', /\bstd::(?:net\b|\{[^}]*\bnet\b)/],
         ['std::process', /\bstd::(?:process\b|\{[^}]*\bprocess\b)/],
+        ['dotwork_brushwork', /\bdotwork_brushwork\b/],
+        ['pub mod brushwork/dwpt', /\bpub\s+mod\s+(?:brushwork|dwpt)\b/],
         ['dotwork_studio', /\bdotwork_studio\b/],
         ['dotwork_compiler', /\bdotwork_compiler\b/],
         ['dotwork_headless_render', /\bdotwork_headless_render\b/],
         ['naga', /\bnaga(?:::|\b\s*;)/],
         ['wgpu', /\bwgpu(?:::|\b\s*;)/],
       ]) {
-        if (re.test(f.code)) fail(15, f, `dotwork-runtime/src uses ${label} (must stay pure zero-I/O)`);
+        if (re.test(f.code)) fail(15, f, `dotwork-runtime/src uses ${label} (must stay pure zero-I/O & Brushwork-free)`);
+      }
+    }
+  }
+  // Wall 15e (Pure Peer Brushwork Crate): libs/rust/dotwork-brushwork stays pure zero-I/O / zero-GPU.
+  if (f.rel.startsWith('libs/rust/dotwork-brushwork/')) {
+    if (f.rel.endsWith('Cargo.toml')) {
+      for (const bad of ['dotwork-server', 'dotwork-compiler', 'dotwork-headless-render', 'dotwork-player-ffi', 'paperclip', 'naga', 'zip', 'image', 'wgpu', 'winit', 'tokio', 'reqwest']) {
+        if (new RegExp(`^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])`, 'm').test(f.text)) {
+          fail(15, f, `dotwork-brushwork Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
+        }
+      }
+    } else if (f.rel.startsWith('libs/rust/dotwork-brushwork/src/') && f.rel.endsWith('.rs')) {
+      for (const [label, re] of [
+        ['std::fs', /\bstd::(?:fs\b|\{[^}]*\bfs\b)/],
+        ['std::net', /\bstd::(?:net\b|\{[^}]*\bnet\b)/],
+        ['std::process', /\bstd::(?:process\b|\{[^}]*\bprocess\b)/],
+        ['naga', /\bnaga(?:::|\b\s*;)/],
+        ['wgpu', /\bwgpu(?:::|\b\s*;)/],
+      ]) {
+        if (re.test(f.code)) fail(15, f, `dotwork-brushwork/src uses ${label} (must stay pure zero-I/O)`);
       }
     }
   }
   if (f.rel === 'libs/rust/dotwork-wasm/Cargo.toml') {
     if (/^\s*dotwork-player-ffi\b/m.test(f.text)) {
       fail(15, f, 'dotwork-wasm depends on dotwork-player-ffi (must depend on dotwork-runtime directly)');
+    }
+    if (/^\s*dotwork-brushwork\b/m.test(f.text)) {
+      fail(15, f, 'dotwork-wasm depends on dotwork-brushwork (Brushwork WASM stays isolated in dotwork-brushwork-wasm)');
     }
     if (/^\s*dotwork-designer-core\b/m.test(f.text)) {
       fail(15, f, 'dotwork-wasm depends on dotwork-designer-core (designer WASM must stay separate in dotwork-designer-wasm)');
@@ -597,15 +655,21 @@ for (const f of all) {
       if (re.test(f.code)) fail(18, f, `html-host references ${label} (must remain target-agnostic)`);
     }
   }
-  // Wall 19: libs/stage-protocol stays target-agnostic (no HTML/CSS IR types) and libs/html-host
+  // Wall 19: libs/stage-protocol stays target-agnostic (no HTML/CSS IR or Brushwork Book types) and libs/html-host
   // stays zero-React / zero-Studio / zero cross-host imports.
   if (f.rel.startsWith('libs/stage-protocol/src/') && f.rel.endsWith('.ts')) {
     for (const [label, re] of [
       ['HtmlCssOutput', /\bHtmlCssOutput\b/],
       ['HtmlPatch', /\bHtmlPatch\b/],
       ['HtmlNode', /\bHtmlNode\b/],
+      ['BookDocument', /\bBookDocument\b/],
+      ['BookScene', /\bBookScene\b/],
+      ['BookHold', /\bBookHold\b/],
+      ['BookBackplate', /\bBookBackplate\b/],
+      ['BookCue', /\bBookCue\b/],
+      ['BookDriverSpec', /\bBookDriverSpec\b/],
     ]) {
-      if (re.test(f.code)) fail(19, f, `stage-protocol leaks target-specific type ${label} (belongs in @dotwork/html-host)`);
+      if (re.test(f.code)) fail(19, f, `stage-protocol leaks target-specific type ${label} (belongs in its engine package)`);
     }
   }
   if (f.rel.startsWith('libs/html-host/src/')) {
@@ -689,6 +753,13 @@ for (const f of all) {
       ) {
         fail(3, f, `render-host imports ${imp.spec} (must depend only on @dotwork/stage-protocol)`);
       }
+    }
+    if (
+      f.pkgRoot === 'libs/render-host' &&
+      (/\bpkg-brushwork\b|\bbrushworkWasm\b|@dotwork\/render-host\/brushwork-wasm/.test(f.code) ||
+        f.rel.includes('brushwork'))
+    ) {
+      fail(3, f, `render-host contains Brushwork runtime/WASM (${f.rel}); Brushwork belongs exclusively in @dotwork/particle-host`);
     }
   } else if (f.pkgRoot !== 'libs/particle-shapes') {
     for (const imp of f.imports) {

@@ -249,7 +249,7 @@ fn instance_names_are_scene_local_and_repeat_to_continue_an_actor() {
 
 /// Colours drawn by `id` after the runtime steps to `scene` of the compiled book.
 fn rendered_rgb(lowered: &LoweredBook, scene: usize, id: &str) -> std::collections::BTreeSet<[u8; 3]> {
-    use dotwork_runtime::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES as S};
+    use dotwork_brushwork::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES as S};
     let json: Value = serde_json::from_str(&lowered.book.to_json()).unwrap();
     let mut eng = BrushworkEngine::from_book_value(&json, 1 << 20).expect("runtime loads voyage");
     // The storyboard runs 0..1 across the book: scene `i` of `n` sits at `i / (n - 1)`.

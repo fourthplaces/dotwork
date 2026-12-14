@@ -5,9 +5,7 @@
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-pub mod brushwork;
 pub mod core;
-pub mod dwpt;
 pub mod eval;
 pub mod player;
 pub mod schema;

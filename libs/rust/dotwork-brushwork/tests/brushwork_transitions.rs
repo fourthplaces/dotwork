@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use dotwork_runtime::brushwork::{BrushworkEngine, TransitionMode, BRUSHWORK_INSTANCE_STRIDE_BYTES};
+use dotwork_brushwork::brushwork::{BrushworkEngine, TransitionMode, BRUSHWORK_INSTANCE_STRIDE_BYTES};
 use serde_json::{json, Value};
 
 const W: f64 = 960.0;
@@ -240,7 +240,7 @@ fn routes_ignore_the_scene_clock() {
 
 #[test]
 fn swirl_moves_neighbouring_points_continuously() {
-    use dotwork_runtime::brushwork::TransitionSettings;
+    use dotwork_brushwork::brushwork::TransitionSettings;
     let tr = TransitionSettings::new(TransitionMode::Swirl, 2.0, 0.0, 17);
     let step = 1e-3_f32;
     for s in [-0.8_f32, -0.3, 0.4, 0.9] {
@@ -313,7 +313,7 @@ fn replay_and_mode_changes_never_draw_stale_stretched_trails() {
 
 // ---- The six fluid winds (web `change.js` `apartWays`) ----
 
-use dotwork_runtime::brushwork::{TransitionSettings, WindField};
+use dotwork_brushwork::brushwork::{TransitionSettings, WindField};
 
 fn field(mode: &str, strength: f64, seed: u32) -> (TransitionSettings, WindField) {
     let tr = TransitionSettings::parse(mode, strength, 0.0, seed).expect("mode parses");

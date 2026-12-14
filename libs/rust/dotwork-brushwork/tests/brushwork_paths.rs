@@ -9,7 +9,7 @@
 use std::f32::consts::TAU;
 
 use allocation_counter::measure;
-use dotwork_runtime::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES};
+use dotwork_brushwork::brushwork::{BrushworkEngine, BRUSHWORK_INSTANCE_STRIDE_BYTES};
 use serde_json::{json, Value};
 
 const UNIT: f32 = 960.0;

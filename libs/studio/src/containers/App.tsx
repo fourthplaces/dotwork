@@ -120,8 +120,7 @@ function HistoryTopBannerHost(props: {
 export function App(props: {
   getState?: () => DotworkState;
   hideChat?: boolean;
-  onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
-  onSurfaceMount?: (el: HTMLElement | null) => void;
+  onSurfaceMount: (el: HTMLElement | null) => void;
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
   onBackHome?: () => void;
   hideHome?: boolean;
@@ -308,7 +307,6 @@ export function App(props: {
           }
           stage={
             <Stage
-              onCanvasMount={props.onCanvasMount}
               onSurfaceMount={props.onSurfaceMount}
               onBoardCanvasElement={props.onBoardCanvasElement}
               onCaptureFilmstrip={props.onCaptureFilmstrip}

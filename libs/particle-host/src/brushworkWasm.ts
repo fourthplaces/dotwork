@@ -1,6 +1,6 @@
-// Dedicated Brushwork WASM entry (`@dotwork/render-host/brushwork-wasm`):
+// Dedicated Brushwork WASM entry (`@dotwork/particle-host/brushwork-wasm`):
 // Loads `wasm/pkg-brushwork/brushwork_wasm.js` (`WasmBrushworkEngine` ONLY over pure
-// `dotwork-runtime`). Kept strictly separate from lean `pkg-player` (< 1 MB).
+// `dotwork-runtime`). Kept strictly separate from lean `@dotwork/render-host/player-wasm` (< 1 MB).
 
 import initBrushworkWasm, {
   initSync,

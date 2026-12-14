@@ -6,7 +6,6 @@ import {
   createStageGeometryChannel,
   evaluateDropCompatibility,
   type AuthoringHost,
-  type BookDocument,
   type Box,
   type CanvasToolCommitPlan,
   type CanvasToolGesture,
@@ -30,6 +29,7 @@ import {
   type StageInteractionHost,
   type SurfaceId,
 } from '@dotwork/stage-protocol';
+import type { BookDocument } from './bookTypes.ts';
 import { createMainStageHost, type MainStageHostOptions } from './mainHost.ts';
 import { particleInspectorAdapter } from './inspector.ts';
 

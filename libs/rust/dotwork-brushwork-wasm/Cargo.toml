@@ -1,6 +1,6 @@
 [package]
 name = "dotwork-brushwork-wasm"
-description = "Dedicated WASM bindings over dotwork-runtime's BrushworkEngine (`pkg-brushwork`, kept strictly separate from lean `pkg-player`)."
+description = "Dedicated WASM bindings over dotwork-brushwork's BrushworkEngine (`pkg-brushwork`, kept strictly separate from lean `pkg-player`)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-dotwork-runtime = { workspace = true, default-features = false }
+dotwork-brushwork.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.130"

@@ -206,8 +206,7 @@ function StageZoomControls() {
 }
 
 export function Stage(props: {
-  onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
-  onSurfaceMount?: (el: HTMLElement | null) => void;
+  onSurfaceMount: (el: HTMLElement | null) => void;
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
@@ -1031,28 +1030,20 @@ export function Stage(props: {
       onDoubleTapZoomFit={previewMode ? undefined : handleStageDoubleTapZoomFit}
       onBackgroundClick={previewMode ? undefined : handleStageBackgroundClick}
       renderLayer={
-        isSurfaceEngine && props.onSurfaceMount ? (
-          <div
-            key={canvasEngineKey}
-            ref={props.onSurfaceMount}
-            className="dw-html-stage-surface"
-            data-testid="studio-surface-mount"
-            style={{
-              width: '100%',
-              height: '100%',
-              boxSizing: 'border-box',
-              paddingBottom: props.historyCommentContext ? '96px' : undefined,
-              overflow: 'visible',
-              display: canvases.length > 0 ? 'none' : 'block',
-            }}
-          />
-        ) : (
-          <canvas
-            key={canvasEngineKey}
-            ref={props.onCanvasMount}
-            style={canvases.length > 0 ? { display: 'none' } : undefined}
-          />
-        )
+        <div
+          key={canvasEngineKey}
+          ref={props.onSurfaceMount}
+          className={isSurfaceEngine ? 'dw-html-stage-surface' : 'dw-engine-stage-surface'}
+          data-testid="studio-surface-mount"
+          style={{
+            width: '100%',
+            height: '100%',
+            boxSizing: 'border-box',
+            paddingBottom: isSurfaceEngine && props.historyCommentContext ? '96px' : undefined,
+            overflow: isSurfaceEngine ? 'visible' : 'hidden',
+            display: canvases.length > 0 ? 'none' : 'block',
+          }}
+        />
       }
       renderBoard={
         canvases.length > 0

@@ -43,7 +43,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use dotwork_runtime::dwpt::{
+use dotwork_brushwork::dwpt::{
     dwpt_ref_asset, encode_painting_json_to_dwpt, make_dwpt_ref, DWPT_MIME_TYPE,
 };
 use dotwork_runtime::schema::{

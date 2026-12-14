@@ -49,12 +49,11 @@ import {
   htmlEnginePlugin,
   type HtmlCssOutput,
 } from '@dotwork/html-host';
-import { brushworkEnginePlugin } from '@dotwork/particle-host';
+import { brushworkEnginePlugin, type BookDocument } from '@dotwork/particle-host';
 import {
   classifyDropSourceKind,
   createSignalBus,
   RenderEngineRegistry,
-  type BookDocument,
   type ComponentPreviewProvider,
   type DropSource,
   type PersistedBoardSnapshot,
@@ -85,6 +84,7 @@ import {
   createTargetProject,
   type StudioProject,
 } from './app/projectFactories.ts';
+import { isDomSurfaceProject } from './session/peerSelection.ts';
 import {
   applyPatchToHost,
   buildStudioFocus,
@@ -452,8 +452,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const previewProviderRef = useRef(previewProvider);
     previewProviderRef.current = previewProvider;
     const machineRef = useRef<StudioMachine | null>(null);
-    const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const surfaceRef = useRef<HTMLElement | null>(null);
+    const resolveSurfaceCanvas = useCallback(
+      (activeId?: string | null): HTMLCanvasElement | null =>
+        (activeId ? boardElsRef.current.get(activeId) : null) ??
+        boardElsRef.current.values().next().value ??
+        (surfaceRef.current?.querySelector('canvas') as HTMLCanvasElement | null) ??
+        null,
+      [],
+    );
     const boardElsRef = useRef(new Map<string, HTMLCanvasElement>());
     const resizeObsRef = useRef<ResizeObserver | null>(null);
     const hostWaitersRef = useRef(new Set<(host: StageHost) => void>());
@@ -606,7 +613,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           recentEditsRef,
           localCursorRef,
           boardElsRef,
-          canvasRef,
+          surfaceRef,
           hostRef,
           hostWaitersRef,
           schedulePresenceSyncRef,
@@ -676,7 +683,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         hostRef.current?.dispose();
         hostRef.current = null;
         surfaceRef.current = null;
-        canvasRef.current = null;
       };
     }, [machine]);
 
@@ -824,15 +830,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           for (const cb of [...hostWaitersRef.current]) cb(nextHost);
         },
         getSurfaceElement: () => surfaceRef.current,
-        findActiveCanvas: () => {
-          const activeId = machine.getState().stage.activeCanvasId;
-          return (
-            (activeId ? boardElsRef.current.get(activeId) : null) ??
-            boardElsRef.current.values().next().value ??
-            canvasRef.current ??
-            null
-          );
-        },
+        findActiveCanvas: () => resolveSurfaceCanvas(machine.getState().stage.activeCanvasId),
         engineRegistry,
         signalBus,
         compiledOutputCache: compiledOutputCacheRef.current,
@@ -1005,11 +1003,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       ref,
       () => ({
         capturePreviewPng(): string | null {
-          const activeId = machine.getState().stage.activeCanvasId;
-          const candidate =
-            (activeId ? boardElsRef.current.get(activeId) : null) ??
-            boardElsRef.current.values().next().value ??
-            canvasRef.current;
+          const candidate = resolveSurfaceCanvas(machine.getState().stage.activeCanvasId);
           if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
           try {
             return candidate.toDataURL('image/png');
@@ -1020,11 +1014,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         async capturePreviewPngAsync(): Promise<string | null> {
           const captured = await hostRef.current?.captureFrame?.({ format: 'png' }).catch(() => null);
           if (captured?.dataUrl) return captured.dataUrl;
-          const activeId = machine.getState().stage.activeCanvasId;
-          const candidate =
-            (activeId ? boardElsRef.current.get(activeId) : null) ??
-            boardElsRef.current.values().next().value ??
-            canvasRef.current;
+          const candidate = resolveSurfaceCanvas(machine.getState().stage.activeCanvasId);
           if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
           return captureCanvasPngAsync(candidate);
         },
@@ -1112,9 +1102,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       ],
     );
 
-    const onCanvasMount = useCallback(
-      (canvas: HTMLCanvasElement | null) => {
-        if (canvas === canvasRef.current) return;
+    const onSurfaceMount = useCallback(
+      (el: HTMLElement | null) => {
+        if (el === surfaceRef.current && (el === null || hostRef.current !== null)) return;
         resizeObsRef.current?.disconnect();
         resizeObsRef.current = null;
         if (hostRef.current) {
@@ -1122,15 +1112,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           hostRef.current = null;
           dispatchShell({ type: 'setActiveHost', host: null });
         }
-        canvasRef.current = canvas;
-        if (!canvas) return;
+        surfaceRef.current = el;
+        if (!el) return;
 
         const state = machine.getState();
         const activeProject = selectActiveProject(state) ?? projectRef.current;
         const resolvedTargetId =
           activeProject.engine === 'render-module' && activeProject.renderModuleId
             ? 'dotwork/skin'
-            : activeProject.targetId ?? 'dotwork/brushwork';
+            : activeProject.targetId ??
+              (isDomSurfaceProject(activeProject) ? 'html' : 'dotwork/brushwork');
         const registeredPlugin = engineRegistry.get(resolvedTargetId);
         const created = engineRegistry.createHost(resolvedTargetId, {
           signals: signalBus,
@@ -1141,22 +1132,33 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (!created) return;
 
         hostRef.current = created;
-        if (created.authoring?.attachCanvasElement) {
-          created.authoring.attachCanvasElement('main', canvas);
-        } else {
-          created.authoring?.attachSurfaceElement?.('main', canvas);
-        }
+        dispatchShell({ type: 'setActiveHost', host: created });
+        created.authoring?.attachSurfaceElement?.('main', el);
         if (pendingEngineSnapshotRef.current.has(resolvedTargetId)) {
           const savedSnap = pendingEngineSnapshotRef.current.get(resolvedTargetId);
           pendingEngineSnapshotRef.current.delete(resolvedTargetId);
           restoreEngineSnapshot(created, savedSnap);
         }
+        for (const cb of [...hostWaitersRef.current]) cb(created);
+
+        // Hydrate initial compiled `.pc` payload uniformly for any registered engine host
+        const targetCaps = registeredPlugin?.capabilities;
         const initialPcPath = state.session.activePcPath ?? activeProject.pcPath ?? null;
         if (sessionClient && initialPcPath) {
           void sessionClient
             .compilePcFile(initialPcPath)
             .then((compiled) => {
               if (!compiled || hostRef.current !== created) return;
+              if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
+                created.send({
+                  kind: 'updateMountedArtifacts',
+                  artifacts: compiled.mountedArtifacts,
+                });
+                machine.dispatch({
+                  type: 'stage/mountedArtifactsSynced',
+                  artifacts: compiled.mountedArtifacts,
+                });
+              }
               const described = registeredPlugin?.describeCompiledPayload?.(
                 compiled.payload,
                 initialPcPath,
@@ -1178,129 +1180,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                     : null,
                 });
               }
+              if (targetCaps?.surfaceKind === 'dom') {
+                machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
+              }
               created.send({ kind: 'applyPayload', payload: compiled.payload });
               if (Array.isArray(compiled.diagnostics)) {
                 machine.dispatch({
                   type: 'stage/pcDiagnosticsSynced',
                   diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
                 });
-              }
-            })
-            .catch(() => {});
-        }
-        dispatchShell({ type: 'setActiveHost', host: hostRef.current });
-
-        for (const cb of [...hostWaitersRef.current]) cb(hostRef.current);
-
-        const measureTarget = canvas.closest('.dw-stage-shell') ?? canvas;
-        const viewportTarget = canvas.closest('.dw-studio-viewport') ?? measureTarget;
-        const measure = () => {
-          const r = measureTarget.getBoundingClientRect();
-          const vp = viewportTarget.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            machine.dispatch({
-              type: 'ui/canvasResized',
-              size: { width: r.width, height: r.height },
-              viewportWidth: vp.width > 0 ? vp.width : r.width,
-            });
-          }
-        };
-        resizeObsRef.current = new ResizeObserver(measure);
-        resizeObsRef.current.observe(measureTarget);
-        if (viewportTarget !== measureTarget) {
-          resizeObsRef.current.observe(viewportTarget);
-        }
-        measure();
-      },
-      [machine, engineRegistry, signalBus, sessionClient, requestEngineAiFix],
-    );
-
-    const onSurfaceMount = useCallback(
-      (el: HTMLElement | null) => {
-        if (el === surfaceRef.current && (el === null || hostRef.current !== null)) return;
-        resizeObsRef.current?.disconnect();
-        resizeObsRef.current = null;
-        if (hostRef.current) {
-          hostRef.current.dispose();
-          hostRef.current = null;
-          dispatchShell({ type: 'setActiveHost', host: null });
-        }
-        surfaceRef.current = el;
-        if (!el) return;
-
-        const state = machine.getState();
-        const activeProject = selectActiveProject(state) ?? projectRef.current;
-        const targetId = activeProject.targetId ?? 'html';
-        const registeredPlugin = engineRegistry.get(targetId);
-        const created = engineRegistry.createHost(targetId, {
-          signals: signalBus,
-          onRequestAiFix: requestEngineAiFix,
-          moduleId: activeProject.renderModuleId,
-          initialSnapshot: state.stage.renderBoardsByProject[activeProject.id] ?? null,
-        });
-        if (!created) return;
-
-        hostRef.current = created;
-        dispatchShell({ type: 'setActiveHost', host: created });
-        created.authoring?.attachSurfaceElement?.('main', el);
-        if (pendingEngineSnapshotRef.current.has(targetId)) {
-          const savedSnap = pendingEngineSnapshotRef.current.get(targetId);
-          pendingEngineSnapshotRef.current.delete(targetId);
-          restoreEngineSnapshot(created, savedSnap);
-        }
-        for (const cb of [...hostWaitersRef.current]) cb(created);
-
-        // Hydrate initial compiled `.pc` payload for any plugin surface host that accepts compiled `.pc` trees
-        const targetCaps = registeredPlugin?.capabilities;
-        const initialPcPath = state.session.activePcPath ?? activeProject.pcPath;
-        if (
-          sessionClient &&
-          initialPcPath &&
-          (targetCaps?.surfaceKind === 'dom' || targetCaps?.supportsNodeRects)
-        ) {
-          void sessionClient
-            .compilePcFile(initialPcPath)
-            .then((compiled) => {
-              if (compiled && hostRef.current === created) {
-                if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
-                  created.send({
-                    kind: 'updateMountedArtifacts',
-                    artifacts: compiled.mountedArtifacts,
-                  });
-                  machine.dispatch({
-                    type: 'stage/mountedArtifactsSynced',
-                    artifacts: compiled.mountedArtifacts,
-                  });
-                }
-                const described = registeredPlugin?.describeCompiledPayload?.(
-                  compiled.payload,
-                  initialPcPath,
-                );
-                if (described?.document) {
-                  const branch = selectActiveBranch(machine.getState());
-                  machine.dispatch({
-                    type: 'catalog/bookLoaded',
-                    projectId: activeProject.id,
-                    branchId: branch.id,
-                    book: described.document as BookDocument,
-                    sceneIndex: activeProject.sceneIndex ?? 0,
-                    suggestedLook: described.suggestedLook || activeProject.defaultLook || 'brushed',
-                  });
-                  machine.dispatch({
-                    type: 'stage/holdTransformRouteSynced',
-                    route: described.routePath
-                      ? { projectId: activeProject.id, path: described.routePath }
-                      : null,
-                  });
-                }
-                machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
-                created.send({ kind: 'applyPayload', payload: compiled.payload });
-                if (Array.isArray(compiled.diagnostics)) {
-                  machine.dispatch({
-                    type: 'stage/pcDiagnosticsSynced',
-                    diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                  });
-                }
               }
             })
             .catch(() => {});
@@ -1540,7 +1428,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const activeProj = selectActiveProject(st);
         const focus = buildStudioFocus(st, recentEditsRef.current);
         const captured = await hostRef.current?.captureFrame?.({ format: 'png' }).catch(() => null);
-        const canvasEl = canvasRef.current ?? boardElsRef.current.values().next().value ?? null;
+        const canvasEl = resolveSurfaceCanvas(st.stage.activeCanvasId);
         const preview = captured?.dataUrl ?? (canvasEl ? await captureCanvasPngAsync(canvasEl) : null);
         await sessionClient.syncContext(focus, preview).catch(() => {});
         return sessionClient.submitFeedback({
@@ -1662,7 +1550,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         <MachineProvider machine={machine}>
           <App
             getState={() => machine.getState()}
-            onCanvasMount={onCanvasMount}
             onSurfaceMount={onSurfaceMount}
             onBoardCanvasElement={onBoardCanvasElement}
             onBackHome={onBackHome}

@@ -17,8 +17,8 @@
 
 use serde_json::{Map, Value};
 
-use crate::eval::motion::{FluidField, MotionSpec, Phase, TransitionSlots};
-use crate::schema::{NodeTransitionConfig, PhaseTransitionKind};
+use dotwork_runtime::eval::motion::{FluidField, MotionSpec, Phase, TransitionSlots};
+use dotwork_runtime::schema::{NodeTransitionConfig, PhaseTransitionKind};
 
 use super::transition::{TransitionMode, TransitionSettings, WindField};
 

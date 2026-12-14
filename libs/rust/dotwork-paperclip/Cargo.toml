@@ -18,4 +18,5 @@ serde_json.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+dotwork-brushwork.workspace = true
 dotwork-compiler.workspace = true

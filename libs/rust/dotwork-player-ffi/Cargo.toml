@@ -9,10 +9,19 @@ publish.workspace = true
 [lib]
 crate-type = ["rlib", "staticlib", "cdylib"]
 
+[features]
+default = ["brushwork"]
+brushwork = ["dep:dotwork-brushwork"]
+
 [dependencies]
 dotwork-runtime.workspace = true
+dotwork-brushwork = { workspace = true, optional = true }
 serde_json.workspace = true
 
 [dev-dependencies]
 allocation-counter = "0.8"
 dotwork-runtime = { workspace = true, features = ["legacy-codecs"] }
+
+[[test]]
+name = "brushwork_cabi"
+required-features = ["brushwork"]

@@ -1,0 +1,19 @@
+[package]
+name = "dotwork-brushwork"
+description = "Pure, zero-I/O, zero-GPU Brushwork particle simulation engine and DWPT binary painting codec. Peer engine crate sharing dotwork-runtime motion/transition primitives."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[dependencies]
+dotwork-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+allocation-counter = "0.8"
+
+[lints.rust]
+unsafe_code = "forbid"

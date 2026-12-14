@@ -1,7 +1,7 @@
 import type { MutableRefObject } from 'react';
 import { createMachine, type Stamped } from '@fourthplaces/machine';
+import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type {
-  BookDocument,
   InspectorControlValue,
   PersistedBoardSnapshot,
   RenderEngineRegistry,
@@ -105,7 +105,7 @@ export interface CreateStudioMachineOptions {
     recentEditsRef: MutableRefObject<StudioRecentEdit[]>;
     localCursorRef: MutableRefObject<[number, number] | null>;
     boardElsRef: MutableRefObject<Map<string, HTMLCanvasElement>>;
-    canvasRef: MutableRefObject<HTMLCanvasElement | null>;
+    surfaceRef: MutableRefObject<HTMLElement | null>;
     hostRef: MutableRefObject<StageHost | null>;
     hostWaitersRef: MutableRefObject<Set<(host: StageHost) => void>>;
     schedulePresenceSyncRef: MutableRefObject<((forcePreview?: boolean) => void) | null>;
@@ -239,25 +239,26 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           includeLiveUi: focusOpts?.includeLiveUi ?? false,
         }),
       capturePresencePng: (state) => {
+        const resolveFallbackCanvas = (): HTMLCanvasElement | null => {
+          const activeId = state.stage.activeCanvasId;
+          return (
+            (activeId ? refs.boardElsRef.current.get(activeId) : null) ??
+            refs.boardElsRef.current.values().next().value ??
+            (refs.surfaceRef.current?.querySelector('canvas') as HTMLCanvasElement | null) ??
+            null
+          );
+        };
         const hostCapture = refs.hostRef.current?.captureFrame;
         if (hostCapture) {
           return hostCapture({ format: 'png' })
             .then((res) => res?.dataUrl ?? null)
             .catch(() => {
-              const activeId = state.stage.activeCanvasId;
-              const candidate =
-                (activeId ? refs.boardElsRef.current.get(activeId) : null) ??
-                refs.boardElsRef.current.values().next().value ??
-                refs.canvasRef.current;
+              const candidate = resolveFallbackCanvas();
               if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
               return captureCanvasPngAsync(candidate);
             });
         }
-        const activeId = state.stage.activeCanvasId;
-        const candidate =
-          (activeId ? refs.boardElsRef.current.get(activeId) : null) ??
-          refs.boardElsRef.current.values().next().value ??
-          refs.canvasRef.current;
+        const candidate = resolveFallbackCanvas();
         if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
         return captureCanvasPngAsync(candidate);
       },
