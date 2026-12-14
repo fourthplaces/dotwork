@@ -17,7 +17,7 @@ import {
 } from "./protocol.ts";
 import { DEFAULT_PALETTE } from "./palette.ts";
 import { particleInspectorAdapter } from "./inspector.ts";
-import { computeEntityNormRect, type PaintingResolver } from "./rendererCore.ts";
+import { computeEntityNormRect, type PaintingResolver } from "./rectMeasure.ts";
 
 export function hexToRgbUnit(hex: string): [number, number, number] | null {
   const s = hex.trim().replace(/^#/, '');

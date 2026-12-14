@@ -454,6 +454,23 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
     canvasTools: BRUSHWORK_CANVAS_TOOLS,
     buildToolGestureOps: buildBrushworkToolGestureOps,
     dropActions: brushworkDropActions,
+    describeCompiledPayload(payload: unknown, pcPath: string) {
+      if (!isBookDocument(payload)) return null;
+      const payloadLook = (payload as unknown as { look?: unknown }).look;
+      const suggestedLook =
+        typeof payloadLook === 'string' && payloadLook.trim()
+          ? payloadLook.trim()
+          : payloadLook &&
+              typeof payloadLook === 'object' &&
+              typeof (payloadLook as Record<string, unknown>)['preset'] === 'string'
+            ? String((payloadLook as Record<string, unknown>)['preset']).trim()
+            : undefined;
+      return {
+        document: payload,
+        suggestedLook,
+        routePath: pcPath,
+      };
+    },
     createPreviewProvider() {
       return {
         acquire(req, onFrame) {
@@ -579,34 +596,8 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         }
       });
 
-      const attachSurfaceElement = (_surfaceId: SurfaceId, container: HTMLElement | null) => {
-        if (innerUnsub) {
-          innerUnsub();
-          innerUnsub = null;
-        }
-        if (inner) {
-          inner.dispose();
-          inner = null;
-        }
-        if (contextRecoveryCleanup) {
-          contextRecoveryCleanup();
-          contextRecoveryCleanup = null;
-        }
-        if (ownedCanvas) {
-          ownedCanvas.remove();
-          ownedCanvas = null;
-        }
-        if (!container) return;
-
-        const doc = container.ownerDocument;
-        const canvas = doc.createElement('canvas');
-        canvas.style.width = '100%';
-        canvas.style.height = '100%';
-        canvas.style.minHeight = '140px';
-        canvas.style.display = 'block';
-        container.appendChild(canvas);
-        ownedCanvas = canvas;
-
+      let attachedCanvas: HTMLCanvasElement | null = null;
+      const wireInnerHost = (canvas: HTMLCanvasElement, sendMountFromBox?: { width: number; height: number; dpr: number }) => {
         const isTransparent = Boolean(
           options?.transparent ||
             (pendingBook &&
@@ -632,19 +623,16 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           observeFact(fact);
           for (const l of listeners) l(fact);
         });
-        const rect = container.getBoundingClientRect?.();
-        const width = Math.max(
-          120,
-          Math.round(container.clientWidth || container.offsetWidth || rect?.width || 320),
-        );
-        const height = Math.max(
-          120,
-          Math.round(container.clientHeight || container.offsetHeight || rect?.height || 180),
-        );
-        stageWidth = width;
-        stageHeight = height;
-        const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-        inner.send({ kind: 'mount', width, height, dpr });
+        if (sendMountFromBox) {
+          stageWidth = sendMountFromBox.width;
+          stageHeight = sendMountFromBox.height;
+          inner.send({
+            kind: 'mount',
+            width: sendMountFromBox.width,
+            height: sendMountFromBox.height,
+            dpr: sendMountFromBox.dpr,
+          });
+        }
         if (pendingBook) {
           inner.send({ kind: 'setBook', book: pendingBook });
         }
@@ -660,7 +648,77 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         }
       };
 
-      const authoring: AuthoringHost = {
+      const attachCanvasElement = (canvasId: string, canvas: HTMLCanvasElement | null) => {
+        if (inner && canvasId !== 'main') {
+          inner.authoring?.attachCanvasElement?.(canvasId, canvas);
+          return;
+        }
+        if (inner && canvasId === 'main' && canvas === attachedCanvas) return;
+        if (innerUnsub) {
+          innerUnsub();
+          innerUnsub = null;
+        }
+        if (inner) {
+          inner.dispose();
+          inner = null;
+        }
+        if (contextRecoveryCleanup) {
+          contextRecoveryCleanup();
+          contextRecoveryCleanup = null;
+        }
+        if (ownedCanvas) {
+          ownedCanvas.remove();
+          ownedCanvas = null;
+        }
+        attachedCanvas = canvas;
+        if (!canvas) return;
+        wireInnerHost(canvas);
+      };
+
+      const attachSurfaceElement = (_surfaceId: SurfaceId, container: HTMLElement | null) => {
+        if (innerUnsub) {
+          innerUnsub();
+          innerUnsub = null;
+        }
+        if (inner) {
+          inner.dispose();
+          inner = null;
+        }
+        if (contextRecoveryCleanup) {
+          contextRecoveryCleanup();
+          contextRecoveryCleanup = null;
+        }
+        if (ownedCanvas) {
+          ownedCanvas.remove();
+          ownedCanvas = null;
+        }
+        attachedCanvas = null;
+        if (!container) return;
+
+        const doc = container.ownerDocument;
+        const canvas = doc.createElement('canvas');
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
+        canvas.style.minHeight = '140px';
+        canvas.style.display = 'block';
+        container.appendChild(canvas);
+        ownedCanvas = canvas;
+
+        const rect = container.getBoundingClientRect?.();
+        const width = Math.max(
+          120,
+          Math.round(container.clientWidth || container.offsetWidth || rect?.width || 320),
+        );
+        const height = Math.max(
+          120,
+          Math.round(container.clientHeight || container.offsetHeight || rect?.height || 180),
+        );
+        const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+        wireInnerHost(canvas, { width, height, dpr });
+      };
+
+      const authoringBase: AuthoringHost = {
+        attachCanvasElement,
         attachSurfaceElement,
         setParam(paramId, value) {
           pendingParamOverrides.set(paramId, value);
@@ -711,6 +769,18 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           inner?.authoring?.redo?.();
         },
       };
+      // Delegate all remaining AuthoringHost methods (multi-board, variants, bundle export, etc.)
+      // directly to the live inner host so root plugin mounts preserve 100% authoring parity.
+      const authoring: AuthoringHost = new Proxy(authoringBase, {
+        get(target, prop, receiver) {
+          if (prop in target) {
+            return Reflect.get(target, prop, receiver);
+          }
+          const innerAuthoring = inner?.authoring as Record<PropertyKey, unknown> | undefined;
+          const val = innerAuthoring?.[prop];
+          return typeof val === 'function' ? val.bind(innerAuthoring) : val;
+        },
+      });
 
       const captureFrame = async (opts?: {
         width?: number;
@@ -721,12 +791,15 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         if (typeof opts?.time === 'number' && Number.isFinite(opts.time)) {
           inner?.send({ kind: 'seek', timeSeconds: opts.time });
         }
-        if (!ownedCanvas || ownedCanvas.width === 0 || ownedCanvas.height === 0) return null;
+        const fromInner = await inner?.captureFrame?.(opts);
+        if (fromInner) return fromInner;
+        const targetCanvas = ownedCanvas ?? attachedCanvas;
+        if (!targetCanvas || targetCanvas.width === 0 || targetCanvas.height === 0) return null;
         try {
           return {
-            dataUrl: ownedCanvas.toDataURL('image/png'),
-            width: ownedCanvas.width,
-            height: ownedCanvas.height,
+            dataUrl: targetCanvas.toDataURL('image/png'),
+            width: targetCanvas.width,
+            height: targetCanvas.height,
             format: 'png',
           };
         } catch {
@@ -888,6 +961,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           inner = null;
           ownedCanvas?.remove();
           ownedCanvas = null;
+          attachedCanvas = null;
           geometry.dispose();
           listeners.clear();
         },

@@ -266,6 +266,7 @@ fallback = []
         paperclip: paperclip::PaperclipProjectConfig::default(),
         export: paperclip::ExportProjectConfig::default(),
         mcp: paperclip::McpProjectConfig::default(),
+        surface: paperclip::SurfaceProjectConfig::default(),
     };
     cfg.apply_toml(toml);
     assert_eq!(cfg.paperclip.targets.len(), 2);

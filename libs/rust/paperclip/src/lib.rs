@@ -82,6 +82,7 @@ pub use lint::{
 };
 pub use config::{
     AssetPolicy, CssMode, DotworkProjectConfig, ExportProjectConfig, FontConfig, McpProjectConfig,
+    SurfaceProjectConfig, WebSurfaceConfig,
     PackageMountConfig, PackageSelfConfig, PaperclipProjectConfig, TargetEmitConfig,
     DOTWORK_CONFIG_FILENAME,
 };

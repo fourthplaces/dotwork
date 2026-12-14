@@ -239,6 +239,20 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
           includeLiveUi: focusOpts?.includeLiveUi ?? false,
         }),
       capturePresencePng: (state) => {
+        const hostCapture = refs.hostRef.current?.captureFrame;
+        if (hostCapture) {
+          return hostCapture({ format: 'png' })
+            .then((res) => res?.dataUrl ?? null)
+            .catch(() => {
+              const activeId = state.stage.activeCanvasId;
+              const candidate =
+                (activeId ? refs.boardElsRef.current.get(activeId) : null) ??
+                refs.boardElsRef.current.values().next().value ??
+                refs.canvasRef.current;
+              if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
+              return captureCanvasPngAsync(candidate);
+            });
+        }
         const activeId = state.stage.activeCanvasId;
         const candidate =
           (activeId ? refs.boardElsRef.current.get(activeId) : null) ??

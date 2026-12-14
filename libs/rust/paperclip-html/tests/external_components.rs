@@ -1,7 +1,8 @@
 use paperclip::{validate_graph, DiagnosticSeverity, MemoryFileLoader, PcGraph, TargetSchemaRegistry};
 use paperclip_html::{
-    emit_react_dts_with_import_ext, emit_react_tsx_with_options, html_target_schema,
-    lower_html_css, ReactCodegenOptions,
+    apply_html_lens_to_pc, emit_react_dts_with_import_ext, emit_react_tsx_with_options,
+    html_target_schema, lower_html_css, project_pc_to_html_lens, ImportOptions,
+    ReactCodegenOptions,
 };
 
 const PRISM_DECLS: &str = r#"
@@ -294,4 +295,116 @@ public component Card implements api.CardProps {
         errors.is_empty(),
         "external component implementing shared CardProps should pass cleanly, got: {errors:#?}"
     );
+}
+
+#[test]
+fn html_lens_round_trip_preserves_external_component_calls_intact() {
+    let proj = project_pc_to_html_lens(SCREEN_PC, Some("SignalsScreen"))
+        .expect("project screen containing external components to HTML lens");
+    assert!(
+        !proj.opaque_anchors.is_empty(),
+        "expected external component calls to be projected as opaque <pc-node> anchors:\n{}",
+        proj.html
+    );
+    assert!(
+        proj.html.contains("<pc-node") && proj.html.contains("prism.Card"),
+        "expected opaque <pc-node> anchor referencing prism.Card:\n{}",
+        proj.html
+    );
+
+    // Edit surrounding pure-HTML root wrapper classes while leaving <pc-node> anchors untouched
+    let edited_html = proj.html.replace("gap-4", "gap-6");
+    let applied = apply_html_lens_to_pc(
+        SCREEN_PC,
+        &edited_html,
+        Some("SignalsScreen"),
+        &ImportOptions::default(),
+    )
+    .expect("apply HTML lens back to .pc");
+
+    assert!(
+        !applied.has_errors,
+        "expected zero lens errors, got: {:#?}",
+        applied.diagnostics
+    );
+    assert!(
+        applied.diff.opaque_nodes_preserved > 0,
+        "expected external <pc-node> anchors to be preserved: {:#?}",
+        applied.diff
+    );
+    assert!(
+        applied.pc_source.contains("prism.Card(elevation: \"block\", padding: \"md\")")
+            && applied.pc_source.contains("prism.Button exportBtn(label: \"Export\", variant: \"primary\", icon: t.iconAdd)")
+            && applied.pc_source.contains("prism.DialogTrigger"),
+        "expected all external component calls and slots to survive HTML lens round-trip verbatim:\n{}",
+        applied.pc_source
+    );
+}
+
+#[test]
+fn dotwork_toml_parses_surface_web_stage_url() {
+    let mut cfg = paperclip::DotworkProjectConfig::load(std::path::Path::new("."));
+    cfg.apply_toml(
+        r#"
+[surface.web]
+stage_url = "http://localhost:5173/__dotwork/stage"
+sandbox = "allow-scripts allow-same-origin"
+"#,
+    );
+    assert_eq!(
+        cfg.surface.web.stage_url.as_deref(),
+        Some("http://localhost:5173/__dotwork/stage")
+    );
+    assert_eq!(
+        cfg.surface.web.sandbox.as_deref(),
+        Some("allow-scripts allow-same-origin")
+    );
+    let json = cfg.to_json();
+    assert_eq!(
+        json["surface"]["web"]["stageUrl"].as_str(),
+        Some("http://localhost:5173/__dotwork/stage")
+    );
+}
+
+#[test]
+fn validate_external_pc_catalog_from_env_if_provided() {
+    let Ok(paths_raw) = std::env::var("DOTWORK_VALIDATE_EXTERNAL_PC") else {
+        return;
+    };
+    let loader = paperclip::FsFileLoader;
+    let reg = html_registry();
+    for raw in paths_raw.split(':').filter(|s| !s.trim().is_empty()) {
+        let graph = PcGraph::load(raw, &loader)
+            .unwrap_or_else(|e| panic!("failed to load {raw}: {e}"));
+        let diags = validate_graph(&graph, &reg);
+        let errors: Vec<_> = diags
+            .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Error || d.code == "pc.empty_render")
+            .collect();
+        let warnings: Vec<_> = diags
+            .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Warning && d.code != "pc.empty_render")
+            .collect();
+        let comp_count: usize = graph
+            .documents
+            .values()
+            .map(|doc| doc.components.len())
+            .sum();
+        eprintln!(
+            "[validate_external_pc] {raw}: {} files, {} components, {} errors, {} warnings",
+            graph.documents.len(),
+            comp_count,
+            errors.len(),
+            warnings.len()
+        );
+        for w in warnings.iter().take(20) {
+            eprintln!("  WARN [{}] {} — {}", w.code, w.file, w.message);
+        }
+        assert!(
+            errors.is_empty(),
+            "expected 0 errors for {raw}, got {} errors (first 20): {:#?}",
+            errors.len(),
+            &errors[..errors.len().min(20)]
+        );
+    }
 }

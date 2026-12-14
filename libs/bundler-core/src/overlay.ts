@@ -208,15 +208,18 @@ export class DraftOverlayController {
     pcRel: string,
     cssImportPath?: string,
     emitDevProvenance = true,
+    refNameOverride?: string,
   ): Promise<CompiledPcModule> {
     if (!this.manifest) {
       await this.refreshManifest();
     }
-    const refName = this.effectiveRefName();
-    const treeSha = this.effectiveTreeSha();
+    const refName = refNameOverride?.trim() || this.effectiveRefName();
+    const treeSha = refNameOverride?.trim() ? `override:${refName}` : this.effectiveTreeSha();
     const cacheKey = `${pcRel}|${refName}|${treeSha}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
-    const hit = this.compileCache.get(cacheKey);
-    if (hit) return hit;
+    if (!refNameOverride) {
+      const hit = this.compileCache.get(cacheKey);
+      if (hit) return hit;
+    }
 
     const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/compile-pc`;
     const res = await fetch(url, {

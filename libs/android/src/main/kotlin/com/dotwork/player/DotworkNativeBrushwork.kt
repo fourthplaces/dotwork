@@ -8,22 +8,36 @@ import java.nio.ByteOrder
 /**
  * Thin zero-allocation JNI wrapper over the single-source Rust Brushwork engine (`dotwork-runtime`).
  *
- * Pre-allocates a direct native-order [ByteBuffer] so every 60/120fps frame copies Rust's packed
- * 32-byte brushstroke instances straight into `GLES30.glBufferSubData` with zero JVM GC pressure.
+ * Queries instance stride and uniform float count directly from the Rust C-ABI so buffers never
+ * drift or silently truncate, and pre-allocates a direct native-order [ByteBuffer] for zero-GC
+ * `GLES30.glBufferSubData` uploads at 60/120fps.
  */
 class DotworkNativeBrushwork(
     bookJsonBytes: ByteArray,
     maxInstances: Int = 65_536,
+    assets: Map<String, ByteArray> = emptyMap(),
 ) : Closeable {
     companion object {
-        const val INSTANCE_STRIDE_BYTES = 32
-
         init {
             System.loadLibrary("dotwork_android_jni")
         }
 
         @JvmStatic
+        private external fun nativeInstanceStrideBytes(): Int
+
+        @JvmStatic
+        private external fun nativeParamsFloatCount(): Int
+
+        @JvmStatic
         private external fun nativeCreate(bookJsonBytes: ByteArray, maxInstances: Int): Long
+
+        @JvmStatic
+        private external fun nativeCreateWithAssets(
+            bookJsonBytes: ByteArray,
+            assetKeys: Array<String>,
+            assetBlobs: Array<ByteArray>,
+            maxInstances: Int,
+        ): Long
 
         @JvmStatic
         private external fun nativeDestroy(handle: Long)
@@ -65,11 +79,17 @@ class DotworkNativeBrushwork(
     }
 
     private var handle: Long
+    val instanceStrideBytes: Int = nativeInstanceStrideBytes().also {
+        require(it > 0) { "Rust Brushwork FFI returned invalid instance stride: $it" }
+    }
+    val paramsFloatCount: Int = nativeParamsFloatCount().also {
+        require(it > 0) { "Rust Brushwork FFI returned invalid params float count: $it" }
+    }
     val sceneNames: List<String>
     val totalPaintingDots: Int
 
     val instanceBuffer: ByteBuffer
-    val paramsUniforms: FloatArray = FloatArray(8)
+    val paramsUniforms: FloatArray = FloatArray(paramsFloatCount)
     private val stepStats: IntArray = IntArray(2)
 
     var lastInstanceCount: Int = 0
@@ -81,12 +101,18 @@ class DotworkNativeBrushwork(
 
     init {
         val clamped = maxInstances.coerceAtLeast(1024)
-        val ptr = nativeCreate(bookJsonBytes, clamped)
+        val ptr = if (assets.isEmpty()) {
+            nativeCreate(bookJsonBytes, clamped)
+        } else {
+            val keys = assets.keys.toTypedArray()
+            val blobs = Array(keys.size) { i -> assets.getValue(keys[i]) }
+            nativeCreateWithAssets(bookJsonBytes, keys, blobs, clamped)
+        }
         require(ptr != 0L) { "Failed to initialize Rust Brushwork engine from book.json" }
         handle = ptr
         totalPaintingDots = nativeTotalDots(ptr)
         sceneNames = parseStringArray(nativeScenesJson(ptr))
-        instanceBuffer = ByteBuffer.allocateDirect(clamped * INSTANCE_STRIDE_BYTES)
+        instanceBuffer = ByteBuffer.allocateDirect(clamped * instanceStrideBytes)
             .order(ByteOrder.nativeOrder())
     }
 
@@ -131,10 +157,17 @@ class DotworkNativeBrushwork(
         if (rc != 0) return false
         lastInstanceCount = stepStats[0]
         lastSceneIndex = stepStats[1]
-        lastInstanceByteLength = nativeCopyInstances(h, instanceBuffer)
+        val copiedBytes = nativeCopyInstances(h, instanceBuffer)
+        check(copiedBytes >= 0) {
+            "Brushwork instance buffer capacity (${instanceBuffer.capacity()} B) is smaller than Rust output"
+        }
+        lastInstanceByteLength = copiedBytes
         instanceBuffer.position(0)
         instanceBuffer.limit(lastInstanceByteLength)
-        nativeCopyParams(h, paramsUniforms)
+        val copiedParams = nativeCopyParams(h, paramsUniforms)
+        check(copiedParams >= 0) {
+            "Brushwork params buffer length (${paramsUniforms.size}) is smaller than Rust output"
+        }
         return true
     }
 

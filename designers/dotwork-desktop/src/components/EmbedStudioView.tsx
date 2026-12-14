@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  buildExternalStageUrl,
   buildIsolatedSurfaceUrl,
   createStreamSurfacePluginFromDescriptor,
   defineWebSurfacePlugin,
@@ -317,6 +318,7 @@ export function EmbedStudioView(): React.ReactElement {
           targetId?: string | null;
           activePcPath?: string | null;
           surfaceRunner?: SurfaceRunnerDescriptor | null;
+          surfaceWeb?: { stageUrl?: string | null; sandbox?: string | null } | null;
         };
         const isSkinOrBrushwork =
           Boolean(snapMeta.renderModuleId) ||
@@ -334,6 +336,41 @@ export function EmbedStudioView(): React.ReactElement {
           );
           if (existingIdx >= 0) customPlugins[existingIdx] = streamPlugin;
           else customPlugins.push(streamPlugin);
+        } else if (
+          snapMeta.surfaceWeb?.stageUrl &&
+          snapMeta.activePcPath &&
+          !isSkinOrBrushwork
+        ) {
+          const stageTargetId =
+            snapMeta.targetId && snapMeta.targetId !== 'any'
+              ? snapMeta.targetId
+              : 'html';
+          const entryPath = snapMeta.activePcPath;
+          const stageUrl = snapMeta.surfaceWeb.stageUrl;
+          const stageSandbox = snapMeta.surfaceWeb.sandbox ?? undefined;
+          const hostStagePlugin = defineWebSurfacePlugin({
+            targetId: stageTargetId,
+            label: 'Host Web Stage',
+            resolveSurface: () => {
+              const bridgeToken = generateBridgeToken();
+              return {
+                sessionId,
+                bridgeToken,
+                sandbox: stageSandbox,
+                surfaceUrl: buildExternalStageUrl({
+                  stageUrl,
+                  sessionId,
+                  entryPath,
+                  mode: 'design',
+                  parentOrigin: window.location.origin,
+                  bridgeToken,
+                }),
+              };
+            },
+          });
+          const existingIdx = customPlugins.findIndex((p) => p.targetId === stageTargetId);
+          if (existingIdx >= 0) customPlugins[existingIdx] = hostStagePlugin;
+          else customPlugins.push(hostStagePlugin);
         } else if (params.surface === 'isolated' && snapMeta.activePcPath && !isSkinOrBrushwork) {
           const isolatedTargetId =
             snapMeta.targetId && snapMeta.targetId !== 'any'

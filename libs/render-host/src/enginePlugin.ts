@@ -174,6 +174,9 @@ function extractSkinPayloadMeta(payload: unknown): {
 }
 
 function resolveSkinModuleId(ctx: RenderEngineHostContext, fallbackModuleId: string): string {
+  if (typeof ctx.moduleId === 'string' && ctx.moduleId.trim().length > 0) {
+    return ctx.moduleId.trim();
+  }
   const fromCompiled = extractSkinPayloadMeta(ctx.mount?.compiledPayload);
   if (fromCompiled.moduleId) return fromCompiled.moduleId;
   const fromInitial = extractSkinPayloadMeta(ctx.initialPayload);
@@ -267,9 +270,12 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
       const moduleId = resolveSkinModuleId(ctx, defaultModuleId);
       const inner = createSkinStageHost({
         moduleId,
+        initialSnapshot:
+          (ctx.initialSnapshot as import('@dotwork/stage-protocol').PersistedBoardSnapshot | null | undefined) ??
+          null,
         useSharedContext: Boolean(ctx.mount),
         transparent: Boolean(compiledMeta.transparent),
-        preserveDrawingBuffer: true,
+        preserveDrawingBuffer: Boolean(ctx.mount),
         ensureWasm: options?.ensureWasm,
         loadModule: options?.loadModule,
       });

@@ -2776,12 +2776,27 @@ impl Session {
             .as_deref()
             .and_then(|tid| crate::surface_runner::describe_runner(tid, active_pc_disk.as_deref()));
 
+        let surface_web = active_pc_disk
+            .as_deref()
+            .or(self.project_root.as_deref())
+            .or(self.source_path.as_deref())
+            .map(paperclip::DotworkProjectConfig::load)
+            .and_then(|cfg| {
+                cfg.surface.web.stage_url.map(|stage_url| {
+                    json!({
+                        "stageUrl": stage_url,
+                        "sandbox": cfg.surface.web.sandbox,
+                    })
+                })
+            });
+
         json!({
             "sessionId": self.id,
             "title": self.title,
             "engine": self.engine,
             "targetId": active_target_id,
             "surfaceRunner": surface_runner,
+            "surfaceWeb": surface_web,
             "renderModuleId": self.render_module_id,
             "activePcPath": active_pc_path,
             "rev": self.rev,

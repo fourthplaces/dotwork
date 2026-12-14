@@ -85,6 +85,7 @@ struct PaintedCloud {
     count: usize,
     ux: Vec<f32>,
     uy: Vec<f32>,
+    uz: Vec<f32>,
     r: Vec<u8>,
     g: Vec<u8>,
     b: Vec<u8>,
@@ -1337,7 +1338,7 @@ impl BrushworkEngine {
                 //    one swing per dot; and its hinge carries them out of the painting (`deep`).
                 //    Bone-less swings keep the legacy cumulative planar turn.
                 let pi = cloud.part[i] as i32;
-                let mut deep = 0.0_f32;
+                let mut deep = cloud.uz[i];
                 let mut carried = false;
                 for sw in &form.swings {
                     if sw.part_index >= 0 && sw.part_index == pi {

@@ -28,6 +28,8 @@ export type StudioToSurfaceMessage =
   | { type: 'setMode'; mode: 'design' | 'preview' }
   | { type: 'setPaused'; paused: boolean }
   | { type: 'patchVars'; vars: Record<string, string | number> }
+  | { type: 'patchNodeOverrides'; nodeId: string; overrides: Record<string, unknown> }
+  | { type: 'selectNode'; nodeId: string | null }
   | { type: 'applyPayload'; payload: unknown; revision: number }
   | { type: 'setVariants'; variants: Record<string, boolean> }
   | { type: 'reset' }
@@ -124,6 +126,16 @@ export function isStudioToSurfaceMessage(value: unknown): value is StudioToSurfa
       return typeof m.paused === 'boolean';
     case 'patchVars':
       return typeof m.vars === 'object' && m.vars !== null && !Array.isArray(m.vars);
+    case 'patchNodeOverrides':
+      return (
+        typeof m.nodeId === 'string' &&
+        m.nodeId.length > 0 &&
+        typeof m.overrides === 'object' &&
+        m.overrides !== null &&
+        !Array.isArray(m.overrides)
+      );
+    case 'selectNode':
+      return m.nodeId === null || typeof m.nodeId === 'string';
     case 'applyPayload':
       return typeof m.revision === 'number';
     case 'setVariants':

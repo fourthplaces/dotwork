@@ -3,7 +3,10 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen as tauriListen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
+  buildExternalStageUrl,
   createStreamSurfacePluginFromDescriptor,
+  defineWebSurfacePlugin,
+  generateBridgeToken,
   loadCustomEnginePlugin,
   type SurfaceRunnerDescriptor,
 } from '@dotwork/code-runtime';
@@ -277,10 +280,14 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
           const snapBody = (await snapRes.json()) as {
             snapshot?: {
               activePcPath?: string | null;
+              targetId?: string | null;
               surfaceRunner?: SurfaceRunnerDescriptor | null;
+              surfaceWeb?: { stageUrl?: string | null; sandbox?: string | null } | null;
             };
             activePcPath?: string | null;
+            targetId?: string | null;
             surfaceRunner?: SurfaceRunnerDescriptor | null;
+            surfaceWeb?: { stageUrl?: string | null; sandbox?: string | null } | null;
           };
           const snap = snapBody.snapshot ?? snapBody;
           const pcPath = snap?.activePcPath ?? activeTab.activePcPath ?? null;
@@ -293,6 +300,35 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
             const idx = loaded.findIndex((p) => p.targetId === snap.surfaceRunner!.targetId);
             if (idx >= 0) loaded[idx] = streamPlugin;
             else loaded.push(streamPlugin);
+          } else if (snap?.surfaceWeb?.stageUrl && pcPath) {
+            const stageTargetId =
+              snap.targetId && snap.targetId !== 'any' ? snap.targetId : 'html';
+            const stageUrl = snap.surfaceWeb.stageUrl;
+            const stageSandbox = snap.surfaceWeb.sandbox ?? undefined;
+            const hostStagePlugin = defineWebSurfacePlugin({
+              targetId: stageTargetId,
+              label: 'Host Web Stage',
+              resolveSurface: () => {
+                const bridgeToken = generateBridgeToken();
+                return {
+                  sessionId: activeTab.sessionId,
+                  bridgeToken,
+                  sandbox: stageSandbox,
+                  surfaceUrl: buildExternalStageUrl({
+                    stageUrl,
+                    sessionId: activeTab.sessionId,
+                    entryPath: pcPath,
+                    mode: 'design',
+                    parentOrigin:
+                      typeof window !== 'undefined' ? window.location.origin : undefined,
+                    bridgeToken,
+                  }),
+                };
+              },
+            });
+            const idx = loaded.findIndex((p) => p.targetId === stageTargetId);
+            if (idx >= 0) loaded[idx] = hostStagePlugin;
+            else loaded.push(hostStagePlugin);
           }
         }
       } catch {

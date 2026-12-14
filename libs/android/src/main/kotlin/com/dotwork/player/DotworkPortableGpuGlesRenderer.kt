@@ -217,13 +217,44 @@ class DotworkPortableGpuGlesRenderer(
                 GLES30.glUniform1ui(pass.firstInstanceLoc, 0)
             }
 
-            // Bind sampled source texture (previous offscreen target for present pass, or ping-pong feedback).
+            // Bind named pass inputs (`ps.inputs`) on deterministic sampler units 0..N so multi-input
+            // passes (e.g. `brushwork-present` sampling both `brushwork-strokes` and `brushwork-bloom-v`)
+            // receive their exact declared textures, falling back to feedback or last offscreen pass.
             if (pass.samplerLocations.isNotEmpty()) {
-                val sampledTex = if (isFinal) lastOffscreenTex else if (ps.feedback) prevFeedbackTex else clearTex
-                for (unit in pass.samplerLocations.indices) {
-                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sampledTex)
-                    GLES30.glUniform1i(pass.samplerLocations[unit], unit)
+                var unit = 0
+                if (ps.inputs.isNotEmpty()) {
+                    for (inPassId in ps.inputs) {
+                        if (unit >= pass.samplerLocations.size) break
+                        val srcOff = offscreenTargets[inPassId]
+                        val tex = if (srcOff != null && srcOff.initialized[srcOff.readIndex]) {
+                            srcOff.textures[srcOff.readIndex]
+                        } else {
+                            clearTex
+                        }
+                        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+                        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+                        GLES30.glUniform1i(pass.samplerLocations[unit], unit)
+                        unit++
+                    }
+                    if (ps.feedback && unit < pass.samplerLocations.size) {
+                        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+                        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, prevFeedbackTex)
+                        GLES30.glUniform1i(pass.samplerLocations[unit], unit)
+                        unit++
+                    }
+                    while (unit < pass.samplerLocations.size) {
+                        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+                        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, clearTex)
+                        GLES30.glUniform1i(pass.samplerLocations[unit], unit)
+                        unit++
+                    }
+                } else {
+                    val sampledTex = if (isFinal) lastOffscreenTex else if (ps.feedback) prevFeedbackTex else clearTex
+                    for (i in pass.samplerLocations.indices) {
+                        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i)
+                        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sampledTex)
+                        GLES30.glUniform1i(pass.samplerLocations[i], i)
+                    }
                 }
             }
 

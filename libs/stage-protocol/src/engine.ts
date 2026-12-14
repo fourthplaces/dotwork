@@ -672,6 +672,10 @@ export type RenderEngineHostContext = {
   signals?: SignalBus;
   /** Optional initial payload (target-specific IR: HtmlCssOutput, Skin, BookDocument, or custom JSON). */
   initialPayload?: unknown;
+  /** Optional target-defined module identifier when opening a root module-backed project. */
+  moduleId?: string;
+  /** Optional persisted engine snapshot to hydrate synchronously on root host creation. */
+  initialSnapshot?: unknown;
   /**
    * Optional host callback invoked when the user clicks "Fix with AI" on a guarded engine fault
    * overlay (wired centrally by Studio so both initial loads and HMR reloads get 1-click AI recovery).
@@ -914,6 +918,19 @@ export interface RenderEnginePlugin {
     ) => Promise<void>;
   };
   createHost: (ctx: RenderEngineHostContext) => StageHost;
+  /**
+   * Optional pure payload descriptor invoked by hosts after compiling a `.pc` file for this engine.
+   * Lets an engine expose its own document payload, suggested look preset, and edit route without
+   * hardcoding engine-specific payload parsing inside Studio.
+   */
+  describeCompiledPayload?: (
+    payload: unknown,
+    pcPath: string,
+  ) => {
+    document?: unknown;
+    suggestedLook?: string;
+    routePath?: string | null;
+  } | null;
   /** Optional bounded, lease-based component thumbnail / focused-hover preview provider. */
   createPreviewProvider?: (ctx: { registry: RenderEngineRegistry }) => ComponentPreviewProvider;
 }

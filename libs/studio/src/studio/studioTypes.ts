@@ -38,6 +38,8 @@ export type EmbeddedEngineDeps = CatalogEngineDeps &
 export interface DotworkStudioHandle {
   /** Captures a PNG data URL from the live WebGL2/WebGPU canvas for `.dotproj` thumbnails. */
   capturePreviewPng(): string | null;
+  /** Async host-native PNG capture via `StageHost.captureFrame()` (supports WebGPU & DOM views). */
+  capturePreviewPngAsync?(): Promise<string | null>;
   /** Exports the current design as a `.dotwork` bundle via the session endpoint or live host. */
   exportDotwork(): Promise<ExportDotworkResult | null>;
   /** Executes a registered Studio command by ID (e.g. from native OS menus or command palettes). */

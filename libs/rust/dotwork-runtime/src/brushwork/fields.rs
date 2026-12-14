@@ -512,6 +512,7 @@ pub(super) struct ProceduralCloud {
     pub(super) aspect: f32,
     pub(super) ux: Vec<f32>,
     pub(super) uy: Vec<f32>,
+    pub(super) uz: Vec<f32>,
     pub(super) r: Vec<u8>,
     pub(super) g: Vec<u8>,
     pub(super) b: Vec<u8>,
@@ -527,8 +528,19 @@ pub(super) fn synthesize_procedural_cloud(
     spec: &Map<String, Value>,
     default_dots: usize,
     parse_hex: fn(&str) -> [f32; 3],
-) -> Option<ProceduralCloud> {
-    let shape = spec.get("shape").and_then(Value::as_str)?;
+) -> Result<Option<ProceduralCloud>, String> {
+    let Some(shape) = spec.get("shape").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let shape_norm = shape.trim().to_ascii_lowercase();
+    if !matches!(
+        shape_norm.as_str(),
+        "circle" | "disc" | "orb" | "ball" | "sphere" | "ring" | "star" | "spark" | "wave" | "ribbon" | "leaf" | "cloud"
+    ) {
+        return Err(format!(
+            "Unsupported procedural Brushwork shape `{shape}` in Rust runtime (bake complex 3D shapes to `.dwpt` at compile time or use a supported primitive)."
+        ));
+    }
     let n = spec
         .get("dots")
         .and_then(Value::as_u64)
@@ -546,6 +558,7 @@ pub(super) fn synthesize_procedural_cloud(
 
     let mut ux = Vec::with_capacity(n);
     let mut uy = Vec::with_capacity(n);
+    let mut uz = Vec::with_capacity(n);
     let mut r_arr = Vec::with_capacity(n);
     let mut g_arr = Vec::with_capacity(n);
     let mut b_arr = Vec::with_capacity(n);
@@ -557,7 +570,7 @@ pub(super) fn synthesize_procedural_cloud(
     let mut colour_idx = Vec::with_capacity(n);
 
     const GOLDEN_ANGLE: f32 = 2.399_963_1;
-    let aspect = match shape {
+    let aspect = match shape_norm.as_str() {
         "wave" | "cloud" | "ribbon" => 0.45_f32,
         "leaf" => 0.75_f32,
         _ => 1.0_f32,
@@ -570,12 +583,26 @@ pub(super) fn synthesize_procedural_cloud(
         let jitter = (((h >> 12) & 0xFFF) as f32 / 4095.0) - 0.5;
         let theta = i as f32 * GOLDEN_ANGLE;
 
-        let (x, y, ang_rad, elong, sz) = match shape {
+        let (x, y, z, ang_rad, elong, sz) = match shape_norm.as_str() {
+            "ball" | "sphere" => {
+                let down = 1.0 - 2.0 * u;
+                let level = (1.0 - down * down).max(0.0).sqrt();
+                let rad = 0.40_f32;
+                (
+                    level * theta.cos() * rad,
+                    down * rad,
+                    level * theta.sin() * rad,
+                    0.0_f32,
+                    110u8,
+                    1.0_f32,
+                )
+            }
             "ring" => {
                 let rad = 0.36 + jitter * 0.10;
                 (
                     rad * theta.cos(),
                     rad * theta.sin(),
+                    0.0_f32,
                     theta + std::f32::consts::FRAC_PI_2,
                     160u8,
                     0.95_f32,
@@ -584,47 +611,50 @@ pub(super) fn synthesize_procedural_cloud(
             "star" | "spark" => {
                 let arm = (theta * 2.5).cos().abs();
                 let rad = u.sqrt() * (0.20 + 0.28 * arm);
-                (rad * theta.cos(), rad * theta.sin(), theta, 140u8, 0.85_f32)
+                (rad * theta.cos(), rad * theta.sin(), 0.0_f32, theta, 140u8, 0.85_f32)
             }
             "wave" | "ribbon" => {
                 let x = u - 0.5;
                 let y = (x * std::f32::consts::TAU * 1.5).sin() * 0.12 + jitter * 0.14;
                 let slope = (x * std::f32::consts::TAU * 1.5).cos() * 0.12 * std::f32::consts::TAU * 1.5;
-                (x, y, slope.atan(), 195u8, 1.05_f32)
+                (x, y, 0.0_f32, slope.atan(), 195u8, 1.05_f32)
             }
             "leaf" => {
                 let x = (u - 0.5) * 0.9;
                 let env = (1.0 - (x * 2.1).powi(2)).max(0.0).sqrt();
                 let y = jitter * env * 0.52;
-                (x, y, (y * 0.6).atan2(1.0), 145u8, 0.95_f32)
+                (x, y, 0.0_f32, (y * 0.6).atan2(1.0), 145u8, 0.95_f32)
             }
             "cloud" => {
                 let rad = u.sqrt() * 0.48;
                 (
                     rad * theta.cos(),
                     rad * theta.sin() * aspect,
+                    0.0_f32,
                     0.0,
                     90u8,
                     1.25_f32,
                 )
             }
-            _ => {
-                // Default painterly orb/disc/circle phyllotaxis distribution
+            "circle" | "disc" | "orb" => {
                 let rad = u.sqrt() * 0.46;
                 (
                     rad * theta.cos(),
                     rad * theta.sin(),
+                    0.0_f32,
                     theta + std::f32::consts::FRAC_PI_2,
                     115u8,
                     1.0_f32,
                 )
             }
+            _ => unreachable!(),
         };
 
         let ci = ((u * palette_rgb.len() as f32) as usize).min(palette_rgb.len() - 1);
         let rgb = palette_rgb[ci];
         ux.push(x);
         uy.push(y);
+        uz.push(z);
         colour_idx.push(ci as u16);
         r_arr.push((rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8);
         g_arr.push((rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8);
@@ -637,10 +667,11 @@ pub(super) fn synthesize_procedural_cloud(
         seed_byte.push(s_byte);
     }
 
-    Some(ProceduralCloud {
+    Ok(Some(ProceduralCloud {
         aspect,
         ux,
         uy,
+        uz,
         r: r_arr,
         g: g_arr,
         b: b_arr,
@@ -650,7 +681,7 @@ pub(super) fn synthesize_procedural_cloud(
         size_scale,
         seed_byte,
         colour_idx,
-    })
+    }))
 }
 
 #[cfg(test)]

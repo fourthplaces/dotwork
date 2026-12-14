@@ -1,10 +1,9 @@
 // Main entrypoint for @dotwork/particle-host.
-// Exposes the pure protocol + geometry + encapsulated production renderer hosts (Main & Worker).
+// Exposes the pure protocol + geometry + encapsulated production renderer host.
 
 export * from './protocol-entry.ts';
 export { createMainStageHost, type MainStageHostOptions } from './mainHost.ts';
-export { createWorkerStageHost } from './workerHost.ts';
-export { computeEntityNormRect } from './rendererCore.ts';
+export { computeEntityNormRect } from './rectMeasure.ts';
 export {
   createParticleBehaviorBridge,
   type BehaviorBridgeCallbacks,

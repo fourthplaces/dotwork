@@ -488,6 +488,26 @@ Java_com_dotwork_player_DotworkNativeSession_nativeEvalFrameInto(
  * DotworkNativeBrushwork (`dotwork/brushwork` single-source Rust Engine C ABI)
  * ============================================================================ */
 
+JNIEXPORT jint JNICALL
+Java_com_dotwork_player_DotworkNativeBrushwork_nativeInstanceStrideBytes(
+    JNIEnv *env,
+    jclass clazz
+) {
+    (void)env;
+    (void)clazz;
+    return (jint)dotwork_brushwork_instance_stride_bytes();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dotwork_player_DotworkNativeBrushwork_nativeParamsFloatCount(
+    JNIEnv *env,
+    jclass clazz
+) {
+    (void)env;
+    (void)clazz;
+    return (jint)dotwork_brushwork_params_f32_count();
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_dotwork_player_DotworkNativeBrushwork_nativeCreate(
     JNIEnv *env,
@@ -514,6 +534,111 @@ Java_com_dotwork_player_DotworkNativeBrushwork_nativeCreate(
         cap
     );
     (*env)->ReleaseByteArrayElements(env, book_json_bytes, ptr, JNI_ABORT);
+    return (jlong)(uintptr_t)handle;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_dotwork_player_DotworkNativeBrushwork_nativeCreateWithAssets(
+    JNIEnv *env,
+    jclass clazz,
+    jbyteArray book_json_bytes,
+    jobjectArray asset_keys,
+    jobjectArray asset_blobs,
+    jint max_instances
+) {
+    (void)clazz;
+    if (book_json_bytes == NULL) {
+        return 0;
+    }
+    jsize book_len = (*env)->GetArrayLength(env, book_json_bytes);
+    if (book_len <= 0) {
+        return 0;
+    }
+    jsize key_count = asset_keys != NULL ? (*env)->GetArrayLength(env, asset_keys) : 0;
+    jsize blob_count = asset_blobs != NULL ? (*env)->GetArrayLength(env, asset_blobs) : 0;
+    if (key_count != blob_count || key_count < 0) {
+        return 0;
+    }
+    jbyte *book_ptr = (*env)->GetByteArrayElements(env, book_json_bytes, NULL);
+    if (book_ptr == NULL) {
+        return 0;
+    }
+
+    size_t cap = max_instances > 1024 ? (size_t)max_instances : 1024u;
+    if (key_count == 0) {
+        DotworkBrushworkHandle *handle = dotwork_brushwork_create_from_json(
+            (const uint8_t *)book_ptr,
+            (size_t)book_len,
+            cap
+        );
+        (*env)->ReleaseByteArrayElements(env, book_json_bytes, book_ptr, JNI_ABORT);
+        return (jlong)(uintptr_t)handle;
+    }
+
+    DotworkAssetEntry *entries = (DotworkAssetEntry *)calloc((size_t)key_count, sizeof(DotworkAssetEntry));
+    jstring *jkeys = (jstring *)calloc((size_t)key_count, sizeof(jstring));
+    jbyteArray *jblobs = (jbyteArray *)calloc((size_t)key_count, sizeof(jbyteArray));
+    const char **ckeys = (const char **)calloc((size_t)key_count, sizeof(const char *));
+    jbyte **cblobs = (jbyte **)calloc((size_t)key_count, sizeof(jbyte *));
+    if (entries == NULL || jkeys == NULL || jblobs == NULL || ckeys == NULL || cblobs == NULL) {
+        free(entries);
+        free(jkeys);
+        free(jblobs);
+        free(ckeys);
+        free(cblobs);
+        (*env)->ReleaseByteArrayElements(env, book_json_bytes, book_ptr, JNI_ABORT);
+        return 0;
+    }
+
+    size_t valid = 0;
+    for (jsize i = 0; i < key_count; i++) {
+        jstring jk = (jstring)(*env)->GetObjectArrayElement(env, asset_keys, i);
+        jbyteArray jb = (jbyteArray)(*env)->GetObjectArrayElement(env, asset_blobs, i);
+        if (jk == NULL || jb == NULL) {
+            if (jk != NULL) (*env)->DeleteLocalRef(env, jk);
+            if (jb != NULL) (*env)->DeleteLocalRef(env, jb);
+            continue;
+        }
+        jsize blen = (*env)->GetArrayLength(env, jb);
+        const char *ck = (*env)->GetStringUTFChars(env, jk, NULL);
+        jbyte *cb = (*env)->GetByteArrayElements(env, jb, NULL);
+        if (ck == NULL || cb == NULL || blen < 0) {
+            if (ck != NULL) (*env)->ReleaseStringUTFChars(env, jk, ck);
+            if (cb != NULL) (*env)->ReleaseByteArrayElements(env, jb, cb, JNI_ABORT);
+            (*env)->DeleteLocalRef(env, jk);
+            (*env)->DeleteLocalRef(env, jb);
+            continue;
+        }
+        jkeys[valid] = jk;
+        jblobs[valid] = jb;
+        ckeys[valid] = ck;
+        cblobs[valid] = cb;
+        entries[valid].key = ck;
+        entries[valid].bytes = (const uint8_t *)cb;
+        entries[valid].len = (size_t)blen;
+        valid++;
+    }
+
+    DotworkBrushworkHandle *handle = dotwork_brushwork_create_with_assets(
+        (const uint8_t *)book_ptr,
+        (size_t)book_len,
+        entries,
+        valid,
+        cap
+    );
+
+    for (size_t i = 0; i < valid; i++) {
+        (*env)->ReleaseStringUTFChars(env, jkeys[i], ckeys[i]);
+        (*env)->ReleaseByteArrayElements(env, jblobs[i], cblobs[i], JNI_ABORT);
+        (*env)->DeleteLocalRef(env, jkeys[i]);
+        (*env)->DeleteLocalRef(env, jblobs[i]);
+    }
+    free(entries);
+    free(jkeys);
+    free(jblobs);
+    free(ckeys);
+    free(cblobs);
+    (*env)->ReleaseByteArrayElements(env, book_json_bytes, book_ptr, JNI_ABORT);
     return (jlong)(uintptr_t)handle;
 }
 
@@ -661,9 +786,11 @@ Java_com_dotwork_player_DotworkNativeBrushwork_nativeCopyInstances(
     if (src == NULL || byte_len == 0) {
         return 0;
     }
-    size_t to_copy = byte_len < (size_t)cap ? byte_len : (size_t)cap;
-    memcpy(dst, src, to_copy);
-    return (jint)to_copy;
+    if (byte_len > (size_t)cap) {
+        return -1;
+    }
+    memcpy(dst, src, byte_len);
+    return (jint)byte_len;
 }
 
 JNIEXPORT jint JNICALL
@@ -687,7 +814,9 @@ Java_com_dotwork_player_DotworkNativeBrushwork_nativeCopyParams(
     if (src == NULL || float_count == 0) {
         return 0;
     }
-    jsize to_copy = (jsize)float_count < dst_len ? (jsize)float_count : dst_len;
-    (*env)->SetFloatArrayRegion(env, out_params, 0, to_copy, src);
-    return to_copy;
+    if ((jsize)float_count > dst_len) {
+        return -1;
+    }
+    (*env)->SetFloatArrayRegion(env, out_params, 0, (jsize)float_count, src);
+    return (jint)float_count;
 }

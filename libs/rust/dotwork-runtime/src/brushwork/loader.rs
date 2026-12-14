@@ -97,6 +97,7 @@ impl BrushworkEngine {
                     let n = decoded.x.len();
                     let mut ux = Vec::with_capacity(n);
                     let mut uy = Vec::with_capacity(n);
+                    let mut uz = Vec::with_capacity(n);
                     let mut r_arr = Vec::with_capacity(n);
                     let mut g_arr = Vec::with_capacity(n);
                     let mut b_arr = Vec::with_capacity(n);
@@ -111,6 +112,13 @@ impl BrushworkEngine {
                     for i in 0..n {
                         ux.push(decoded.x[i] / width - 0.5);
                         uy.push((decoded.y[i] / height - 0.5) * aspect);
+                        let z_px = decoded
+                            .z
+                            .as_ref()
+                            .and_then(|v| v.get(i).copied())
+                            .filter(|v| v.is_finite())
+                            .unwrap_or(0.0);
+                        uz.push(z_px / width);
 
                         let ci = decoded
                             .c
@@ -194,6 +202,7 @@ impl BrushworkEngine {
                         count: n,
                         ux,
                         uy,
+                        uz,
                         r: r_arr,
                         g: g_arr,
                         b: b_arr,
@@ -237,6 +246,7 @@ impl BrushworkEngine {
                     .map(|arr| arr.iter().filter_map(Value::as_str).map(ToOwned::to_owned).collect())
                     .unwrap_or_default();
 
+                let zs = p_obj.get("z").and_then(Value::as_array);
                 let cs = p_obj.get("c").and_then(Value::as_array);
                 let ps = p_obj.get("p").and_then(Value::as_array);
                 let angles = p_obj.get("a").and_then(Value::as_array);
@@ -251,6 +261,7 @@ impl BrushworkEngine {
                 let n = xs.len();
                 let mut ux = Vec::with_capacity(n);
                 let mut uy = Vec::with_capacity(n);
+                let mut uz = Vec::with_capacity(n);
                 let mut r_arr = Vec::with_capacity(n);
                 let mut g_arr = Vec::with_capacity(n);
                 let mut b_arr = Vec::with_capacity(n);
@@ -265,8 +276,14 @@ impl BrushworkEngine {
                 for i in 0..n {
                     let x_px = xs[i].as_f64().unwrap_or(0.0) as f32;
                     let y_px = ys[i].as_f64().unwrap_or(0.0) as f32;
+                    let z_px = zs
+                        .and_then(|arr| arr.get(i))
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0) as f32;
                     ux.push(x_px / width - 0.5);
                     uy.push((y_px / height - 0.5) * aspect);
+                    uz.push(z_px / width);
 
                     let ci = cs
                         .and_then(|arr| arr.get(i))
@@ -340,6 +357,7 @@ impl BrushworkEngine {
                     count: n,
                     ux,
                     uy,
+                    uz,
                     r: r_arr,
                     g: g_arr,
                     b: b_arr,
@@ -385,7 +403,7 @@ impl BrushworkEngine {
                         } else if let Some(proc_spec) =
                             f_obj.get("painting").and_then(Value::as_object)
                         {
-                            synthesize_procedural_cloud(proc_spec, entity_dots, parse_hex_color)
+                            synthesize_procedural_cloud(proc_spec, entity_dots, parse_hex_color)?
                                 .map(|pc| {
                                     let idx = paintings.len();
                                     let count = pc.ux.len();
@@ -396,6 +414,7 @@ impl BrushworkEngine {
                                         count,
                                         ux: pc.ux,
                                         uy: pc.uy,
+                                        uz: pc.uz,
                                         r: pc.r,
                                         g: pc.g,
                                         b: pc.b,
@@ -431,7 +450,7 @@ impl BrushworkEngine {
                                 by_x: by.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(-1.0) as f32,
                                 by_y: by.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
                                 speed: num_f32(r_obj.get("speed"), 0.01),
-                                round: r_obj.get("round").and_then(Value::as_bool).unwrap_or(true),
+                                round: r_obj.get("round").and_then(Value::as_bool).unwrap_or(false),
                             }
                         });
 

@@ -6,6 +6,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@dotwork/ui/styles.css';
 import {
+  buildExternalStageUrl,
   buildIsolatedSurfaceUrl,
   createStreamSurfacePluginFromDescriptor,
   defineWebSurfacePlugin,
@@ -169,6 +170,59 @@ async function resolveInitialSession(): Promise<ActiveSession> {
       engine === 'render-module' ||
       targetId === 'dotwork/skin' ||
       targetId === 'dotwork/brushwork';
+
+    const surfaceWeb =
+      snap?.surfaceWeb && typeof snap.surfaceWeb === 'object'
+        ? (snap.surfaceWeb as { stageUrl?: string | null; sandbox?: string | null })
+        : null;
+
+    if (surfaceWeb?.stageUrl && activePcPath && !isSkinOrBrushwork) {
+      const stageTargetId =
+        matchedCustom?.targetId ??
+        (engine === 'html' || targetId === 'html' || targetId === 'any' || !targetId
+          ? 'html'
+          : targetId);
+      const stageUrl = surfaceWeb.stageUrl;
+      const stageSandbox = surfaceWeb.sandbox ?? undefined;
+      const hostStagePlugin = defineWebSurfacePlugin({
+        targetId: stageTargetId,
+        label: 'Host Web Stage',
+        resolveSurface: () => {
+          const bridgeToken = generateBridgeToken();
+          return {
+            sessionId,
+            bridgeToken,
+            sandbox: stageSandbox,
+            surfaceUrl: buildExternalStageUrl({
+              stageUrl,
+              sessionId,
+              entryPath: activePcPath,
+              mode: 'design',
+              parentOrigin: window.location.origin,
+              bridgeToken,
+            }),
+          };
+        },
+        onError: (diag) => {
+          console.warn(
+            `[dotwork:stage] ${diag.file ?? stageTargetId}${diag.line ? `:${diag.line}` : ''}: ${diag.message}`,
+          );
+        },
+      });
+      const existingIdx = enginePlugins.findIndex((p) => p.targetId === stageTargetId);
+      if (existingIdx >= 0) enginePlugins[existingIdx] = hostStagePlugin;
+      else enginePlugins.push(hostStagePlugin);
+
+      const project = createTargetProject({
+        id: sessionId,
+        title,
+        targetId: stageTargetId,
+        surfaceKind: 'dom',
+        pcPath: activePcPath,
+        badge: hostStagePlugin.capabilities.label,
+      });
+      return { project, sessionId, endpoint, enginePlugins };
+    }
 
     if (isolatedSurface && activePcPath && !isSkinOrBrushwork) {
       const isolatedTargetId =

@@ -26,6 +26,7 @@ pub const REGISTERED_DESIGNER_CONTROLS: &[&str] = &[
     "angle",
     "seed",
     "asset",
+    "icon",
     "optionalSection",
 ];
 
@@ -623,8 +624,11 @@ pub fn validate_component_types(
                 ),
                 _ => false,
             };
+        let is_external_children_prop =
+            prop.name == "children" && comp.render.is_none() && !comp.scripts.is_empty();
         if ns.is_none()
             && !is_children_slot_prop
+            && !is_external_children_prop
             && schema.reserved_props.iter().any(|r| r == &prop.name)
         {
             diags.push(Diagnostic {
@@ -1000,7 +1004,13 @@ fn check_expr_matches_type(
             check_expr_matches_type(graph, expr_file, &expr, &owner_file, &inner)
         }
         TypeExpr::Primitive { primitive } => {
-            check_expr_matches_primitive(graph, expr_file, &expr, primitive)
+            if matches!(primitive, PrimitiveType::String | PrimitiveType::Seed) {
+                check_expr_matches_primitive(graph, expr_file, &expr, primitive)
+            } else if let Some(resolved) = resolve_token_if_var(graph, expr_file, &expr) {
+                check_expr_matches_primitive(graph, expr_file, &resolved, primitive)
+            } else {
+                check_expr_matches_primitive(graph, expr_file, &expr, primitive)
+            }
         }
         TypeExpr::Literal { value } => match (&expr, &value) {
             (Expr::Str(s), TypeLiteral::Str(exp)) if s == exp => Ok(()),
@@ -1121,6 +1131,16 @@ fn resolve_token_if_var(graph: &PcGraph, expr_file: &str, expr: &Expr) -> Option
         Expr::Var(path) | Expr::Reference(path) => graph
             .resolve_token(expr_file, path)
             .map(|(tok_file, tok)| graph.resolve_expr(&tok_file, &tok.value)),
+        Expr::Keyword(name) => {
+            let local_ref = RefPath {
+                segments: vec![name.clone()],
+            };
+            if let Some((tok_file, tok)) = graph.resolve_token(expr_file, &local_ref) {
+                Some(graph.resolve_expr(&tok_file, &tok.value))
+            } else {
+                Some(expr.clone())
+            }
+        }
         other => Some(other.clone()),
     }
 }

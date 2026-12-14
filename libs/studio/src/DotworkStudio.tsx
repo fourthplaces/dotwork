@@ -49,7 +49,7 @@ import {
   htmlEnginePlugin,
   type HtmlCssOutput,
 } from '@dotwork/html-host';
-import { brushworkEnginePlugin, createMainStageHost } from '@dotwork/particle-host';
+import { brushworkEnginePlugin } from '@dotwork/particle-host';
 import {
   classifyDropSourceKind,
   createSignalBus,
@@ -62,10 +62,7 @@ import {
   type RendererCommand,
   type StageHost,
 } from '@dotwork/stage-protocol';
-import {
-  createSkinStageHost,
-  skinEnginePlugin,
-} from '@dotwork/render-host';
+import { skinEnginePlugin } from '@dotwork/render-host';
 import type { DotworkEvent } from './app/events.ts';
 import { registerEnginePluginMeta } from './app/inspector.ts';
 import {
@@ -1020,6 +1017,17 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             return null;
           }
         },
+        async capturePreviewPngAsync(): Promise<string | null> {
+          const captured = await hostRef.current?.captureFrame?.({ format: 'png' }).catch(() => null);
+          if (captured?.dataUrl) return captured.dataUrl;
+          const activeId = machine.getState().stage.activeCanvasId;
+          const candidate =
+            (activeId ? boardElsRef.current.get(activeId) : null) ??
+            boardElsRef.current.values().next().value ??
+            canvasRef.current;
+          if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
+          return captureCanvasPngAsync(candidate);
+        },
         async exportDotwork(): Promise<ExportDotworkResult | null> {
           await holdTransformCommitterRef.current?.whenIdle();
           if (sessionClient) {
@@ -1119,107 +1127,66 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
         const state = machine.getState();
         const activeProject = selectActiveProject(state) ?? projectRef.current;
-        const targetId = activeProject.targetId ?? null;
-        const registeredPlugin = targetId ? engineRegistry.get(targetId) : undefined;
-        if (activeProject.engine === 'render-module' && activeProject.renderModuleId) {
-          hostRef.current = createSkinStageHost({
-            moduleId: activeProject.renderModuleId,
-            initialSnapshot: state.stage.renderBoardsByProject[activeProject.id] ?? null,
-          });
-          hostRef.current.authoring?.attachCanvasElement?.('main', canvas);
-        } else if (
-          targetId &&
-          registeredPlugin &&
-          registeredPlugin !== skinEnginePlugin &&
-          registeredPlugin !== brushworkEnginePlugin
-        ) {
-          const created = engineRegistry.createHost(targetId, {
-            signals: signalBus,
-            onRequestAiFix: requestEngineAiFix,
-          });
-          if (created) {
-            hostRef.current = created;
-            if (created.authoring?.attachCanvasElement) {
-              created.authoring.attachCanvasElement('main', canvas);
-            } else {
-              created.authoring?.attachSurfaceElement?.('main', canvas);
-            }
-            if (pendingEngineSnapshotRef.current.has(targetId)) {
-              const savedSnap = pendingEngineSnapshotRef.current.get(targetId);
-              pendingEngineSnapshotRef.current.delete(targetId);
-              restoreEngineSnapshot(created, savedSnap);
-            }
-            const initialPcPath = state.session.activePcPath ?? activeProject.pcPath;
-            if (sessionClient && initialPcPath) {
-              void sessionClient
-                .compilePcFile(initialPcPath)
-                .then((compiled) => {
-                  if (compiled && hostRef.current === created) {
-                    created.send({ kind: 'applyPayload', payload: compiled.payload });
-                    if (Array.isArray(compiled.diagnostics)) {
-                      machine.dispatch({
-                        type: 'stage/pcDiagnosticsSynced',
-                        diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                      });
-                    }
-                  }
-                })
-                .catch(() => {});
-            }
-          } else {
-            hostRef.current = createMainStageHost(canvas);
-          }
+        const resolvedTargetId =
+          activeProject.engine === 'render-module' && activeProject.renderModuleId
+            ? 'dotwork/skin'
+            : activeProject.targetId ?? 'dotwork/brushwork';
+        const registeredPlugin = engineRegistry.get(resolvedTargetId);
+        const created = engineRegistry.createHost(resolvedTargetId, {
+          signals: signalBus,
+          onRequestAiFix: requestEngineAiFix,
+          moduleId: activeProject.renderModuleId,
+          initialSnapshot: state.stage.renderBoardsByProject[activeProject.id] ?? null,
+        });
+        if (!created) return;
+
+        hostRef.current = created;
+        if (created.authoring?.attachCanvasElement) {
+          created.authoring.attachCanvasElement('main', canvas);
         } else {
-          const created = createMainStageHost(canvas);
-          hostRef.current = created;
-          const initialPcPath =
-            state.session.activePcPath ??
-            activeProject.pcPath ??
-            null;
-          if (sessionClient && initialPcPath) {
-            void sessionClient
-              .compilePcFile(initialPcPath)
-              .then((compiled) => {
-                if (!compiled || hostRef.current !== created) return;
-                const payload = compiled.payload as BookDocument | null | undefined;
-                if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
-                  const branch = selectActiveBranch(machine.getState());
-                  const payloadLook = (payload as unknown as { look?: unknown }).look;
-                  const payloadPreset =
-                    typeof payloadLook === 'string' && payloadLook.trim()
-                      ? payloadLook.trim()
-                      : payloadLook &&
-                          typeof payloadLook === 'object' &&
-                          typeof (payloadLook as Record<string, unknown>).preset === 'string'
-                        ? String((payloadLook as Record<string, unknown>).preset).trim()
-                        : undefined;
-                  machine.dispatch({
-                    type: 'catalog/bookLoaded',
-                    projectId: activeProject.id,
-                    branchId: branch.id,
-                    book: payload,
-                    sceneIndex: activeProject.sceneIndex ?? 0,
-                    suggestedLook: payloadPreset || activeProject.defaultLook || 'brushed',
-                  });
-                  // A session-compiled Brushwork Book persists placement edits into this `.pc`.
-                  machine.dispatch({
-                    type: 'stage/holdTransformRouteSynced',
-                    route:
-                      registeredPlugin === brushworkEnginePlugin
-                        ? { projectId: activeProject.id, path: initialPcPath }
-                        : null,
-                  });
-                  created.send({ kind: 'applyPayload', payload });
-                }
-                if (Array.isArray(compiled.diagnostics)) {
-                  machine.dispatch({
-                    type: 'stage/pcDiagnosticsSynced',
-                    diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                  });
-                }
-              })
-              .catch(() => {});
-          }
+          created.authoring?.attachSurfaceElement?.('main', canvas);
+        }
+        if (pendingEngineSnapshotRef.current.has(resolvedTargetId)) {
+          const savedSnap = pendingEngineSnapshotRef.current.get(resolvedTargetId);
+          pendingEngineSnapshotRef.current.delete(resolvedTargetId);
+          restoreEngineSnapshot(created, savedSnap);
+        }
+        const initialPcPath = state.session.activePcPath ?? activeProject.pcPath ?? null;
+        if (sessionClient && initialPcPath) {
+          void sessionClient
+            .compilePcFile(initialPcPath)
+            .then((compiled) => {
+              if (!compiled || hostRef.current !== created) return;
+              const described = registeredPlugin?.describeCompiledPayload?.(
+                compiled.payload,
+                initialPcPath,
+              );
+              if (described?.document) {
+                const branch = selectActiveBranch(machine.getState());
+                machine.dispatch({
+                  type: 'catalog/bookLoaded',
+                  projectId: activeProject.id,
+                  branchId: branch.id,
+                  book: described.document as BookDocument,
+                  sceneIndex: activeProject.sceneIndex ?? 0,
+                  suggestedLook: described.suggestedLook || activeProject.defaultLook || 'brushed',
+                });
+                machine.dispatch({
+                  type: 'stage/holdTransformRouteSynced',
+                  route: described.routePath
+                    ? { projectId: activeProject.id, path: described.routePath }
+                    : null,
+                });
+              }
+              created.send({ kind: 'applyPayload', payload: compiled.payload });
+              if (Array.isArray(compiled.diagnostics)) {
+                machine.dispatch({
+                  type: 'stage/pcDiagnosticsSynced',
+                  diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                });
+              }
+            })
+            .catch(() => {});
         }
         dispatchShell({ type: 'setActiveHost', host: hostRef.current });
 
@@ -1264,9 +1231,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const state = machine.getState();
         const activeProject = selectActiveProject(state) ?? projectRef.current;
         const targetId = activeProject.targetId ?? 'html';
+        const registeredPlugin = engineRegistry.get(targetId);
         const created = engineRegistry.createHost(targetId, {
           signals: signalBus,
           onRequestAiFix: requestEngineAiFix,
+          moduleId: activeProject.renderModuleId,
+          initialSnapshot: state.stage.renderBoardsByProject[activeProject.id] ?? null,
         });
         if (!created) return;
 
@@ -1281,7 +1251,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         for (const cb of [...hostWaitersRef.current]) cb(created);
 
         // Hydrate initial compiled `.pc` payload for any plugin surface host that accepts compiled `.pc` trees
-        const targetCaps = engineRegistry.get(targetId)?.capabilities;
+        const targetCaps = registeredPlugin?.capabilities;
         const initialPcPath = state.session.activePcPath ?? activeProject.pcPath;
         if (
           sessionClient &&
@@ -1300,6 +1270,27 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                   machine.dispatch({
                     type: 'stage/mountedArtifactsSynced',
                     artifacts: compiled.mountedArtifacts,
+                  });
+                }
+                const described = registeredPlugin?.describeCompiledPayload?.(
+                  compiled.payload,
+                  initialPcPath,
+                );
+                if (described?.document) {
+                  const branch = selectActiveBranch(machine.getState());
+                  machine.dispatch({
+                    type: 'catalog/bookLoaded',
+                    projectId: activeProject.id,
+                    branchId: branch.id,
+                    book: described.document as BookDocument,
+                    sceneIndex: activeProject.sceneIndex ?? 0,
+                    suggestedLook: described.suggestedLook || activeProject.defaultLook || 'brushed',
+                  });
+                  machine.dispatch({
+                    type: 'stage/holdTransformRouteSynced',
+                    route: described.routePath
+                      ? { projectId: activeProject.id, path: described.routePath }
+                      : null,
                   });
                 }
                 machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
@@ -1548,8 +1539,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const st = machine.getState();
         const activeProj = selectActiveProject(st);
         const focus = buildStudioFocus(st, recentEditsRef.current);
+        const captured = await hostRef.current?.captureFrame?.({ format: 'png' }).catch(() => null);
         const canvasEl = canvasRef.current ?? boardElsRef.current.values().next().value ?? null;
-        const preview = canvasEl ? await captureCanvasPngAsync(canvasEl) : null;
+        const preview = captured?.dataUrl ?? (canvasEl ? await captureCanvasPngAsync(canvasEl) : null);
         await sessionClient.syncContext(focus, preview).catch(() => {});
         return sessionClient.submitFeedback({
           message,

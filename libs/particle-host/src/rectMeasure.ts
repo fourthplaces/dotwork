@@ -1,8 +1,30 @@
-// Single shared particle-cloud bounding-box measurer for Brushwork (`mainHost` + `rendererCore`).
+// Single shared particle-cloud bounding-box measurer for Brushwork (`mainHost` + `behaviorBridge`).
 // Measures tight percentile-trimmed normalized [0..1] rects directly from evaluated particle
 // coordinates `(xs, ys)` — supporting BOTH initial compiled poses and live animated/scrubbed frames.
 
-import type { Box, RenderedEntity } from './protocol.ts';
+import type { BookHold, Box, RenderedEntity } from './protocol.ts';
+
+export type PaintingResolver = (name: string) => unknown;
+
+/** Compute a stable normalized [0..1] bounding box for an entity hold. */
+export function computeEntityNormRect(id: string, hold: BookHold): Box {
+  const isBackdrop = /sky|backdrop|background|night/i.test(id);
+  if (isBackdrop) {
+    return { x: 0.02, y: 0.02, width: 0.96, height: 0.96 };
+  }
+  const at: [number, number] =
+    Array.isArray(hold.at) && hold.at.length >= 2
+      ? [Number(hold.at[0]) || 0, Number(hold.at[1]) || 0]
+      : [0, 0];
+  const size = typeof hold.size === 'number' && Number.isFinite(hold.size) ? hold.size : 0.45;
+  const cx = Math.max(0.06, Math.min(0.94, 0.5 + at[0] * 0.78));
+  const cy = Math.max(0.08, Math.min(0.92, 0.5 + at[1] * 0.96));
+  const w = Math.max(0.09, Math.min(0.75, size * 0.34));
+  const h = Math.max(0.11, Math.min(0.78, size * 0.44));
+  const x = Math.max(0.01, Math.min(1 - w - 0.01, cx - w / 2));
+  const y = Math.max(0.01, Math.min(1 - h - 0.01, cy - h / 2));
+  return { x, y, width: w, height: h };
+}
 
 export type CompiledBookRectSource = {
   count: number;

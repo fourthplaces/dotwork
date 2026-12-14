@@ -13,6 +13,27 @@ import {
   type OverlayUpdateEvent,
   type OverlayViewMode,
 } from '@dotwork/bundler-core';
+import {
+  renderStageEntryModule,
+  renderStageHtml,
+  resolveStageEntryViteUrl,
+  sanitizeComponentName,
+  sanitizeStageEntryPath,
+  VIRTUAL_STAGE_BRIDGE_ID,
+  VIRTUAL_STAGE_ENTRY_ID,
+  type DotworkViteStageOptions,
+} from './stage.ts';
+
+export {
+  renderStageEntryModule,
+  renderStageHtml,
+  resolveStageEntryViteUrl,
+  sanitizeComponentName,
+  sanitizeStageEntryPath,
+  VIRTUAL_STAGE_BRIDGE_ID,
+  VIRTUAL_STAGE_ENTRY_ID,
+  type DotworkViteStageOptions,
+};
 
 const execFileAsync = promisify(execFile);
 
@@ -52,6 +73,12 @@ export interface DotworkViteOptions {
    * - `false`: disable handoff button.
    */
   editor?: EditorHandoffOption | string | false;
+  /**
+   * Dev-only isolated Dotwork Studio stage route (`/__dotwork/stage` by default).
+   * Mounts compiled `.pc` screens inside the host Vite app (React, Prism UI, StyleX, themes,
+   * fonts) and speaks `dotwork.canvas-bridge/v1` to Dotwork Studio. Set `false` to disable.
+   */
+  stage?: DotworkViteStageOptions | boolean;
 }
 
 /**
@@ -483,10 +510,40 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         void daemon?.close();
       });
 
+      const stageEnabled = options.stage !== false;
+      const stageCfg: DotworkViteStageOptions =
+        typeof options.stage === 'object' && options.stage !== null ? options.stage : {};
+      const stagePath = stageCfg.path?.trim() || '/__dotwork/stage';
+      const stageSubpath = stagePath.startsWith('/__dotwork')
+        ? stagePath.slice('/__dotwork'.length) || '/stage'
+        : null;
+
+      if (stageEnabled && !stageSubpath) {
+        server.middlewares.use(stagePath, (req, res, next) => {
+          const method = (req.method ?? 'GET').toUpperCase();
+          if (method !== 'GET' && method !== 'HEAD') {
+            next();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader('content-type', 'text/html; charset=utf-8');
+          res.setHeader('cache-control', 'no-store');
+          res.end(renderStageHtml());
+        });
+      }
+
       server.middlewares.use('/__dotwork', async (req, res, next) => {
         const rawUrl = req.url ?? '/';
         const [pathname = '/', query = ''] = rawUrl.split('?');
         const method = (req.method ?? 'GET').toUpperCase();
+
+        if (stageEnabled && stageSubpath && pathname === stageSubpath && (method === 'GET' || method === 'HEAD')) {
+          res.statusCode = 200;
+          res.setHeader('content-type', 'text/html; charset=utf-8');
+          res.setHeader('cache-control', 'no-store');
+          res.end(renderStageHtml());
+          return;
+        }
 
         try {
           const active = await ensureOverlay();
@@ -673,13 +730,20 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     },
 
     resolveId(source, importer) {
+      if (options.stage !== false) {
+        if (source === VIRTUAL_STAGE_ENTRY_ID || source === VIRTUAL_STAGE_BRIDGE_ID) {
+          return source;
+        }
+      }
       if (source.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
         return source;
       }
       if (importer) {
         const importerDir = path.dirname(importer.split('?')[0]!);
-        if (source.endsWith('.pc')) {
-          return path.resolve(importerDir, source);
+        const [sourceClean, sourceQuery = ''] = source.split('?');
+        if (sourceClean!.endsWith('.pc')) {
+          const resolved = path.resolve(importerDir, sourceClean!);
+          return sourceQuery ? `${resolved}?${sourceQuery}` : resolved;
         }
         if (source.endsWith('.pc.css')) {
           const absCss = path.resolve(importerDir, source);
@@ -700,7 +764,43 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     },
 
     async load(id) {
+      if (options.stage !== false) {
+        if (id === VIRTUAL_STAGE_BRIDGE_ID) {
+          return "export { attachDomCanvasBridge } from '@dotwork/code-runtime';\n";
+        }
+        if (id === VIRTUAL_STAGE_ENTRY_ID) {
+          const active = await ensureOverlay();
+          const stageCfg: DotworkViteStageOptions =
+            typeof options.stage === 'object' && options.stage !== null ? options.stage : {};
+          const relPcDir = path.relative(path.resolve(rootDir), path.resolve(active.pcDir)).replace(/\\/g, '/');
+          const pcDirVitePrefix = relPcDir.startsWith('..')
+            ? `/@fs/${path.resolve(active.pcDir).replace(/\\/g, '/').replace(/^\/+/, '')}`
+            : relPcDir
+              ? `/${relPcDir.replace(/^\/+/, '')}`
+              : '/';
+          const wrapperModuleId = stageCfg.wrapper
+            ? stageCfg.wrapper.startsWith('/') || stageCfg.wrapper.startsWith('.')
+              ? '/' +
+                path
+                  .relative(path.resolve(rootDir), path.resolve(rootDir, stageCfg.wrapper))
+                  .replace(/\\/g, '/')
+                  .replace(/^\/+/, '')
+              : stageCfg.wrapper
+            : null;
+          return renderStageEntryModule({
+            pcDirVitePrefix,
+            bridgeModuleId: VIRTUAL_STAGE_BRIDGE_ID,
+            wrapperModuleId,
+            extraImports: stageCfg.imports,
+          });
+        }
+      }
+
       if (!overlay) return null;
+
+      const [cleanId, rawQuery = ''] = id.split('?');
+      const queryParams = rawQuery ? new URLSearchParams(rawQuery) : null;
+      const takeOverride = queryParams?.get('take')?.trim() || undefined;
 
       // 1. Virtual CSS module emitted for direct `*.pc` imports.
       if (id.endsWith(VIRTUAL_PC_CSS_SUFFIX)) {
@@ -717,12 +817,11 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       // 2. Direct `*.pc` OR pre-generated `*.pc.tsx` / `*.pc.css` imports (e.g. Mothership!).
       const pcTarget = overlay.resolvePcTarget(id);
       if (pcTarget) {
-        const cleanId = id.split('?')[0]!;
-        const isDirectPc = cleanId.endsWith('.pc');
+        const isDirectPc = cleanId!.endsWith('.pc');
         const cssImportPath = isDirectPc
           ? `${cleanId}${VIRTUAL_PC_CSS_SUFFIX}`
           : `./${path.basename(pcTarget.pcRel)}.css`;
-        const compiled = await overlay.compilePc(pcTarget.pcRel, cssImportPath, true);
+        const compiled = await overlay.compilePc(pcTarget.pcRel, cssImportPath, true, takeOverride);
         if (!compiled.ok) {
           // Red-screen immunity: fall back cleanly to disk if draft failed pre-flight.
           return null;

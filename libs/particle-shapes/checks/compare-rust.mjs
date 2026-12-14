@@ -27,7 +27,7 @@ const USAGE =
 const ARGS = process.argv.slice(2);
 const OLD_BASE = ARGS[0] === '--git-30f00d1';
 if (OLD_BASE) ARGS.shift();
-const STRIDE = 32;
+let STRIDE = 48;
 const DT = 1 / 60;
 // bookFor's painting is 960 x 720: on a page of that size a page unit is 400 px, from the centre
 const WIDTH = 960;
@@ -458,6 +458,7 @@ if (!beforeDirectory || !afterDirectory) {
 
 const Before = await load(beforeDirectory, 'before');
 const After = await load(afterDirectory, 'after');
+STRIDE = typeof After.instanceStrideBytes === 'function' ? After.instanceStrideBytes() : 48;
 
 for (const method of EXPORTS) {
   check(!(method in Before.prototype), `BEFORE_DIR already exports ${method}`);

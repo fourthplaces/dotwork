@@ -68,7 +68,7 @@ import {
 import {
   computeEntityNormRect,
   type PaintingResolver,
-} from './rendererCore.ts';
+} from './rectMeasure.ts';
 import {
   createParticleBehaviorBridge,
   type BridgeBehaviorInput,

@@ -1192,6 +1192,26 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
         }
         return;
       }
+      case 'patchNodeOverrides': {
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(
+            new CustomEvent('dotwork:node-overrides', {
+              detail: { nodeId: msg.nodeId, overrides: msg.overrides },
+            }),
+          );
+        }
+        if (boot.targetId === 'html') scheduleHtmlRects();
+        return;
+      }
+      case 'selectNode': {
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(
+            new CustomEvent('dotwork:select-node', { detail: { nodeId: msg.nodeId } }),
+          );
+        }
+        if (boot.targetId === 'html') scheduleHtmlRects();
+        return;
+      }
       case 'hitTest': {
         if (boot.targetId === 'html') {
           hitTestHtml(msg.requestId, msg.surfaceId, msg.x, msg.y, msg.intent);

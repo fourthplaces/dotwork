@@ -27,6 +27,9 @@ public enum DotworkBrushworkDefaultPasses {
             float2 size_depth [[attribute(2)]];
             float4 color [[attribute(3)]];
             float4 brush [[attribute(4)]];
+            float2 motion [[attribute(5)]];
+            float4 taper [[attribute(6)]];
+            float4 material [[attribute(7)]];
         };
         struct VsOut { float4 clip_pos [[position]]; float2 local_px; float radius; float4 color; };
         vertex VsOut vs_main(uint vid [[vertex_id]], InstanceIn inst [[stage_in]], constant FrameUniforms& frame [[buffer(0)]]) {
@@ -57,7 +60,14 @@ public enum DotworkBrushworkDefaultPasses {
         let presentMsl = """
         #include <metal_stdlib>
         using namespace metal;
-        struct BrushworkParams { float3 ground_rgb; float darker; float smaller; float dark_from; float dark_over; float glow; };
+        struct BrushworkParams {
+            float4 ground_darker;
+            float4 depth_glow;
+            float4 paint_surface;
+            float4 bloom_grade;
+            float4 key_light;
+            float4 ambient_alpha;
+        };
         struct PresentOut { float4 pos [[position]]; float2 uv; };
         vertex PresentOut vs_main(uint vid [[vertex_id]]) {
             float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
@@ -66,10 +76,11 @@ public enum DotworkBrushworkDefaultPasses {
         }
         fragment float4 fs_main(PresentOut in [[stage_in]], constant BrushworkParams& params [[buffer(1)]], texture2d<float> src [[texture(0)]], sampler samp [[sampler(0)]]) {
             float4 acc = src.sample(samp, in.uv);
-            float3 rgb = clamp(params.ground_rgb * (1.0 - acc.a) + acc.rgb, float3(0.0), float3(1.0));
+            float3 rgb = clamp(params.ground_darker.xyz * (1.0 - acc.a) + acc.rgb, float3(0.0), float3(1.0));
             return float4(rgb, 1.0);
         }
         """
+        let strideBytes = DotworkBrushworkMetalEngine.instanceStrideBytes
         return [
             DotworkPortablePassDescriptor(
                 id: "brushwork-strokes",
@@ -77,13 +88,16 @@ public enum DotworkBrushworkDefaultPasses {
                 blend: .premultipliedAlpha,
                 loadOp: .clear,
                 isFinalPresent: false,
-                instanceStrideBytes: 32,
+                instanceStrideBytes: strideBytes,
                 instanceAttributes: [
                     DotworkInstanceAttributeDescriptor(location: 0, format: .f32x2, offsetBytes: 0),
                     DotworkInstanceAttributeDescriptor(location: 1, format: .f32x2, offsetBytes: 8),
                     DotworkInstanceAttributeDescriptor(location: 2, format: .f32x2, offsetBytes: 16),
                     DotworkInstanceAttributeDescriptor(location: 3, format: .unorm8x4, offsetBytes: 24),
                     DotworkInstanceAttributeDescriptor(location: 4, format: .unorm8x4, offsetBytes: 28),
+                    DotworkInstanceAttributeDescriptor(location: 5, format: .f32x2, offsetBytes: 32),
+                    DotworkInstanceAttributeDescriptor(location: 6, format: .unorm8x4, offsetBytes: 40),
+                    DotworkInstanceAttributeDescriptor(location: 7, format: .unorm8x4, offsetBytes: 44),
                 ]
             ),
             DotworkPortablePassDescriptor(

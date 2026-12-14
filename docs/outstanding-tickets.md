@@ -1552,8 +1552,8 @@ Deliver consistent, human-calibrated visual direction across Dotwork projects wi
   - Implement per-file git-mergeable repository (`taste.json` with monotonic `memoryVersion` / `activeRevisionId` / `influence`, `notes/<id>.json`, `revisions/<id>.json`, `media/<sha256>.*`), one-time legacy snapshot migration, and out-of-band pending proposal queue.
   - Make `ExplorationService::TasteSnapshot` a bounded read-only projection of `.dotproj/taste/` (strict `Avoid` quarantine, capped positive visual anchors, motion contact strips) and expose `dotwork_taste_read` + `dotwork_taste_propose` MCP tools.
   - Build Taste Memory Drawer (`Influence`, `Capture screen`, 1-click `Revert`, atomic note toggles), unified composer strip (click-to-pause turn-only detour), and `⌘/` Spotlight taste actions in clean-room Kit.
-- [ ] **Wave 3 — Variation Tree (`↻`/`⊞`/`✓`) & Portable `EditingScopeKind::Portal`:**
-  - Add `EditingScopeKind::Portal`, `PortalScope { exploration_id, candidate_id, revision, return_viewport, return_selection }`, `top_scope_is_portal`, and `SelectionUnwindAction::PopPortalScope` in `dotwork-designer-core` (`selection.rs`, `cancellation.rs`); key `ScopePushed` dedup by `(exploration_id, candidate_id, revision)`, preserve portals across `ScopeRemapped`, and wire full scope context into `NativeStudioReducer.swift:401`.
+- [ ] **Wave 3 — Variation Tree (`↻`/`⊞`/`✓`) & Portable `EditingScopeKind::Portal` *(shared with T77)*:**
+  - Reuse / extend the generic `EditingScopeKind::Portal` + `PortalScope { kind: PortalKind, return_viewport, return_selection }` + `SelectionUnwindAction::PopPortalScope` primitive in `dotwork-designer-core` (`selection.rs`, `cancellation.rs`, see **T77** — adding `PortalKind::Exploration { exploration_id, candidate_id, revision }` alongside `PortalKind::ChangeReview`); key `ScopePushed` dedup by portal kind identity, preserve portals across `ScopeRemapped`, and wire full scope context into `NativeStudioReducer.swift:401`.
   - Add target-neutral `previewManifest` per immutable candidate revision and ephemeral in-memory token overlays over immutable `TreeView` compilation (`compile_history_tree_view`) so steering inside `⊞ Full App` updates Desktop, Settings, and iOS in lockstep without mutating `tokens.pc`.
   - Ship on-canvas `↻`/`⊞`/`✓` overlays, tidy-tree branch auto-layout, and top Breadcrumb Control Bar (`↻` / `✓` / `Esc`) derived from active `EditingScope`.
 - [ ] **Wave 4 — Atomic `PromotionPlan` & Conversational Calibration Loop:**
@@ -1653,3 +1653,70 @@ Explore capturing the demoscene "500k live particles + stereo music in 16 KB" su
 
 ### Done when
 (1) At least one AI-synthesized procedural `.dotwork` bundle runs live on both Web and native Metal (`--metal --diff` verified) under a ≤ 32 KB bundle budget with interactive parameter/uniform controls intact; and (2) a short benchmark & architecture memo documents the speed, size, visual quality, and editability tradeoffs to guide a go/no-go decision.
+
+---
+
+## T76 — Paperclip Dynamic Instancing (`each` + Scoped Slots), Brushwork Physics / Passive `Thread` Schema & Portable `BehaviorWorld` Instance Pools `[area: paperclip]`
+**Priority:** Medium (P2) · **Size:** L · **Tags:** `priority: medium`, `area: paperclip`, `brushwork`, `instancing`, `physics`, `behavior-runtime`  
+**Scope:** `libs/rust/paperclip/`, `libs/rust/paperclip-html/`, `libs/rust/paperclip-native/`, `libs/rust/paperclip-lsp/`, `libs/rust/dotwork-paperclip/`, `libs/code-runtime/`, `libs/rust/dotwork-server/`, `libs/rust/dotwork-cli/`
+
+### Goal
+Enable a Paperclip parent component to accept a reusable child component template, control an arbitrary/dynamic number of instances (`each` + scoped `slot`/`insert`), randomize per-instance properties (e.g. "Christmas-light" color/size/depth variations), and dynamically birth, track, and gracefully dissolve instances over time (`0 → 1 → 0`) — while exposing the lab-validated Brushwork physics behaviors (`euler-bernoulli-beam`, `free-3d-actor`, `radial-beam`, fluid flows, and strictly passive springy-wire `Thread` tracking live instance pools) as first-class Designer-inspectable affordances.
+
+### Requirements
+- [ ] **Wave 1 — Pure Target-Agnostic Paperclip Core (`libs/rust/paperclip`, `paperclip-html`, `paperclip-native`, `paperclip-lsp`, `dotwork-server`, `dotwork-cli`):**
+  - Keep **zero `dotwork-*` dependencies** inside `paperclip`, `paperclip-html`, `paperclip-native`, and `paperclip-lsp`, and keep all `.pc` grammar additions 100% backwards-compatible.
+  - Add `ChildNode::Each { id, item, index, source, key, children, span }` supporting `each <item>[, <index>] in <expr> [key <expr>] { ... }` over arrays (`T[]`) and ranges (`0..count`), with contextual keyword parsing and lossless `serialize.rs` round-trip.
+  - Add scoped slot support: optional `args: Vec<(String, Expr)>` on `ChildNode::Slot` (`slot item(tint: ..., radius: ...)`) and optional `params: Vec<String>` on `ChildNode::Insert` (`insert item(tint, radius) { ... }`), with lexical scope validation in `semantic.rs` & `typecheck.rs`.
+  - Add deterministic pure variation helpers `pick(list, seed[, index])` and `random(range, seed[, index])` in `eval.rs` & `typecheck.rs` so Design mode, SSR, and snapshot tests stay deterministic.
+  - Extend `paperclip::expand` & `tree.rs` with opaque `virt_id` expansion (`"{each_id}[{idx}]"`) capped cleanly in Design mode (`MAX_EACH_PREVIEW_INSTANCES = 64`), and update exhaustive `ChildNode` handling across `mutate.rs`, `graph_mutate.rs`, `graft/`, `lint/`, `paperclip-html` (React `.map()` + render props), `paperclip-native` (SwiftUI `ForEach` / Compose loops + scoped closures), `paperclip-lsp`, `dotwork-server`, and `dotwork-cli`.
+- [ ] **Wave 2 — `dotwork/brushwork` Schema & Lowering (`libs/rust/dotwork-paperclip`):**
+  - Lower `ChildNode::Each` inside `target dotwork/brushwork` into a Brushwork `InstancePool` descriptor (template entity, `count`/`source`, `seed`, per-instance evaluated props, and `0 → 1 → 0` lifecycle envelope) and allow `Thread(follows: [poolId])` to dynamically track all currently alive instances in a parent pool.
+  - Upgrade first-class `Thread` in `brushwork_target_schema()` (`schema.rs`) with passive springy-wire controls: `passive` (default `true`, zero back-pressure on actors/stems), `stiffness`, `bendRadius`, `weight` (down to `1px` gossamer), `opacity`, and `shimmerSpeed`.
+  - Expose proven zero-cheat physical `Flow` kinds & Inspector args in `brushwork_target_schema()`: `euler-bernoulli-beam` (`stiffness`, `naturalFreq`, `dampingRatio`, `windLoad`, `tipFollowThrough`), `free-3d-actor` (`speed`, `driftRadius`, `depthRange`, `buoyancy`, `spacing`, `drag`, `mass`), `radial-beam` (`travelDistance`, `period`, `minAlpha`, `maxAlpha`, `stagger`), directional fluid/sky flows (`river-channel`, `pond-ripple`, `sea-swell`, `sky-swirl`, `waterStrength`), and `3d-orbit` (`depthOrder: true`).
+  - Refresh `.dotwork/AGENT.md` generation in `agent_context.rs` to document `each`, scoped `slot`/`insert`, `pick`/`random`, and updated `Thread`/`Flow` affordances.
+- [ ] **Wave 3 — Portable `BehaviorWorld` Instance Lifecycle Contract (`libs/code-runtime`):**
+  - Extend `ActorTransform` (`types.ts`) with optional `tint`, `variant`, and `props` overrides so parent scripts can vary per-instance appearance (e.g. subtle color shifts like Christmas lights) on spawn or over time.
+  - Add 4 minimal zero-DOM commands/methods (`spawn`, `despawn`, `setInstance`, `listInstances`) to `BehaviorCommand` & `BehaviorWorld` (`types.ts`, `behavior.ts`) with deterministic `${poolId}#${seq}` IDs and default `0 → 1 → 0` fade envelopes so Web and Apple `JavaScriptCore` stay identical.
+
+### Done when
+(1) Parser/formatter round-trip, typechecker, deterministic `pick`/`random`, Design-mode expansion cap, multi-target codegen (`html`/`swiftui`/`compose`/`dotwork/brushwork`), and zero-DOM `BehaviorWorld` spawn/despawn/setInstance unit tests all pass; (2) a parent component (`OrbField`) can dynamically manage variable instances of a caller-provided child (`LuminousOrb`) with randomized hues while a sibling `Thread(follows: [orbs], passive: true, stiffness: 0.92, weight: 1px)` tracks them cleanly; and (3) `node scripts/check-walls.mjs && pnpm test:walls` and `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all` exit `0`.
+
+---
+
+## T77 — Ambient AI Change Radar & On-Canvas Change Review Portal (Unified `PortalScope`, Guided Before/After Walkthrough & 80+ Screen Blast Radius) `[area: designer]`
+**Priority:** High (P1) · **Size:** M–L · **Tags:** `priority: high`, `area: designer`, `portals`, `impact-gallery`, `ai-review`, `diff`, `history`, `blast-radius`  
+**Related:** Shares the portable `EditingScopeKind::Portal` canvas-mode primitive with **T71** ([PR #50](https://github.com/fourthplaces/dotwork/pull/50), `docs/taste-memory-and-portals-architecture.md`) without depending on `ExplorationService` or Taste Memory.  
+**Scope:** `libs/rust/dotwork-designer-core/src/selection.rs`, `libs/rust/dotwork-designer-core/src/cancellation.rs`, `libs/swift/Sources/DotworkDesigner/NativeStudioReducer.swift`, `libs/rust/dotwork-server/src/sessions/history.rs`, `libs/rust/dotwork-server/src/sessions/pc_live.rs`, `libs/rust/dotwork-server/src/history_targets/mod.rs`, `libs/rust/dotwork-server/src/history_engine/compose.rs`, `libs/studio/src/session/useHistoryReel.ts`, `libs/studio/src/containers/SessionOverlays.tsx`, `libs/studio/src/containers/App.tsx`, `libs/ui/src/views/stage/`
+
+### Goal
+Give designers instant, opt-in global visibility whenever an AI agent (via MCP, built-in agent, or external disk edits through `watch.rs` → `ingest_external_pc_change`) modifies UI files—surfacing a non-blocking, dismissible **"Changes Applied — See What Happened"** pill that steps into an **on-canvas Change Review Portal** (instead of a cramped modal gallery) where you can pan/zoom across all directly edited and cascading affected screens at true scale, walk through changes sequentially Before/After, and keep, revert, or rescue unintended cascades across 80–100+ screen projects.
+
+### Background & Unification Strategy (with T71 / PR #50)
+- **Existing plumbing we reuse:** `GraphHistoryStore` already retains immutable content-addressed `TreeView` beats on every edit; `history_engine/compose.rs` computes transitive `blast_radius` (`hop_depth`, `reasons`, shared token hits) and `evaluate_blast_radius_gate`; and `build_impact_gallery` / `ImpactGalleryDrawer` already prototype isolated Before/After comparisons. Today, however, `ImpactGalleryDrawer` is a modal limited to `224×112` thumbnails, is wired only to *pre-commit* History/Live-Draft flows, and drops all thumbnails when `blast_radius.len() > 16`.
+- **Unify the *canvas mode*, keep the *domain engines* decoupled:** PR #50 (**T71**) introduces `EditingScopeKind::Portal` + top **Breadcrumb Control Bar** + saved `return_viewport`/`return_selection` + 1-key `Esc` unwind (`PopPortalScope`) in `dotwork-designer-core` (portable across Web WASM and Native SwiftUI/Metal, honoring Studio's 2-Bar Law). Rather than building a modal for Change Review and a separate Portal for Exploration, **T77 builds `PortalScope` generically with a `PortalKind` enum** (`PortalKind::ChangeReview` first; `PortalKind::Exploration` plugged in later by T71 Wave 3). This delivers one cohesive on-canvas review/decision UX without blocking P1 Change Review behind P2 Exploration/Taste Memory work.
+
+### Requirements
+- [ ] **Portable Generic `EditingScopeKind::Portal` Primitive (`dotwork-designer-core` + Swift parity):**
+  - Introduce `EditingScopeKind::Portal` and `PortalScope { kind: PortalKind, label, return_viewport, return_selection }` with `PortalKind::ChangeReview { baseline_beat_id, head_beat_id }` (extensible for `PortalKind::Exploration` in **T71**).
+  - Add `top_scope_is_portal` to `EscapeContext` and `SelectionUnwindAction::PopPortalScope` in `cancellation.rs` (preserving strict one-layer-per-Escape unwinding and camera restore), key `ScopePushed` dedup by portal identity, preserve portal scopes across `ScopeRemapped`, and wire full scope context into `NativeStudioReducer.swift`.
+  - Derive the floating top **Breadcrumb Control Bar** directly from the active Portal scope: `Project › ⊞ Review · N screens changed | [← 1/N →] [Before/After] [Split] [Revert All] [Done] | Esc`.
+- [ ] **Coalesced Baseline Tracking (`reviewBaselineBeatId..liveBeatId`) for External/AI Turns:**
+  - Track a session-local `reviewBaselineBeatId` anchored immediately before the first unreviewed external/AI beat (`tool:fs-watch`, MCP, or AI actor), ignoring human canvas edits.
+  - Coalesce multi-file agent turns into one live diff (`reviewBaselineBeatId..liveBeatId`) instead of firing per-file notifications; dismissing the pill, clicking **Done**, or starting a manual edit advances the baseline to `liveBeatId`.
+- [ ] **Opt-In, Non-Blocking "Change Radar" Notification Pill:**
+  - Surface a lightweight, dismissible Studio pill (never auto-opening or hijacking focus) summarizing the unreviewed batch: e.g., *"Agent updated 3 files · 14 screens affected (11 off-screen)"* with **Review on Canvas**, **Undo**, and **Dismiss (`×`)** actions.
+  - Highlight off-screen cascading impact (`hop_depth >= 1` or touched shared tokens/components affecting pages not currently open) with a subtle Refactor Radar accent.
+- [ ] **On-Canvas Change Review Portal & Guided Before/After Walkthrough:**
+  - Project a virtual canvas board of affected `@frame` screens from `(baseline_beat_id TreeView, head_beat_id TreeView)` grouped cleanly into **Direct (Hop 0)** and **Cascading (Hop 1+)** bands (with quick filter toggles for **Screens / Frames** vs. **Shared Components** and **Visually Changed only**).
+  - Support both **bird's-eye overview** (pan/zoom across all changed screens) and a **guided sequential walkthrough** (`←` / `→` in the Breadcrumb Bar or keyboard shortcuts smoothly flying the camera to each affected screen at 1:1 scale).
+  - Default to **1 canvas per affected screen with in-place Before ↔ After blink (`Space` / toggle)** so 40 screens don't become 80 artboards, plus an optional **Side-by-Side Split** toggle on the focused screen.
+  - Provide **Done / Keep**, atomic 1-click **Revert All** (`baseline..live` rollback as a single forward beat / `1× Undo`), jump-to-live-screen, and optional **Detach / Fork Component** rescue when an agent unintentionally mutated a shared component across other screens.
+- [ ] **80+ Screen Scale & Viewport-Culled / LOD Rendering:**
+  - Expose a lightweight diff-range endpoint (`history/diff-range?from=<beatId>&to=<beatId>`) returning the static blast-radius manifest immediately (< 30 ms) plus on-demand isolated Before/After renders—removing the all-or-nothing `> 16` blank-thumbnail cutoff.
+  - Use **viewport-culled / LOD rendering** on the Portal board: lightweight cached snapshot cards when zoomed out or off-viewport, promoting only the 1–4 frames in the active viewport to full interactive live renders so 50–88+ affected screens stay smooth without exhausting DOM/WebGL budgets.
+
+### Done when
+(1) `EditingScopeKind::Portal` / `PortalScope` (`PortalKind::ChangeReview`) and `PopPortalScope` pass shared Rust/WASM/Swift tests; (2) when an external coding agent or MCP client edits shared tokens/components or multiple `.pc` files in a 50–88+ screen project, Studio displays one coalesced, dismissible Change Radar pill reporting direct and off-screen cascading impact without stealing focus; (3) clicking **Review on Canvas** enters the on-canvas Change Review Portal with smooth LOD rendering across > 16 affected screens, `←/→` guided 1:1 walkthrough, `Space` Before/After blink, 1-click **Revert All**, and `Esc` returning cleanly to the exact prior viewport; and (4) `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all` exits `0`.
+
+

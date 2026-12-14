@@ -42,7 +42,11 @@ class DotworkBrushworkGlesRenderer(
             ?: throw IllegalStateException("Brushwork bundle \"${bundle.title}\" is missing book.json.")
 
         if (engine == null) {
-            engine = DotworkNativeBrushwork(bookJson, spec.maxInstances)
+            val assets = HashMap<String, ByteArray>()
+            for (key in bundle.allAssetKeys) {
+                bundle.assetData(key)?.let { assets[key] = it }
+            }
+            engine = DotworkNativeBrushwork(bookJson, spec.maxInstances, assets)
         }
         val renderer = gpuRenderer ?: DotworkPortableGpuGlesRenderer(spec) { widthPx, heightPx, timeSecs, dtSecs ->
             val eng = engine ?: return@DotworkPortableGpuGlesRenderer null

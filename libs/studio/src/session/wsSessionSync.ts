@@ -551,6 +551,8 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                 const nextHost = deps.engineRegistry.createHost(reloadedPlugin.targetId, {
                   signals: deps.signalBus,
                   onRequestAiFix: deps.onRequestAiFix,
+                  moduleId: activeProj.renderModuleId,
+                  initialSnapshot: deps.getState().stage.renderBoardsByProject[activeProj.id] ?? null,
                 });
                 if (nextHost) {
                   deps.setHost(nextHost);

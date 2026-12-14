@@ -340,35 +340,136 @@ export function generatePrismPc(catalog) {
   return { source: lines.join('\n'), stats };
 }
 
+function camelTokenName(group, key) {
+  if (group === 'space' && /^s[0-9H]/.test(key)) return key;
+  return `${group}${key.charAt(0).toUpperCase()}${key.slice(1)}`;
+}
+
+export function generatePrismScaleTokensPc(tokensJson) {
+  const lines = [
+    '// Auto-generated Prism UI v1.0 scale tokens from tokens/tokens.json (W3C DTCG 2025.10).',
+    '// Target-agnostic (`target any`): usable in Web CSS, SwiftUI, and Jetpack Compose.',
+    '',
+  ];
+  let count = 0;
+  const groups = [
+    'space',
+    'radius',
+    'font',
+    'text',
+    'control',
+    'touchTarget',
+    'layout',
+    'fieldWidth',
+    'motion',
+    'cornerShape',
+  ];
+
+  const emitEntry = (group, key, entry) => {
+    if (!entry || typeof entry !== 'object' || key.startsWith('$')) return;
+    if (!('$value' in entry)) {
+      for (const [subKey, subVal] of Object.entries(entry)) {
+        if (!subKey.startsWith('$')) {
+          emitEntry(group, `${key}${subKey.charAt(0).toUpperCase()}${subKey.slice(1)}`, subVal);
+        }
+      }
+      return;
+    }
+    const type = entry.$type;
+    const val = entry.$value;
+    const name = camelTokenName(group, key);
+    if (!isSafeIdent(name)) return;
+
+    let pcVal = null;
+    if (type === 'dimension' && val && typeof val === 'object' && typeof val.value === 'number') {
+      pcVal = `${val.value}${val.unit ?? 'px'}`;
+    } else if (type === 'duration' && val && typeof val === 'object' && typeof val.value === 'number') {
+      pcVal = `${val.value}${val.unit ?? 'ms'}`;
+    } else if (type === 'fontWeight' && typeof val === 'number') {
+      pcVal = String(val);
+    } else if (type === 'number' && typeof val === 'number') {
+      pcVal = String(val);
+    } else if (type === 'fontFamily' && Array.isArray(val) && val.length > 0) {
+      const stack = val
+        .map((f) => (/\s/.test(String(f)) ? `"${String(f)}"` : String(f)))
+        .join(', ');
+      pcVal = JSON.stringify(stack);
+    } else if (type === 'cubicBezier' && Array.isArray(val) && val.length === 4) {
+      pcVal = JSON.stringify(`cubic-bezier(${val.join(', ')})`);
+    }
+
+    if (pcVal !== null) {
+      if (entry.$description) {
+        lines.push(`/** ${escapeDoc(entry.$description)} */`);
+      }
+      lines.push(`public token ${name} = ${pcVal}`);
+      count++;
+    }
+  };
+
+  for (const group of groups) {
+    const section = tokensJson[group];
+    if (!section || typeof section !== 'object') continue;
+    lines.push(`// ── ${group} ──`);
+    for (const [k, v] of Object.entries(section)) {
+      emitEntry(group, k, v);
+    }
+    lines.push('');
+  }
+
+  return { source: lines.join('\n'), count };
+}
+
 function main() {
   const args = process.argv.slice(2);
   let inputPath = null;
   let outPath = null;
+  let tokensJsonPath = null;
+  let tokensOutPath = null;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--out' && args[i + 1]) {
       outPath = args[++i];
+    } else if (args[i] === '--tokens-json' && args[i + 1]) {
+      tokensJsonPath = args[++i];
+    } else if (args[i] === '--tokens-out' && args[i + 1]) {
+      tokensOutPath = args[++i];
     } else if (!args[i].startsWith('-')) {
       inputPath = args[i];
     }
   }
-  if (!inputPath) {
-    console.error('Usage: node scripts/prism-catalog-to-pc.mjs <catalog.json> [--out prism.pc]');
+  if (!inputPath && !tokensJsonPath) {
+    console.error(
+      'Usage: node scripts/prism-catalog-to-pc.mjs <catalog.json> [--out prism.pc] [--tokens-json tokens.json --tokens-out prism-scales.pc]',
+    );
     process.exit(1);
   }
-  const raw = fs.readFileSync(inputPath, 'utf8');
-  const catalog = JSON.parse(raw);
-  const { source, stats } = generatePrismPc(catalog);
-  if (outPath) {
-    fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-    fs.writeFileSync(outPath, source, 'utf8');
-    console.log(
-      `Wrote ${outPath} (${stats.totalParts} parts: ${stats.rootParts} root, ${stats.chartParts} charts; ` +
-        `${stats.emittedProps} props, ${stats.emittedTextSlots} text slots, ${stats.emittedPartSlots} part slots; ` +
-        `${stats.attrProvenanceParts} attr-provenance, ${stats.headlessParts} headless; ` +
-        `${stats.skippedHostProps} host-only props delegated to named-instance bags).`,
-    );
-  } else {
-    process.stdout.write(source);
+  if (inputPath) {
+    const raw = fs.readFileSync(inputPath, 'utf8');
+    const catalog = JSON.parse(raw);
+    const { source, stats } = generatePrismPc(catalog);
+    if (outPath) {
+      fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+      fs.writeFileSync(outPath, source, 'utf8');
+      console.log(
+        `Wrote ${outPath} (${stats.totalParts} parts: ${stats.rootParts} root, ${stats.chartParts} charts; ` +
+          `${stats.emittedProps} props, ${stats.emittedTextSlots} text slots, ${stats.emittedPartSlots} part slots; ` +
+          `${stats.attrProvenanceParts} attr-provenance, ${stats.headlessParts} headless; ` +
+          `${stats.skippedHostProps} host-only props delegated to named-instance bags).`,
+      );
+    } else {
+      process.stdout.write(source);
+    }
+  }
+  if (tokensJsonPath) {
+    const rawTok = fs.readFileSync(tokensJsonPath, 'utf8');
+    const { source, count } = generatePrismScaleTokensPc(JSON.parse(rawTok));
+    if (tokensOutPath) {
+      fs.mkdirSync(path.dirname(path.resolve(tokensOutPath)), { recursive: true });
+      fs.writeFileSync(tokensOutPath, source, 'utf8');
+      console.log(`Wrote ${tokensOutPath} (${count} Prism v1.0 scale tokens).`);
+    } else {
+      process.stdout.write(source);
+    }
   }
 }
 

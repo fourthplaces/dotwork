@@ -88,10 +88,10 @@ flowchart TB
    - **`dotwork/brushwork` & `custom/*`:** Opt in or out via `EngineCapabilities.supports_external_scripts`.
 
 3. **Layer 3 (Dev-Only Host Stage Adapters):**
-   - **Web:** Mounted directly inside existing **`@dotwork/vite` (`libs/vite`) + `@dotwork/bundler-core` (`libs/bundler-core`)** at `/__dotwork/stage` (reusing virtual Draft Take HMR, red-screen immunity, `PcSourceMap`, and shadow-take `dotwork_verify`!).
-   - **Shared `@dotwork/canvas-bridge-dom` (~150 LOC, zero framework deps):**
-     - Emits full canonical `NodeRef` (`targetId`, `surfaceId`, `mountPath`, `runtimeId`, `virtId`, `sourceId`, `sourceFile`, `instancePath`, `componentRef`, `slotName`, `slotState`, `ownerVirtId`) validated by the **5-tuple async fence** `(docGeneration, surfaceId, gestureGeneration, layoutRevision, requestSeq)`.
-     - Union child bounding-box measurement for `display: contents` boundaries; `trapsFocus` first-click / double-click drill-in; `document.body`-covering Design-mode `inert` + event shield (so portaled `Dialog`/`Popover`/`Select` overlays stay safe); hides Next/Vite dev overlays; isolates per-artboard theme state in memory (never clobbering shared `localStorage`); strict origin allowlist (Wall 24).
+   - **Web:** Mounted directly inside existing **`@dotwork/vite` (`libs/vite`) + `@dotwork/bundler-core` (`libs/bundler-core`)** at `/__dotwork/stage` (reusing virtual Draft Take HMR, `?take=` shadow-take rendering, red-screen immunity, and `PcSourceMap`), configured via `[surface.web] stage_url` in `dotwork.toml` and mounted transparently through Studio's existing `defineWebSurfacePlugin` (`Surface::Web`).
+   - **Shared DOM CanvasBridge (`libs/code-runtime/src/domCanvasBridge.ts`, zero framework deps, Wall 22/24 compliant):**
+     - Emits canonical `NodeRef` (`targetId`, `surfaceId`, `mountPath`, `runtimeId`, `virtId`, `sourceId`, `sourceFile`, `slotName`).
+     - Union descendant bounding-box measurement for `display: contents` provenance wrappers; ancestor-walking `elementsFromPoint` hit-testing; `trapsFocus` first-click / `deep-select` drill-in; `document.body`-covering Design-mode event shield (so portaled `Dialog`/`Popover`/`Select` overlays stay safe); hides Next/Vite dev overlays; strict `parentOrigin` pinning + 128-bit bridge token validation (Wall 24).
    - **Zero-Trust Safe Mode:** Untrusted folders NEVER auto-connect to or spawn Vite/Xcode/Gradle; they open in Pure `.pc` Safe Mode (rendering `.pc` layout + clean labeled placeholder boxes for bodyless `script(...)` components) until explicit trust is granted.
    - **Native (iOS SwiftUI / Android Compose):** Reuses existing **`SURFACE_STREAM_PROTOCOL`** + **`DotworkDevDraftStore`** (`#if DEBUG` / `debugImplementation`) — **zero WebKit** in `DotworkDesigner` (Wall 15d).
 

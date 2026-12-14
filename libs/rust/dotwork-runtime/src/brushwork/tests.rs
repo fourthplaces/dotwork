@@ -878,3 +878,98 @@ fn proportional_budget_avoids_fifty_percent_cliff_and_excludes_hidden_holds() {
     let hidden_idx = eng.entity_index_of("hidden_sky").unwrap() as u32;
     assert!(eng.entity_ranges().iter().all(|r| r.entity_index != hidden_idx));
 }
+
+#[test]
+fn per_dot_z_survives_json_and_dwpt_decoding_and_unknown_shapes_fail_closed() {
+    // 1. Per-dot `z` shifts depth when rotated by a hold `turn` (so 3D paintings foreshorten cleanly).
+    let book_z = serde_json::json!({
+        "paintings": {
+            "cube_dots": {
+                "width": 100,
+                "height": 100,
+                "palette": ["#ffffff"],
+                "x": [50, 50],
+                "y": [50, 50],
+                "z": [-40, 40],
+                "c": [0, 0]
+            }
+        },
+        "entities": {
+            "cube": { "brush": 0.5, "forms": { "main": { "painting": "cube_dots" } } }
+        },
+        "scenes": [{
+            "name": "s1",
+            "holds": {
+                "cube": { "at": [0.0, 0.0], "size": 0.5, "turn": { "axis": "upright", "angle": 1.5707963 } }
+            }
+        }]
+    });
+    let mut eng = BrushworkEngine::from_book_value(&book_z, 1024).expect("valid 3D painting book");
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, true);
+    assert_eq!(eng.instance_count(), 2);
+    let bytes = eng.instance_bytes();
+    let x0 = f32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    let x1 = f32::from_le_bytes(bytes[48 + 8..48 + 12].try_into().unwrap());
+    assert!(
+        (x0 - x1).abs() > 20.0,
+        "90-degree Y turn must separate dots with opposite z={x0} vs {x1}"
+    );
+
+    // 2. Same 3D painting round-tripped through `.dwpt` preserves `z`.
+    let dwpt_bytes = crate::dwpt::encode_painting_json_to_dwpt(
+        book_z["paintings"]["cube_dots"].as_object().unwrap(),
+    )
+    .expect("encode dwpt");
+    let book_dwpt = serde_json::json!({
+        "paintings": {
+            "cube_dots": { "format": "dwpt/v1", "asset": "sha256:cube" }
+        },
+        "entities": book_z["entities"],
+        "scenes": book_z["scenes"],
+    });
+    let mut eng_dwpt = BrushworkEngine::from_book_with_assets(
+        &book_dwpt,
+        |k| (k == "sha256:cube").then_some(dwpt_bytes.as_slice()),
+        1024,
+    )
+    .expect("load dwpt 3D painting");
+    eng_dwpt.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, true);
+    assert_eq!(eng_dwpt.instance_bytes(), bytes, "DWPT 3D painting must match JSON bit-for-bit");
+
+    // 3. `runs.round` defaults to `false` (matching JS `painted.js`), not wrapping silently.
+    let book_runs = serde_json::json!({
+        "paintings": {
+            "p": { "width": 100, "height": 100, "palette": ["#ffffff"], "x": [50], "y": [50], "c": [0] }
+        },
+        "entities": {
+            "runner": {
+                "brush": 0.5,
+                "forms": { "main": { "painting": "p", "runs": { "by": [1.0, 0.0], "speed": 0.2 } } }
+            }
+        },
+        "scenes": [{ "name": "s1", "holds": { "runner": { "at": [0.0, 0.0], "size": 0.5 } } }]
+    });
+    let eng_runs = BrushworkEngine::from_book_value(&book_runs, 1024).expect("runs book");
+    assert!(!eng_runs.entities[0].forms[0].runs.as_ref().unwrap().round);
+
+    // 4. Unknown procedural shapes fail closed instead of silently becoming an orb, while `ball` succeeds.
+    let book_unknown_shape = serde_json::json!({
+        "entities": {
+            "planet": { "brush": 0.5, "forms": { "main": { "painting": { "shape": "torus knot", "dots": 64 } } } }
+        },
+        "scenes": [{ "name": "s1", "holds": { "planet": { "at": [0.0, 0.0], "size": 0.5 } } }]
+    });
+    let err = BrushworkEngine::from_book_value(&book_unknown_shape, 1024)
+        .expect_err("unknown procedural shape must fail closed");
+    assert!(err.contains("Unsupported procedural Brushwork shape"), "unexpected err: {err}");
+
+    let book_ball = serde_json::json!({
+        "entities": {
+            "orb": { "brush": 0.5, "forms": { "main": { "painting": { "shape": "ball", "dots": 64 } } } }
+        },
+        "scenes": [{ "name": "s1", "holds": { "orb": { "at": [0.0, 0.0], "size": 0.5 } } }]
+    });
+    let mut eng_ball = BrushworkEngine::from_book_value(&book_ball, 1024).expect("ball shape");
+    eng_ball.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, true);
+    assert_eq!(eng_ball.instance_count(), 64);
+}

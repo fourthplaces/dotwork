@@ -28,6 +28,7 @@ data class DotworkPortableGpuPass(
     val isFinalPresent: Boolean,
     val feedback: Boolean,
     val scale: Double,
+    val inputs: List<String> = emptyList(),
     val glslEs300Vs: String,
     val glslEs300Fs: String,
     val glslVertexUboBlocks: List<String>,
@@ -213,7 +214,7 @@ class DotworkBundle private constructor(
         ): DotworkPortableGpuSpec? {
             val rawPasses = pg.optJSONArray("passes") ?: return null
             if (rawPasses.length() == 0) return null
-            val defaultStride = pg.optInt("strideBytes", 32)
+            val defaultStride = pg.optInt("strideBytes", 48)
             val passes = ArrayList<DotworkPortableGpuPass>(rawPasses.length())
             for (i in 0 until rawPasses.length()) {
                 val p = rawPasses.getJSONObject(i)
@@ -242,6 +243,7 @@ class DotworkBundle private constructor(
                         isFinalPresent = p.optBoolean("isFinalPresent", false),
                         feedback = hasFeedback,
                         scale = p.optDouble("scale", 1.0).coerceIn(0.125, 2.0),
+                        inputs = readStringList(p.optJSONArray("inputs")),
                         glslEs300Vs = p.getString("glslEs300Vs"),
                         glslEs300Fs = p.getString("glslEs300Fs"),
                         glslVertexUboBlocks = readStringList(p.optJSONArray("glslVertexUboBlocks")),

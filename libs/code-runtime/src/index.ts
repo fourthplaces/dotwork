@@ -87,14 +87,26 @@ export {
   type WebGlProgramCompiler,
 } from './webglPool.ts';
 export {
+  buildExternalStageUrl,
   buildIsolatedSurfaceUrl,
   createWebSurfaceHost,
   defineWebSurfacePlugin,
   generateBridgeToken,
+  type ExternalStageUrlOptions,
   type IsolatedSurfaceUrlOptions,
   type WebSurfaceHostOptions,
   type WebSurfacePluginSpec,
 } from './webSurfaceHost.ts';
+export {
+  attachDomCanvasBridge,
+  collectPcNodeRects,
+  getPcElementIdentity,
+  hitTestPcDom,
+  measureElementBounds,
+  type DomCanvasBridgeHandle,
+  type DomCanvasBridgeOptions,
+  type DomHitTestOptions,
+} from './domCanvasBridge.ts';
 export {
   computeNativeFramesLayout,
   createNativeSelectionManipulator,

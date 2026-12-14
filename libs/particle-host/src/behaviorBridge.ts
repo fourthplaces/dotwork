@@ -5,7 +5,7 @@
 
 import type { CompiledBook, CompiledFrame } from '@dotwork/particle-shapes';
 import type { BookDocument, BookHold } from './protocol.ts';
-import { computeEntityNormRect } from './rendererCore.ts';
+import { computeEntityNormRect } from './rectMeasure.ts';
 
 export interface BridgeActorTransform {
   x?: number;

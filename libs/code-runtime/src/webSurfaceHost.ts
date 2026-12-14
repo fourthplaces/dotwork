@@ -88,6 +88,48 @@ export function buildIsolatedSurfaceUrl(opts: IsolatedSurfaceUrlOptions): string
   return base.toString();
 }
 
+export interface ExternalStageUrlOptions {
+  /** Host app stage endpoint (e.g. `http://localhost:5173/__dotwork/stage` from `[surface.web] stage_url`). */
+  stageUrl: string;
+  /** Active session ID. */
+  sessionId: string;
+  /** Entry `.pc` path relative to the session (e.g. `screens/SignalsWorkbench.pc`). */
+  entryPath: string;
+  /** Optional specific public component name inside `entryPath`. */
+  componentName?: string;
+  /** Initial mode (`'design'` when embedded in Studio, `'preview'` when standalone). */
+  mode?: 'design' | 'preview';
+  /** Studio parent origin for strict `postMessage` pinning. */
+  parentOrigin?: string;
+  /** Unguessable per-mount bridge token validated on every envelope. */
+  bridgeToken?: string;
+  /** Optional Draft Take ref or shadow take ID for isolated visual verification (`?take=`). */
+  take?: string;
+}
+
+/**
+ * Build a validated host-app stage URL (e.g. Vite `/__dotwork/stage`) for mounting external
+ * framework component libraries (React, Vue, Svelte, Prism UI) inside Studio's `Surface::Web`.
+ * Rejects non-HTTP(S) schemes and credentials in the URL.
+ */
+export function buildExternalStageUrl(opts: ExternalStageUrlOptions): string {
+  const parsed = new URL(opts.stageUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Unsupported stageUrl protocol "${parsed.protocol}" (expected http: or https:).`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('stageUrl must not contain embedded credentials.');
+  }
+  parsed.searchParams.set('session', opts.sessionId);
+  parsed.searchParams.set('entry', opts.entryPath.replace(/^\/+/, ''));
+  if (opts.componentName) parsed.searchParams.set('component', opts.componentName);
+  if (opts.mode) parsed.searchParams.set('mode', opts.mode);
+  if (opts.parentOrigin) parsed.searchParams.set('parentOrigin', opts.parentOrigin);
+  if (opts.bridgeToken) parsed.searchParams.set('token', opts.bridgeToken);
+  if (opts.take) parsed.searchParams.set('take', opts.take);
+  return parsed.toString();
+}
+
 export interface WebSurfaceHostOptions {
   /** Target ID owned by this host (e.g. `'html'`, `'custom/platformer'`). */
   targetId: string;

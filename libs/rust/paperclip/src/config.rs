@@ -296,6 +296,26 @@ pub struct McpProjectConfig {
     pub url: Option<String>,
 }
 
+/// Optional host-app stage configuration for `Surface::Web` (`[surface.web]` in `dotwork.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSurfaceConfig {
+    /// Host-app dev stage URL (e.g. `"http://localhost:5173/__dotwork/stage"`).
+    #[serde(default, alias = "stage_url", skip_serializing_if = "Option::is_none")]
+    pub stage_url: Option<String>,
+    /// Optional iframe sandbox attribute override for the host stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+}
+
+/// Target surface runner configuration (`[surface.*]` in `dotwork.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceProjectConfig {
+    #[serde(default)]
+    pub web: WebSurfaceConfig,
+}
+
 /// Complete resolved `dotwork.toml` configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DotworkProjectConfig {
@@ -304,6 +324,7 @@ pub struct DotworkProjectConfig {
     pub paperclip: PaperclipProjectConfig,
     pub export: ExportProjectConfig,
     pub mcp: McpProjectConfig,
+    pub surface: SurfaceProjectConfig,
 }
 
 impl DotworkProjectConfig {
@@ -357,6 +378,7 @@ impl DotworkProjectConfig {
             paperclip: PaperclipProjectConfig::default(),
             export: ExportProjectConfig::default(),
             mcp: McpProjectConfig::default(),
+            surface: SurfaceProjectConfig::default(),
         };
 
         if let Some(ref path) = config_path {
@@ -392,6 +414,7 @@ impl DotworkProjectConfig {
             PaperclipLintLayer,
             Export,
             Mcp,
+            SurfaceWeb,
         }
 
         let lines: Vec<&str> = text.lines().collect();
@@ -459,6 +482,7 @@ impl DotworkProjectConfig {
                     "paperclip.lint.overrides.rules" => ActiveTable::PaperclipLintOverrideRules,
                     "export" => ActiveTable::Export,
                     "mcp" => ActiveTable::Mcp,
+                    "surface.web" => ActiveTable::SurfaceWeb,
                     _ => ActiveTable::None,
                 };
                 idx += 1;
@@ -816,6 +840,15 @@ impl DotworkProjectConfig {
                                 self.mcp.url = parse_opt_string(&val);
                             }
                         }
+                        ActiveTable::SurfaceWeb => match key {
+                            "stage_url" | "stageUrl" => {
+                                self.surface.web.stage_url = parse_opt_string(&val);
+                            }
+                            "sandbox" => {
+                                self.surface.web.sandbox = parse_opt_string(&val);
+                            }
+                            _ => {}
+                        },
                         ActiveTable::PaperclipLintPropertyTokens => {
                             let k = parse_opt_string(key).unwrap_or_else(|| key.to_string());
                             if let Some(s) = parse_opt_string(&val) {
@@ -900,6 +933,12 @@ impl DotworkProjectConfig {
             },
             "mcp": {
                 "url": self.mcp.url,
+            },
+            "surface": {
+                "web": {
+                    "stageUrl": self.surface.web.stage_url,
+                    "sandbox": self.surface.web.sandbox,
+                },
             },
         })
     }
@@ -1062,6 +1101,7 @@ mod tests {
             paperclip: PaperclipProjectConfig::default(),
             export: ExportProjectConfig::default(),
             mcp: McpProjectConfig::default(),
+            surface: SurfaceProjectConfig::default(),
         };
         cfg.apply_toml(
             r#"

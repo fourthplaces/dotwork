@@ -44,7 +44,7 @@ class DotworkBundleTest {
               "brushwork": { "bookPath": "book.json" },
               "portableGpu": {
                 "maxInstances": 65536,
-                "strideBytes": 32,
+                "strideBytes": 48,
                 "fixedStepSecs": 0.0166667,
                 "passes": [
                   {
@@ -58,10 +58,11 @@ class DotworkBundleTest {
                     "glslFragmentUboBlocks": ["Params_block_1Fragment"],
                     "glslUsesFirstInstanceUniform": false,
                     "instanceLayout": {
-                      "strideBytes": 32,
+                      "strideBytes": 48,
                       "attributes": [
                         { "location": 0, "format": "f32x2", "offsetBytes": 0 },
-                        { "location": 3, "format": "unorm8x4", "offsetBytes": 24 }
+                        { "location": 3, "format": "unorm8x4", "offsetBytes": 24 },
+                        { "location": 7, "format": "unorm8x4", "offsetBytes": 44 }
                       ]
                     }
                   },
@@ -70,6 +71,7 @@ class DotworkBundleTest {
                     "blend": "none",
                     "loadOp": "clear",
                     "isFinalPresent": true,
+                    "inputs": ["brushwork-strokes", "brushwork-bloom-v"],
                     "glslEs300Vs": "#version 300 es\nvoid main(){}",
                     "glslEs300Fs": "#version 300 es\nvoid main(){}",
                     "glslVertexUboBlocks": [],
@@ -110,8 +112,10 @@ class DotworkBundleTest {
         val spec = bundle.portableGpuSpec
         assertNotNull(spec)
         assertEquals(65_536, spec!!.maxInstances)
+        assertEquals(48, spec.strideBytes)
         assertEquals(2, spec.passes.size)
-        assertEquals(2, spec.passes[0].instanceAttributes.size)
+        assertEquals(3, spec.passes[0].instanceAttributes.size)
+        assertEquals(listOf("brushwork-strokes", "brushwork-bloom-v"), spec.passes[1].inputs)
         assertTrue(spec.passes[1].isFinalPresent)
     }
 

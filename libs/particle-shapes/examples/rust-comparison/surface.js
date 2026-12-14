@@ -7,8 +7,8 @@
 // Failures while setting up reject `createBrushworkSurface`. WebGPU reports a bad frame only after
 // `paint` has returned, so that error is logged at once and thrown by every later `paint`.
 
-const STRIDE = 32; // BRUSHWORK_INSTANCE_STRIDE_BYTES
-const PARAMS_FLOATS = 8; // BRUSHWORK_PARAMS_F32_COUNT
+const STRIDE = 48; // BRUSHWORK_INSTANCE_STRIDE_BYTES
+const PARAMS_FLOATS = 24; // BRUSHWORK_PARAMS_F32_COUNT
 const FRAME_FLOATS = 4; // FrameUniforms: resolution.xy, time, dt
 const FIRST_INSTANCES = 4096;
 const STROKES_FORMAT = 'rgba16float';
@@ -22,6 +22,9 @@ const INSTANCE_LAYOUT = {
     { shaderLocation: 2, offset: 16, format: 'float32x2' }, // size_depth
     { shaderLocation: 3, offset: 24, format: 'unorm8x4' }, // color
     { shaderLocation: 4, offset: 28, format: 'unorm8x4' }, // brush
+    { shaderLocation: 5, offset: 32, format: 'float32x2' }, // motion
+    { shaderLocation: 6, offset: 40, format: 'unorm8x4' }, // taper
+    { shaderLocation: 7, offset: 44, format: 'unorm8x4' }, // material
   ],
 };
 
@@ -257,8 +260,8 @@ export async function createBrushworkSurface(canvas, base) {
     /**
      * Draws one engine frame. Both arrays are copied before this returns.
      *
-     * @param {Uint8Array} bytes `instanceBytes()`: 32 bytes per stroke.
-     * @param {Float32Array} params `paramsF32()`: 8 floats.
+     * @param {Uint8Array} bytes `instanceBytes()`: 48 bytes per stroke.
+     * @param {Float32Array} params `paramsF32()`: 24 floats.
      */
     paint(bytes, params, timeSeconds, deltaSeconds) {
       if (disposed) throw fail('paint() was called after dispose().');
