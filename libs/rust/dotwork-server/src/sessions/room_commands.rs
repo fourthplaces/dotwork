@@ -1315,6 +1315,10 @@ impl SessionStore {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|v| !v.is_empty());
+                    let book_style = params.get("bookStyle").and_then(Value::as_object);
+                    let reset_book_style =
+                        params.get("resetBookStyle").and_then(Value::as_bool) == Some(true);
+                    let scene_op = params.get("sceneOp").and_then(Value::as_object);
                     let backplate_id = params
                         .get("backplateId")
                         .and_then(Value::as_str)
@@ -1322,152 +1326,349 @@ impl SessionStore {
                         .filter(|v| !v.is_empty());
                     let delete_requested = params.get("delete").and_then(Value::as_bool) == Some(true);
                     let visible_param = params.get("visible").and_then(Value::as_bool);
-                    let (raw_id, element_id, backplate_authored_size, is_book_look) = if let Some(look_name) = book_look {
-                        let root_id = brushwork_transforms::book_root_source_id(&s.workspace, &path)?;
-                        (look_name, root_id, None, true)
-                    } else if let Some(bp_id) = backplate_id {
-                        // Book-level plane: size, depth, visible, or delete (never hold-only fields).
-                        let stray = ["holdId", "elementId", "scene", "at", "style"]
-                            .into_iter()
-                            .find(|k| params.get(*k).is_some());
-                        if let Some(k) = stray {
-                            return Err(format!(
-                                "brushwork.entity.transform: \"backplateId\" takes only \"size\", \"depth\", \"visible\", or \"delete\", not \"{k}\"."
-                            ));
-                        }
-                        let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
-                        if let Some(size_val) = params.get("size") {
-                            let size = size_val.as_f64().ok_or_else(|| {
-                                "brushwork.entity.transform: \"backplateId\" requires a numeric \"size\"."
-                                    .to_string()
-                            })?;
-                            let (src, authored_size) = brushwork_transforms::backplate_resize(
-                                &lowered, &path, bp_id, size,
-                            )?;
-                            (bp_id, src, Some(authored_size), false)
-                        } else if params.get("depth").is_some() || visible_param.is_some() || delete_requested {
-                            let (_idx, src) = brushwork_transforms::backplate_source_id(&lowered, &path, bp_id)?;
-                            (bp_id, src, None, false)
-                        } else {
-                            return Err(
-                                "brushwork.entity.transform: \"backplateId\" requires one of \"size\", \"depth\", \"visible\", or \"delete\"."
-                                    .to_string(),
-                            );
-                        }
-                    } else {
-                        let raw_id = params
-                            .get("holdId")
-                            .or_else(|| params.get("elementId"))
-                            .and_then(Value::as_str)
-                            .filter(|v| !v.trim().is_empty())
-                            .ok_or_else(|| {
-                                "brushwork.entity.transform requires \"holdId\" (or \"elementId\")."
-                                    .to_string()
-                            })?;
-                        let scene_param = params
-                            .get("scene")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|v| !v.is_empty());
-                        let raw_id = raw_id.trim();
-                        let is_stable_hold = params.get("holdId").and_then(Value::as_str).is_some()
-                            && !raw_id.contains('/');
-                        if is_stable_hold {
-                            // Genuine stable `holdId`: resolve strictly via the lowered source map.
-                            let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
-                            let (_scene_idx, element_id) =
-                                resolve_brushwork_hold_element(&lowered, &path, scene_param, raw_id)?;
-                            (raw_id, element_id, None, false)
-                        } else {
-                            // Legacy `elementId` / `scene/name` paths: unchanged name addressing.
-                            let element_id = match scene_param {
-                                Some(scene) if !raw_id.contains('/') => format!("{scene}/{raw_id}"),
-                                _ => raw_id.to_string(),
-                            };
-                            (raw_id, element_id, None, false)
-                        }
-                    };
+                    let is_book_edit =
+                        book_look.is_some() || book_style.is_some() || reset_book_style;
                     let mut pc_ops = Vec::new();
-                    if is_book_look {
+                    let raw_id: String = if let Some(sop) = scene_op {
+                        let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
+                        let kind = sop.get("kind").and_then(Value::as_str).unwrap_or("");
+                        match kind {
+                            "add" => {
+                                let label = sop
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or("Scene");
+                                let from_idx = sop
+                                    .get("fromSceneIndex")
+                                    .and_then(Value::as_u64)
+                                    .map(|n| n as usize)
+                                    .unwrap_or(0);
+                                let src_scene_id = lowered
+                                    .scene_source_ids
+                                    .get(from_idx)
+                                    .or_else(|| lowered.scene_source_ids.last())
+                                    .ok_or_else(|| {
+                                        format!("brushwork.entity.transform: no scenes found in `{path}`.")
+                                    })?;
+                                let suffix = format!("s{}", lowered.scene_source_ids.len() + 1);
+                                let cloned = brushwork_transforms::clone_scene_element(
+                                    &s.workspace,
+                                    &path,
+                                    src_scene_id,
+                                    label,
+                                    &suffix,
+                                )?;
+                                pc_ops.push(paperclip::MutationOp::InsertChildElement {
+                                    parent_id: lowered.book_source_id.clone(),
+                                    index: None,
+                                    element: Box::new(cloned),
+                                });
+                                label.to_string()
+                            }
+                            "rename" => {
+                                let scene_idx = sop
+                                    .get("sceneIndex")
+                                    .and_then(Value::as_u64)
+                                    .map(|n| n as usize)
+                                    .ok_or_else(|| {
+                                        "brushwork.entity.transform: sceneOp rename requires \"sceneIndex\"."
+                                            .to_string()
+                                    })?;
+                                let label = sop
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|v| !v.is_empty())
+                                    .ok_or_else(|| {
+                                        "brushwork.entity.transform: sceneOp rename requires non-empty \"label\"."
+                                            .to_string()
+                                    })?;
+                                let src_scene_id = lowered
+                                    .scene_source_ids
+                                    .get(scene_idx)
+                                    .ok_or_else(|| {
+                                        format!("brushwork.entity.transform: scene index {scene_idx} out of bounds in `{path}`.")
+                                    })?;
+                                pc_ops.push(paperclip::MutationOp::SetElementArg {
+                                    element_id: src_scene_id.clone(),
+                                    arg: "name".to_string(),
+                                    path: Vec::new(),
+                                    value: paperclip::Expr::Str(label.to_string()),
+                                });
+                                label.to_string()
+                            }
+                            "remove" => {
+                                if lowered.scene_source_ids.len() <= 1 {
+                                    return Err(
+                                        "brushwork.entity.transform: cannot delete the last remaining Scene."
+                                            .to_string(),
+                                    );
+                                }
+                                let scene_idx = sop
+                                    .get("sceneIndex")
+                                    .and_then(Value::as_u64)
+                                    .map(|n| n as usize)
+                                    .ok_or_else(|| {
+                                        "brushwork.entity.transform: sceneOp remove requires \"sceneIndex\"."
+                                            .to_string()
+                                    })?;
+                                let src_scene_id = lowered
+                                    .scene_source_ids
+                                    .get(scene_idx)
+                                    .ok_or_else(|| {
+                                        format!("brushwork.entity.transform: scene index {scene_idx} out of bounds in `{path}`.")
+                                    })?;
+                                pc_ops.push(paperclip::MutationOp::DeleteNode {
+                                    node_id: src_scene_id.clone(),
+                                });
+                                format!("scene-{scene_idx}")
+                            }
+                            other => {
+                                return Err(format!(
+                                    "brushwork.entity.transform: unsupported sceneOp kind \"{other}\"."
+                                ));
+                            }
+                        }
+                    } else if is_book_edit {
+                        let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
+                        let root_id = lowered.book_source_id.clone();
                         if let Some(look_name) = book_look {
                             pc_ops.push(paperclip::MutationOp::SetElementArg {
-                                element_id: element_id.clone(),
+                                element_id: root_id.clone(),
                                 arg: "look".to_string(),
                                 path: Vec::new(),
                                 value: paperclip::Expr::Str(look_name.to_string()),
                             });
                         }
-                    } else if delete_requested {
-                        pc_ops.push(paperclip::MutationOp::DeleteNode {
-                            node_id: element_id.clone(),
-                        });
-                    } else {
-                        if let Some(at) = params.get("at") {
-                            pc_ops.push(paperclip::MutationOp::SetElementArg {
-                                element_id: element_id.clone(),
-                                arg: "at".to_string(),
-                                path: Vec::new(),
-                                value: json_value_to_pc_expr(at),
-                            });
-                        }
-                        if let Some(size) = backplate_authored_size.or_else(|| params.get("size").and_then(Value::as_f64)) {
-                            pc_ops.push(paperclip::MutationOp::SetElementArg {
-                                element_id: element_id.clone(),
-                                arg: "size".to_string(),
-                                path: Vec::new(),
-                                value: paperclip::Expr::Number(size),
-                            });
-                        }
-                        if let Some(depth) = params.get("depth").and_then(Value::as_f64) {
-                            pc_ops.push(paperclip::MutationOp::SetElementArg {
-                                element_id: element_id.clone(),
-                                arg: "depth".to_string(),
-                                path: Vec::new(),
-                                value: paperclip::Expr::Number(depth),
-                            });
-                        }
-                        if let Some(visible) = visible_param {
-                            if visible {
-                                pc_ops.push(paperclip::MutationOp::RemoveElementArg {
-                                    element_id: element_id.clone(),
-                                    arg: "visible".to_string(),
-                                    path: Vec::new(),
-                                });
-                            } else {
-                                pc_ops.push(paperclip::MutationOp::SetElementArg {
-                                    element_id: element_id.clone(),
-                                    arg: "visible".to_string(),
-                                    path: Vec::new(),
-                                    value: paperclip::Expr::Bool(false),
+                        if reset_book_style {
+                            for prop in brushwork_transforms::book_base_style_keys(&s.workspace, &path)? {
+                                pc_ops.push(paperclip::MutationOp::RemoveElementStyleDecl {
+                                    element_id: root_id.clone(),
+                                    variant_combo: Vec::new(),
+                                    property: prop,
                                 });
                             }
                         }
-                        if let Some(style_obj) = params.get("style").and_then(Value::as_object) {
-                            for (k, v) in style_obj {
-                                if let Some((prop, rest)) = k.split_once('.') {
-                                    let sub_path: Vec<String> =
-                                        rest.split('.').map(str::to_string).collect();
-                                    pc_ops.push(paperclip::MutationOp::SetElementStyleSubKey {
-                                        element_id: element_id.clone(),
-                                        variant_combo: Vec::new(),
-                                        property: prop.to_string(),
-                                        path: sub_path,
-                                        value: json_value_to_pc_expr(v),
-                                    });
-                                } else {
-                                    pc_ops.push(paperclip::MutationOp::SetElementStyleDecl {
-                                        element_id: element_id.clone(),
+                        if let Some(style_map) = book_style {
+                            for (k, v) in style_map {
+                                if v.is_null() {
+                                    pc_ops.push(paperclip::MutationOp::RemoveElementStyleDecl {
+                                        element_id: root_id.clone(),
                                         variant_combo: Vec::new(),
                                         property: k.clone(),
-                                        value: json_value_to_pc_expr(v),
+                                    });
+                                } else {
+                                    let expr = if k == "ground" {
+                                        if let Some(arr) = v.as_array().filter(|a| a.len() == 3) {
+                                            let r = arr[0].as_f64().unwrap_or(0.0).clamp(0.0, 255.0).round() as u8;
+                                            let g = arr[1].as_f64().unwrap_or(0.0).clamp(0.0, 255.0).round() as u8;
+                                            let b = arr[2].as_f64().unwrap_or(0.0).clamp(0.0, 255.0).round() as u8;
+                                            paperclip::Expr::HexColor(format!("#{r:02x}{g:02x}{b:02x}"))
+                                        } else {
+                                            json_value_to_pc_expr(v)
+                                        }
+                                    } else {
+                                        json_value_to_pc_expr(v)
+                                    };
+                                    pc_ops.push(paperclip::MutationOp::SetElementStyleDecl {
+                                        element_id: root_id.clone(),
+                                        variant_combo: Vec::new(),
+                                        property: k.clone(),
+                                        value: expr,
                                     });
                                 }
                             }
                         }
-                    }
+                        book_look.unwrap_or("style").to_string()
+                    } else {
+                        let (raw_target, element_id, backplate_authored_size) =
+                            if let Some(bp_id) = backplate_id {
+                                // Book-level plane: size, depth, visible, or delete (never hold-only fields).
+                                let stray = ["holdId", "elementId", "scene", "at", "style"]
+                                    .into_iter()
+                                    .find(|k| params.get(*k).is_some());
+                                if let Some(k) = stray {
+                                    return Err(format!(
+                                        "brushwork.entity.transform: \"backplateId\" takes only \"size\", \"depth\", \"visible\", or \"delete\", not \"{k}\"."
+                                    ));
+                                }
+                                let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
+                                if let Some(size_val) = params.get("size") {
+                                    let size = size_val.as_f64().ok_or_else(|| {
+                                        "brushwork.entity.transform: \"backplateId\" requires a numeric \"size\"."
+                                            .to_string()
+                                    })?;
+                                    let (src, authored_size) = brushwork_transforms::backplate_resize(
+                                        &lowered, &path, bp_id, size,
+                                    )?;
+                                    (bp_id.to_string(), src, Some(authored_size))
+                                } else if params.get("depth").is_some()
+                                    || visible_param.is_some()
+                                    || delete_requested
+                                {
+                                    let (_idx, src) =
+                                        brushwork_transforms::backplate_source_id(&lowered, &path, bp_id)?;
+                                    (bp_id.to_string(), src, None)
+                                } else {
+                                    return Err(
+                                        "brushwork.entity.transform: \"backplateId\" requires one of \"size\", \"depth\", \"visible\", or \"delete\"."
+                                            .to_string(),
+                                    );
+                                }
+                            } else {
+                                let raw_id = params
+                                    .get("holdId")
+                                    .or_else(|| params.get("elementId"))
+                                    .and_then(Value::as_str)
+                                    .filter(|v| !v.trim().is_empty())
+                                    .ok_or_else(|| {
+                                        "brushwork.entity.transform requires \"holdId\" (or \"elementId\")."
+                                            .to_string()
+                                    })?;
+                                let scene_param = params
+                                    .get("scene")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|v| !v.is_empty());
+                                let raw_id = raw_id.trim();
+                                let is_stable_hold = params.get("holdId").and_then(Value::as_str).is_some()
+                                    && !raw_id.contains('/');
+                                if is_stable_hold {
+                                    // Genuine stable `holdId`: resolve strictly via the lowered source map.
+                                    let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
+                                    let (_scene_idx, element_id) =
+                                        resolve_brushwork_hold_element(&lowered, &path, scene_param, raw_id)?;
+                                    (raw_id.to_string(), element_id, None)
+                                } else {
+                                    // Legacy `elementId` / `scene/name` paths: unchanged name addressing.
+                                    let element_id = match scene_param {
+                                        Some(scene) if !raw_id.contains('/') => format!("{scene}/{raw_id}"),
+                                        _ => raw_id.to_string(),
+                                    };
+                                    (raw_id.to_string(), element_id, None)
+                                }
+                            };
+                        if delete_requested {
+                            pc_ops.push(paperclip::MutationOp::DeleteNode {
+                                node_id: element_id.clone(),
+                            });
+                        } else {
+                            if let Some(at) = params.get("at") {
+                                pc_ops.push(paperclip::MutationOp::SetElementArg {
+                                    element_id: element_id.clone(),
+                                    arg: "at".to_string(),
+                                    path: Vec::new(),
+                                    value: json_value_to_pc_expr(at),
+                                });
+                            }
+                            if let Some(size) = backplate_authored_size
+                                .or_else(|| params.get("size").and_then(Value::as_f64))
+                            {
+                                pc_ops.push(paperclip::MutationOp::SetElementArg {
+                                    element_id: element_id.clone(),
+                                    arg: "size".to_string(),
+                                    path: Vec::new(),
+                                    value: paperclip::Expr::Number(size),
+                                });
+                            }
+                            if let Some(depth) = params.get("depth").and_then(Value::as_f64) {
+                                pc_ops.push(paperclip::MutationOp::SetElementArg {
+                                    element_id: element_id.clone(),
+                                    arg: "depth".to_string(),
+                                    path: Vec::new(),
+                                    value: paperclip::Expr::Number(depth),
+                                });
+                            }
+                            if let Some(dots) = params.get("dots").and_then(Value::as_f64) {
+                                pc_ops.push(paperclip::MutationOp::SetElementArg {
+                                    element_id: element_id.clone(),
+                                    arg: "dots".to_string(),
+                                    path: Vec::new(),
+                                    value: paperclip::Expr::Number(dots.max(1.0).round()),
+                                });
+                            }
+                            if let Some(brush) = params.get("brush").and_then(Value::as_f64) {
+                                pc_ops.push(paperclip::MutationOp::SetElementArg {
+                                    element_id: element_id.clone(),
+                                    arg: "brush".to_string(),
+                                    path: Vec::new(),
+                                    value: paperclip::Expr::Number(brush),
+                                });
+                            }
+                            if let Some(form_name) = params
+                                .get("as")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                            {
+                                pc_ops.push(paperclip::MutationOp::SetElementArg {
+                                    element_id: element_id.clone(),
+                                    arg: "as".to_string(),
+                                    path: Vec::new(),
+                                    value: paperclip::Expr::Str(form_name.to_string()),
+                                });
+                            }
+                            if let Some(palette_val) = params.get("palette") {
+                                let expr = if let Some(hex) =
+                                    palette_val.as_str().filter(|s| s.starts_with('#'))
+                                {
+                                    paperclip::Expr::HexColor(hex.to_string())
+                                } else {
+                                    json_value_to_pc_expr(palette_val)
+                                };
+                                pc_ops.push(paperclip::MutationOp::SetElementArg {
+                                    element_id: element_id.clone(),
+                                    arg: "palette".to_string(),
+                                    path: Vec::new(),
+                                    value: expr,
+                                });
+                            }
+                            if let Some(visible) = visible_param {
+                                if visible {
+                                    pc_ops.push(paperclip::MutationOp::RemoveElementArg {
+                                        element_id: element_id.clone(),
+                                        arg: "visible".to_string(),
+                                        path: Vec::new(),
+                                    });
+                                } else {
+                                    pc_ops.push(paperclip::MutationOp::SetElementArg {
+                                        element_id: element_id.clone(),
+                                        arg: "visible".to_string(),
+                                        path: Vec::new(),
+                                        value: paperclip::Expr::Bool(false),
+                                    });
+                                }
+                            }
+                            if let Some(style_obj) = params.get("style").and_then(Value::as_object) {
+                                for (k, v) in style_obj {
+                                    if let Some((prop, rest)) = k.split_once('.') {
+                                        let sub_path: Vec<String> =
+                                            rest.split('.').map(str::to_string).collect();
+                                        pc_ops.push(paperclip::MutationOp::SetElementStyleSubKey {
+                                            element_id: element_id.clone(),
+                                            variant_combo: Vec::new(),
+                                            property: prop.to_string(),
+                                            path: sub_path,
+                                            value: json_value_to_pc_expr(v),
+                                        });
+                                    } else {
+                                        pc_ops.push(paperclip::MutationOp::SetElementStyleDecl {
+                                            element_id: element_id.clone(),
+                                            variant_combo: Vec::new(),
+                                            property: k.clone(),
+                                            value: json_value_to_pc_expr(v),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        raw_target
+                    };
                     if pc_ops.is_empty() {
                         return Err(
-                            "brushwork.entity.transform requires at least one of \"at\", \"size\", \"depth\", \"visible\", \"delete\", \"bookLook\", or \"style\"."
+                            "brushwork.entity.transform requires at least one of \"at\", \"size\", \"depth\", \"dots\", \"brush\", \"as\", \"palette\", \"visible\", \"delete\", \"bookLook\", \"bookStyle\", \"sceneOp\", or \"style\"."
                                 .to_string(),
                         );
                     }
@@ -1478,7 +1679,9 @@ impl SessionStore {
                             op,
                         })
                         .collect();
-                    let label = if is_book_look {
+                    let label = if scene_op.is_some() {
+                        format!("Scene {raw_id}")
+                    } else if is_book_edit {
                         format!("Set look {raw_id}")
                     } else if delete_requested {
                         format!("Delete {raw_id}")

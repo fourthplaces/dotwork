@@ -8,11 +8,15 @@ import type { BookBackplate, BookDocument, BookHold } from './bookTypes.ts';
 
 export const BRUSHWORK_TRANSFORM_COMMAND = 'brushwork.entity.transform';
 
-/** Placement & lifecycle fields owned by `brushwork.entity.transform` (`at`, `size`, `depth`, `visible`, `delete`). */
+/** Placement, appearance & lifecycle fields owned by `brushwork.entity.transform`. */
 export type HoldTransform = {
   at?: number[];
   size?: number;
   depth?: number;
+  dots?: number;
+  brush?: number;
+  as?: string;
+  palette?: string | string[];
   visible?: boolean;
   delete?: true;
 };
@@ -25,19 +29,67 @@ export type BackplateTransform = {
   delete?: true;
 };
 
+/** Scene-list operations owned by `brushwork.entity.transform` (`add`, `rename`, `remove`). */
+export type SceneOpTransform =
+  | { kind: 'add'; label: string; fromSceneIndex: number }
+  | { kind: 'rename'; sceneIndex: number; label: string }
+  | { kind: 'remove'; sceneIndex: number };
+
 /**
  * What a pending transform edits:
- * - a scene hold (`at`, `size`, `depth`, `visible`, `delete`),
- * - a Book-level backplate (`backplateSize` shorthand or `backplate` patch), or
- * - the root `Book(look: ...)` preset (`bookLook`).
+ * - a scene hold (`at`, `size`, `depth`, `dots`, `brush`, `as`, `palette`, `visible`, `delete`),
+ * - a Book-level backplate (`backplateSize` shorthand or `backplate` patch),
+ * - the root `Book(look: ...)` preset and/or `Book { style { ... } }` look knobs, or
+ * - a Book `Scene` list mutation (`sceneOp`).
  */
 export type TransformTarget =
-  | { hold: HoldTransform; backplateSize?: never; backplate?: never; bookLook?: never }
-  | { backplateSize: number; hold?: never; backplate?: never; bookLook?: never }
-  | { backplate: BackplateTransform; hold?: never; backplateSize?: never; bookLook?: never }
-  | { bookLook: string; hold?: never; backplateSize?: never; backplate?: never };
+  | {
+      hold: HoldTransform;
+      backplateSize?: never;
+      backplate?: never;
+      bookLook?: never;
+      bookStyle?: never;
+      resetBookStyle?: never;
+      sceneOp?: never;
+    }
+  | {
+      backplateSize: number;
+      hold?: never;
+      backplate?: never;
+      bookLook?: never;
+      bookStyle?: never;
+      resetBookStyle?: never;
+      sceneOp?: never;
+    }
+  | {
+      backplate: BackplateTransform;
+      hold?: never;
+      backplateSize?: never;
+      bookLook?: never;
+      bookStyle?: never;
+      resetBookStyle?: never;
+      sceneOp?: never;
+    }
+  | {
+      bookLook?: string;
+      bookStyle?: Record<string, unknown>;
+      resetBookStyle?: boolean;
+      hold?: never;
+      backplateSize?: never;
+      backplate?: never;
+      sceneOp?: never;
+    }
+  | {
+      sceneOp: SceneOpTransform;
+      hold?: never;
+      backplateSize?: never;
+      backplate?: never;
+      bookLook?: never;
+      bookStyle?: never;
+      resetBookStyle?: never;
+    };
 
-/** Transient, never-persisted preview of a routed transform for one hold, backplate, or Book look. */
+/** Transient, never-persisted preview of a routed transform for one hold, backplate, Book style, or scene op. */
 export type PendingHoldTransform = {
   projectId: string;
   sceneIndex: number;
@@ -53,10 +105,17 @@ export type BrushworkTransformParams =
       at?: number[];
       size?: number;
       depth?: number;
+      dots?: number;
+      brush?: number;
+      as?: string;
+      palette?: string | string[];
       visible?: boolean;
       delete?: true;
       backplateId?: never;
       bookLook?: never;
+      bookStyle?: never;
+      resetBookStyle?: never;
+      sceneOp?: never;
     }
   | {
       path: string;
@@ -69,10 +128,15 @@ export type BrushworkTransformParams =
       holdId?: never;
       at?: never;
       bookLook?: never;
+      bookStyle?: never;
+      resetBookStyle?: never;
+      sceneOp?: never;
     }
   | {
       path: string;
-      bookLook: string;
+      bookLook?: string;
+      bookStyle?: Record<string, unknown>;
+      resetBookStyle?: boolean;
       scene?: never;
       holdId?: never;
       backplateId?: never;
@@ -81,6 +145,17 @@ export type BrushworkTransformParams =
       depth?: never;
       visible?: never;
       delete?: never;
+      sceneOp?: never;
+    }
+  | {
+      path: string;
+      sceneOp: SceneOpTransform;
+      scene?: never;
+      holdId?: never;
+      backplateId?: never;
+      bookLook?: never;
+      bookStyle?: never;
+      resetBookStyle?: never;
     };
 
 export function holdTransformKey(sceneIndex: number, entityId: string): string {
@@ -144,8 +219,9 @@ export function backplateChildIds(book: BookDocument, id: string): string[] {
 }
 
 /**
- * Narrow an inspector-adapter hold patch to a pure placement transform. Returns `null` when the
- * patch touches anything other than `at` / `size` / `depth` (those edits keep their existing path).
+ * Narrow an inspector-adapter hold patch to fields supported by `brushwork.entity.transform`
+ * (`at`, `size`, `depth`, `dots`, `brush`, `as`, `palette`). Returns `null` when the patch
+ * touches complex sub-structures (flows/arrows/swing/turn) that don't map to flat hold args.
  */
 export function asHoldTransform(hold: Record<string, unknown>): HoldTransform | null {
   const keys = Object.keys(hold);
@@ -156,14 +232,38 @@ export function asHoldTransform(hold: Record<string, unknown>): HoldTransform | 
     if (key === 'at') {
       if (!Array.isArray(v) || v.length < 2 || !v.every(isFiniteNumber)) return null;
       out.at = [...v];
-    } else if (key === 'size' || key === 'depth') {
+    } else if (key === 'size' || key === 'depth' || key === 'dots' || key === 'brush') {
       if (!isFiniteNumber(v)) return null;
       out[key] = v;
+    } else if (key === 'as') {
+      if (typeof v !== 'string' || !v.trim()) return null;
+      out.as = v.trim();
+    } else if (key === 'palette') {
+      if (typeof v === 'string' && v.trim()) {
+        out.palette = v.trim();
+      } else if (Array.isArray(v) && v.length > 0 && v.every((c) => typeof c === 'string')) {
+        out.palette = [...(v as string[])];
+      } else {
+        return null;
+      }
+    } else if (
+      v === null &&
+      out.as !== undefined &&
+      (key === 'swing' ||
+        key === 'still' ||
+        key === 'arrows' ||
+        key === 'flows' ||
+        key === 'runs' ||
+        key === 'follows' ||
+        key === 'curve')
+    ) {
+      // `entity.form` clears legacy pose overrides alongside `as`; `.pc` form switching only needs `as`.
+      continue;
     } else {
       return null;
     }
   }
-  return out;
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 /** Find a hold by its stable id inside a scene's holds (including nested `children`). */
@@ -198,6 +298,12 @@ export function mergeHoldTransform(
   }
   if (patch.size !== undefined) next.size = patch.size;
   if (patch.depth !== undefined) next.depth = patch.depth;
+  if (patch.dots !== undefined) next.dots = patch.dots;
+  if (patch.brush !== undefined) next.brush = patch.brush;
+  if (patch.as !== undefined) next.as = patch.as;
+  if (patch.palette !== undefined) next.palette = patch.palette;
+  if (patch.visible !== undefined) next.visible = patch.visible;
+  if (patch.delete !== undefined) next.delete = patch.delete;
   return next;
 }
 
@@ -268,11 +374,34 @@ export function applyHoldTransformPreviews(
 ): BookDocument {
   let scenes: BookDocument['scenes'] | null = null;
   let backplates: BookBackplate[] | null = null;
-  let nextLook: string | null = null;
+  let nextLook: unknown = undefined;
   for (const entry of Object.values(previews)) {
     if (entry.projectId !== projectId) continue;
-    if (entry.bookLook !== undefined) {
-      nextLook = entry.bookLook;
+    if (entry.sceneOp) {
+      continue;
+    }
+    if (entry.bookLook !== undefined || entry.bookStyle !== undefined || entry.resetBookStyle) {
+      const baseLook = nextLook !== undefined ? nextLook : (book as { look?: unknown }).look;
+      if (entry.resetBookStyle && !entry.bookStyle) {
+        nextLook = entry.bookLook ?? baseLook;
+      } else {
+        const merged: Record<string, unknown> =
+          !entry.resetBookStyle && baseLook && typeof baseLook === 'object' && !Array.isArray(baseLook)
+            ? { ...(baseLook as Record<string, unknown>) }
+            : {};
+        if (entry.bookLook) {
+          merged.preset = entry.bookLook;
+        } else if (typeof baseLook === 'string' && !merged.preset) {
+          merged.preset = baseLook;
+        }
+        if (entry.bookStyle) {
+          for (const [k, v] of Object.entries(entry.bookStyle)) {
+            if (v === null) delete merged[k];
+            else merged[k] = v;
+          }
+        }
+        nextLook = Object.keys(merged).length > 0 ? merged : entry.bookLook;
+      }
       continue;
     }
     if (entry.backplate) {
@@ -314,12 +443,12 @@ export function applyHoldTransformPreviews(
     scenes = scenes ?? [...book.scenes];
     scenes[entry.sceneIndex] = { ...scene, holds };
   }
-  if (!scenes && !backplates && nextLook === null) return book;
+  if (!scenes && !backplates && nextLook === undefined) return book;
   return {
     ...book,
     ...(scenes ? { scenes } : {}),
     ...(backplates ? { backplates } : {}),
-    ...(nextLook !== null ? { look: nextLook } : {}),
+    ...(nextLook !== undefined ? { look: nextLook } : {}),
   };
 }
 
@@ -334,9 +463,19 @@ export function buildBrushworkTransformParams(
   entry: { sceneIndex: number; entityId: string } & TransformTarget,
 ): BrushworkTransformParams | null {
   if (!path) return null;
-  if (entry.bookLook !== undefined) {
-    const clean = entry.bookLook.trim();
-    return clean ? { path, bookLook: clean } : null;
+  if (entry.sceneOp) {
+    return { path, sceneOp: entry.sceneOp };
+  }
+  if (entry.bookLook !== undefined || entry.bookStyle !== undefined || entry.resetBookStyle) {
+    const cleanLook = entry.bookLook?.trim();
+    const hasStyle = Boolean(entry.bookStyle && Object.keys(entry.bookStyle).length > 0);
+    if (!cleanLook && !hasStyle && !entry.resetBookStyle) return null;
+    return {
+      path,
+      ...(cleanLook ? { bookLook: cleanLook } : {}),
+      ...(hasStyle ? { bookStyle: entry.bookStyle } : {}),
+      ...(entry.resetBookStyle ? { resetBookStyle: true } : {}),
+    };
   }
   if (entry.backplate) {
     if (!findUniqueBackplate(book, entry.entityId)) return null;
@@ -362,7 +501,7 @@ export function buildBrushworkTransformParams(
   if (!scene || !findBookHold(scene.holds, entry.entityId)) return null;
   const name = typeof scene.name === 'string' ? scene.name.trim() : '';
   const unique = name.length > 0 && scenes.filter((s) => s?.name?.trim() === name).length === 1;
-  const { at, size, depth, visible, delete: del } = entry.hold;
+  const { at, size, depth, dots, brush, as: asForm, palette, visible, delete: del } = entry.hold;
   if (del) {
     return {
       path,
@@ -371,7 +510,18 @@ export function buildBrushworkTransformParams(
       delete: true,
     };
   }
-  if (!at && size === undefined && depth === undefined && visible === undefined) return null;
+  if (
+    !at &&
+    size === undefined &&
+    depth === undefined &&
+    dots === undefined &&
+    brush === undefined &&
+    asForm === undefined &&
+    palette === undefined &&
+    visible === undefined
+  ) {
+    return null;
+  }
   return {
     path,
     ...(unique ? { scene: name } : {}),
@@ -379,6 +529,10 @@ export function buildBrushworkTransformParams(
     ...(at ? { at: [...at] } : {}),
     ...(size !== undefined ? { size } : {}),
     ...(depth !== undefined ? { depth } : {}),
+    ...(dots !== undefined ? { dots } : {}),
+    ...(brush !== undefined ? { brush } : {}),
+    ...(asForm !== undefined ? { as: asForm } : {}),
+    ...(palette !== undefined ? { palette } : {}),
     ...(visible !== undefined ? { visible } : {}),
   };
 }

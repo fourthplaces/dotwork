@@ -14,6 +14,7 @@ export {
   createHoldTransformCommitter,
   type BackplateTransform,
   type HoldTransform,
+  type SceneOpTransform,
   type TransformTarget,
   type PendingHoldTransform,
   type BrushworkTransformParams,

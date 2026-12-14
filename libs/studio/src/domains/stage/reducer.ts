@@ -603,26 +603,63 @@ export const stageReducer = (
     case 'ui/variantSaved': {
       const pid = draft.workspace.openProjectId;
       if (!pid || !st.baseBook || st.baseBook.renderModuleId) return;
+      const nextIdx = st.baseBook.scenes.length;
+      const label = event.label?.trim() || `State ${nextIdx + 1}`;
+      // Session-backed Brushwork `.pc`: insert a real cloned `Scene` AST node directly into `.pc`.
+      if (st.holdTransformRoute?.projectId === pid) {
+        const key = holdTransformKey(st.sceneIndex, '__scene_op__');
+        st.liveControlSeq += 1;
+        st.pendingHoldTransforms[key] = {
+          projectId: pid,
+          sceneIndex: st.sceneIndex,
+          entityId: '__scene_op__',
+          sceneOp: { kind: 'add', label, fromSceneIndex: st.sceneIndex },
+          seq: st.liveControlSeq,
+        };
+        st.sceneIndex = nextIdx;
+        return;
+      }
       const ov = ensureOverrides(draft, pid);
       const projected = projectBook(st.baseBook, st.sceneIndex, ov, null, st.runtimePaintings);
-      const nextIdx = projected.scenes.length;
-      const sceneId = `state-${event.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 10) || String(nextIdx + 1)}`;
-      const label = event.label?.trim() || `State ${nextIdx + 1}`;
+      const localNextIdx = projected.scenes.length;
+      const sceneId = `state-${event.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 10) || String(localNextIdx + 1)}`;
+      const localLabel = event.label?.trim() || `State ${localNextIdx + 1}`;
       const br = ensureActiveBranch(draft, pid);
       appendOpEntry(br, {
         id: `op-${event.id}`,
         at: event.at,
         by: 'user',
-        label: `Added ${label}`,
-        ops: [{ op: 'add_scene', sceneId, label, fromSceneIndex: st.sceneIndex }],
+        label: `Added ${localLabel}`,
+        ops: [{ op: 'add_scene', sceneId, label: localLabel, fromSceneIndex: st.sceneIndex }],
       });
-      st.sceneIndex = nextIdx;
+      st.sceneIndex = localNextIdx;
       return;
     }
     case 'ui/variantRenamed': {
       const pid = draft.workspace.openProjectId;
       const clean = event.label.trim();
       if (!pid || !clean || !st.baseBook || st.baseBook.renderModuleId) return;
+      // Session-backed Brushwork `.pc`: rename `Scene(name: ...)` directly in `.pc`.
+      if (st.holdTransformRoute?.projectId === pid) {
+        const idx = st.baseBook.scenes.findIndex(
+          (sc, i) =>
+            (sc as { id?: string }).id === event.variantId ||
+            sc.name === event.variantId ||
+            `scene-${i}` === event.variantId,
+        );
+        if (idx >= 0) {
+          const key = holdTransformKey(st.sceneIndex, '__scene_op__');
+          st.liveControlSeq += 1;
+          st.pendingHoldTransforms[key] = {
+            projectId: pid,
+            sceneIndex: st.sceneIndex,
+            entityId: '__scene_op__',
+            sceneOp: { kind: 'rename', sceneIndex: idx, label: clean },
+            seq: st.liveControlSeq,
+          };
+          return;
+        }
+      }
       const ov = ensureOverrides(draft, pid);
       const projected = projectBook(st.baseBook, st.sceneIndex, ov, null, st.runtimePaintings);
       const exists = projected.scenes.some(
@@ -642,6 +679,33 @@ export const stageReducer = (
     case 'ui/variantRemoved': {
       const pid = draft.workspace.openProjectId;
       if (!pid || !st.baseBook || st.baseBook.renderModuleId) return;
+      // Session-backed Brushwork `.pc`: delete `Scene` AST node directly in `.pc`.
+      if (st.holdTransformRoute?.projectId === pid && st.baseBook.scenes.length > 1) {
+        const idx = st.baseBook.scenes.findIndex(
+          (sc, i) =>
+            (sc as { id?: string }).id === event.variantId ||
+            sc.name === event.variantId ||
+            `scene-${i}` === event.variantId,
+        );
+        if (idx >= 0) {
+          const key = holdTransformKey(st.sceneIndex, '__scene_op__');
+          st.liveControlSeq += 1;
+          st.pendingHoldTransforms[key] = {
+            projectId: pid,
+            sceneIndex: st.sceneIndex,
+            entityId: '__scene_op__',
+            sceneOp: { kind: 'remove', sceneIndex: idx },
+            seq: st.liveControlSeq,
+          };
+          const remaining = Math.max(1, st.baseBook.scenes.length - 1);
+          if (st.sceneIndex >= remaining) {
+            st.sceneIndex = remaining - 1;
+          } else if (st.sceneIndex > idx) {
+            st.sceneIndex = Math.max(0, st.sceneIndex - 1);
+          }
+          return;
+        }
+      }
       const ov = ensureOverrides(draft, pid);
       const projected = projectBook(st.baseBook, st.sceneIndex, ov, null, st.runtimePaintings);
       const matchIdx = projected.scenes.findIndex(
@@ -863,7 +927,7 @@ export const stageReducer = (
           )
         : projectBook(st.baseBook, st.sceneIndex, ov, null);
 
-      // Session-routed root `Book(look: "...")` preset edit: persist directly to `.pc`!
+      // Session-routed root `Book(look: "...")` preset edit: persist directly to `.pc` and clear old overrides.
       if (
         routed &&
         !event.targetId &&
@@ -879,6 +943,7 @@ export const stageReducer = (
           sceneIndex: st.sceneIndex,
           entityId: '__book_look__',
           bookLook: cleanLook,
+          resetBookStyle: true,
           seq: st.liveControlSeq,
         };
         const br = ensureActiveBranch(draft, pid);
@@ -925,10 +990,42 @@ export const stageReducer = (
         event.controlId,
         event.value,
       );
-      if (!patch || (st.hasAuthoring && patch.kind === 'style')) return;
+      if (!patch) return;
 
-      // Session-routed placement (`at` / `size` / `depth`): keep only a transient preview; the
-      // stage engine persists it via the session command and the canonical Book replaces it.
+      // Session-routed Book `style.*` knobs (`glow`, `grain`, `wideBy`, `ground`, `framed`, etc.):
+      // persist directly into root `Book { style { ... } }` in `.pc` (even when `st.hasAuthoring`
+      // is true, replacing host-held `style.*` state with `.pc` as the single authority!).
+      if (routed && !event.targetId && patch.kind === 'style') {
+        const key = holdTransformKey(st.sceneIndex, '__book_look__');
+        if (event.gesturePhase === 'cancel') {
+          delete st.pendingHoldTransforms[key];
+          return;
+        }
+        const prev = st.pendingHoldTransforms[key];
+        const prevStyle =
+          prev && 'bookStyle' in prev && prev.bookStyle ? prev.bookStyle : undefined;
+        st.liveControlSeq += 1;
+        st.pendingHoldTransforms[key] = {
+          projectId: pid,
+          sceneIndex: st.sceneIndex,
+          entityId: '__book_look__',
+          ...(patch.look ? { bookLook: patch.look } : prev && 'bookLook' in prev && prev.bookLook ? { bookLook: prev.bookLook } : {}),
+          ...(patch.resetOverrides ? { resetBookStyle: true } : {}),
+          ...(patch.overrides
+            ? { bookStyle: { ...(patch.resetOverrides ? {} : prevStyle), ...patch.overrides } }
+            : prevStyle && !patch.resetOverrides
+              ? { bookStyle: prevStyle }
+              : {}),
+          seq: st.liveControlSeq,
+        };
+        return;
+      }
+
+      if (st.hasAuthoring && patch.kind === 'style') return;
+
+      // Session-routed hold transforms (`at`, `size`, `depth`, `dots`, `brush`, `as`, `palette`):
+      // keep only a transient preview; the stage engine persists it via the session command and
+      // the canonical Book replaces it.
       const transform = routed && patch.kind === 'hold' ? asHoldTransform(patch.hold) : null;
       if (transform && patch.kind === 'hold') {
         const key = holdTransformKey(st.sceneIndex, patch.entityId);

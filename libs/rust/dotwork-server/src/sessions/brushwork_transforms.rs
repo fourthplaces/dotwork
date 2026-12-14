@@ -48,11 +48,11 @@ pub(super) fn backplate_source_id(
     Ok((idx, src))
 }
 
-/// Resolve the root `Book` element's AST id in `pc/<path>`.
-pub(super) fn book_root_source_id<W: WorkspaceReader + ?Sized>(
+/// Return base style declaration property names currently authored on the root `Book` element.
+pub(super) fn book_base_style_keys<W: WorkspaceReader + ?Sized>(
     workspace: &W,
     path: &str,
-) -> Result<String, String> {
+) -> Result<Vec<String>, String> {
     let mem = workspace
         .text_map_under("pc/")
         .into_iter()
@@ -62,12 +62,89 @@ pub(super) fn book_root_source_id<W: WorkspaceReader + ?Sized>(
     let entry_doc = graph
         .entry_doc()
         .map_err(|e| format!("{CMD}: entry document `{path}` not found: {e}"))?;
-    entry_doc
+    let Some(root) = entry_doc
         .components
         .iter()
         .rev()
-        .find_map(|c| c.render.as_ref().filter(|r| r.tag == "Book").map(|r| r.id.clone()))
-        .ok_or_else(|| format!("{CMD}: no root `Book` element found in `{path}`."))
+        .find_map(|c| c.render.as_ref().filter(|r| r.tag == "Book"))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut keys: Vec<String> = Vec::new();
+    for sb in &root.styles {
+        if sb.is_base() {
+            for d in &sb.declarations {
+                if !keys.contains(&d.name) {
+                    keys.push(d.name.clone());
+                }
+            }
+        }
+    }
+    Ok(keys)
+}
+
+/// Clone an existing `Scene` element (by `scene_source_id`) in `pc/<path>` for inserting a new
+/// scene state, rewriting its `name` argument and assigning fresh unique AST node IDs across the
+/// cloned subtree so it never collides with the source scene.
+pub(super) fn clone_scene_element<W: WorkspaceReader + ?Sized>(
+    workspace: &W,
+    path: &str,
+    scene_source_id: &str,
+    new_label: &str,
+    suffix: &str,
+) -> Result<paperclip::ast::ElementNode, String> {
+    fn reid_element(el: &mut paperclip::ast::ElementNode, suffix: &str, counter: &mut usize) {
+        *counter += 1;
+        el.id = format!("{}_{}_{}", el.id, suffix, *counter);
+        for child in &mut el.children {
+            match child {
+                paperclip::ast::ChildNode::Element(sub) => reid_element(sub, suffix, counter),
+                paperclip::ast::ChildNode::Text { id, .. } => {
+                    *counter += 1;
+                    *id = format!("{}_{}_{}", id, suffix, *counter);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mem = workspace
+        .text_map_under("pc/")
+        .into_iter()
+        .fold(paperclip::MemoryFileLoader::default(), |m, (rel, src)| m.with_file(rel, src));
+    let graph = paperclip::PcGraph::load(path, &mem)
+        .map_err(|e| format!("{CMD}: cannot load `{path}`: {e}"))?;
+    let entry_doc = graph
+        .entry_doc()
+        .map_err(|e| format!("{CMD}: entry document `{path}` not found: {e}"))?;
+    let root = entry_doc
+        .components
+        .iter()
+        .rev()
+        .find_map(|c| c.render.as_ref().filter(|r| r.tag == "Book"))
+        .ok_or_else(|| format!("{CMD}: no root `Book` element found in `{path}`."))?;
+    let source_scene = root
+        .children
+        .iter()
+        .find_map(|ch| match ch {
+            paperclip::ast::ChildNode::Element(el) if el.id == scene_source_id => Some(el),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{CMD}: scene `{scene_source_id}` not found in `{path}`."))?;
+
+    let mut cloned = source_scene.clone();
+    // Clear alias so two Scene elements never duplicate an instance alias in `Book`.
+    cloned.name = None;
+    let mut counter = 0usize;
+    reid_element(&mut cloned, suffix, &mut counter);
+    if let Some((_, val)) = cloned.args.iter_mut().find(|(k, _)| k == "name") {
+        *val = paperclip::Expr::Str(new_label.to_string());
+    } else {
+        cloned
+            .args
+            .insert(0, ("name".to_string(), paperclip::Expr::Str(new_label.to_string())));
+    }
+    Ok(cloned)
 }
 
 /// Resolve book-level `Backplate` `id` to `(ast_element_id, authored_size)` using native `.pc`

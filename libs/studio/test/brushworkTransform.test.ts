@@ -51,11 +51,19 @@ const snapshot = (rev: number) => ({ rev }) as unknown as StudioSessionSnapshot;
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 describe('brushwork transform mapping', () => {
-  it('accepts only at/size/depth placement patches', () => {
+  it('accepts flat .pc hold fields (at/size/depth/dots/brush/as/palette) and rejects complex sub-structures', () => {
     assert.deepEqual(asHoldTransform({ at: [0.1, 0.2] }), { at: [0.1, 0.2] });
     assert.deepEqual(asHoldTransform({ size: 0.5, depth: -0.2 }), { size: 0.5, depth: -0.2 });
-    assert.equal(asHoldTransform({ at: [0.1, 0.2], palette: ['#fff'] }), null);
-    assert.equal(asHoldTransform({ dots: 400 }), null);
+    assert.deepEqual(asHoldTransform({ at: [0.1, 0.2], palette: ['#fff'] }), {
+      at: [0.1, 0.2],
+      palette: ['#fff'],
+    });
+    assert.deepEqual(asHoldTransform({ dots: 400, brush: 0.5, as: 'calm' }), {
+      dots: 400,
+      brush: 0.5,
+      as: 'calm',
+    });
+    assert.equal(asHoldTransform({ at: [0.1, 0.2], turn: [{ axis: 'y', angle: 0.5 }] }), null);
     assert.equal(asHoldTransform({ at: [0.1] }), null);
     assert.equal(asHoldTransform({ size: Number.NaN }), null);
     assert.equal(asHoldTransform({}), null);
@@ -380,13 +388,77 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     assert.ok(history().length > 0);
   });
 
-  it('leaves non-placement entity controls on their existing path when routed', () => {
+  it('routes hold scalar inspector controls (brush, dots, color), Book style knobs, and Scene ops straight to .pc (zero local op-log)', () => {
     const { machine, changes, history } = setup(true);
     machine.dispatch({
       type: 'ui/inspectorControlChanged',
       targetId: 'clouds',
       controlId: 'entity.brush',
       value: 0.4,
+    });
+    assert.deepEqual(
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, changes.at(-1)!.entry!),
+      { path: PC_PATH, scene: 'calm', holdId: 'clouds', brush: 0.4 },
+    );
+
+    machine.dispatch({
+      type: 'ui/inspectorControlChanged',
+      targetId: 'clouds',
+      controlId: 'entity.dots',
+      value: 1400,
+    });
+    assert.deepEqual(
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, changes.at(-1)!.entry!),
+      { path: PC_PATH, scene: 'calm', holdId: 'clouds', brush: 0.4, dots: 1400 },
+    );
+
+    // Style knobs (`style.glow`, `style.ground`) route to Book `style { ... }` in `.pc`.
+    machine.dispatch({
+      type: 'ui/inspectorControlChanged',
+      targetId: null,
+      controlId: 'style.glow',
+      value: 1.5,
+      gesturePhase: 'end',
+    });
+    assert.deepEqual(
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, changes.at(-1)!.entry!),
+      { path: PC_PATH, bookStyle: { glow: 1.5 } },
+    );
+
+    // Scene add / rename / remove route directly to `.pc` via `sceneOp`.
+    machine.dispatch({
+      type: 'ui/variantSaved',
+      id: 'v2',
+      at: 1,
+      label: 'Storm',
+    });
+    assert.deepEqual(
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, changes.at(-1)!.entry!),
+      { path: PC_PATH, sceneOp: { kind: 'add', label: 'Storm', fromSceneIndex: 0 } },
+    );
+
+    machine.dispatch({
+      type: 'ui/variantRenamed',
+      id: 'v3',
+      at: 2,
+      variantId: 'calm',
+      label: 'Dawn',
+    });
+    assert.deepEqual(
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, changes.at(-1)!.entry!),
+      { path: PC_PATH, sceneOp: { kind: 'rename', sceneIndex: 0, label: 'Dawn' } },
+    );
+
+    assert.equal(history().length, 0, 'routed Brushwork edits must never write to the unsaved local op-log');
+  });
+
+  it('leaves complex nested motion sub-controls (e.g. turn) on legacy fallback until dedicated AST ops exist', () => {
+    const { machine, changes, history } = setup(true);
+    machine.dispatch({
+      type: 'ui/inspectorControlChanged',
+      targetId: 'clouds',
+      controlId: 'entity.turn.yaw',
+      value: 0.5,
     });
     assert.equal(changes.length, 0);
     assert.deepEqual(machine.getState().stage.pendingHoldTransforms, {});
@@ -437,7 +509,7 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     const lookEntry = changes.at(-1)?.entry;
     assert.deepEqual(
       buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, lookEntry!),
-      { path: PC_PATH, bookLook: 'watercolour' },
+      { path: PC_PATH, bookLook: 'watercolour', resetBookStyle: true },
     );
 
     assert.equal(history().length, 0, 'none of depth/visibility/delete/look should pollute the unsaved local op-log');

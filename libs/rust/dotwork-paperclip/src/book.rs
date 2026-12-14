@@ -154,6 +154,43 @@ pub fn lower_book_with_source_map(
         }
     }
 
+    // Lower root `Book` base `style { ... }` declarations into `book.look` overrides so look
+    // knobs (`glow`, `grain`, `wideBy`, `ground: #101420`, `framed`, etc.) live cleanly in `.pc`.
+    let mut book_style_overrides: Map<String, Value> = Map::new();
+    let empty_book_props = BTreeMap::new();
+    for sb in &render.styles {
+        if sb.variant_combos.is_empty() {
+            for (k, v) in eval_style_block_with_props(graph, &graph.entry, sb, &empty_book_props) {
+                let json_val = match (k.as_str(), expr_to_json_value(&v)) {
+                    ("ground", Value::String(hex)) => parse_hex_rgb_array(&hex)
+                        .unwrap_or(Value::String(hex)),
+                    ("framed" | "accumulate", Value::Bool(b)) => {
+                        Value::from(if b { 1.0 } else { 0.0 })
+                    }
+                    (_, other) => other,
+                };
+                if !json_val.is_null() {
+                    book_style_overrides.insert(k, json_val);
+                }
+            }
+        }
+    }
+    if !book_style_overrides.is_empty() {
+        let mut merged = match book_look.take() {
+            Some(Value::Object(map)) => map,
+            Some(Value::String(preset)) => {
+                let mut m = Map::new();
+                m.insert("preset".to_string(), Value::String(preset));
+                m
+            }
+            _ => Map::new(),
+        };
+        for (k, v) in book_style_overrides {
+            merged.insert(k, v);
+        }
+        book_look = Some(Value::Object(merged));
+    }
+
     // Collect color tokens (local + imported, including namespaced tokens) into `book.palette`
     fn collect_color_tokens(
         graph: &PcGraph,
@@ -1467,5 +1504,20 @@ fn expr_to_pair(expr: &Expr) -> Option<[f64; 2]> {
         }
     }
     None
+}
+
+fn parse_hex_rgb_array(hex: &str) -> Option<Value> {
+    let digits = hex.strip_prefix('#')?;
+    if digits.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&digits[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&digits[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&digits[4..6], 16).ok()?;
+    Some(Value::Array(vec![
+        Value::from(r),
+        Value::from(g),
+        Value::from(b),
+    ]))
 }
 

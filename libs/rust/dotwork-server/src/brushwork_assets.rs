@@ -82,21 +82,24 @@ impl Hydration {
                 }
             }
         }
-        if let Some(look) = &self.look {
-            // Only expand an explicitly authored `.pc` preset name when the workspace carries
-            // a calibrated look object for that exact preset; never resurrect a deleted `look`.
-            let expands_authored_preset = match obj.get("look") {
-                Some(Value::String(preset)) => {
-                    look.is_object()
-                        && look
-                            .get("preset")
-                            .and_then(Value::as_str)
-                            .is_some_and(|p| p == preset.as_str())
+        if let Some(Value::Object(cal_look)) = &self.look {
+            // Expand an explicitly authored `.pc` preset name (or fill missing calibrated keys
+            // under an authored `.pc` look object with matching `preset`); never resurrect a
+            // deleted `look` and never overwrite `.pc`-authored `style { ... }` overrides.
+            let cal_preset = cal_look.get("preset").and_then(Value::as_str);
+            match obj.get_mut("look") {
+                Some(Value::String(preset)) if cal_preset == Some(preset.as_str()) => {
+                    obj.insert("look".to_string(), Value::Object(cal_look.clone()));
                 }
-                _ => false,
-            };
-            if expands_authored_preset {
-                obj.insert("look".to_string(), look.clone());
+                Some(Value::Object(authored))
+                    if cal_preset.is_some()
+                        && authored.get("preset").and_then(Value::as_str) == cal_preset =>
+                {
+                    for (k, v) in cal_look {
+                        authored.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+                _ => {}
             }
         }
         if let Some(manifest) = &self.layered_manifest {

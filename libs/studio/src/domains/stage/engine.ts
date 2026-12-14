@@ -814,9 +814,21 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         case 'ui/paramsRolled':
           host.authoring?.rollParams?.(event.mode ?? state.stage.rollMode, event.groupId ?? null);
           return;
-        case 'ui/variantSaved':
+        case 'ui/variantSaved': {
+          const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
+          const entry = state.stage.pendingHoldTransforms[key];
+          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+            deps.onHoldTransform?.({
+              key,
+              entry,
+              controlId: 'scene.add',
+              gesturePhase: 'end',
+            });
+            return;
+          }
           host.authoring?.saveCurrentVariant?.(event.label);
           return;
+        }
         case 'ui/variantToggled': {
           const all = state.stage.playtest?.variants ?? [];
           const next: Record<string, boolean> = {};
@@ -877,12 +889,36 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         case 'ui/candidatePromoted':
           host.authoring?.promoteCandidate?.(event.candidateId, event.label);
           return;
-        case 'ui/variantRenamed':
+        case 'ui/variantRenamed': {
+          const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
+          const entry = state.stage.pendingHoldTransforms[key];
+          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+            deps.onHoldTransform?.({
+              key,
+              entry,
+              controlId: 'scene.rename',
+              gesturePhase: 'end',
+            });
+            return;
+          }
           host.authoring?.renameVariant?.(event.variantId, event.label);
           return;
-        case 'ui/variantRemoved':
+        }
+        case 'ui/variantRemoved': {
+          const key = holdTransformKey(before.stage.sceneIndex, '__scene_op__');
+          const entry = state.stage.pendingHoldTransforms[key];
+          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+            deps.onHoldTransform?.({
+              key,
+              entry,
+              controlId: 'scene.remove',
+              gesturePhase: 'end',
+            });
+            return;
+          }
           host.authoring?.removeVariant?.(event.variantId);
           return;
+        }
         case 'ui/variantOpenedAsCanvas':
           host.authoring?.spawnSurface?.(
             `canvas-${Date.now().toString(36)}`,
@@ -973,15 +1009,21 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             );
             return;
           }
-          if (!event.targetId && event.controlId === 'style.look') {
+          if (!event.targetId && event.controlId.startsWith('style.')) {
             const key = holdTransformKey(state.stage.sceneIndex, '__book_look__');
             const entry = state.stage.pendingHoldTransforms[key];
-            if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+            if (entry !== before.stage.pendingHoldTransforms[key]) {
+              if (!entry) {
+                host.authoring?.clearPreviewControl?.(event.controlId, null);
+              } else {
+                host.authoring?.previewControl?.(event.controlId, event.value, null);
+              }
               deps.onHoldTransform?.({
                 key,
-                entry,
-                controlId: 'style.look',
-                gesturePhase: 'end',
+                entry: entry ?? null,
+                controlId: event.controlId,
+                coalesceKey: event.coalesceKey,
+                gesturePhase: event.gesturePhase ?? (event.controlId === 'style.look' ? 'end' : undefined),
               });
               return;
             }

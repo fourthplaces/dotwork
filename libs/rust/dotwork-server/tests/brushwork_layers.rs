@@ -262,3 +262,92 @@ fn brushwork_transform_persists_visibility_delete_backplate_depth_and_book_look_
     assert!(store.undo(&sid).expect("undo delete").0.is_some());
     assert!(book(&store, &sid)["scenes"][0]["holds"].get("tree").is_some());
 }
+
+#[test]
+fn brushwork_transform_persists_book_style_knobs_hold_scalars_and_scene_ops_to_pc_with_undo() {
+    let (store, sid) = open();
+
+    // 1. Book look preset + Book `style { ... }` look knobs persist to `.pc` and lower into `book.look`.
+    transform(
+        &store,
+        &sid,
+        json!({
+            "bookLook": "watercolour",
+            "bookStyle": { "glow": 1.45, "grain": 0.3, "ground": [16, 20, 32] }
+        }),
+    )
+    .expect("set bookLook and bookStyle");
+    let b = book(&store, &sid);
+    assert_eq!(b["look"]["preset"], json!("watercolour"));
+    close(&b["look"]["glow"], &[1.45]);
+    close(&b["look"]["grain"], &[0.3]);
+    assert_eq!(b["look"]["ground"], json!([16, 20, 32]));
+    let pc_after_style = source(&store, &sid);
+    assert!(pc_after_style.contains("look: \"watercolour\""));
+    assert!(pc_after_style.contains("glow: 1.45"));
+    assert!(pc_after_style.contains("#101420"));
+
+    // Resetting style on preset switch removes old style decls from `.pc`.
+    transform(
+        &store,
+        &sid,
+        json!({ "bookLook": "ink", "resetBookStyle": true }),
+    )
+    .expect("reset bookStyle on preset switch");
+    let b = book(&store, &sid);
+    assert_eq!(b["look"], json!("ink"));
+    assert!(!source(&store, &sid).contains("glow: 1.45"));
+
+    // 2. Hold scalar inspector edits (`dots`, `brush`, `palette`) persist straight to `.pc`.
+    transform(
+        &store,
+        &sid,
+        json!({
+            "scene": "Living",
+            "holdId": "tree",
+            "dots": 1600,
+            "brush": 0.55,
+            "palette": "#3366cc"
+        }),
+    )
+    .expect("set hold scalar fields");
+    let b = book(&store, &sid);
+    close(&b["scenes"][0]["holds"]["tree"]["dots"], &[1600.0]);
+    close(&b["scenes"][0]["holds"]["tree"]["brush"], &[0.55]);
+    assert!(b["scenes"][0]["holds"]["tree"]["palette"].is_array());
+
+    // 3. Scene add, rename, and remove persist directly as `Scene` AST nodes with clean undo!
+    let initial_scenes = book(&store, &sid)["scenes"].as_array().unwrap().len();
+    transform(
+        &store,
+        &sid,
+        json!({ "sceneOp": { "kind": "add", "label": "Storm", "fromSceneIndex": 0 } }),
+    )
+    .expect("add scene");
+    let b = book(&store, &sid);
+    let scenes = b["scenes"].as_array().unwrap();
+    assert_eq!(scenes.len(), initial_scenes + 1);
+    assert_eq!(scenes[initial_scenes]["name"], json!("Storm"));
+
+    transform(
+        &store,
+        &sid,
+        json!({ "sceneOp": { "kind": "rename", "sceneIndex": initial_scenes, "label": "Gale" } }),
+    )
+    .expect("rename scene");
+    assert_eq!(book(&store, &sid)["scenes"][initial_scenes]["name"], json!("Gale"));
+
+    transform(
+        &store,
+        &sid,
+        json!({ "sceneOp": { "kind": "remove", "sceneIndex": initial_scenes } }),
+    )
+    .expect("remove scene");
+    assert_eq!(book(&store, &sid)["scenes"].as_array().unwrap().len(), initial_scenes);
+
+    // One session undo restores the removed "Gale" scene!
+    assert!(store.undo(&sid).expect("undo remove scene").0.is_some());
+    let b = book(&store, &sid);
+    assert_eq!(b["scenes"].as_array().unwrap().len(), initial_scenes + 1);
+    assert_eq!(b["scenes"][initial_scenes]["name"], json!("Gale"));
+}
