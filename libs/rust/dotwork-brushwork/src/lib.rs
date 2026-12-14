@@ -12,6 +12,7 @@ pub mod dwpt;
 pub mod shaders;
 
 pub use brushwork::{
-    BrushworkEngine, BrushworkEntityBounds, BrushworkEntityRange, TransitionMode,
-    TransitionSettings, WindField, BRUSHWORK_INSTANCE_STRIDE_BYTES, BRUSHWORK_PARAMS_F32_COUNT,
+    uncovered_image_backplates, BrushworkEngine, BrushworkEntityBounds, BrushworkEntityRange,
+    TransitionMode, TransitionSettings, WindField, BRUSHWORK_INSTANCE_STRIDE_BYTES,
+    BRUSHWORK_PARAMS_F32_COUNT,
 };

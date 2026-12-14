@@ -535,10 +535,34 @@ pub(super) fn synthesize_procedural_cloud(
     let shape_norm = shape.trim().to_ascii_lowercase();
     if !matches!(
         shape_norm.as_str(),
-        "circle" | "disc" | "orb" | "ball" | "sphere" | "ring" | "star" | "spark" | "wave" | "ribbon" | "leaf" | "cloud"
+        "circle"
+            | "disc"
+            | "orb"
+            | "ball"
+            | "sphere"
+            | "ring"
+            | "torus"
+            | "torus knot"
+            | "torus_knot"
+            | "double helix"
+            | "double_helix"
+            | "helix"
+            | "galaxy"
+            | "whirlwind"
+            | "atom"
+            | "flock"
+            | "shell"
+            | "earth"
+            | "maple"
+            | "star"
+            | "spark"
+            | "wave"
+            | "ribbon"
+            | "leaf"
+            | "cloud"
     ) {
         return Err(format!(
-            "Unsupported procedural Brushwork shape `{shape}` in Rust runtime (bake complex 3D shapes to `.dwpt` at compile time or use a supported primitive)."
+            "Unsupported procedural Brushwork shape `{shape}` in Rust runtime (bake complex formula shapes to `.dwpt` at compile time or use a supported primitive)."
         ));
     }
     let n = spec
@@ -570,6 +594,10 @@ pub(super) fn synthesize_procedural_cloud(
     let mut colour_idx = Vec::with_capacity(n);
 
     const GOLDEN_ANGLE: f32 = 2.399_963_1;
+    let tau = std::f32::consts::TAU;
+    let spec_f32 = |k: &str, default: f32| -> f32 {
+        spec.get(k).and_then(Value::as_f64).map(|v| v as f32).unwrap_or(default)
+    };
     let aspect = match shape_norm.as_str() {
         "wave" | "cloud" | "ribbon" => 0.45_f32,
         "leaf" => 0.75_f32,
@@ -579,15 +607,18 @@ pub(super) fn synthesize_procedural_cloud(
     for i in 0..n {
         let u = (i as f32 + 0.5) / n as f32;
         let h = (i as u32).wrapping_mul(2_654_435_761);
+        let h2 = h.rotate_left(13).wrapping_mul(1_597_334_677);
         let s_byte = ((h >> 24) & 0xFF) as u8;
-        let jitter = (((h >> 12) & 0xFFF) as f32 / 4095.0) - 0.5;
+        let r1 = ((h >> 12) & 0xFFF) as f32 / 4095.0;
+        let r2 = ((h2 >> 12) & 0xFFF) as f32 / 4095.0;
+        let jitter = r1 - 0.5;
         let theta = i as f32 * GOLDEN_ANGLE;
 
         let (x, y, z, ang_rad, elong, sz) = match shape_norm.as_str() {
-            "ball" | "sphere" => {
+            "ball" | "sphere" | "earth" => {
                 let down = 1.0 - 2.0 * u;
                 let level = (1.0 - down * down).max(0.0).sqrt();
-                let rad = 0.40_f32;
+                let rad = spec_f32("size", 0.8).clamp(0.1, 1.0) * 0.5;
                 (
                     level * theta.cos() * rad,
                     down * rad,
@@ -598,15 +629,164 @@ pub(super) fn synthesize_procedural_cloud(
                 )
             }
             "ring" => {
-                let rad = 0.36 + jitter * 0.10;
+                let major = spec_f32("size", 0.85).clamp(0.1, 1.0) * 0.46;
+                let thick = spec_f32("thick", 0.03).clamp(0.005, 0.25) * 0.5;
+                let tube = r2 * tau;
+                let rad = major + thick * tube.cos();
                 (
                     rad * theta.cos(),
+                    thick * tube.sin(),
                     rad * theta.sin(),
-                    0.0_f32,
                     theta + std::f32::consts::FRAC_PI_2,
                     160u8,
                     0.95_f32,
                 )
+            }
+            "torus" => {
+                let major = spec_f32("size", 0.62).clamp(0.15, 0.9) * 0.5;
+                let thick = spec_f32("thick", 0.26).clamp(0.04, 0.45) * 0.5;
+                let round = u * tau;
+                let tube = r2 * tau;
+                let out = major + thick * tube.cos();
+                (
+                    round.cos() * out,
+                    thick * tube.sin(),
+                    round.sin() * out,
+                    round + std::f32::consts::FRAC_PI_2,
+                    155u8,
+                    0.95_f32,
+                )
+            }
+            "torus knot" | "torus_knot" => {
+                let p = spec_f32("winds", 2.0).clamp(1.0, 9.0);
+                let q = spec_f32("loops", 3.0).clamp(1.0, 12.0);
+                let scale = spec_f32("size", 0.52).clamp(0.15, 0.9) * 0.5;
+                let thick = spec_f32("thick", 0.09).clamp(0.01, 0.25) * 0.5;
+                let t = u * tau;
+                let rr = 2.0 + (q * t).cos();
+                let cx = rr * (p * t).cos() * (scale / 3.0);
+                let cy = (q * t).sin() * (scale / 1.5);
+                let cz = rr * (p * t).sin() * (scale / 3.0);
+                let ox = jitter * thick;
+                let oy = (r2 - 0.5) * thick;
+                let dt = 0.01_f32;
+                let rr2 = 2.0 + (q * (t + dt)).cos();
+                let dx = rr2 * (p * (t + dt)).cos() * (scale / 3.0) - cx;
+                let dy = (q * (t + dt)).sin() * (scale / 1.5) - cy;
+                (cx + ox, cy + oy, cz, dy.atan2(dx), 185u8, 0.95_f32)
+            }
+            "double helix" | "double_helix" | "helix" => {
+                let turns = spec_f32("turns", 2.5).clamp(0.5, 8.0);
+                let rad = spec_f32("radius", 0.24).clamp(0.05, 0.45);
+                let height = spec_f32("height", 0.85).clamp(0.2, 1.0);
+                let t = u * tau * turns;
+                let y = (u - 0.5) * height;
+                if i % 5 == 0 {
+                    // Base-pair rung spanning across the two strands.
+                    let frac = (r2 - 0.5) * 2.0;
+                    let sx = t.cos() * rad * frac;
+                    let sz = t.sin() * rad * frac;
+                    (sx, y, sz, 0.0_f32, 175u8, 0.85_f32)
+                } else {
+                    let phase = if i % 2 == 0 { 0.0_f32 } else { std::f32::consts::PI };
+                    let a = t + phase;
+                    let spread = jitter * 0.03;
+                    (
+                        a.cos() * (rad + spread),
+                        y + (r2 - 0.5) * 0.02,
+                        a.sin() * (rad + spread),
+                        a + std::f32::consts::FRAC_PI_2,
+                        165u8,
+                        0.95_f32,
+                    )
+                }
+            }
+            "galaxy" => {
+                let arms = spec_f32("arms", 3.0).clamp(1.0, 8.0).round();
+                let twist = spec_f32("twist", 3.4).clamp(0.5, 8.0);
+                let scale = spec_f32("size", 0.9).clamp(0.2, 1.0) * 0.48;
+                let rad = u.powf(0.75) * scale;
+                let arm_idx = (i as f32) % arms;
+                let angle = (arm_idx / arms) * tau + (rad / scale.max(0.05)) * twist + jitter * 0.55;
+                let bulge = (1.0 - (rad / scale.max(0.05))).powi(2) * 0.08;
+                (
+                    rad * angle.cos(),
+                    (r2 - 0.5) * (0.02 + bulge),
+                    rad * angle.sin(),
+                    angle + std::f32::consts::FRAC_PI_2,
+                    175u8,
+                    0.90_f32,
+                )
+            }
+            "whirlwind" => {
+                let turns = spec_f32("turns", 4.5).clamp(1.0, 10.0);
+                let y = (0.5 - u) * 0.88;
+                let funnel = 0.05 + u.powf(1.35) * 0.36;
+                let a = u * tau * turns + jitter * 0.45;
+                (
+                    funnel * a.cos(),
+                    y,
+                    funnel * a.sin(),
+                    a + std::f32::consts::FRAC_PI_2,
+                    190u8,
+                    0.95_f32,
+                )
+            }
+            "atom" => {
+                if i % 6 == 0 {
+                    // Dense central nucleus.
+                    let down = 1.0 - 2.0 * r1;
+                    let level = (1.0 - down * down).max(0.0).sqrt();
+                    let rad = 0.085 * r2.cbrt();
+                    (
+                        level * theta.cos() * rad,
+                        down * rad,
+                        level * theta.sin() * rad,
+                        0.0_f32,
+                        95u8,
+                        1.05_f32,
+                    )
+                } else {
+                    // Three tilted orbital rings.
+                    let ring = (i % 3) as f32;
+                    let tilt = ring * (tau / 3.0);
+                    let a = u * tau * 3.0;
+                    let rad = 0.40 + jitter * 0.03;
+                    let lx = rad * a.cos();
+                    let ly = (r2 - 0.5) * 0.025;
+                    let lz = rad * a.sin();
+                    let (st, ct) = tilt.sin_cos();
+                    let rx = lx * ct - ly * st;
+                    let ry = lx * st + ly * ct;
+                    (rx, ry, lz, a + tilt, 175u8, 0.85_f32)
+                }
+            }
+            "flock" => {
+                let t = u * tau;
+                let ribbon = (t * 2.0).sin() * 0.16;
+                let x = (u - 0.5) * 0.85 + jitter * 0.14;
+                let y = ribbon + (r2 - 0.5) * 0.22;
+                let z = (t * 1.5).cos() * 0.20 + jitter * 0.12;
+                let slope = (t * 2.0).cos() * 0.32;
+                (x, y, z, slope.atan(), 170u8, 0.85_f32)
+            }
+            "shell" => {
+                let turns = spec_f32("turns", 3.0).clamp(1.0, 6.0);
+                let a = u * tau * turns;
+                let rad = 0.03 + 0.40 * u.powf(1.25);
+                let tube = r2 * tau;
+                let tube_r = rad * 0.28;
+                let x = (rad + tube_r * tube.cos()) * a.cos();
+                let y = (rad + tube_r * tube.cos()) * a.sin();
+                let z = tube_r * tube.sin() + (u - 0.5) * 0.18;
+                (x, y, z, a + std::f32::consts::FRAC_PI_2, 160u8, 0.95_f32)
+            }
+            "maple" => {
+                // Five-lobed maple leaf silhouette.
+                let a = u * tau - std::f32::consts::FRAC_PI_2;
+                let lobe = (1.0 + 0.45 * (a * 5.0).cos().abs() + 0.25 * (a * 2.5).sin().abs()) * 0.26;
+                let rad = r2.sqrt() * lobe;
+                (rad * a.cos(), rad * a.sin(), jitter * 0.04, a, 150u8, 0.95_f32)
             }
             "star" | "spark" => {
                 let arm = (theta * 2.5).cos().abs();
@@ -615,8 +795,8 @@ pub(super) fn synthesize_procedural_cloud(
             }
             "wave" | "ribbon" => {
                 let x = u - 0.5;
-                let y = (x * std::f32::consts::TAU * 1.5).sin() * 0.12 + jitter * 0.14;
-                let slope = (x * std::f32::consts::TAU * 1.5).cos() * 0.12 * std::f32::consts::TAU * 1.5;
+                let y = (x * tau * 1.5).sin() * 0.12 + jitter * 0.14;
+                let slope = (x * tau * 1.5).cos() * 0.12 * tau * 1.5;
                 (x, y, 0.0_f32, slope.atan(), 195u8, 1.05_f32)
             }
             "leaf" => {
@@ -730,5 +910,46 @@ mod tests {
         assert!((end[0] - 1.0).abs() < 1e-5 && (end[1] - 0.0).abs() < 1e-5);
         assert!((t0[0].hypot(t0[1]) - 1.0).abs() < 1e-5);
         assert!((t1[0].hypot(t1[1]) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn all_named_3d_procedural_shapes_synthesize_finitely_and_unknowns_fail_closed() {
+        let parse_hex = |_: &str| [0.5_f32, 0.6, 0.9];
+        for shape in [
+            "ball",
+            "sphere",
+            "ring",
+            "torus",
+            "torus knot",
+            "double helix",
+            "galaxy",
+            "whirlwind",
+            "atom",
+            "flock",
+            "shell",
+            "earth",
+            "maple",
+            "star",
+            "wave",
+            "leaf",
+            "cloud",
+        ] {
+            let val = json!({ "shape": shape, "dots": 128 });
+            let cloud = synthesize_procedural_cloud(val.as_object().unwrap(), 128, parse_hex)
+                .unwrap_or_else(|e| panic!("shape {shape} failed: {e}"))
+                .expect("procedural cloud");
+            assert_eq!(cloud.ux.len(), 128, "{shape} dot count");
+            assert!(cloud.ux.iter().all(|v| v.is_finite()), "{shape} ux finite");
+            assert!(cloud.uy.iter().all(|v| v.is_finite()), "{shape} uy finite");
+            assert!(cloud.uz.iter().all(|v| v.is_finite()), "{shape} uz finite");
+        }
+        // Arbitrary JS formula shapes stay fail-closed until baked to `.dwpt`.
+        for unsupported in ["curve", "surface", "hyperbolic_klein_bottle"] {
+            let val = json!({ "shape": unsupported, "dots": 64 });
+            assert!(
+                synthesize_procedural_cloud(val.as_object().unwrap(), 64, parse_hex).is_err(),
+                "expected `{unsupported}` to fail closed"
+            );
+        }
     }
 }

@@ -146,7 +146,14 @@ fn edited_brushwork_session_exports_canonical_playable_dotwork_with_original_ass
         "GPU payload travels"
     );
     let caps = packed.bundle.required_capabilities().expect("capabilities");
-    assert!(caps.capabilities.iter().any(|c| c.as_str() == "brushwork-gpu"));
+    // `sky` is an image-only Backplate without a painted hold, so export honestly declares
+    // `brushwork-js` (native players refuse to silently drop the missing plane; painted planes
+    // declare `brushwork-gpu`, verified in `dotwork-compiler/tests/export_export.rs`).
+    assert!(
+        caps.capabilities.iter().any(|c| c.as_str() == "brushwork-js"),
+        "image-only backplate must declare brushwork-js, got: {:?}",
+        caps.capabilities
+    );
 
     let book = packed.bundle.skin.book.as_ref().expect("skin.book");
     assert_eq!(book["title"], "Voyage Export");

@@ -44,6 +44,7 @@ use path::{FlowPath, PACE_SPREAD};
 use quat::slerp_mat3;
 use stream::Streams;
 use stroke_motion::{AuthoredStrokes, StrokeControls};
+pub use loader::uncovered_image_backplates;
 pub use transition::{TransitionMode, TransitionSettings, WindField};
 
 /// Most `effects` (`move`, `duration`, `returns: true`) one hold carries; more are ignored.

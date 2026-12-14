@@ -952,10 +952,10 @@ fn per_dot_z_survives_json_and_dwpt_decoding_and_unknown_shapes_fail_closed() {
     let eng_runs = BrushworkEngine::from_book_value(&book_runs, 1024).expect("runs book");
     assert!(!eng_runs.entities[0].forms[0].runs.as_ref().unwrap().round);
 
-    // 4. Unknown procedural shapes fail closed instead of silently becoming an orb, while `ball` succeeds.
+    // 4. Unsupported formula shapes fail closed instead of silently becoming an orb, while named 3D shapes (`ball`, `torus knot`, etc.) succeed.
     let book_unknown_shape = serde_json::json!({
         "entities": {
-            "planet": { "brush": 0.5, "forms": { "main": { "painting": { "shape": "torus knot", "dots": 64 } } } }
+            "planet": { "brush": 0.5, "forms": { "main": { "painting": { "shape": "curve", "dots": 64 } } } }
         },
         "scenes": [{ "name": "s1", "holds": { "planet": { "at": [0.0, 0.0], "size": 0.5 } } }]
     });

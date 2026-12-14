@@ -654,8 +654,12 @@ pub fn bundle_for_book(
     let mut packed = PackedBundle::new(bundle);
     externalize_book_paintings(&mut packed)?;
     // Fail closed at export time: verify the production Rust BrushworkEngine can actually load
-    // the packed `skin.book` + `.dwpt` assets before emitting a `brushwork-gpu` bundle.
+    // the packed `skin.book` + `.dwpt` assets, and honestly declare `brushwork-js` when visible
+    // image-only Backplates lack painted holds (so native players never silently drop planes).
     if let Some(ref packed_book) = packed.bundle.skin.book {
+        let uncovered = dotwork_brushwork::uncovered_image_backplates(packed_book, |key| {
+            packed.assets.get(key).map(Vec::as_slice)
+        });
         dotwork_brushwork::BrushworkEngine::from_book_with_assets(
             packed_book,
             |key| packed.assets.get(key).map(Vec::as_slice),
@@ -666,6 +670,11 @@ pub fn bundle_for_book(
                 "Brushwork bundle failed native Rust engine validation: {err}"
             ))
         })?;
+        if !uncovered.is_empty() {
+            packed
+                .bundle
+                .set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-js")]);
+        }
     }
     packed.rehash_skin();
     Ok(packed)

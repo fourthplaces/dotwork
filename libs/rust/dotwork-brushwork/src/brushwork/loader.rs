@@ -1064,3 +1064,128 @@ pub(super) fn parse_hex_color(hex: &str) -> [f32; 3] {
     }
     [0.08, 0.10, 0.16]
 }
+
+/// Returns visible book-level `Backplate` IDs that are NOT backed by a painted hold in every
+/// scene (Rust equivalent of Web `portablePlaneCoverage` in `brushworkPlayback.ts`).
+///
+/// The native GPU Brushwork renderer only draws painted particle holds (not raw backplate images).
+/// If this returns a non-empty list, the book requires `brushwork-js` rather than `brushwork-gpu`
+/// so native players show a poster + honest capability diagnostic instead of silently dropping planes.
+pub fn uncovered_image_backplates<'a>(
+    book: &Value,
+    resolve_asset: impl Fn(&str) -> Option<&'a [u8]>,
+) -> Vec<String> {
+    fn has_real_painting<'a>(
+        book: &Value,
+        painting: Option<&str>,
+        resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
+    ) -> bool {
+        let Some(name) = painting.filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let Some(entry) = book.get("paintings").and_then(Value::as_object).and_then(|m| m.get(name))
+        else {
+            return false;
+        };
+        let Some(obj) = entry.as_object() else {
+            return false;
+        };
+        if obj.get("format").and_then(Value::as_str) == Some("dwpt/v1") {
+            return obj
+                .get("asset")
+                .and_then(Value::as_str)
+                .is_some_and(|key| resolve_asset(key).is_some());
+        }
+        true
+    }
+
+    fn hold_is_painted<'a>(
+        book: &Value,
+        key: &str,
+        hold: &Map<String, Value>,
+        bound_painting: Option<&str>,
+        resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
+    ) -> bool {
+        let entity_key = hold.get("of").and_then(Value::as_str).unwrap_or(key);
+        let Some(forms) = book
+            .get("entities")
+            .and_then(Value::as_object)
+            .and_then(|e| e.get(entity_key))
+            .and_then(Value::as_object)
+            .and_then(|e| e.get("forms"))
+            .and_then(Value::as_object)
+        else {
+            return false;
+        };
+        if forms.is_empty() {
+            return false;
+        }
+        let target_as = hold.get("as").and_then(Value::as_str).unwrap_or("main");
+        let chosen = forms.get(target_as).or_else(|| forms.get("main"));
+        let check_form = |f: &Value| {
+            let p = f.as_object().and_then(|o| o.get("painting")).and_then(Value::as_str);
+            (bound_painting.is_none() || p == bound_painting)
+                && has_real_painting(book, p, resolve_asset)
+        };
+        if let Some(f) = chosen {
+            check_form(f)
+        } else {
+            forms.values().all(check_form)
+        }
+    }
+
+    fn scene_covers_plate<'a>(
+        book: &Value,
+        holds: &Map<String, Value>,
+        plate_id: &str,
+        bound_painting: Option<&str>,
+        resolve_asset: &impl Fn(&str) -> Option<&'a [u8]>,
+    ) -> bool {
+        for (k, v) in holds {
+            let Some(h) = v.as_object() else { continue };
+            if k == plate_id && hold_is_painted(book, k, h, bound_painting, resolve_asset) {
+                return true;
+            }
+            if let Some(children) = h.get("children").and_then(Value::as_object) {
+                if scene_covers_plate(book, children, plate_id, bound_painting, resolve_asset) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    let Some(plates) = book.get("backplates").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let scenes: Vec<&Map<String, Value>> = book
+        .get("scenes")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_object).collect())
+        .unwrap_or_default();
+
+    let mut uncovered = Vec::new();
+    for plate in plates {
+        let Some(p) = plate.as_object() else { continue };
+        let Some(id) = p.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if p.get("visible").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        if p.get("opacity").and_then(Value::as_f64).is_some_and(|op| op <= 0.0) {
+            continue;
+        }
+        let bound = p.get("painting").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let covered = !scenes.is_empty()
+            && scenes.iter().all(|sc| {
+                sc.get("holds")
+                    .and_then(Value::as_object)
+                    .is_some_and(|holds| scene_covers_plate(book, holds, id, bound, &resolve_asset))
+            });
+        if !covered && !uncovered.iter().any(|existing| existing == id) {
+            uncovered.push(id.to_string());
+        }
+    }
+    uncovered
+}
