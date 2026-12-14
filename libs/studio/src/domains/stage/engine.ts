@@ -731,10 +731,13 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         syncScopedVariantsToHost(host, state);
       }
 
-      if (state.stage.sessionCursor !== before.stage.sessionCursor && state.stage.sessionCursor > lastSessionCursor) {
+      if (
+        state.stage.sessionHistoryCursor !== before.stage.sessionHistoryCursor &&
+        state.stage.sessionHistoryCursor > lastSessionCursor
+      ) {
         lastUndoSource = 'session';
       }
-      lastSessionCursor = state.stage.sessionCursor;
+      lastSessionCursor = state.stage.sessionHistoryCursor;
       if (
         state.stage.authoringCanUndo &&
         !before.stage.authoringCanUndo

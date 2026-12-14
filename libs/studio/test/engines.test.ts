@@ -85,7 +85,10 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     // Engine sent a pure setBook command with zero Studio wrapper fields
     const setBookCmds = fakeHost.commands.filter((c) => c.kind === 'setBook');
     assert.equal(setBookCmds.length, 1);
-    assert.deepEqual(Object.keys(setBookCmds[0].book.scenes[0].holds ?? {}).sort(), ['moon', 'sun']);
+    assert.deepEqual(
+      Object.keys((setBookCmds[0].book as BookDocument).scenes[0].holds ?? {}).sort(),
+      ['moon', 'sun'],
+    );
 
     // Host emits bookLoaded with rects -> flows straight into canonical state
     fakeHost.emit({
@@ -110,8 +113,8 @@ describe('catalogEngine + stageEngine swap test (FakeStageHost)', () => {
     });
     const setBookCmds2 = fakeHost.commands.filter((c) => c.kind === 'setBook');
     assert.equal(setBookCmds2.length, 2);
-    assert.deepEqual(setBookCmds2[1].book.scenes[0].holds?.sun?.at, [0.1, -0.1]);
-    assert.equal(setBookCmds2[1].book.scenes[0].holds?.sun?.size, 0.45);
+    assert.deepEqual((setBookCmds2[1].book as BookDocument).scenes[0].holds?.sun?.at, [0.1, -0.1]);
+    assert.equal((setBookCmds2[1].book as BookDocument).scenes[0].holds?.sun?.size, 0.45);
 
     // Toggling play sends setPlaying command cleanly
     machine.dispatch({ type: 'ui/playToggled' });

@@ -21,12 +21,12 @@ export function getInspectorRegistryVersion(): number {
   return registryVersion;
 }
 
-export function registerInspectorAdapter<T = unknown>(
+export function registerInspectorAdapter<T = unknown, S = unknown>(
   targetId: string,
-  adapter: InspectorAdapter<T>,
+  adapter: InspectorAdapter<T, S>,
   options?: { isDefault?: boolean },
 ): void {
-  const erased = adapter as InspectorAdapter<unknown>;
+  const erased = adapter as InspectorAdapter<unknown, unknown>;
   adaptersByTarget.set(targetId, erased);
   if (options?.isDefault || !defaultAdapter) {
     defaultAdapter = erased;

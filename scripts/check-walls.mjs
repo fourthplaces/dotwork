@@ -670,6 +670,9 @@ for (const f of all) {
       ['BookBackplate', /\bBookBackplate\b/],
       ['BookCue', /\bBookCue\b/],
       ['BookDriverSpec', /\bBookDriverSpec\b/],
+      ['StyleKnobs', /\bStyleKnobs\b/],
+      ['DEFAULT_STYLE_KNOBS', /\bDEFAULT_STYLE_KNOBS\b/],
+      ['RenderStyle', /\bRenderStyle\b/],
     ]) {
       if (re.test(f.code)) fail(19, f, `stage-protocol leaks target-specific type ${label} (belongs in its engine package)`);
     }

@@ -153,6 +153,11 @@ export type BrushworkTransformParams =
       scene?: never;
       holdId?: never;
       backplateId?: never;
+      at?: never;
+      size?: never;
+      depth?: never;
+      visible?: never;
+      delete?: never;
       bookLook?: never;
       bookStyle?: never;
       resetBookStyle?: never;

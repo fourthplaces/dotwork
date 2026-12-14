@@ -952,7 +952,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
             return;
           } else if (command.kind === 'setBook') {
             documentRevision += 1;
-            pendingBook = command.book;
+            pendingBook = command.book as BookDocument;
           } else if (command.kind === 'applyControl') {
             if (command.control.kind === 'surface') {
               const { width, height, backingScale } = command.control.surface;

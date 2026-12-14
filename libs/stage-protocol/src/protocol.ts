@@ -24,30 +24,6 @@ import type {
 import type { StageInteractionHost } from './interaction.ts';
 import type { PcMutationOp } from './paperclip.ts';
 
-export type StyleKnobs = {
-  density: number;
-  fat: number;
-  soft: number;
-  glow: number;
-  vivid: number;
-  flow: number;
-};
-
-export const DEFAULT_STYLE_KNOBS: StyleKnobs = {
-  density: 1,
-  fat: 1,
-  soft: 1,
-  glow: 1,
-  vivid: 1,
-  flow: 1,
-};
-
-export type RenderStyle = {
-  look: string;
-  knobs: StyleKnobs;
-  overrides?: Record<string, unknown>;
-};
-
 export type Swatch = {
   hex: string;
   name?: string;
@@ -401,9 +377,9 @@ export type RendererCommand =
   | { kind: 'resizeSurface'; surfaceId: SurfaceId; viewport: SurfaceViewport }
   | { kind: 'unmountSurface'; surfaceId: SurfaceId }
   | { kind: 'setActiveSurface'; surfaceId: SurfaceId }
-  | { kind: 'setBook'; book: Record<string, unknown>; sceneIndex?: number; style?: RenderStyle }
+  | { kind: 'setBook'; book: Record<string, unknown>; sceneIndex?: number; style?: Record<string, unknown> }
   | { kind: 'setScene'; sceneIndex: number }
-  | { kind: 'setStyle'; style: RenderStyle }
+  | { kind: 'setStyle'; style: Record<string, unknown> }
   | { kind: 'setHighlight'; entityIds: string[] | null; mode?: 'dim' | 'isolate' }
   | { kind: 'setMode'; mode: 'design' | 'preview' }
   | { kind: 'setPlaying'; playing: boolean }
@@ -1046,19 +1022,19 @@ export type InspectorInspectContext = {
   canvasTransitionSummary?: string;
 };
 
-export type InspectorAdapter<TBook = unknown> = {
+export type InspectorAdapter<TBook = unknown, TStyle = unknown> = {
   engineId: string;
   inspect: (
     book: TBook,
     sceneIndex: number,
-    style: RenderStyle,
+    style: TStyle,
     targetEntityId: string | null,
     context?: InspectorInspectContext,
   ) => InspectorSection[];
   translateChange: (
     book: TBook,
     sceneIndex: number,
-    style: RenderStyle,
+    style: TStyle,
     targetEntityId: string | null,
     controlId: string,
     value: InspectorControlValue,

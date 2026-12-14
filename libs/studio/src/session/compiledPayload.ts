@@ -1,5 +1,5 @@
 import type { BookDocument } from '@dotwork/particle-host/protocol';
-import type { RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
+import type { CompiledMountArtifact, RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
 import type { DotworkEvent } from '../app/events.ts';
 import { selectActiveBranch } from '../app/selectors.ts';
 import type { DotworkState } from '../app/state.ts';
@@ -8,7 +8,7 @@ import type { PcDiagnosticItem } from './types.ts';
 export type CompiledPcPayloadResult = {
   payload: unknown;
   diagnostics?: unknown[];
-  mountedArtifacts?: Record<string, Record<string, unknown>>;
+  mountedArtifacts?: Record<string, CompiledMountArtifact>;
 };
 
 export type ApplyCompiledPayloadOptions = {

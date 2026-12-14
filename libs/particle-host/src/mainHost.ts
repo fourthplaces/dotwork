@@ -2381,7 +2381,7 @@ export function createMainStageHost(
         authoring.selectCanvas?.(cmd.surfaceId);
         return;
       case 'setBook':
-        void compileAndSwap(cmd.book, cmd.sceneIndex ?? 0, cmd.style);
+        void compileAndSwap(cmd.book as BookDocument, cmd.sceneIndex ?? 0, cmd.style as RenderStyle | undefined);
         return;
       case 'applyPayload': {
         const nextBook = cmd.payload as BookDocument | null | undefined;
@@ -2400,7 +2400,7 @@ export function createMainStageHost(
         const slot = getActiveSurface();
         if (!slot) return;
         clearPreview(false);
-        slot.style = cloneJson(cmd.style);
+        slot.style = cloneJson(cmd.style as RenderStyle);
         rememberSceneStyle(slot);
         applyStyleToSurface(slot);
         paintSurface(slot);
@@ -2679,7 +2679,7 @@ export function createMainStageHost(
             default: cmd.defaultValue ?? existing?.default ?? 0,
             min: existing?.min ?? 0,
             max: existing?.max ?? 1,
-            bindings: [...(existing?.bindings ?? []), cmd.binding],
+            bindings: [...(existing?.bindings ?? []), cmd.binding as import('./bookTypes.ts').BookDriverTarget],
           },
         };
         if (driverValues[cmd.driver] === undefined) {

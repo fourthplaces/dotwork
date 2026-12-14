@@ -1183,6 +1183,7 @@ describe('Dotwork domains & reducers', () => {
           sceneIndex: 0,
           defaultLook: 'brushed',
           engine: 'particle',
+          pipeline: { canvas: true, illustration: null, sketch: null },
         },
       ],
     });

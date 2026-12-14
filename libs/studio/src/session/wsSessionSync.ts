@@ -672,7 +672,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           }
           const cmd = selectHtmlCanvasCommand(payload, activeEntryPath);
           if (cmd) {
-            htmlPatchGen += 1;
+            hydrator.invalidate();
             if (deps.isDragLocked()) {
               deps.pushBufferedCommand(cmd);
             } else {

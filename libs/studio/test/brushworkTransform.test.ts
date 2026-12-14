@@ -428,8 +428,6 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     // Scene add / rename / remove route directly to `.pc` via `sceneOp`.
     machine.dispatch({
       type: 'ui/variantSaved',
-      id: 'v2',
-      at: 1,
       label: 'Storm',
     });
     assert.deepEqual(
@@ -439,8 +437,6 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
 
     machine.dispatch({
       type: 'ui/variantRenamed',
-      id: 'v3',
-      at: 2,
       variantId: 'calm',
       label: 'Dawn',
     });

@@ -53,9 +53,10 @@ describe('@dotwork/particle-host backplates contract', () => {
 
     const setBookCmd = host.commands.find((c) => c.kind === 'setBook');
     assert.ok(setBookCmd && setBookCmd.kind === 'setBook');
-    assert.equal(setBookCmd.book.backplates?.length, 1);
-    assert.equal(setBookCmd.book.backplates?.[0].role, 'sky');
-    assert.equal(setBookCmd.book.backplates?.[0].pixels?.byteLength, 64);
+    const sentBook = setBookCmd.book as BookDocument;
+    assert.equal(sentBook.backplates?.length, 1);
+    assert.equal(sentBook.backplates?.[0].role, 'sky');
+    assert.equal(sentBook.backplates?.[0].pixels?.byteLength, 64);
 
     host.emit({
       kind: 'bookLoaded',

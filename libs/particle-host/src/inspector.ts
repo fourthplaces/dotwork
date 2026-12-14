@@ -1682,7 +1682,7 @@ function translateEntityChange(
   return null;
 }
 
-export const particleInspectorAdapter: InspectorAdapter<BookDocument> = {
+export const particleInspectorAdapter: InspectorAdapter<BookDocument, RenderStyle> = {
   engineId: 'particle-shapes',
 
   inspect(book, sceneIndex, style, selectedEntityId, context) {

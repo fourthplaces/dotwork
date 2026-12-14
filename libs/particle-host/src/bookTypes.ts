@@ -110,6 +110,30 @@ export type BookInterfaceSnapshot = {
   cues: { id: string; label: string; scene?: string | number; manner?: string }[];
 };
 
+export type StyleKnobs = {
+  density: number;
+  fat: number;
+  soft: number;
+  glow: number;
+  vivid: number;
+  flow: number;
+};
+
+export const DEFAULT_STYLE_KNOBS: StyleKnobs = {
+  density: 1,
+  fat: 1,
+  soft: 1,
+  glow: 1,
+  vivid: 1,
+  flow: 1,
+};
+
+export type RenderStyle = {
+  look: string;
+  knobs: StyleKnobs;
+  overrides?: Record<string, unknown>;
+};
+
 export type BookDocument = {
   name?: string;
   palette?: Record<string, unknown>;

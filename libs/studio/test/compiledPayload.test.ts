@@ -11,7 +11,7 @@ function makeBook(sceneCount = 2): BookDocument {
     name: 'Test Book',
     scenes: Array.from({ length: sceneCount }, (_, i) => ({
       name: `Scene ${i + 1}`,
-      holds: [],
+      holds: {},
     })),
     entities: {},
   };
@@ -57,7 +57,15 @@ describe('createCompiledPayloadHydrator', () => {
       compiled: {
         payload: book,
         diagnostics: [{ severity: 'warning', message: 'check' }],
-        mountedArtifacts: { child: { html: '<div/>' } },
+        mountedArtifacts: {
+          child: {
+            artifactKey: 'child',
+            targetId: 'html',
+            capabilities: { surfaceKind: 'dom' },
+            payload: { html: '<div/>' },
+            interface: {},
+          } as unknown as import('@dotwork/stage-protocol').CompiledMountArtifact,
+        },
       },
       pcPath: 'brushwork.pc',
       projectId: 'proj-1',

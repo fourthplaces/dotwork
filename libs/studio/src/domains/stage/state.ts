@@ -1,4 +1,4 @@
-import type { BookDocument } from '@dotwork/particle-host/protocol';
+import type { BookDocument, StyleKnobs } from '@dotwork/particle-host/protocol';
 import type {
   BoardCanvasItem,
   Box,
@@ -11,7 +11,6 @@ import type {
   PlaytestStateSnapshot,
   RenderedEntity,
   RollMode,
-  StyleKnobs,
   Swatch,
 } from '@dotwork/stage-protocol';
 
