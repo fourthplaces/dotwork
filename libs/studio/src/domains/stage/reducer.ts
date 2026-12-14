@@ -320,7 +320,11 @@ export const stageReducer = (
       st.progressValue = 0.70;
       if (event.suggestedLook) {
         const br = ensureActiveBranch(draft, event.projectId);
-        if (br.history.length === 0) br.look = event.suggestedLook;
+        const cursor = Math.max(0, Math.min(br.history.length, br.cursor));
+        const hasLocalLookOverride = br.history
+          .slice(0, cursor)
+          .some((entry) => Boolean(entry.look) || entry.ops.some((op) => op.op === 'set_style' && Boolean(op.look)));
+        if (!hasLocalLookOverride) br.look = event.suggestedLook;
       }
       return;
     }

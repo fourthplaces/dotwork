@@ -577,8 +577,9 @@ export function createPcActions(deps: PcActionsDeps) {
               type: 'stage/holdTransformRouteSynced',
               route: described.routePath ? { projectId, path: described.routePath } : null,
             });
+          } else {
+            deps.getHost()?.send({ kind: 'applyPayload', payload: payloadWithPath });
           }
-          deps.getHost()?.send({ kind: 'applyPayload', payload: payloadWithPath });
           if (Array.isArray(compiled.diagnostics)) {
             deps.dispatch({
               type: 'stage/pcDiagnosticsSynced',

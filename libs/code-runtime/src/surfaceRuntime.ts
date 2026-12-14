@@ -563,6 +563,7 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
   const mountedHtmlControllers: MountedHtmlController[] = [];
   const mountedChildHosts: Array<{
     el: HTMLElement;
+    instanceKey: string;
     targetId: string;
     componentName: string;
     host: StageHost;
@@ -935,10 +936,21 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     return null;
   };
 
+  const resolveMountInstanceKey = (
+    el: HTMLElement,
+    targetId: string,
+    componentName: string,
+    ordinal: number,
+  ): string => {
+    const pcId = el.getAttribute('data-pc-id')?.trim();
+    return pcId ? `${targetId}:${componentName}:${pcId}` : `${targetId}:${componentName}#${ordinal}`;
+  };
+
   const hydrateSingleMountElement = async (
     el: HTMLElement,
     gen: number,
     savedByKey: Map<string, unknown>,
+    ordinal: number,
   ): Promise<boolean> => {
     const entries = boot.engineEntries ?? {};
     const targetId = el.getAttribute('data-pc-target') ?? '';
@@ -974,8 +986,9 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
         childHost.dispose();
         return true;
       }
-      childHost.authoring?.attachSurfaceElement?.(`mount:${componentName}`, el);
-      const prevSnap = savedByKey.get(`${targetId}:${componentName}`);
+      const instanceKey = resolveMountInstanceKey(el, targetId, componentName, ordinal);
+      childHost.authoring?.attachSurfaceElement?.(`mount:${instanceKey}`, el);
+      const prevSnap = savedByKey.get(instanceKey);
       if (prevSnap !== undefined) {
         restoreEngineSnapshot(childHost, prevSnap);
       }
@@ -984,7 +997,7 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
       }
       childHost.send({ kind: 'setMode', mode });
       childHost.send({ kind: 'setPlaying', playing: !paused });
-      mountedChildHosts.push({ el, targetId, componentName, host: childHost });
+      mountedChildHosts.push({ el, instanceKey, targetId, componentName, host: childHost });
       return true;
     } catch (err) {
       const diag = await resolveImportErrorDiagnostic(url, entryPath, err);
@@ -1006,15 +1019,15 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     if (preserveState) {
       for (const m of mountedChildHosts) {
         const snap = captureEngineSnapshot(m.host);
-        if (snap !== undefined) savedByKey.set(`${m.targetId}:${m.componentName}`, snap);
+        if (snap !== undefined) savedByKey.set(m.instanceKey, snap);
       }
     }
     disposeMountedChildHosts();
     const gen = ++mountHydrateGen;
     let hadMountError = false;
 
-    for (const el of mountEls) {
-      const ok = await hydrateSingleMountElement(el, gen, savedByKey);
+    for (let idx = 0; idx < mountEls.length; idx++) {
+      const ok = await hydrateSingleMountElement(mountEls[idx]!, gen, savedByKey, idx);
       if (!ok) hadMountError = true;
     }
     if (!hadMountError && gen === mountHydrateGen) {
@@ -1063,8 +1076,10 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     const gen = ++mountHydrateGen;
     const emptySaved = new Map<string, unknown>();
     let hadError = false;
-    for (const el of missing) {
-      const ok = await hydrateSingleMountElement(el, gen, emptySaved);
+    for (let idx = 0; idx < missing.length; idx++) {
+      const el = missing[idx]!;
+      const ordinal = mountEls.indexOf(el);
+      const ok = await hydrateSingleMountElement(el, gen, emptySaved, ordinal >= 0 ? ordinal : idx);
       if (!ok) hadError = true;
     }
     if (!hadError && gen === mountHydrateGen) {

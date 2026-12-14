@@ -127,10 +127,10 @@ class DotworkPortableGpuGlesRenderer(
             widthPx = surfaceWidth,
             heightPx = surfaceHeight,
             timeSecs = simTimeSecs,
-            dtSecs = if (dt > 0.0) dt else spec.fixedStepSecs,
+            dtSecs = dt,
         ) ?: DotworkPortableGpuFrameInput(
             timeSecs = simTimeSecs,
-            dtSecs = if (dt > 0.0) dt else spec.fixedStepSecs,
+            dtSecs = dt,
             paramsUniforms = defaultParams,
             instanceBuffer = null,
             instanceByteLength = 0,
@@ -343,6 +343,16 @@ class DotworkPortableGpuGlesRenderer(
                     GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
                     GLES30.GL_TEXTURE_2D, textures[i], 0,
                 )
+                val fallbackStatus = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+                if (fallbackStatus != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+                    GLES30.glDeleteTextures(textures.size, textures, 0)
+                    GLES30.glDeleteFramebuffers(fbos.size, fbos, 0)
+                    throw IllegalStateException(
+                        "Portable-GPU offscreen FBO incomplete after RGBA8 fallback (status=0x${fallbackStatus.toString(16)})"
+                    )
+                }
             }
             GLES30.glViewport(0, 0, width, height)
             GLES30.glClearColor(0f, 0f, 0f, 0f)

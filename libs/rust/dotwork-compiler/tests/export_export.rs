@@ -880,3 +880,31 @@ fn script_artifacts_roundtrip_and_refuse_tampered_sha256() {
     let err = tampered.check().unwrap_err();
     assert!(err.to_string().contains("sha256"), "expected sha256 mismatch error, got: {err}");
 }
+
+#[test]
+fn bundle_for_book_fails_closed_on_unsupported_procedural_shapes() {
+    let book: dotwork_runtime::schema::BookDocument = serde_json::from_value(json!({
+        "name": "Unsupported Study",
+        "entities": {
+            "knot": {
+                "brush": 0.5,
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "torus knot", "dots": 64 }
+                    }
+                }
+            }
+        },
+        "scenes": [
+            { "name": "Dawn", "holds": { "knot": { "at": [0.0, 0.0], "size": 0.5 } } }
+        ]
+    }))
+    .unwrap();
+
+    let err = dotwork_compiler::export::build::bundle_for_book(&book, "unsupported-knot", &BuildOptions::default())
+        .expect_err("bundle_for_book must fail closed when Rust BrushworkEngine cannot load the Book");
+    assert!(
+        err.to_string().contains("Unsupported procedural Brushwork shape"),
+        "expected fail-closed Rust validation error, got: {err}"
+    );
+}

@@ -1165,4 +1165,71 @@ describe('Dotwork domains & reducers', () => {
     }
     assert.equal(machine.getState().canvas.transform.z, 256);
   });
+
+  it('applies .pc suggestedLook updates even after non-style local edits (like hiding an entity)', () => {
+    const machine = createMachine({
+      initialState,
+      reducer: rootReducer,
+    });
+    machine.dispatch({
+      type: 'ui/appOpened',
+      projectId: 'p-look',
+      projects: [
+        {
+          id: 'p-look',
+          title: 'Look Sync',
+          collectionTitle: 'Test',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          engine: 'particle',
+        },
+      ],
+    });
+    machine.dispatch({
+      type: 'catalog/bookLoaded',
+      projectId: 'p-look',
+      book: SAMPLE_BOOK,
+      sceneIndex: 0,
+      suggestedLook: 'brushed',
+    });
+    // Hide an entity (adds a non-style entry to branch.history).
+    machine.dispatch({
+      type: 'ui/entityVisibilityToggled',
+      entityId: 'sky',
+    });
+    // Reloading .pc with a new authored `look` must still update the branch look.
+    machine.dispatch({
+      type: 'catalog/bookLoaded',
+      projectId: 'p-look',
+      book: SAMPLE_BOOK,
+      sceneIndex: 0,
+      suggestedLook: 'oil',
+    });
+    const brAfterHide = machine.getState().stage.overridesByProject['p-look']?.branches?.crafted;
+    assert.equal(brAfterHide?.look, 'oil');
+
+    // Explicit local style look override still wins over incoming .pc suggestedLook.
+    machine.dispatch({
+      type: 'ui/inspectorControlChanged',
+      targetId: null,
+      controlId: 'style.look',
+      value: 'watercolor',
+    });
+    machine.dispatch({
+      type: 'catalog/bookLoaded',
+      projectId: 'p-look',
+      book: SAMPLE_BOOK,
+      sceneIndex: 0,
+      suggestedLook: 'chalk',
+    });
+    const ovAfterStyle = machine.getState().stage.overridesByProject['p-look'];
+    assert.equal(ovAfterStyle?.branches?.crafted?.look, 'oil');
+    assert.equal(
+      ovAfterStyle?.branches?.crafted?.history.some((e) =>
+        e.ops.some((op) => op.op === 'set_style' && op.look === 'watercolor'),
+      ),
+      true,
+    );
+  });
 });

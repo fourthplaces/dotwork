@@ -973,3 +973,36 @@ fn per_dot_z_survives_json_and_dwpt_decoding_and_unknown_shapes_fail_closed() {
     eng_ball.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, true);
     assert_eq!(eng_ball.instance_count(), 64);
 }
+
+#[test]
+fn zero_dt_pause_freezes_pointer_wake_and_navigation() {
+    let book = serde_json::json!({
+        "entities": {
+            "orb": { "brush": 0.5, "forms": { "main": { "painting": { "shape": "orb", "dots": 16 } } } }
+        },
+        "scenes": [
+            { "name": "s1", "holds": { "orb": { "at": [-0.3, 0.0], "size": 0.3 } } },
+            { "name": "s2", "holds": { "orb": { "at": [ 0.3, 0.0], "size": 0.3 } } }
+        ]
+    });
+    let mut eng = BrushworkEngine::from_book_value(&book, 1024).expect("book");
+    eng.set_pointer(0.5, 0.5, true, true);
+    eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, Some("s1"), None, false);
+    eng.set_pointer(0.8, 0.5, true, true);
+    eng.step(1.0 / 60.0, 1.0 / 60.0, 640.0, 480.0, Some("s2"), None, false);
+
+    // Release pointer & start stepping while paused (`dt = 0.0`): wake energy & nav progress must stay frozen.
+    eng.set_pointer(0.8, 0.5, false, false);
+    let energy_before = eng.pointer_energy;
+    let vx_before = eng.pointer_vx;
+    let nav_before = eng.nav;
+    assert!(energy_before > 0.0, "expected active pointer energy before pause");
+    assert!(nav_before.is_some(), "expected in-flight navigation before pause");
+
+    for _ in 0..10 {
+        eng.step(1.0 / 60.0, 0.0, 640.0, 480.0, Some("s2"), None, false);
+    }
+    assert_eq!(eng.pointer_energy, energy_before, "paused dt=0 must not decay pointer energy");
+    assert_eq!(eng.pointer_vx, vx_before, "paused dt=0 must not decay pointer velocity");
+    assert_eq!(eng.nav, nav_before, "paused dt=0 must not advance non-authored navigation");
+}

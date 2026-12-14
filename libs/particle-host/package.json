@@ -2,7 +2,7 @@
   "name": "@dotwork/particle-host",
   "private": true,
   "version": "0.1.0",
-  "description": "Encapsulated production particle rendering runtime (main thread and OffscreenCanvas Web Worker) behind a serializable RendererCommand/RendererFact protocol.",
+  "description": "Encapsulated Brushwork particle rendering plugin, Book domain types, placement transforms, and dedicated `pkg-brushwork` WASM bindings behind the StageHost/RenderEnginePlugin contract.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",

@@ -653,6 +653,20 @@ pub fn bundle_for_book(
     bundle.set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-gpu")]);
     let mut packed = PackedBundle::new(bundle);
     externalize_book_paintings(&mut packed)?;
+    // Fail closed at export time: verify the production Rust BrushworkEngine can actually load
+    // the packed `skin.book` + `.dwpt` assets before emitting a `brushwork-gpu` bundle.
+    if let Some(ref packed_book) = packed.bundle.skin.book {
+        dotwork_brushwork::BrushworkEngine::from_book_with_assets(
+            packed_book,
+            |key| packed.assets.get(key).map(Vec::as_slice),
+            dotwork_brushwork::shaders::BRUSHWORK_MAX_INSTANCES,
+        )
+        .map_err(|err| {
+            ExportError::Refused(format!(
+                "Brushwork bundle failed native Rust engine validation: {err}"
+            ))
+        })?;
+    }
     packed.rehash_skin();
     Ok(packed)
 }

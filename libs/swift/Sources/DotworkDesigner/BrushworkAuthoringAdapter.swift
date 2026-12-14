@@ -59,7 +59,7 @@ public final class BrushworkAuthoringAdapter: @unchecked Sendable {
         lock.withLock { ephemeralOverrides.values.first }
     }
 
-    /// Steps one Brushwork frame, forwards packed 32-byte Metal instance buffers directly to `encode`,
+    /// Steps one Brushwork frame, forwards packed 48-byte Metal instance buffers directly to `encode`,
     /// and copies flat evaluated entity bounds into the pre-reserved buffer with zero heap allocations.
     public func stepAndEncode<R>(
         time: Double,

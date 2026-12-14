@@ -278,7 +278,7 @@ private struct DotworkRoutedView: View {
                 switch bundle.kind {
                 case .brushwork:
                     if let spec = bundle.portableGpuSpec, let bookData = bundle.brushworkBookJSON {
-                        DotworkBrushworkMetalRepresentable(bundle: bundle, spec: spec, bookData: bookData, config: config)
+                        DotworkBrushworkMetalHostView(bundle: bundle, spec: spec, bookData: bookData, config: config)
                     } else {
                         DotworkPosterFallbackView(posterData: bundle.posterData)
                     }
@@ -937,15 +937,50 @@ private final class DotworkBrushworkMetalCoordinator {
     }
 }
 
+private struct DotworkBrushworkMetalHostView: View {
+    let bundle: DotworkBundle
+    let spec: DotworkPortableGpuBundleSpec
+    let bookData: Data
+    let config: DotworkViewConfig
+    @State private var initError: String?
+
+    var body: some View {
+        if initError != nil {
+            DotworkPosterFallbackView(posterData: bundle.posterData)
+        } else {
+            DotworkBrushworkMetalRepresentable(
+                bundle: bundle,
+                spec: spec,
+                bookData: bookData,
+                config: config,
+                onInitFailed: { err in
+                    let message = String(describing: err)
+                    print("[DotworkPlayer] Brushwork Metal init failed: \(message)")
+                    DispatchQueue.main.async {
+                        self.initError = message
+                        config.onCue?(DotworkEvent(type: "error", id: "brushwork_init_failed", source: "player"))
+                    }
+                }
+            )
+        }
+    }
+}
+
 #if os(iOS)
 private struct DotworkBrushworkMetalRepresentable: UIViewRepresentable {
     let bundle: DotworkBundle
     let spec: DotworkPortableGpuBundleSpec
     let bookData: Data
     let config: DotworkViewConfig
+    let onInitFailed: (Error) -> Void
 
     func makeUIView(context: Context) -> DotworkBrushworkMetalUIView {
-        let view = DotworkBrushworkMetalUIView(bundle: bundle, spec: spec, bookData: bookData)
+        let view = DotworkBrushworkMetalUIView(
+            bundle: bundle,
+            spec: spec,
+            bookData: bookData,
+            onInitFailed: onInitFailed
+        )
         view.apply(config: config)
         return view
     }
@@ -965,14 +1000,22 @@ private final class DotworkBrushworkMetalUIView: UIView {
     private var playing = true
     private var lastTimestamp: CFTimeInterval = 0
 
-    init(bundle: DotworkBundle, spec: DotworkPortableGpuBundleSpec, bookData: Data) {
+    init(
+        bundle: DotworkBundle,
+        spec: DotworkPortableGpuBundleSpec,
+        bookData: Data,
+        onInitFailed: (Error) -> Void
+    ) {
         super.init(frame: .zero)
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         backgroundColor = .clear
-        if let coord = try? DotworkBrushworkMetalCoordinator(bundle: bundle, spec: spec, bookData: bookData) {
+        do {
+            let coord = try DotworkBrushworkMetalCoordinator(bundle: bundle, spec: spec, bookData: bookData)
             metalLayer.device = coord.renderer.device
             coordinator = coord
+        } catch {
+            onInitFailed(error)
         }
     }
 
@@ -1068,9 +1111,15 @@ private struct DotworkBrushworkMetalRepresentable: NSViewRepresentable {
     let spec: DotworkPortableGpuBundleSpec
     let bookData: Data
     let config: DotworkViewConfig
+    let onInitFailed: (Error) -> Void
 
     func makeNSView(context: Context) -> DotworkBrushworkMetalNSView {
-        let view = DotworkBrushworkMetalNSView(bundle: bundle, spec: spec, bookData: bookData)
+        let view = DotworkBrushworkMetalNSView(
+            bundle: bundle,
+            spec: spec,
+            bookData: bookData,
+            onInitFailed: onInitFailed
+        )
         view.apply(config: config)
         return view
     }
@@ -1091,15 +1140,23 @@ private final class DotworkBrushworkMetalNSView: NSView {
     private var pointerTrackingArea: NSTrackingArea?
     private var isMouseDown = false
 
-    init(bundle: DotworkBundle, spec: DotworkPortableGpuBundleSpec, bookData: Data) {
+    init(
+        bundle: DotworkBundle,
+        spec: DotworkPortableGpuBundleSpec,
+        bookData: Data,
+        onInitFailed: (Error) -> Void
+    ) {
         super.init(frame: .zero)
         wantsLayer = true
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         layer = metalLayer
-        if let coord = try? DotworkBrushworkMetalCoordinator(bundle: bundle, spec: spec, bookData: bookData) {
+        do {
+            let coord = try DotworkBrushworkMetalCoordinator(bundle: bundle, spec: spec, bookData: bookData)
             metalLayer.device = coord.renderer.device
             coordinator = coord
+        } catch {
+            onInitFailed(error)
         }
     }
 

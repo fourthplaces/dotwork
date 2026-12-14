@@ -1183,7 +1183,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               if (targetCaps?.surfaceKind === 'dom') {
                 machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
               }
-              created.send({ kind: 'applyPayload', payload: compiled.payload });
+              // Only send raw `applyPayload` when the plugin did not route through `catalog/bookLoaded`
+              // (which synchronously projects & pushes the document with the preserved scene index).
+              if (!described?.document) {
+                created.send({ kind: 'applyPayload', payload: compiled.payload });
+              }
               if (Array.isArray(compiled.diagnostics)) {
                 machine.dispatch({
                   type: 'stage/pcDiagnosticsSynced',

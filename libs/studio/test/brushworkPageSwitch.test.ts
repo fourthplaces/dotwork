@@ -21,6 +21,7 @@ function setup(engineId: string) {
     },
   };
   const events: DotworkEvent[] = [];
+  const hostCommands: unknown[] = [];
   const pending = new Map<string, (v: unknown) => void>();
   const client = {
     selectPcEntry: async () => ({}),
@@ -39,7 +40,7 @@ function setup(engineId: string) {
       }
     },
     getProject: () => PROJECT,
-    getHost: () => null,
+    getHost: () => ({ send: (cmd: unknown) => hostCommands.push(cmd) }) as unknown as import('@dotwork/stage-protocol').StageHost,
     getActiveEngineId: () => engineId,
     getEnginePlugin: (id) => (id === brushworkEnginePlugin.targetId ? brushworkEnginePlugin : undefined),
     syncSnapshot: () => {},
@@ -50,7 +51,7 @@ function setup(engineId: string) {
     pending.get(path)?.(undefined);
     await new Promise((r) => setTimeout(r, 0));
   };
-  return { actions, events, getState: () => state, resolveCompile };
+  return { actions, events, hostCommands, getState: () => state, resolveCompile };
 }
 
 const ofType = <T extends DotworkEvent['type']>(events: DotworkEvent[], type: T) =>
@@ -69,6 +70,11 @@ describe('Brushwork page switch routes placement edits to the selected .pc', () 
     assert.equal(loaded[0]!.projectId, PROJECT.id);
     assert.deepEqual(loaded[0]!.book, bookFor('new.pc'));
     assert.deepEqual(t.getState().stage.holdTransformRoute, { projectId: PROJECT.id, path: 'new.pc' });
+    // Must not send a trailing raw applyPayload that would overwrite the projected Book or reset scene to 0.
+    assert.equal(
+      t.hostCommands.filter((c) => (c as { kind?: string }).kind === 'applyPayload').length,
+      0,
+    );
   });
 
   it('ignores a stale compile for a page the user already switched away from', async () => {
@@ -89,5 +95,9 @@ describe('Brushwork page switch routes placement edits to the selected .pc', () 
     await t.resolveCompile('new.pc');
     assert.equal(ofType(t.events, 'catalog/bookLoaded').length, 0);
     assert.equal(t.getState().stage.holdTransformRoute, null);
+    assert.equal(
+      t.hostCommands.filter((c) => (c as { kind?: string }).kind === 'applyPayload').length,
+      1,
+    );
   });
 });

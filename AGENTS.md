@@ -22,20 +22,24 @@ Concise orientation for AI coding agents and human contributors working in this 
 
 ---
 
-## Architecture Map (13 Rust Crates + Zero-Leak Walls)
+## Architecture Map (19 Rust Crates + Zero-Leak Walls)
 
 ### Rust Workspace (`libs/rust/`)
-- **`dotwork-runtime`** — Pure, zero-I/O, zero-GPU core IR, `.dotwork` bundle/skin/book schemas, expression evaluator, and safe `Player`. (`legacy-codecs` feature-gated off for `pkg-player` & `dotwork-player-ffi`.)
+- **`dotwork-runtime`** — Pure, zero-I/O, zero-GPU core IR, `.dotwork` bundle/skin schemas, expression evaluator, and safe `Player`. (`legacy-codecs` feature-gated off for `pkg-player` & `dotwork-player-ffi`.)
+- **`dotwork-brushwork`** — Pure, zero-I/O, zero-GPU peer Brushwork particle engine, `.dwpt` v1 binary painting codec, and single-source 4-pass WGSL shaders (`brushwork_strokes`, `bloom_h/v`, `present`).
 - **`dotwork-compiler`** — CPU-only WGSL → MSL/GLSL/SPIR-V/WGSL (`naga`), `portable-gpu` profile validator & `instanceLayout` generator, `.dotwork` ZIP/JSON exporter, stateless compile/check/inspect service, and in-process `oxc` TypeScript/TSX bundler (`code_bundler`). Zero `wgpu`, zero `paperclip`.
+- **`dotwork-designer-core`** — Pure, zero-I/O portable designer interaction core (selection, scopes, gestures, cancellation).
 - **`paperclip`** — Pure, target-agnostic Paperclip DSL parser, semantic graph, typechecker, AST mutator, `engine` protocol, and `live` session. Zero `dotwork-*`, zero HTML/CSS types.
 - **`paperclip-html`** — `target html` CSS/DOM/React codegen & `pc-react` CLI (`--dw-*` prefixed tokens, single `:root`). Dotwork-agnostic.
 - **`paperclip-native`** — `target swiftui` (Swift 6 + `#Preview`) & `target compose` (Jetpack Compose + `@Preview`).
 - **`paperclip-lsp`** — Pure Paperclip LSP library (injects `TargetSchemaRegistry` + auto-discovers `engines/*/schema.json`). Zero `dotwork-*` deps.
 - **`dotwork-paperclip`** — Dotwork target adapter registering `dotwork/skin` & `dotwork/brushwork` and schema-driven `MountCodegen`.
+- **`dotwork-mcp-schema`** — Pure, zero-I/O canonical MCP tool definitions, profiles, and capability allowlists.
 - **`dotwork-headless-render`** — Leaf `wgpu` headless PNG renderer (CLI only).
 - **`dotwork-cli`** — `dotwork` CLI (`build`, `compile`, `check`, `export`, `render`, `preview`, `new`, `init`, `dev`, `mcp`) and `pc-lsp` binary.
 - **`dotwork-server`** — Single-port local Studio HTTP/WS/MCP server & live workspace reactors.
-- **`dotwork-wasm` / `dotwork-player-ffi` / `dotwork-compiler-ffi`** — Thin WASM (`pkg-player` < 1 MB raw) & C-ABI bindings (zero `dotwork-player-ffi` inside `dotwork-wasm`).
+- **`dotwork-wasm` / `dotwork-brushwork-wasm` / `dotwork-designer-wasm`** — Strictly isolated WASM bindings (`pkg-player` < 1 MB raw, `pkg-brushwork`, `pkg-designer`).
+- **`dotwork-player-ffi` / `dotwork-compiler-ffi` / `dotwork-designer-ffi`** — Thin C-ABI bindings (`dotwork-player-ffi` feature-gates `brushwork` cleanly inside one staticlib).
 
 ### TypeScript Workspace (`libs/` & `designers/`)
 - **`@dotwork/stage-protocol`** — Target-agnostic engine/stage/inspector contracts (`StageHost`, `PointerSample`, `rectSpace`).

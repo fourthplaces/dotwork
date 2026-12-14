@@ -45,29 +45,23 @@ Audited against committed `798200b` (read-only code inspection by both Codex `gp
 
 ### P1 — High-Severity Defects & Leaky Seams
 
-3. **P1-1 · Export accepts books that native Rust playback rejects or renders blank** *(Both Codex & Claude Opus)*
-   - `bundle_for_book` (`libs/rust/dotwork-compiler/src/export/build.rs:571`) never validates the Book by constructing `dotwork_brushwork::BrushworkEngine` or checking image-only plane coverage.
-   - Swift `DotworkView.swift:973` wraps engine creation in `try?`, producing a blank view with no poster and no error when loading fails.
-4. **P1-2 · Paused native Brushwork mutates state differently across Android and Apple** *(Codex)*
-   - Android replaces `dt == 0` with `spec.fixedStepSecs` (`DotworkPortableGpuGlesRenderer.kt:116` → `DotworkBrushworkGlesRenderer.kt:51`).
-   - Rust clamps `dt` to `>= 0.001` (`libs/rust/dotwork-brushwork/src/brushwork.rs:483, 495`), so even Apple's `dt = 0.0` (`BrushworkMetalStageView.swift:337`) continues decaying pointer/navigation state.
-5. **P1-3 · Page loading overwrites Studio Book adjustments and resets scene to `0`** *(Claude Opus)*
-   - `DotworkStudio.tsx:1166-1186` and `pcActions.ts:561-581` dispatch `catalog/bookLoaded` (preserving scene) and then send `applyPayload`, which `enginePlugin.ts:916-923` translates into `setBook` without `sceneIndex`, resetting `mainHost.ts:2384` to scene 0.
-6. **P1-4 · Studio ignores `.pc` `look` changes after the first local edit** *(Claude Opus)*
-   - `libs/studio/src/domains/stage/reducer.ts:321-323` only applies `suggestedLook` when the op-log is empty, and `mainHost.ts:1228` drops `book.look`.
-7. **P1-5 · PrismUI DOM bridge falsely acknowledges hot payload patches** *(Codex)*
+3. ~~**P1-1 · Export accepts books that native Rust playback rejects or renders blank**~~ — **FIXED (post-`798200b`):** `bundle_for_book` ([build.rs](../libs/rust/dotwork-compiler/src/export/build.rs)) now validates packed `skin.book` + `.dwpt` assets through `dotwork_brushwork::BrushworkEngine::from_book_with_assets` before emitting a `brushwork-gpu` bundle (`bundle_for_book_fails_closed_on_unsupported_procedural_shapes`); Swift [DotworkView.swift](../libs/swift/Sources/DotworkPlayer/DotworkView.swift) replaces silent `try?` with `DotworkBrushworkMetalHostView` falling back to `DotworkPosterFallbackView` + error event. *(Remaining gap: image-only plane coverage warning/baking.)*
+4. ~~**P1-2 · Paused native Brushwork mutates state differently across Android and Apple**~~ — **FIXED (post-`798200b`):** [DotworkPortableGpuGlesRenderer.kt](../libs/android/src/main/kotlin/com/dotwork/player/DotworkPortableGpuGlesRenderer.kt) now forwards `dtSecs = dt` (`0.0` when paused), and [brushwork.rs](../libs/rust/dotwork-brushwork/src/brushwork.rs) strictly freezes pointer wake & non-authored navigation when `dt == 0.0` (`zero_dt_pause_freezes_pointer_wake_and_navigation`).
+5. ~~**P1-3 · Page loading overwrites Studio Book adjustments and resets scene to `0`**~~ — **FIXED (post-`798200b`):** [enginePlugin.ts](../libs/particle-host/src/enginePlugin.ts) forwards `applyPayload` directly (preserving active scene), and [DotworkStudio.tsx](../libs/studio/src/DotworkStudio.tsx) / [pcActions.ts](../libs/studio/src/session/pcActions.ts) skip duplicate raw `applyPayload` when `describeCompiledPayload` routed through `catalog/bookLoaded` (`brushworkPageSwitch.test.ts`).
+6. ~~**P1-4 · Studio ignores `.pc` `look` changes after the first local edit**~~ — **FIXED (post-`798200b`):** [reducer.ts](../libs/studio/src/domains/stage/reducer.ts) now applies `.pc` `suggestedLook` whenever the active branch has no explicit local look override (`reducer.test.ts`).
+7. **P1-5 · PrismUI DOM bridge falsely acknowledges hot payload patches** *(Codex — open in concurrent PrismUI WIP)*
    - `libs/code-runtime/src/domCanvasBridge.ts:479, 552` advertises `supportsHotPatch: true` and returns `outcome: 'hot'` on `applyPayload` without applying the payload.
-8. **P1-6 · Bring-Your-Own-View and `@dotwork/stage-protocol` decoupling are partial** *(Both Codex & Claude Opus)*
+8. **P1-6 · Bring-Your-Own-View and `@dotwork/stage-protocol` decoupling are partial** *(Both Codex & Claude Opus — open)*
    - Multi-board mode still renders `<canvas>` via `CanvasBoardLayer.tsx:133, 178` + `attachCanvasElement` (`DotworkStudio.tsx:1220`, `protocol.ts:535`).
    - `stage-protocol` still contains Brushwork-shaped `StyleKnobs`, `RenderedEntity`, `setBook`, `transitionState`, `bindDriver`, `dotCount`, and `suggestedLook`.
    - Studio `StageState` still owns `baseBook` + 901-LOC `projectBook.ts` + 4–6 separate compile/hydrate paths (`DotworkStudio.tsx:505, 1144`, `pcActions.ts:512`, `wsSessionSync.ts:680`).
 
 ### P2 — Material Architecture & Hygiene Debt
 
-9. **P2-1 · `dotwork-runtime` still carries Brushwork schema/motion semantics** (`schema/book.rs`, `eval/motion.rs:306`, `player.rs:106` hardcoding `BrushworkGpu` in `NATIVE_CAPABILITIES` even for `--no-default-features`). *(Both)*
-10. **P2-2 · Nested `<Mount>` snapshot key collision in isolated surface runtime** (`libs/code-runtime/src/surfaceRuntime.ts:978, 1005` keys by `targetId:componentName` instead of per-instance `virtId`; PrismUI `webSurfaceHost.ts:548` sets `supportsChildMounts: false`). *(Codex)*
-11. **P2-3 · Android RGBA8 FBO fallback is not completeness-checked** (`DotworkPortableGpuGlesRenderer.kt:328`). *(Codex)*
-12. **P2-4 · Stale docs, comments & unbuilt CI checks** (`brushwork.rs:8` & `BrushworkAuthoringAdapter.swift:62` still say 32-byte; `AGENTS.md` says 13 Rust crates vs 19 actual; `particle-host/package.json` still mentions deleted worker; `--no-default-features` FFI and WASM freshness aren't in `check:all`; shared crate pins in `dotwork-server/Cargo.toml` lag). *(Both)*
+9. **P2-1 · `dotwork-runtime` still carries Brushwork schema/motion semantics** (`schema/book.rs`, `eval/motion.rs:306`, `player.rs:106` hardcoding `BrushworkGpu` in `NATIVE_CAPABILITIES` even for `--no-default-features`). *(Both — open)*
+10. ~~**P2-2 · Nested `<Mount>` snapshot key collision in isolated surface runtime**~~ — **FIXED (post-`798200b`):** [surfaceRuntime.ts](../libs/code-runtime/src/surfaceRuntime.ts) now keys mounted child snapshots by per-instance `data-pc-id` (or DOM ordinal fallback). *(PrismUI `webSurfaceHost.ts:548` still keeps `supportsChildMounts: false`.)*
+11. ~~**P2-3 · Android RGBA8 FBO fallback is not completeness-checked**~~ — **FIXED (post-`798200b`):** [DotworkPortableGpuGlesRenderer.kt](../libs/android/src/main/kotlin/com/dotwork/player/DotworkPortableGpuGlesRenderer.kt) now verifies `GL_FRAMEBUFFER_COMPLETE` after RGBA8 fallback and frees resources on failure.
+12. **P2-4 · Stale docs, comments & unbuilt CI checks** *(Partially fixed post-`798200b`)* — Fixed 48-byte/24-float comments in `brushwork.rs` & `BrushworkAuthoringAdapter.swift`, updated `AGENTS.md` to 19 Rust crates, updated `particle-host/package.json` description. *(Still open: `--no-default-features` FFI & WASM freshness in `check:all`, shared crate pins in `dotwork-server/Cargo.toml`.)*
 
 ---
 
@@ -118,5 +112,6 @@ RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm c
 
 | Date | Commit / Branch | Score | Notes |
 | :--- | :--- | :---: | :--- |
+| 2026-12-14 | `feat/brushwork-multiplane-peel` *(P1/P2 wave)* | **5.5 / 11** *(re-audit pending)* | Landed fixes + regression tests for P1-1 (fail-closed Rust export validation + Swift poster fallback), P1-2 (true zero-dt pause on Rust & Android), P1-3 (page-switch scene preservation), P1-4 (`.pc` `look` sync after non-style edits), P2-2 (per-instance mount snapshot keys), P2-3 (Android RGBA8 FBO completeness check), and P2-4 (docs/comments). Score held at 5.5/11 until next independent dual-model re-audit (P0-1 & P0-2 remain open). |
 | 2026-12-14 | `798200b` (`feat/brushwork-multiplane-peel`) | **5.5 / 11** *(adversarial)* | Replaced unchallenged 9.6/11 self-score with independent dual-model adversarial audit (Codex `gpt-5.6-sol`: 6.4/11, Claude Opus: 4.5/11); logged concrete P0/P1/P2 findings and exact path to 11/11. |
 | 2026-12-14 | `798200b` (`feat/brushwork-multiplane-peel`) | ~~9.6 / 11~~ *(self-assessed)* | Initial baseline draft prior to independent adversarial cross-model audit. |

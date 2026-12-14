@@ -5,9 +5,10 @@
 //! - Android (Compose / GLES3 / Vulkan) via `dotwork-player-ffi` JNI / C ABI
 //! - Web (WebGPU / WebGL2) via `dotwork-wasm` (`WasmBrushworkEngine`)
 //!
-//! Emits tight 32-byte per-brushstroke instances (`BRUSHWORK_INSTANCE_STRIDE_BYTES`) and
-//! 32-byte `BrushworkParams` uniforms matching the single-source WGSL shaders
-//! (`brushwork_strokes.wgsl` + `brushwork_present.wgsl`) compiled by `dotwork-compiler` via Naga.
+//! Emits tight 48-byte per-brushstroke instances (`BRUSHWORK_INSTANCE_STRIDE_BYTES`) and
+//! 24-float (96-byte) `BrushworkParams` uniforms matching the single-source WGSL shaders
+//! (`brushwork_strokes.wgsl` + `brushwork_bloom_h.wgsl` + `brushwork_bloom_v.wgsl` +
+//! `brushwork_present.wgsl`) owned by `dotwork-brushwork::shaders` and compiled via Naga.
 //!
 //! All entity, form, painting, and previous-position buffers are indexed by `usize` and pre-sized
 //! at load time so [`BrushworkEngine::step`] performs **zero heap allocations per frame** on the
@@ -485,8 +486,13 @@ impl BrushworkEngine {
             let dt = if dt.is_finite() { dt.max(0.0) as f32 } else { 0.0 };
             if secs > 0.0 { (p + dt / secs).min(1.0) } else { 1.0 }
         } else {
-            let rate = ((dt as f32).max(0.001) * 3.5).min(1.0);
-            p + (1.0 - p) * rate
+            let dt_clean = if dt.is_finite() { dt.max(0.0) as f32 } else { 0.0 };
+            if dt_clean == 0.0 {
+                p
+            } else {
+                let rate = (dt_clean.max(0.001) * 3.5).min(1.0);
+                p + (1.0 - p) * rate
+            }
         };
         self.nav = Some((from, to, p));
         Pair { a: from, b: to, raw: p, at: p, route: Some((from, to)), authored }
@@ -495,41 +501,45 @@ impl BrushworkEngine {
     fn frame(&mut self, time: f64, dt: f64, width: f64, height: f64, calm: bool, target: Target<'_>) -> BrushworkStepSummary {
         let w = (width as f32).max(1.0);
         let h = (height as f32).max(1.0);
-        let dt_f = (dt as f32).clamp(0.001, 0.05);
+        let dt_raw = if dt.is_finite() { dt.max(0.0) as f32 } else { 0.0 };
+        let paused = dt_raw == 0.0;
+        let dt_f = dt_raw.clamp(0.001, 0.05);
         // Bones keep the moment in f64 so their round stays exact over long sessions.
         let moment = if calm { time * 0.25 } else { time };
         let t = moment as f32;
 
-        // Update spring-smoothed pointer wind-wake velocity & energy.
-        if self.pointer_active {
-            let inst_vx = ((self.pointer_x - self.pointer_prev_x) / dt_f).clamp(-4.0, 4.0);
-            let inst_vy = ((self.pointer_y - self.pointer_prev_y) / dt_f).clamp(-4.0, 4.0);
-            let vel_lerp = (dt_f * 14.0).min(1.0);
-            self.pointer_vx = mix(self.pointer_vx, inst_vx, vel_lerp);
-            self.pointer_vy = mix(self.pointer_vy, inst_vy, vel_lerp);
-            let speed = self.pointer_vx.hypot(self.pointer_vy);
-            let target_energy = if self.pointer_down {
-                1.45
+        // Update spring-smoothed pointer wind-wake velocity & energy (strictly frozen when dt == 0.0).
+        if !paused {
+            if self.pointer_active {
+                let inst_vx = ((self.pointer_x - self.pointer_prev_x) / dt_f).clamp(-4.0, 4.0);
+                let inst_vy = ((self.pointer_y - self.pointer_prev_y) / dt_f).clamp(-4.0, 4.0);
+                let vel_lerp = (dt_f * 14.0).min(1.0);
+                self.pointer_vx = mix(self.pointer_vx, inst_vx, vel_lerp);
+                self.pointer_vy = mix(self.pointer_vy, inst_vy, vel_lerp);
+                let speed = self.pointer_vx.hypot(self.pointer_vy);
+                let target_energy = if self.pointer_down {
+                    1.45
+                } else {
+                    (0.65 + speed * 0.45).min(1.15)
+                };
+                let rate = if target_energy > self.pointer_energy {
+                    (dt_f * 11.0).min(1.0)
+                } else {
+                    (dt_f * 4.5).min(1.0)
+                };
+                self.pointer_energy = mix(self.pointer_energy, target_energy, rate);
             } else {
-                (0.65 + speed * 0.45).min(1.15)
-            };
-            let rate = if target_energy > self.pointer_energy {
-                (dt_f * 11.0).min(1.0)
-            } else {
-                (dt_f * 4.5).min(1.0)
-            };
-            self.pointer_energy = mix(self.pointer_energy, target_energy, rate);
-        } else {
-            let decay = (1.0 - dt_f * 5.0).max(0.0);
-            self.pointer_vx *= decay;
-            self.pointer_vy *= decay;
-            self.pointer_energy *= (1.0 - dt_f * 3.0).max(0.0);
-            if self.pointer_energy < 0.002 {
-                self.pointer_energy = 0.0;
+                let decay = (1.0 - dt_f * 5.0).max(0.0);
+                self.pointer_vx *= decay;
+                self.pointer_vy *= decay;
+                self.pointer_energy *= (1.0 - dt_f * 3.0).max(0.0);
+                if self.pointer_energy < 0.002 {
+                    self.pointer_energy = 0.0;
+                }
             }
+            self.pointer_prev_x = self.pointer_x;
+            self.pointer_prev_y = self.pointer_y;
         }
-        self.pointer_prev_x = self.pointer_x;
-        self.pointer_prev_y = self.pointer_y;
 
         self.instance_bytes.clear();
         self.instance_count = 0;

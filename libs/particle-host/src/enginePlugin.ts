@@ -919,7 +919,8 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
             pendingRoleOverrides.clear();
             pendingParamOverrides.clear();
             pendingBook = command.payload;
-            inner?.send({ kind: 'setBook', book: pendingBook });
+            // Forward `applyPayload` directly so `mainHost` preserves the active scene index.
+            inner?.send({ kind: 'applyPayload', payload: pendingBook });
             return;
           } else if (command.kind === 'setBook') {
             documentRevision += 1;
