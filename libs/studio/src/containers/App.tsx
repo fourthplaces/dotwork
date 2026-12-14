@@ -121,7 +121,7 @@ export function App(props: {
   getState?: () => DotworkState;
   hideChat?: boolean;
   onSurfaceMount: (el: HTMLElement | null) => void;
-  onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
+  onBoardSurfaceElement: (surfaceId: string, el: HTMLElement | null) => void;
   onBackHome?: () => void;
   hideHome?: boolean;
   engines?: LeftEngineOption[];
@@ -308,7 +308,7 @@ export function App(props: {
           stage={
             <Stage
               onSurfaceMount={props.onSurfaceMount}
-              onBoardCanvasElement={props.onBoardCanvasElement}
+              onBoardSurfaceElement={props.onBoardSurfaceElement}
               onCaptureFilmstrip={props.onCaptureFilmstrip}
               onScrubFilmstripTime={props.onScrubFilmstripTime}
               onPcLayerMutate={props.onPcLayerMutate}

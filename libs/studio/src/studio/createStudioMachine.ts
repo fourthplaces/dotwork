@@ -104,7 +104,7 @@ export interface CreateStudioMachineOptions {
     reloadRoutedBookRef: MutableRefObject<() => Promise<void>>;
     recentEditsRef: MutableRefObject<StudioRecentEdit[]>;
     localCursorRef: MutableRefObject<[number, number] | null>;
-    boardElsRef: MutableRefObject<Map<string, HTMLCanvasElement>>;
+    boardElsRef: MutableRefObject<Map<string, HTMLElement>>;
     surfaceRef: MutableRefObject<HTMLElement | null>;
     hostRef: MutableRefObject<StageHost | null>;
     hostWaitersRef: MutableRefObject<Set<(host: StageHost) => void>>;
@@ -241,9 +241,16 @@ export function createStudioMachine(opts: CreateStudioMachineOptions): StudioMac
       capturePresencePng: (state) => {
         const resolveFallbackCanvas = (): HTMLCanvasElement | null => {
           const activeId = state.stage.activeCanvasId;
-          return (
+          const boardEl =
             (activeId ? refs.boardElsRef.current.get(activeId) : null) ??
             refs.boardElsRef.current.values().next().value ??
+            null;
+          const boardCanvas =
+            typeof HTMLCanvasElement !== 'undefined' && boardEl instanceof HTMLCanvasElement
+              ? boardEl
+              : ((boardEl?.querySelector('canvas') as HTMLCanvasElement | null) ?? null);
+          return (
+            boardCanvas ??
             (refs.surfaceRef.current?.querySelector('canvas') as HTMLCanvasElement | null) ??
             null
           );

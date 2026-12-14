@@ -305,19 +305,21 @@ for (const f of all) {
       );
     }
   }
-  // Wall 20e: Studio uses universal Bring-Your-Own-View (`onSurfaceMount` + `engineRegistry.createHost`)
-  // — never re-introduce Studio-owned root `<canvas>` (`onCanvasMount`) or hardcoded root host factories.
+  // Wall 20e: Studio uses universal Bring-Your-Own-View (`onSurfaceMount` / `onBoardSurfaceElement`
+  // + `attachSurfaceElement` + `engineRegistry.createHost`) — never re-introduce Studio-owned
+  // `<canvas>` elements, `attachCanvasElement`, `onCanvasMount`, or hardcoded root host factories.
   if (
-    f.rel === 'libs/studio/src/DotworkStudio.tsx' ||
-    f.rel === 'libs/studio/src/containers/Stage.tsx' ||
-    f.rel === 'libs/studio/src/containers/App.tsx'
+    (f.pkgRoot === 'libs/studio' && isSrc(f)) ||
+    f.rel === 'libs/ui/src/views/stage/CanvasBoardLayer.tsx'
   ) {
-    const byovLeak = f.code.match(/\b(?:onCanvasMount|createMainStageHost|createSkinStageHost)\b/);
+    const byovLeak = f.code.match(
+      /\b(?:onCanvasMount|attachCanvasElement|createMainStageHost|createSkinStageHost)\b|<canvas\b/,
+    );
     if (byovLeak) {
       fail(
         20,
         f,
-        `Studio root stage bypasses Bring-Your-Own-View (${byovLeak[0]}); mount all engines via onSurfaceMount + engineRegistry.createHost`,
+        `Studio stage bypasses Bring-Your-Own-View (${byovLeak[0]}); mount all single- and multi-board engines via container surfaces + attachSurfaceElement`,
       );
     }
   }

@@ -207,7 +207,7 @@ function StageZoomControls() {
 
 export function Stage(props: {
   onSurfaceMount: (el: HTMLElement | null) => void;
-  onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
+  onBoardSurfaceElement: (surfaceId: string, el: HTMLElement | null) => void;
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onPcLayerMutate?: (
@@ -1062,7 +1062,7 @@ export function Stage(props: {
                     ? () => {}
                     : (canvasId, x, y) => send({ type: 'ui/canvasMoved', canvasId, x, y })
                 }
-                onCanvasElement={props.onBoardCanvasElement}
+                onSurfaceElement={props.onBoardSurfaceElement}
                 onSurfaceClick={
                   previewMode
                     ? undefined

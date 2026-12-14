@@ -8,7 +8,7 @@ export type CanvasBoardLayerProps = {
   zoom: number;
   onSelectCanvas: (canvasId: string) => void;
   onMoveCanvas: (canvasId: string, x: number, y: number) => void;
-  onCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
+  onSurfaceElement: (surfaceId: string, el: HTMLElement | null) => void;
   onSurfaceClick?: (canvasId: string, normPoint: { x: number; y: number }, altKey: boolean) => void;
   onSurfaceDoubleClick?: (canvasId: string, normPoint: { x: number; y: number }) => void;
   onSurfaceContextMenu?: (
@@ -34,31 +34,31 @@ export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
     zoom,
     onSelectCanvas,
     onMoveCanvas,
-    onCanvasElement,
+    onSurfaceElement,
     onSurfaceClick,
     onSurfaceDoubleClick,
     onSurfaceContextMenu,
   } = props;
   const dragRef = useRef<DragSession | null>(null);
-  const elMapRef = useRef(new Map<string, HTMLCanvasElement>());
-  const onCanvasElementRef = useRef(onCanvasElement);
-  onCanvasElementRef.current = onCanvasElement;
-  const refCallbacksRef = useRef(new Map<string, (el: HTMLCanvasElement | null) => void>());
+  const elMapRef = useRef(new Map<string, HTMLElement>());
+  const onSurfaceElementRef = useRef(onSurfaceElement);
+  onSurfaceElementRef.current = onSurfaceElement;
+  const refCallbacksRef = useRef(new Map<string, (el: HTMLElement | null) => void>());
 
-  const getCanvasRef = useCallback((canvasId: string) => {
-    let fn = refCallbacksRef.current.get(canvasId);
+  const getSurfaceRef = useCallback((surfaceId: string) => {
+    let fn = refCallbacksRef.current.get(surfaceId);
     if (!fn) {
-      fn = (el: HTMLCanvasElement | null) => {
-        const prev = elMapRef.current.get(canvasId) ?? null;
+      fn = (el: HTMLElement | null) => {
+        const prev = elMapRef.current.get(surfaceId) ?? null;
         if (prev === el) return;
         if (el) {
-          elMapRef.current.set(canvasId, el);
+          elMapRef.current.set(surfaceId, el);
         } else {
-          elMapRef.current.delete(canvasId);
+          elMapRef.current.delete(surfaceId);
         }
-        onCanvasElementRef.current(canvasId, el);
+        onSurfaceElementRef.current(surfaceId, el);
       };
-      refCallbacksRef.current.set(canvasId, fn);
+      refCallbacksRef.current.set(surfaceId, fn);
     }
     return fn;
   }, []);
@@ -175,7 +175,11 @@ export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
               onDoubleClick={(ev) => handleBodyDoubleClick(ev, item)}
               onContextMenu={(ev) => handleBodyContextMenu(ev, item)}
             >
-              <canvas ref={getCanvasRef(item.id)} />
+              <div
+                className="dw-board-card-surface"
+                style={{ width: '100%', height: '100%' }}
+                ref={getSurfaceRef(item.id)}
+              />
             </div>
           </div>
         );

@@ -675,7 +675,35 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         wireInnerHost(canvas);
       };
 
-      const attachSurfaceElement = (_surfaceId: SurfaceId, container: HTMLElement | null) => {
+      const boardOwnedCanvases = new Map<string, HTMLCanvasElement>();
+      const detachBoardCanvases = () => {
+        for (const [id, canvas] of boardOwnedCanvases) {
+          inner?.authoring?.attachCanvasElement?.(id, null);
+          canvas.remove();
+        }
+        boardOwnedCanvases.clear();
+      };
+
+      const attachSurfaceElement = (surfaceId: SurfaceId, container: HTMLElement | null) => {
+        if (surfaceId !== 'main') {
+          const prevCanvas = boardOwnedCanvases.get(surfaceId);
+          if (prevCanvas) {
+            inner?.authoring?.attachCanvasElement?.(surfaceId, null);
+            prevCanvas.remove();
+            boardOwnedCanvases.delete(surfaceId);
+          }
+          if (!container) return;
+          const doc = container.ownerDocument;
+          const canvas = doc.createElement('canvas');
+          canvas.style.width = '100%';
+          canvas.style.height = '100%';
+          canvas.style.display = 'block';
+          container.appendChild(canvas);
+          boardOwnedCanvases.set(surfaceId, canvas);
+          inner?.authoring?.attachCanvasElement?.(surfaceId, canvas);
+          return;
+        }
+        detachBoardCanvases();
         if (innerUnsub) {
           innerUnsub();
           innerUnsub = null;
@@ -957,6 +985,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           unsubSignals?.();
           contextRecoveryCleanup?.();
           contextRecoveryCleanup = null;
+          detachBoardCanvases();
           if (innerUnsub) innerUnsub();
           inner?.dispose();
           inner = null;

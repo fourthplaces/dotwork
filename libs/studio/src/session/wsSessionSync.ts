@@ -4,7 +4,6 @@ import {
   restoreEngineSnapshot,
 } from '@dotwork/code-runtime';
 import type { HtmlCssOutput } from '@dotwork/html-host';
-import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type {
   EngineAiFixError,
   PersistedBoardSnapshot,
@@ -20,6 +19,10 @@ import type { DotworkState } from '../app/state.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
 import { formatAgentStepBadge } from './agentUi.ts';
 import type { DotworkSessionClient } from './client.ts';
+import {
+  createCompiledPayloadHydrator,
+  type CompiledPayloadHydrator,
+} from './compiledPayload.ts';
 import {
   applyPatchToHost,
   captureCanvasPngAsync,
@@ -83,6 +86,8 @@ export interface StudioSessionWsDeps {
   ) => void;
   /** When true, StageHost is displaying a History Mode draft; shield it from live WS patches. */
   isHistoryModeActive?: () => boolean;
+  /** Shared monotonic compile/hydrate coordinator (falls back to a local instance in unit tests). */
+  payloadHydrator?: CompiledPayloadHydrator;
   /** Invoked whenever live workspace updates arrive while History Mode is active (`Live +N`). */
   onLiveUpdateDuringHistoryMode?: () => void;
   /** Invoked whenever an AI or human creates, updates, or deletes an isolated DAG Take (`ai/*`). */
@@ -198,9 +203,9 @@ async function compositeDoodlesOntoPngAsync(
  */
 export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   const { sessionClient } = deps;
+  const hydrator = deps.payloadHydrator ?? createCompiledPayloadHydrator();
   let disposed = false;
   let engineReloadGen = 0;
-  let htmlPatchGen = 0;
 
   const captureCurrentPngAsync = async (): Promise<string | null> => {
     const candidate = deps.findActiveCanvas();
@@ -545,8 +550,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
               registerEnginePluginMeta(reloadedPlugin);
               const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
               const surfaceEl = deps.getSurfaceElement();
-              const canvasEl = deps.findActiveCanvas();
-              if (activeProj.targetId === reloadedPlugin.targetId && (surfaceEl || canvasEl)) {
+              if (activeProj.targetId === reloadedPlugin.targetId && surfaceEl) {
                 deps.getHost()?.dispose();
                 const nextHost = deps.engineRegistry.createHost(reloadedPlugin.targetId, {
                   signals: deps.signalBus,
@@ -556,17 +560,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                 });
                 if (nextHost) {
                   deps.setHost(nextHost);
-                  if (surfaceEl && nextHost.authoring?.attachSurfaceElement) {
-                    nextHost.authoring.attachSurfaceElement('main', surfaceEl);
-                  } else if (
-                    reloadedPlugin.capabilities.surfaceKind === 'canvas' &&
-                    canvasEl &&
-                    nextHost.authoring?.attachCanvasElement
-                  ) {
-                    nextHost.authoring.attachCanvasElement('main', canvasEl);
-                  } else if (canvasEl && nextHost.authoring?.attachSurfaceElement) {
-                    nextHost.authoring.attachSurfaceElement('main', canvasEl);
-                  }
+                  nextHost.authoring?.attachSurfaceElement?.('main', surfaceEl);
                   nextHost.send({
                     kind: 'setMode',
                     mode: deps.getState().workspace.previewMode ? 'preview' : 'design',
@@ -576,11 +570,21 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                   }
                   const activePc = deps.getState().session.activePcPath ?? activeProj.pcPath;
                   if (activePc) {
+                    const reqGen = hydrator.nextGen();
                     void sessionClient
                       .compilePcFile(activePc)
                       .then((compiled) => {
-                        if (!disposed && compiled && deps.getHost() === nextHost) {
-                          nextHost.send({ kind: 'applyPayload', payload: compiled.payload });
+                        if (!disposed && compiled && hydrator.isCurrent(reqGen) && deps.getHost() === nextHost) {
+                          hydrator.apply({
+                            compiled,
+                            pcPath: activePc,
+                            projectId: activeProj.id,
+                            plugin: reloadedPlugin,
+                            host: nextHost,
+                            state: deps.getState(),
+                            dispatch: deps.dispatch,
+                            syncHoldTransformRoute: true,
+                          });
                         }
                       })
                       .catch(() => {});
@@ -678,17 +682,29 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             activeEntryPath &&
             !isHtmlCanvasNoOpUpdate(payload, activeEntryPath)
           ) {
-            const reqGen = ++htmlPatchGen;
+            const reqGen = hydrator.nextGen();
+            const expectedProjId = activeProj.id;
+            const activePlugin = activeProj.targetId
+              ? deps.engineRegistry.get(activeProj.targetId)
+              : undefined;
             void sessionClient
               .compilePcFile(activeEntryPath)
               .then((compiled) => {
                 if (
                   !disposed &&
-                  reqGen === htmlPatchGen &&
+                  hydrator.isCurrent(reqGen) &&
                   compiled &&
                   deps.getHost() === host
                 ) {
-                  host.send({ kind: 'applyPayload', payload: compiled.payload });
+                  hydrator.apply({
+                    compiled,
+                    pcPath: activeEntryPath,
+                    projectId: expectedProjId,
+                    plugin: activePlugin,
+                    host,
+                    state: deps.getState(),
+                    dispatch: deps.dispatch,
+                  });
                 }
               })
               .catch(() => {});
@@ -700,7 +716,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             activeProj.engine === 'custom' ||
             Boolean(activeProj.targetId && deps.engineRegistry.get(activeProj.targetId)?.describeCompiledPayload))
         ) {
-          const reqGen = ++htmlPatchGen;
+          const reqGen = hydrator.nextGen();
           const expectedProjId = activeProj.id;
           const activePlugin = activeProj.targetId
             ? deps.engineRegistry.get(activeProj.targetId)
@@ -708,26 +724,17 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           void sessionClient
             .compilePcFile(activeEntryPath)
             .then((compiled) => {
-              if (!compiled || disposed || reqGen !== htmlPatchGen) return;
+              if (!compiled || disposed || !hydrator.isCurrent(reqGen)) return;
               const st = deps.getState();
-              const described = activePlugin?.describeCompiledPayload?.(
-                compiled.payload,
-                activeEntryPath,
-              );
-              if (described?.document && st.workspace.openProjectId === expectedProjId) {
-                const doc = described.document as BookDocument;
-                const scenesCount = Array.isArray(doc.scenes) ? doc.scenes.length : 0;
-                deps.dispatch({
-                  type: 'catalog/bookLoaded',
-                  projectId: expectedProjId,
-                  book: doc,
-                  sceneIndex:
-                    scenesCount > 0 ? Math.max(0, Math.min(st.stage.sceneIndex, scenesCount - 1)) : 0,
-                  ...(described.suggestedLook ? { suggestedLook: described.suggestedLook } : {}),
-                });
-              } else if (host && deps.getHost() === host) {
-                host.send({ kind: 'applyPayload', payload: compiled.payload });
-              }
+              hydrator.apply({
+                compiled,
+                pcPath: activeEntryPath,
+                projectId: expectedProjId,
+                plugin: activePlugin,
+                host: deps.getHost() === host ? host : null,
+                state: st,
+                dispatch: deps.dispatch,
+              });
             })
             .catch(() => {});
         }

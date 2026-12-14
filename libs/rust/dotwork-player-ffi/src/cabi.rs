@@ -18,7 +18,16 @@ use dotwork_runtime::eval::{InputSource, OnResize, PassColorSpace, PassFormat, P
 use dotwork_runtime::schema::DotworkBundle;
 use serde_json::{json, Map, Value};
 
-use crate::{CueSource, Player, PlayerEvent, PlayerOptions, NATIVE_CAPABILITIES};
+use crate::{Capability, CueSource, Player, PlayerEvent, PlayerOptions};
+
+/// Native capabilities actually compiled into this `dotwork-player-ffi` binary.
+/// When built with `--no-default-features` (without `brushwork`), `BrushworkGpu` is excluded so
+/// preflight and creation fail honestly instead of advertising missing `dotwork_brushwork_*` symbols.
+#[cfg(feature = "brushwork")]
+const FFI_NATIVE_CAPABILITIES: &[Capability] = &[Capability::Wgsl, Capability::BrushworkGpu];
+
+#[cfg(not(feature = "brushwork"))]
+const FFI_NATIVE_CAPABILITIES: &[Capability] = &[Capability::Wgsl];
 
 /// Opaque handle owning one [`Player`] on the Rust heap.
 pub struct DotworkPlayerHandle {
@@ -262,7 +271,7 @@ pub unsafe extern "C" fn dotwork_player_preflight_json(bytes: *const u8, len: us
         }
         let text = std::str::from_utf8(data).map_err(|_| "Bundle JSON is not valid UTF-8.".to_string())?;
         let bundle = DotworkBundle::from_json(text).map_err(|e| e.to_string())?;
-        let pre = Player::preflight(&bundle, NATIVE_CAPABILITIES).map_err(|e| e.message)?;
+        let pre = Player::preflight(&bundle, FFI_NATIVE_CAPABILITIES).map_err(|e| e.message)?;
         let out = json!({
             "playable": pre.playable(),
             "required": pre.required.capabilities.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
@@ -307,7 +316,8 @@ pub unsafe extern "C" fn dotwork_player_create_from_json(
         let data = slice::from_raw_parts(bytes, len);
         let opts_str = read_optional_c_str(options_json_or_null, "options_json")?;
         let opts = parse_options(opts_str)?;
-        let player = Player::from_bytes(data, opts).map_err(|e| e.message)?;
+        let player =
+            Player::from_bytes_supporting(data, opts, FFI_NATIVE_CAPABILITIES).map_err(|e| e.message)?;
         Ok(Box::into_raw(Box::new(DotworkPlayerHandle { player })))
     }));
     match result {
@@ -833,3 +843,18 @@ mod brushwork;
 
 #[cfg(feature = "brushwork")]
 pub use brushwork::*;
+
+#[cfg(test)]
+mod ffi_capability_tests {
+    use super::*;
+
+    #[test]
+    fn ffi_native_capabilities_match_compiled_brushwork_feature() {
+        assert!(FFI_NATIVE_CAPABILITIES.contains(&Capability::Wgsl));
+        if cfg!(feature = "brushwork") {
+            assert!(FFI_NATIVE_CAPABILITIES.contains(&Capability::BrushworkGpu));
+        } else {
+            assert!(!FFI_NATIVE_CAPABILITIES.contains(&Capability::BrushworkGpu));
+        }
+    }
+}

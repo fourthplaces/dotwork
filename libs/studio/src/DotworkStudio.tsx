@@ -93,6 +93,7 @@ import {
 } from './session/focusAndPatch.ts';
 import { attachStudioSessionWs } from './session/wsSessionSync.ts';
 import { createPcActions } from './session/pcActions.ts';
+import { createCompiledPayloadHydrator } from './session/compiledPayload.ts';
 import { buildStageSessionSyncEvent } from './domains/stage/pcSyncEngine.ts';
 import { App } from './containers/App.tsx';
 import { SessionOverlays } from './containers/SessionOverlays.tsx';
@@ -454,14 +455,24 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const machineRef = useRef<StudioMachine | null>(null);
     const surfaceRef = useRef<HTMLElement | null>(null);
     const resolveSurfaceCanvas = useCallback(
-      (activeId?: string | null): HTMLCanvasElement | null =>
-        (activeId ? boardElsRef.current.get(activeId) : null) ??
-        boardElsRef.current.values().next().value ??
-        (surfaceRef.current?.querySelector('canvas') as HTMLCanvasElement | null) ??
-        null,
+      (activeId?: string | null): HTMLCanvasElement | null => {
+        const boardEl =
+          (activeId ? boardElsRef.current.get(activeId) : null) ??
+          boardElsRef.current.values().next().value ??
+          null;
+        const boardCanvas =
+          typeof HTMLCanvasElement !== 'undefined' && boardEl instanceof HTMLCanvasElement
+            ? boardEl
+            : ((boardEl?.querySelector('canvas') as HTMLCanvasElement | null) ?? null);
+        return (
+          boardCanvas ??
+          (surfaceRef.current?.querySelector('canvas') as HTMLCanvasElement | null) ??
+          null
+        );
+      },
       [],
     );
-    const boardElsRef = useRef(new Map<string, HTMLCanvasElement>());
+    const boardElsRef = useRef(new Map<string, HTMLElement>());
     const resizeObsRef = useRef<ResizeObserver | null>(null);
     const hostWaitersRef = useRef(new Set<(host: StageHost) => void>());
     const onDirtyRef = useRef(onDirty);
@@ -502,36 +513,38 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const projectRef = useRef(project);
     projectRef.current = project;
 
-    // Session-routed Brushwork placement: recompile the routed `.pc` into the canonical Book so the
-    // stage, inspector, and later edits never build on a stale (or preview-only) Book.
-    const reloadRoutedBookGenRef = useRef(0);
+    // Single shared compile-and-hydrate coordinator with one monotonic generation fence across
+    // initial mount, page switching, live WS recompiles, and post-transform routed-book reloads.
+    const payloadHydrator = useMemo(() => createCompiledPayloadHydrator(), []);
     const reloadRoutedBook = useCallback(async () => {
       const m = machineRef.current;
       const route = m?.getState().stage.holdTransformRoute;
       if (!sessionClient || !m || !route) return;
-      const gen = ++reloadRoutedBookGenRef.current;
+      const gen = payloadHydrator.nextGen();
       const compiled = await sessionClient.compilePcFile(route.path).catch(() => null);
-      const book = compiled?.payload as BookDocument | null | undefined;
       const st = m.getState();
       const current = st.stage.holdTransformRoute;
       if (
-        gen !== reloadRoutedBookGenRef.current ||
+        !compiled ||
+        !payloadHydrator.isCurrent(gen) ||
         machineRef.current !== m ||
         current?.projectId !== route.projectId ||
-        current.path !== route.path ||
-        !book ||
-        !Array.isArray(book.scenes)
+        current.path !== route.path
       ) {
         return;
       }
-      m.dispatch({
-        type: 'catalog/bookLoaded',
+      const activeProj = selectActiveProject(st) ?? projectRef.current;
+      const plugin = activeProj.targetId ? engineRegistry.get(activeProj.targetId) : undefined;
+      payloadHydrator.apply({
+        compiled,
+        pcPath: route.path,
         projectId: route.projectId,
-        branchId: selectActiveBranch(st).id,
-        book,
-        sceneIndex: Math.max(0, Math.min(st.stage.sceneIndex, book.scenes.length - 1)),
+        plugin,
+        host: hostRef.current,
+        state: st,
+        dispatch: (ev) => m.dispatch(ev),
       });
-    }, [sessionClient]);
+    }, [sessionClient, engineRegistry, payloadHydrator]);
     const reloadRoutedBookRef = useRef(reloadRoutedBook);
     reloadRoutedBookRef.current = reloadRoutedBook;
 
@@ -855,6 +868,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           handleSelectPcPageRef.current?.(path, focusTargetId, selectNodeId, opts);
         },
         isHistoryModeActive: () => historyReelRef.current.isActiveRef.current,
+        payloadHydrator,
         onLiveUpdateDuringHistoryMode: () => {
           historyReelRef.current.actions.notifyLiveUpdated();
         },
@@ -927,6 +941,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             dispatchShell({ type: 'setActiveDragSource', source: null });
             flushBufferedHostCommands();
           },
+          payloadHydrator,
         }),
       [
         sessionClient,
@@ -935,6 +950,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         onSelectEngine,
         recordRecentEdit,
         flushBufferedHostCommands,
+        payloadHydrator,
       ],
     );
     const {
@@ -1141,58 +1157,31 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
         for (const cb of [...hostWaitersRef.current]) cb(created);
 
-        // Hydrate initial compiled `.pc` payload uniformly for any registered engine host
+        // Hydrate initial compiled `.pc` payload uniformly through the shared hydrator
         const targetCaps = registeredPlugin?.capabilities;
         const initialPcPath = state.session.activePcPath ?? activeProject.pcPath ?? null;
         if (sessionClient && initialPcPath) {
+          const gen = payloadHydrator.nextGen();
           void sessionClient
             .compilePcFile(initialPcPath)
             .then((compiled) => {
-              if (!compiled || hostRef.current !== created) return;
-              if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
-                created.send({
-                  kind: 'updateMountedArtifacts',
-                  artifacts: compiled.mountedArtifacts,
-                });
-                machine.dispatch({
-                  type: 'stage/mountedArtifactsSynced',
-                  artifacts: compiled.mountedArtifacts,
-                });
+              if (!compiled || !payloadHydrator.isCurrent(gen) || hostRef.current !== created) {
+                return;
               }
-              const described = registeredPlugin?.describeCompiledPayload?.(
-                compiled.payload,
-                initialPcPath,
-              );
-              if (described?.document) {
-                const branch = selectActiveBranch(machine.getState());
-                machine.dispatch({
-                  type: 'catalog/bookLoaded',
-                  projectId: activeProject.id,
-                  branchId: branch.id,
-                  book: described.document as BookDocument,
-                  sceneIndex: activeProject.sceneIndex ?? 0,
-                  suggestedLook: described.suggestedLook || activeProject.defaultLook || 'brushed',
-                });
-                machine.dispatch({
-                  type: 'stage/holdTransformRouteSynced',
-                  route: described.routePath
-                    ? { projectId: activeProject.id, path: described.routePath }
-                    : null,
-                });
-              }
+              payloadHydrator.apply({
+                compiled,
+                pcPath: initialPcPath,
+                projectId: activeProject.id,
+                plugin: registeredPlugin,
+                host: created,
+                state: machine.getState(),
+                dispatch: (ev) => machine.dispatch(ev),
+                sceneIndex: activeProject.sceneIndex ?? 0,
+                fallbackLook: activeProject.defaultLook || 'brushed',
+                syncHoldTransformRoute: true,
+              });
               if (targetCaps?.surfaceKind === 'dom') {
                 machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
-              }
-              // Only send raw `applyPayload` when the plugin did not route through `catalog/bookLoaded`
-              // (which synchronously projects & pushes the document with the preserved scene index).
-              if (!described?.document) {
-                created.send({ kind: 'applyPayload', payload: compiled.payload });
-              }
-              if (Array.isArray(compiled.diagnostics)) {
-                machine.dispatch({
-                  type: 'stage/pcDiagnosticsSynced',
-                  diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                });
               }
             })
             .catch(() => {});
@@ -1218,13 +1207,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
         measure();
       },
-      [machine, engineRegistry, signalBus, sessionClient, requestEngineAiFix],
+      [machine, engineRegistry, signalBus, sessionClient, requestEngineAiFix, payloadHydrator],
     );
 
-    const onBoardCanvasElement = useCallback((canvasId: string, el: HTMLCanvasElement | null) => {
-      if (el) boardElsRef.current.set(canvasId, el);
-      else boardElsRef.current.delete(canvasId);
-      hostRef.current?.authoring?.attachCanvasElement?.(canvasId, el);
+    const onBoardSurfaceElement = useCallback((surfaceId: string, el: HTMLElement | null) => {
+      if (el) boardElsRef.current.set(surfaceId, el);
+      else boardElsRef.current.delete(surfaceId);
+      hostRef.current?.authoring?.attachSurfaceElement?.(surfaceId, el);
     }, []);
 
     const handleDrop = useCallback(
@@ -1555,7 +1544,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           <App
             getState={() => machine.getState()}
             onSurfaceMount={onSurfaceMount}
-            onBoardCanvasElement={onBoardCanvasElement}
+            onBoardSurfaceElement={onBoardSurfaceElement}
             onBackHome={onBackHome}
             hideHome
             hideChat={hideChat}

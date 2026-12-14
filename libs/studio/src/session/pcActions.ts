@@ -1,13 +1,16 @@
-import type { BookDocument } from '@dotwork/particle-host/protocol';
 import type { DropSource, DropTarget, RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
 import type { SaveColorTokenRequest, SaveColorTokenResult } from '@dotwork/ui';
 import type { DotworkEvent } from '../app/events.ts';
-import { selectActiveBranch, selectActiveProject } from '../app/selectors.ts';
+import { selectActiveProject } from '../app/selectors.ts';
 import type { DotworkState } from '../app/state.ts';
 import type { PendingCanvasFit } from '../domains/canvas/state.ts';
 import { pruneNestedTransformRoots } from '../domains/stage/propResolution.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
 import type { DotworkSessionClient } from './client.ts';
+import {
+  createCompiledPayloadHydrator,
+  type CompiledPayloadHydrator,
+} from './compiledPayload.ts';
 import { buildSaveColorTokenPlan, resolveCanonicalColorTokenTarget } from './pcColorTokens.ts';
 import {
   planComponentDropOps,
@@ -22,7 +25,6 @@ import {
   resolveScopedInspectVirtId,
 } from './pcLayerTree.ts';
 import type {
-  PcDiagnosticItem,
   PcLayerNode,
   PcLayerTree,
   PcMutationOp,
@@ -110,6 +112,8 @@ export interface PcActionsDeps {
   syncSnapshot: (snap: StudioSessionSnapshot) => void;
   recordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
   clearDragAndFlush: () => void;
+  /** Shared monotonic compile/hydrate coordinator (falls back to a local instance in unit tests). */
+  payloadHydrator?: CompiledPayloadHydrator;
   /** Test hook: overrides how long/often auto-select waits for the refreshed layer tree. */
   waitForInsertedNode?: WaitForPcNodeOptions;
 }
@@ -120,6 +124,7 @@ export type PcLayerMutateOptions = {
 };
 
 export function createPcActions(deps: PcActionsDeps) {
+  const hydrator = deps.payloadHydrator ?? createCompiledPayloadHydrator();
   const handlePcLayerMutate = (
     op: PcMutationOp | PcMutationOp[],
     label?: string,
@@ -509,9 +514,11 @@ export function createPcActions(deps: PcActionsDeps) {
       return;
     }
 
+    const reqGen = hydrator.nextGen();
     void sessionClient
       .compilePcFile(clean)
       .then((compiled) => {
+        if (!hydrator.isCurrent(reqGen)) return;
         if (compiled?.payload && deps.getState().session.activePcPath === clean) {
           let targetFrameId: string | null = null;
           let pendingTarget: PendingCanvasFit = { kind: 'all' };
@@ -538,54 +545,20 @@ export function createPcActions(deps: PcActionsDeps) {
               }
             }
           }
-          if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
-            deps.getHost()?.send({
-              kind: 'updateMountedArtifacts',
-              artifacts: compiled.mountedArtifacts,
-            });
-            deps.dispatch({
-              type: 'stage/mountedArtifactsSynced',
-              artifacts: compiled.mountedArtifacts,
-            });
-          }
           deps.dispatch({ type: 'ui/canvasAutoFitRequested', target: pendingTarget });
-          const payloadWithPath =
-            compiled.payload &&
-            typeof compiled.payload === 'object' &&
-            !Array.isArray(compiled.payload)
-              ? { ...(compiled.payload as Record<string, unknown>), pcPath: clean }
-              : compiled.payload;
           const cur = deps.getState();
           const currentPlugin = currentTarget ? deps.getEnginePlugin?.(currentTarget) : undefined;
-          const described = currentPlugin?.describeCompiledPayload?.(compiled.payload, clean);
-          if (
-            described?.document &&
-            (selectActiveProject(cur) ?? deps.getProject()).id === projectId
-          ) {
-            const doc = described.document as BookDocument;
-            const scenesCount = Array.isArray(doc.scenes) ? doc.scenes.length : 0;
-            deps.dispatch({
-              type: 'catalog/bookLoaded',
-              projectId,
-              branchId: selectActiveBranch(cur).id,
-              book: doc,
-              sceneIndex:
-                scenesCount > 0 ? Math.max(0, Math.min(cur.stage.sceneIndex, scenesCount - 1)) : 0,
-              ...(described.suggestedLook ? { suggestedLook: described.suggestedLook } : {}),
-            });
-            deps.dispatch({
-              type: 'stage/holdTransformRouteSynced',
-              route: described.routePath ? { projectId, path: described.routePath } : null,
-            });
-          } else {
-            deps.getHost()?.send({ kind: 'applyPayload', payload: payloadWithPath });
-          }
-          if (Array.isArray(compiled.diagnostics)) {
-            deps.dispatch({
-              type: 'stage/pcDiagnosticsSynced',
-              diagnostics: compiled.diagnostics as PcDiagnosticItem[],
-            });
-          }
+          hydrator.apply({
+            compiled,
+            pcPath: clean,
+            projectId,
+            plugin: currentPlugin,
+            host: deps.getHost(),
+            state: cur,
+            dispatch: deps.dispatch,
+            attachPcPathToPayload: true,
+            syncHoldTransformRoute: true,
+          });
         }
       })
       .catch(() => {});
