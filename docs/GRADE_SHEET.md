@@ -1,0 +1,122 @@
+# Dotwork — Codebase Grade Sheet
+
+> **Living document.** Update this scoreboard after major architectural waves, engine milestones, or independent adversarial audits. Re-run the verification commands below before changing any score. Never treat passing walls or self-assessment as proof of architectural quality — prefer independent cross-model adversarial audits with exact file/line citations.
+
+- **Last audited:** 2026-12-14 (Independent dual-model adversarial audit: **Codex `gpt-5.6-sol`** + **Claude Opus**)
+- **Audited commit:** `feat/brushwork-multiplane-peel` @ `798200b` (baseline `30f00d1`)
+- **Adversarial consensus score:** **5.5 / 11** *(Codex: **6.4 / 11**, Claude Opus: **4.5 / 11**; revised down from an unchallenged 9.6 / 11 self-score after dual-model code inspection)*
+- **North star:** [docs/dotwork-product-blueprint.md](dotwork-product-blueprint.md) — an AI-directed, code-backed visual studio (`.pc` → Web / SwiftUI / Compose / GPU) where humans point, direct, judge, and dial the last 15% of taste, with **one source of truth** and **WYSIWYG Studio-to-export parity**.
+
+---
+
+## Independent Adversarial Scoreboard (`/ 11`)
+
+Audited against committed `798200b` (read-only code inspection by both Codex `gpt-5.6-sol` and Claude Opus):
+
+| Category | Codex | Claude Opus | Consensus | Brutally Honest Rationale (Code-Verified) |
+|---|---:|---:|---:|---|
+| **Overall architecture** | 6.4 | 4.5 | **5.5 / 11** | Strong Rust peer crate (`dotwork-brushwork`), clean single-surface `attachSurfaceElement` mount path, and real `.pc` AST placement writes. Pulled down heavily by 4 places holding document state and 2 different Brushwork simulation engines (JS in Studio vs Rust in export). |
+| **Architectural simplicity** | 5.2 | 4.0 | **4.6 / 11** | Stage 1–4 deleted ~1,850 LOC, but branching moved rather than vanished: 4–6 separate compile/hydrate paths, ~15 engine checks (`'particle'`, `'render-module'`, `'brushed'`), dual `attachSurfaceElement`/`attachCanvasElement` APIs, plus massive concentration hubs (`dotwork-server` 102.9k LOC, `paperclip-html/src/css.rs` 10.9k, `swift.rs` 8.2k, `compose.rs` 6.1k, `nativeSurfaceHost.ts` 4.3k, `mainHost.ts` 2.8k, `Stage.tsx` 2.6k). |
+| **Paperclip integration** | 8.2 | 5.5 | **6.9 / 11** | Native AST nesting, provenance, explicit-ID collision checks, and placement (`at`/`size`/`depth`) written to `.pc` are genuinely strong. However, style, entity fields, scenes, Layers-panel deletes, Layers-drawer depth, and AI patches still bypass `.pc` into a local op-log. |
+| **Source-of-truth integrity** | 5.0 | 2.5 | **3.8 / 11** | Four places hold Brushwork document state: `.pc`, Studio's unsaved `VariationBranch.history` op-log (`projectBook.ts`), host-held `style.*` knobs (`mainHost.ts`), and `assets/book.json` (`brushwork_assets.rs` copying old `look`/`changes` forward). Non-placement Studio edits never reach export or survive reload. |
+| **Entity ownership** | 7.6 | 6.5 | **7.1 / 11** | Scene-local instance names, clear duplicate-name diagnostics (`book.rs:601-645`), and shadow `editGroup` deletion are real wins. Weakened by ambiguous unnamed scenes and duplicated resize math between TS preview (`transforms.ts:57`) and Rust server (`brushwork_transforms.rs:74`). |
+| **Studio editing** | 6.3 | 3.0 | **4.7 / 11** | Single-flight transform commits work well, but 3 undo stacks exist (picked by fixed priority in `stage/engine.ts:761-777`, not recency), page loading resets the scene to 0 (`DotworkStudio.tsx:1166-1186` + `enginePlugin.ts:916`), and `.pc` `look` stops showing after the first local edit (`reducer.ts:321-323`). |
+| **Rust consolidation** | 7.3 | 6.5 | **6.9 / 11** | `dotwork-brushwork` is genuinely pure, zero-I/O, zero-GPU, owning simulation, `.dwpt`, and the 4 WGSL shaders; `dotwork-player-ffi` has clean `brushwork` feature gating. Still incomplete: `dotwork-runtime` retains `schema/book.rs`, `MotionTree::from_book`, and hardcoded `BrushworkGpu` in `NATIVE_CAPABILITIES`; `dotwork-compiler` hardcodes the pass graph; `--no-default-features` FFI is not in `check:all`. |
+| **Particle engine extensibility** | 6.5 | 3.0 | **4.8 / 11** | `RenderEngineRegistry` and `defineWebEngine`/`defineShaderEngine`/`defineGpuEngine` are strong foundations, but Studio state is still typed around `BookDocument`/`baseBook`/`projectBook`, `RuntimeClass` is a closed Rust enum, and a second particle engine would get no server transform command or entity roster. |
+| **AI authoring readiness** | 7.0 | 5.5 | **6.3 / 11** | `.pc` + `dotwork verify --fix` + MCP tools + stable provenance are strong. Undermined by preview/export engine divergence (screenshots show edits not in `.pc`), stale docs (`AGENTS.md` says 13 crates vs 19 actual), and 9 open universal Studio capabilities in [dotwork-product-blueprint.md](dotwork-product-blueprint.md). |
+| **Export reliability** | 5.3 | 3.5 | **4.4 / 11** | Deterministic ZIP manifests and Naga-compiled shaders work well, but `bundle_for_book` (`build.rs:571`) exports without constructing/validating a `BrushworkEngine` — so JS-only shapes (`torus knot`, etc.) and image-only planes export silently and fail or vanish on native playback. |
+| **Cross-platform parity** | 4.8 | 3.0 | **3.9 / 11** | 48-byte stride, 24-float params, per-dot `z`, named pass samplers, and HDR `glow_mul` are aligned across Web/Metal/GLES3. However: Studio runs JS `particle-shapes` (only **`ball` and `ring`** overlap with Rust `fields.rs`!), paused Android/Rust still mutate state (`DotworkPortableGpuGlesRenderer.kt:116`, `brushwork.rs:495`), Swift swallows engine init failure with `try?` (`DotworkView.swift:973`) rendering a blank view, and no CI test compares JS vs Rust pixels. |
+| **Performance** | 7.2 | 6.0 | **6.6 / 11** | Zero-allocation Rust stepping (`brushwork_alloc`), 48-byte instances, and bounded native GPU buffers are solid. Dragged down by main-thread JS simulation in Studio (worker host was deleted; `particle-host/package.json` description is stale), ~3 server lowerings + 2 client recompiles per committed drag, and Android stepping while paused. |
+| **Maintainability** | 5.8 | 4.0 | **4.9 / 11** | 24 mechanical walls (`check-walls.mjs`, 25/25 self-tests) protect core crate/package invariants, but newer Stage 2–4 walls check symbol names rather than structural imports (`libs/studio` still imports `@dotwork/particle-host`), giant files remain (`dotwork-server` 103k LOC), and several authoritative comments/docs are stale (`brushwork.rs:8`, `BrushworkAuthoringAdapter.swift:62`, `AGENTS.md`). |
+
+---
+
+## Verified Adversarial Findings (Commit `798200b`)
+
+### P0 — Critical Architectural Defects
+
+1. **P0-1 · Four competing document-state authorities & 3 undo stacks** *(Claude Opus)*
+   - `.pc` source, Studio's unsaved `VariationBranch.history` op-log (`libs/studio/src/domains/stage/state.ts`, `projectBook.ts` 901 LOC), host-held `style.*` knobs (`libs/particle-host/src/mainHost.ts:1806-1811`), and `assets/book.json` (`libs/rust/dotwork-server/src/workspace_reactors.rs:1199-1216`, `brushwork_assets.rs:52-56, 85-107`).
+   - Non-placement Studio edits (entity hide/delete, Layers-drawer depth, scenes, non-placement inspector edits, AI patches) write only to the local op-log, are never saved in embedded mode (`createStudioMachine.ts:332`), and vanish on export/reload.
+   - `Cmd+Z` picks between 3 undo stacks by fixed priority (`stage/engine.ts:761-777`), not chronological recency.
+2. **P0-2 · Studio preview and exported players run different Brushwork engines** *(Both Codex & Claude Opus)*
+   - Studio runs JS `particle-shapes` (`DotworkStudio.tsx:322` → `enginePlugin.ts:599`); native Apple/Android always run Rust `dotwork-brushwork`; Web player switches dynamically (`brushworkPlayback.ts:81-94`).
+   - Procedural shape whitelists share only **2 names (`ball`, `ring`)** between JS (`described.js`) and Rust (`fields.rs:536-543`). Zero CI pixel-parity tests exist.
+
+### P1 — High-Severity Defects & Leaky Seams
+
+3. **P1-1 · Export accepts books that native Rust playback rejects or renders blank** *(Both Codex & Claude Opus)*
+   - `bundle_for_book` (`libs/rust/dotwork-compiler/src/export/build.rs:571`) never validates the Book by constructing `dotwork_brushwork::BrushworkEngine` or checking image-only plane coverage.
+   - Swift `DotworkView.swift:973` wraps engine creation in `try?`, producing a blank view with no poster and no error when loading fails.
+4. **P1-2 · Paused native Brushwork mutates state differently across Android and Apple** *(Codex)*
+   - Android replaces `dt == 0` with `spec.fixedStepSecs` (`DotworkPortableGpuGlesRenderer.kt:116` → `DotworkBrushworkGlesRenderer.kt:51`).
+   - Rust clamps `dt` to `>= 0.001` (`libs/rust/dotwork-brushwork/src/brushwork.rs:483, 495`), so even Apple's `dt = 0.0` (`BrushworkMetalStageView.swift:337`) continues decaying pointer/navigation state.
+5. **P1-3 · Page loading overwrites Studio Book adjustments and resets scene to `0`** *(Claude Opus)*
+   - `DotworkStudio.tsx:1166-1186` and `pcActions.ts:561-581` dispatch `catalog/bookLoaded` (preserving scene) and then send `applyPayload`, which `enginePlugin.ts:916-923` translates into `setBook` without `sceneIndex`, resetting `mainHost.ts:2384` to scene 0.
+6. **P1-4 · Studio ignores `.pc` `look` changes after the first local edit** *(Claude Opus)*
+   - `libs/studio/src/domains/stage/reducer.ts:321-323` only applies `suggestedLook` when the op-log is empty, and `mainHost.ts:1228` drops `book.look`.
+7. **P1-5 · PrismUI DOM bridge falsely acknowledges hot payload patches** *(Codex)*
+   - `libs/code-runtime/src/domCanvasBridge.ts:479, 552` advertises `supportsHotPatch: true` and returns `outcome: 'hot'` on `applyPayload` without applying the payload.
+8. **P1-6 · Bring-Your-Own-View and `@dotwork/stage-protocol` decoupling are partial** *(Both Codex & Claude Opus)*
+   - Multi-board mode still renders `<canvas>` via `CanvasBoardLayer.tsx:133, 178` + `attachCanvasElement` (`DotworkStudio.tsx:1220`, `protocol.ts:535`).
+   - `stage-protocol` still contains Brushwork-shaped `StyleKnobs`, `RenderedEntity`, `setBook`, `transitionState`, `bindDriver`, `dotCount`, and `suggestedLook`.
+   - Studio `StageState` still owns `baseBook` + 901-LOC `projectBook.ts` + 4–6 separate compile/hydrate paths (`DotworkStudio.tsx:505, 1144`, `pcActions.ts:512`, `wsSessionSync.ts:680`).
+
+### P2 — Material Architecture & Hygiene Debt
+
+9. **P2-1 · `dotwork-runtime` still carries Brushwork schema/motion semantics** (`schema/book.rs`, `eval/motion.rs:306`, `player.rs:106` hardcoding `BrushworkGpu` in `NATIVE_CAPABILITIES` even for `--no-default-features`). *(Both)*
+10. **P2-2 · Nested `<Mount>` snapshot key collision in isolated surface runtime** (`libs/code-runtime/src/surfaceRuntime.ts:978, 1005` keys by `targetId:componentName` instead of per-instance `virtId`; PrismUI `webSurfaceHost.ts:548` sets `supportsChildMounts: false`). *(Codex)*
+11. **P2-3 · Android RGBA8 FBO fallback is not completeness-checked** (`DotworkPortableGpuGlesRenderer.kt:328`). *(Codex)*
+12. **P2-4 · Stale docs, comments & unbuilt CI checks** (`brushwork.rs:8` & `BrushworkAuthoringAdapter.swift:62` still say 32-byte; `AGENTS.md` says 13 Rust crates vs 19 actual; `particle-host/package.json` still mentions deleted worker; `--no-default-features` FFI and WASM freshness aren't in `check:all`; shared crate pins in `dotwork-server/Cargo.toml` lag). *(Both)*
+
+---
+
+## Verified Strengths (What Actually Holds Up)
+
+- `dotwork-brushwork` is genuinely pure, zero-I/O, zero-GPU, owning simulation, `.dwpt`, and the 4 single-source Naga-compiled WGSL shaders (`BRUSHWORK_INSTANCE_STRIDE_BYTES = 48`, `BRUSHWORK_PARAMS_F32_COUNT = 24`, HDR `glow_mul` lift, per-dot 3D `z` JSON/DWPT round-trip, zero-alloc hot step).
+- Paperclip AST nesting, source provenance, scene-local instance names, duplicate-name errors (`book.rs:601-645`), and shadow `editGroup` retirement are real and verified.
+- Single-surface `onSurfaceMount` → `attachSurfaceElement('main', container)` works cleanly across HTML, DW PrismUI, Native SwiftUI/Compose, Skin, Brushwork, and Custom engines.
+- Named pass samplers are wired on WebGPU, WebGL2, Apple Metal, and Android GLES3.
+- 24 mechanical architecture walls check **1,524 files across 12 web packages** (`0 violations`, 25/25 wall self-tests).
+
+---
+
+## Verified Measurements (2026-12-14)
+
+- **Architecture walls:** `node scripts/check-walls.mjs` → `1524 files checked across 12 web packages (walls 1–24), 0 violations` (`25/25` wall tests)
+- **Rust workspace:** 19 crates under `libs/rust/` (~311k `src/` LOC; largest: `dotwork-server` 102,942, `paperclip` 62,264, `dotwork-runtime` 24,704, `paperclip-html` 23,551, `dotwork-cli` 17,791, `paperclip-native` 17,518, `dotwork-paperclip` 15,961, `dotwork-compiler` 14,452, `dotwork-brushwork` 8,978, `paperclip-lsp` 8,084)
+- **TypeScript workspace:** 14 packages/designers (~141k `src/` LOC; largest: `libs/ui` 45,167, `libs/studio` 42,666, `libs/code-runtime` 14,025, `libs/html-host` 9,836, `libs/particle-host` 9,241)
+- **Native SDKs:** Swift `libs/swift/Sources/` = 26,675 LOC (7 targets, 36/36 tests); Android `libs/android/src/` = 3,306 LOC (Kotlin + JNI C)
+- **Open tickets:** 31 open entries in [outstanding-tickets.md](outstanding-tickets.md)
+
+### How to Re-Audit
+
+```bash
+node scripts/check-walls.mjs && pnpm test:walls
+RUSTC_WRAPPER='' pnpm check:fast
+RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all
+```
+
+---
+
+## Concrete Path from 5.5 / 11 → Defensible 11 / 11
+
+### Immediate Quick Wins (Small, High-Impact Bug Fixes)
+1. **Fail-closed export validation (`P1-1`):** Construct `dotwork_brushwork::BrushworkEngine::from_book_with_assets(...)` + check plane coverage inside `bundle_for_book` before emitting a `brushwork-gpu` bundle; replace `try?` in `DotworkView.swift:973` with explicit poster fallback + error surface.
+2. **True pause semantics (`P1-2`) & Android FBO check (`P2-3`):** Stop converting `dt == 0` to `fixedStepSecs` in Android, let Rust `brushwork.rs` short-circuit state mutation when `dt == 0.0`, and verify GL FBO completeness after RGBA8 fallback.
+3. **Fix page-switch scene reset (`P1-3`), `.pc` `look` drop (`P1-4`), and nested mount snapshot key (`P2-2`):** Preserve `sceneIndex` on `applyPayload`, apply `.pc` `look` updates even after edits, key `surfaceRuntime.ts` snapshots by `virtId`, and fix `domCanvasBridge.ts` hot-patch truthfulness (`P1-5`).
+4. **Clean stale docs & CI gates (`P2-4`):** Fix 32-byte doc comments, update `AGENTS.md` to 19 crates, add `dotwork-player-ffi --no-default-features` + WASM freshness check to `check:all`.
+
+### Structural Waves Required for True 11 / 11
+5. **One Source of Truth (`P0-1`):** Retire Studio's unsaved op-log (`projectBook.ts` / `VariationBranch.history`) and host-held `style.*` for session-backed `.pc` documents; route all edit kinds (depth, hide/delete, scenes, style, AI patches) to `.pc` via server commands; collapse to **one undo stack**; stop feeding `assets/book.json` back into lowering.
+6. **One Authoritative Brushwork Engine (`P0-2`):** Run `pkg-brushwork` WASM + `portable-gpu` in Studio (or explicitly constrain & CI pixel-test the JS fallback); unify JS/Rust procedural shapes or bake complex shapes to `.dwpt` at compile time.
+7. **Finish Generic Studio & Runtime Boundaries (`P1-6`, `P2-1`):** Move `baseBook`/entity roster/Brushwork commands out of `libs/studio` & `@dotwork/stage-protocol` into `@dotwork/particle-host` (enforced by structural import wall, not name-matching); collapse the 4–6 compile/hydrate paths into one revisioned transaction; migrate multi-board `<CanvasBoardLayer>` to container surfaces and retire `attachCanvasElement`; move `schema/book.rs` + `MotionTree::from_book` out of `dotwork-runtime`.
+
+---
+
+## Revision History
+
+| Date | Commit / Branch | Score | Notes |
+| :--- | :--- | :---: | :--- |
+| 2026-12-14 | `798200b` (`feat/brushwork-multiplane-peel`) | **5.5 / 11** *(adversarial)* | Replaced unchallenged 9.6/11 self-score with independent dual-model adversarial audit (Codex `gpt-5.6-sol`: 6.4/11, Claude Opus: 4.5/11); logged concrete P0/P1/P2 findings and exact path to 11/11. |
+| 2026-12-14 | `798200b` (`feat/brushwork-multiplane-peel`) | ~~9.6 / 11~~ *(self-assessed)* | Initial baseline draft prior to independent adversarial cross-model audit. |
