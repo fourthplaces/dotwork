@@ -9,6 +9,7 @@ members = [
     "dotwork-compiler",
     "dotwork-headless-render",
     "dotwork-wasm",
+    "dotwork-brushwork-wasm",
     # The lean mobile/native player: dotwork-core + dotwork-schema + dotwork-eval only
     # (no naga, wgpu, export or studio). See docs/export-and-player-api.md, section 8.
     "dotwork-player-ffi",

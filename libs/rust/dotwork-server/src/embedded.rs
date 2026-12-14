@@ -372,6 +372,7 @@ impl SessionBackend {
                             coreml_available: false,
                             qwen_available: false,
                             ops: Vec::new(),
+                            provider_pinned: false,
                         },
                     })
             }

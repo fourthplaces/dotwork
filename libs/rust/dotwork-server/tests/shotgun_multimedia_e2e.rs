@@ -270,7 +270,7 @@ async fn kitchen_sink_01_mixed_media_html_wave_mounts_lottie_liquid_glass_marker
     for max_workers in [4usize, 1usize] {
         let (arch, replies, delays) = mixed_media_wave_fixture();
         let designer = Arc::new(KitchenSinkDesigner::new(arch, replies, delays));
-        let store = SessionStore::new(designer.clone(), AutoVisionProvider::from_env(), false);
+        let store = SessionStore::new(designer.clone(), AutoVisionProvider::disabled(), false);
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
                 title: Some(format!("Mixed Media Wave (w={max_workers})")),
@@ -435,7 +435,7 @@ async fn kitchen_sink_02_cross_platform_swiftui_compose_gpu_skin_and_ferro_synth
             Ok(r#"<div class="flex items-center gap-3 p-4 rounded-xl bg-[#0f1115] text-white"><button class="px-4 py-3 rounded-lg bg-[#38bdf8]">28mm</button><button class="px-4 py-3 rounded-lg">50mm</button></div>"#.into()),
         );
         let designer = Arc::new(KitchenSinkDesigner::new(arch, replies, BTreeMap::new()));
-        let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+        let store = SessionStore::new(designer, AutoVisionProvider::disabled(), false);
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
                 title: Some("iOS Shotgun".into()),
@@ -485,7 +485,7 @@ async fn kitchen_sink_02_cross_platform_swiftui_compose_gpu_skin_and_ferro_synth
             Ok(r#"<div class="flex items-center justify-between p-4 rounded-xl bg-[#fef7ff]"><span>Track 02</span><span>3:42</span></div>"#.into()),
         );
         let designer = Arc::new(KitchenSinkDesigner::new(arch, replies, BTreeMap::new()));
-        let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+        let store = SessionStore::new(designer, AutoVisionProvider::disabled(), false);
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
                 title: Some("Android Shotgun".into()),
@@ -534,7 +534,7 @@ async fn kitchen_sink_02_cross_platform_swiftui_compose_gpu_skin_and_ferro_synth
             .into()),
         );
         let designer = Arc::new(KitchenSinkDesigner::new(arch, replies, BTreeMap::new()));
-        let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+        let store = SessionStore::new(designer, AutoVisionProvider::disabled(), false);
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
                 title: Some("GPU Skin Shotgun".into()),
@@ -584,7 +584,7 @@ async fn kitchen_sink_02_cross_platform_swiftui_compose_gpu_skin_and_ferro_synth
             .into()),
         );
         let designer = Arc::new(KitchenSinkDesigner::new(arch, replies, BTreeMap::new()));
-        let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+        let store = SessionStore::new(designer, AutoVisionProvider::disabled(), false);
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
                 title: Some("Ferro Shotgun".into()),
@@ -630,7 +630,7 @@ async fn kitchen_sink_03_interactive_pipeline_engines_never_hijacked_and_properl
             BTreeMap::new(),
             BTreeMap::new(),
         ));
-        let store = SessionStore::new(designer.clone(), AutoVisionProvider::from_env(), false);
+        let store = SessionStore::new(designer.clone(), AutoVisionProvider::disabled(), false);
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
                 title: Some("Brushwork Guard".into()),
@@ -680,7 +680,7 @@ async fn kitchen_sink_03_interactive_pipeline_engines_never_hijacked_and_properl
             Ok("<section class=\"p-6 rounded-xl border\"><h3>Artwork Slot</h3></section>".into()),
         );
         let designer = Arc::new(KitchenSinkDesigner::new(arch, replies, BTreeMap::new()));
-        let store = SessionStore::new(designer.clone(), AutoVisionProvider::from_env(), false);
+        let store = SessionStore::new(designer.clone(), AutoVisionProvider::disabled(), false);
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
                 title: Some("Intake Guard".into()),
@@ -755,7 +755,7 @@ async fn kitchen_sink_04_child_failure_never_deadlocks_parent_and_cancel_cleans_
             Ok("<section class=\"p-6 rounded-xl\"><h3>Still Works</h3></section>".into()),
         );
         let designer = Arc::new(KitchenSinkDesigner::new(arch, replies, BTreeMap::new()));
-        let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+        let store = SessionStore::new(designer, AutoVisionProvider::disabled(), false);
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
                 title: Some("Resilience Test".into()),
@@ -805,7 +805,7 @@ async fn kitchen_sink_04_child_failure_never_deadlocks_parent_and_cancel_cleans_
         delays.insert("SlowLottie".into(), 5_000);
         delays.insert("SlowCard".into(), 5_000);
         let designer = Arc::new(KitchenSinkDesigner::new(arch, BTreeMap::new(), delays));
-        let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+        let store = SessionStore::new(designer, AutoVisionProvider::disabled(), false);
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
                 title: Some("Multi-File Cancel Test".into()),
@@ -856,7 +856,7 @@ async fn live_llm_mixed_media_shotgun_smoke() {
     );
     eprintln!("[live-smoke] provider={} model={} fast={}", caps.provider, caps.model, provider.fast_model());
 
-    let store = SessionStore::new(provider, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(provider, AutoVisionProvider::disabled(), false);
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
             title: Some("Live LLM Mixed-Media Shotgun".into()),

@@ -40,12 +40,15 @@
 //! `web-frame`; a brushwork runtime, `brushwork-gpu` or `brushwork-js`, only as declared). A bundle
 //! read from a file keeps what it has: nothing here adds it to one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use dotwork_runtime::dwpt::{
+    dwpt_ref_asset, encode_painting_json_to_dwpt, make_dwpt_ref, DWPT_MIME_TYPE,
+};
 use dotwork_runtime::schema::{
     upgrade_legacy_module, Backend, Baked, CostEstimate, CostTier, Cue, CueAction, DocumentNode, DotworkBundle,
-    EngineTarget, ModuleInput, ModuleManifest, ParamTarget, Platform, PortRef, PublicCue, PublicDriver,
+    EngineTarget, ModuleInput, ModuleManifest, ParamTarget, Platform, PortRef, Preload, PublicCue, PublicDriver,
     PublicInterface, PublicParam, PublicRole, PublicSlot, RenderDocument, RuntimeClass, Scene, SceneBody, Skin,
     SkinConfig, SlotKind, SlotSpec, StageSpec, DOTWORK_FORMAT, DOTWORK_VERSION, POSTER_RUNNER,
     RENDER_DOCUMENT_SCHEMA, SHADERS_RUNNER,
@@ -561,13 +564,18 @@ pub fn bundle_from_module_dir(
 ///
 /// Preserves the book's `PublicInterface` (params, colour roles, scenes), `palette`, `entities`,
 /// `scenes`, `backplates`, `transparent` flag, and `tokenBindings` / `roleDefaults` metadata.
+///
+/// The packed `skin.book` is the native book: every `Backplate` that binds a sampled painting
+/// (`painting:`) also gets its painted entity and per-scene holds ([`derive_backplate_entities`]),
+/// so the Rust/Metal/WASM engine draws the plane the web pass draws from the image.
 pub fn bundle_for_book(
     book: &dotwork_runtime::schema::BookDocument,
     id: &str,
     options: &BuildOptions,
 ) -> Result<PackedBundle> {
-    let book_val = serde_json::to_value(book)
+    let mut book_val = serde_json::to_value(book)
         .map_err(|e| ExportError::Refused(format!("serialize BookDocument: {e}")))?;
+    derive_backplate_entities(&mut book_val);
     let mut scenes = Vec::with_capacity(book.scenes.len());
     for (idx, sc) in book.scenes.iter().enumerate() {
         let scene_id = sc
@@ -643,6 +651,455 @@ pub fn bundle_for_book(
         unknown: bundle_unknown,
     };
     bundle.set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-gpu")]);
-    bundle.skin_hash = skin_hash(&bundle);
-    Ok(PackedBundle::new(bundle))
+    let mut packed = PackedBundle::new(bundle);
+    externalize_book_paintings(&mut packed)?;
+    packed.rehash_skin();
+    Ok(packed)
+}
+
+/// One `Backplate` bound to a sampled painting, as [`derive_backplate_entities`] reads it.
+struct BoundPlate {
+    id: String,
+    painting: String,
+    label: Option<String>,
+    /// Effective (absolute) size, as lowering writes it: a nested plate's is already
+    /// `parent effective size × its own .pc size`.
+    size: f64,
+    depth: f64,
+    parent: Option<String>,
+    /// Index in `book.backplates` (the web stack order).
+    order: usize,
+    brush: Option<f64>,
+}
+
+/// Derives the native painted representation of every sampled multiplane `Backplate`.
+///
+/// The `Backplate` list (from `.pc`, nested `Backplate { Backplate }` lowered to `parent` links
+/// and effective sizes) is the single source of plane structure and transform. A plate that names
+/// a sampled painting with `painting: "<key>"` (present in `book.paintings`) becomes:
+/// - an entity `<plate id>` (`label`, the painting's `brush` hint, form `main` painting `<key>`);
+/// - in **every** scene, a hold `as: "main"` at `[0, 0]` with the plate's `depth`, `order` (its
+///   index in `backplates`) and `alpha: 1`. A plate whose `parent` is another derived plate is
+///   nested in that hold's `children` with a relative size (`size / parent size`) and its own
+///   explicit depth, so resizing the parent plate carries the child; every other plate is a
+///   top-level hold with its effective size.
+///
+/// The runtime matches each entity to its plate by id for parallax / drift / sway / pulse /
+/// opacity, so motion is not duplicated here. Nothing is derived for a plate with no binding, a
+/// binding to a missing painting (the plane stays web-only), or an id the book already uses as an
+/// entity or hold (authored entities win). Pure and idempotent: a book that already carries the
+/// derived entities is returned as it was.
+fn derive_backplate_entities(book: &mut Value) {
+    let Some(obj) = book.as_object_mut() else { return };
+    let Some(plates) = obj.get("backplates").and_then(Value::as_array) else { return };
+    let paintings = obj.get("paintings").and_then(Value::as_object);
+    let entities = obj.get("entities");
+    // Only the canonical `entities` map shape can be extended safely.
+    if entities.is_some_and(|e| !e.is_object()) {
+        return;
+    }
+    let entity_ids: BTreeSet<String> = entities
+        .and_then(Value::as_object)
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut held_ids: BTreeSet<String> = BTreeSet::new();
+    fn collect_held(holds: &Map<String, Value>, out: &mut BTreeSet<String>) {
+        for (id, hold) in holds {
+            out.insert(id.clone());
+            if let Some(children) = hold.get("children").and_then(Value::as_object) {
+                collect_held(children, out);
+            }
+        }
+    }
+    for scene in obj.get("scenes").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(holds) = scene.get("holds").and_then(Value::as_object) {
+            collect_held(holds, &mut held_ids);
+        }
+    }
+
+    let finite = |v: Option<&Value>| v.and_then(Value::as_f64).filter(|f| f.is_finite());
+    let mut bound: Vec<BoundPlate> = Vec::new();
+    for (order, plate) in plates.iter().enumerate() {
+        let Some(id) = plate.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+        let Some(key) = plate
+            .get("painting")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(painting) = paintings.and_then(|p| p.get(key)) else { continue };
+        if entity_ids.contains(id) || held_ids.contains(id) || bound.iter().any(|b| b.id == id) {
+            continue;
+        }
+        bound.push(BoundPlate {
+            id: id.to_string(),
+            painting: key.to_string(),
+            label: plate.get("label").and_then(Value::as_str).map(str::to_string),
+            size: finite(plate.get("size")).filter(|s| *s > 0.0).unwrap_or(1.0),
+            depth: finite(plate.get("depth")).unwrap_or(0.2),
+            parent: plate
+                .get("parent")
+                .and_then(Value::as_str)
+                .filter(|p| *p != id)
+                .map(str::to_string),
+            order,
+            brush: finite(painting.get("brush")).filter(|b| *b > 0.0),
+        });
+    }
+    if bound.is_empty() {
+        return;
+    }
+
+    // Nest only under a parent that is itself derived; walk from roots so a malformed `parent`
+    // cycle can never recurse (cycle members fall back to top-level holds).
+    let is_bound = |id: &str| bound.iter().any(|b| b.id == id);
+    let mut children_of: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for (idx, plate) in bound.iter().enumerate() {
+        match plate.parent.as_deref().filter(|p| is_bound(p)) {
+            Some(pid) => children_of.entry(pid).or_default().push(idx),
+            None => roots.push(idx),
+        }
+    }
+    let mut placed = vec![false; bound.len()];
+    fn mark(idx: usize, bound: &[BoundPlate], children_of: &BTreeMap<&str, Vec<usize>>, placed: &mut [bool]) {
+        if placed[idx] {
+            return;
+        }
+        placed[idx] = true;
+        for &kid in children_of.get(bound[idx].id.as_str()).into_iter().flatten() {
+            mark(kid, bound, children_of, placed);
+        }
+    }
+    for &root in &roots {
+        mark(root, &bound, &children_of, &mut placed);
+    }
+    while let Some(idx) = placed.iter().position(|p| !p) {
+        roots.push(idx);
+        mark(idx, &bound, &children_of, &mut placed);
+    }
+
+    fn hold_for(
+        idx: usize,
+        parent_size: Option<f64>,
+        bound: &[BoundPlate],
+        children_of: &BTreeMap<&str, Vec<usize>>,
+        roots: &[usize],
+        visiting: &mut Vec<usize>,
+    ) -> Value {
+        let plate = &bound[idx];
+        let size = match parent_size {
+            Some(ps) if ps > 0.0 => ((plate.size / ps) * 1e6).round() / 1e6,
+            _ => plate.size,
+        };
+        let mut hold = Map::new();
+        hold.insert("as".to_string(), Value::from("main"));
+        hold.insert("at".to_string(), serde_json::json!([0.0, 0.0]));
+        hold.insert("size".to_string(), Value::from(size));
+        hold.insert("depth".to_string(), Value::from(plate.depth));
+        hold.insert("order".to_string(), Value::from(plate.order as u64));
+        hold.insert("alpha".to_string(), Value::from(1.0));
+        visiting.push(idx);
+        let mut children = Map::new();
+        for &kid in children_of.get(plate.id.as_str()).into_iter().flatten() {
+            // A cycle member already promoted to a root is held there, not again here.
+            if visiting.contains(&kid) || roots.contains(&kid) {
+                continue;
+            }
+            let child = hold_for(kid, Some(plate.size), bound, children_of, roots, visiting);
+            children.insert(bound[kid].id.clone(), child);
+        }
+        visiting.pop();
+        if !children.is_empty() {
+            hold.insert("children".to_string(), Value::Object(children));
+        }
+        Value::Object(hold)
+    }
+    let mut root_holds: Vec<(String, Value)> = Vec::new();
+    for &root in &roots {
+        let mut visiting = Vec::new();
+        root_holds.push((bound[root].id.clone(), hold_for(root, None, &bound, &children_of, &roots, &mut visiting)));
+    }
+
+    let entities = obj
+        .entry("entities")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .expect("entities checked to be an object");
+    for plate in &bound {
+        let mut entity = Map::new();
+        entity.insert("id".to_string(), Value::from(plate.id.clone()));
+        if let Some(label) = &plate.label {
+            entity.insert("label".to_string(), Value::from(label.clone()));
+        }
+        if let Some(brush) = plate.brush {
+            entity.insert("brush".to_string(), Value::from(brush));
+        }
+        entity.insert(
+            "forms".to_string(),
+            serde_json::json!({ "main": { "painting": plate.painting } }),
+        );
+        entities.insert(plate.id.clone(), Value::Object(entity));
+    }
+    for scene in obj.get_mut("scenes").and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(scene_obj) = scene.as_object_mut() else { continue };
+        let holds = scene_obj.entry("holds").or_insert_with(|| Value::Object(Map::new()));
+        if holds.is_null() {
+            *holds = Value::Object(Map::new());
+        }
+        let Some(holds) = holds.as_object_mut() else { continue };
+        for (id, hold) in &root_holds {
+            holds.entry(id.clone()).or_insert_with(|| hold.clone());
+        }
+    }
+}
+
+fn collect_hold_paintings(holds: &Map<String, Value>, out: &mut BTreeSet<String>) {
+    for hold in holds.values() {
+        let Some(hobj) = hold.as_object() else { continue };
+        if let Some(p) = hobj.get("painting").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            out.insert(p.to_string());
+        }
+        if let Some(children) = hobj.get("children").and_then(Value::as_object) {
+            collect_hold_paintings(children, out);
+        }
+    }
+}
+
+/// Prunes unreferenced paintings and externalizes inline SoA paintings into content-addressed
+/// `.dwpt` v1 binary assets (`application/vnd.dotwork.painting`), replacing each inline payload
+/// in `skin.book.paintings` with a compact `dwpt/v1` reference.
+fn externalize_book_paintings(packed: &mut PackedBundle) -> Result<()> {
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    let mut has_entities = false;
+    if let Some(book_obj) = packed.bundle.skin.book.as_ref().and_then(Value::as_object) {
+        if let Some(entities) = book_obj.get("entities").and_then(Value::as_object) {
+            has_entities = !entities.is_empty();
+            for entity in entities.values() {
+                let Some(eobj) = entity.as_object() else { continue };
+                if let Some(p) = eobj.get("painting").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    referenced.insert(p.to_string());
+                }
+                if let Some(forms) = eobj.get("forms").and_then(Value::as_object) {
+                    for form in forms.values() {
+                        if let Some(p) = form
+                            .as_object()
+                            .and_then(|f| f.get("painting"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            referenced.insert(p.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(scenes) = book_obj.get("scenes").and_then(Value::as_array) {
+            for sc in scenes {
+                if let Some(holds) = sc.get("holds").and_then(Value::as_object) {
+                    collect_hold_paintings(holds, &mut referenced);
+                }
+            }
+        }
+    }
+
+    let mut replacements: Vec<(String, Value)> = Vec::new();
+    let mut prune_keys: Vec<String> = Vec::new();
+    let mut new_assets: Vec<(String, Vec<u8>)> = Vec::new();
+
+    if let Some(paintings) = packed
+        .bundle
+        .skin
+        .book
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|b| b.get("paintings"))
+        .and_then(Value::as_object)
+    {
+        for (key, val) in paintings {
+            if has_entities && !referenced.is_empty() && !referenced.contains(key) {
+                prune_keys.push(key.clone());
+                continue;
+            }
+            if dwpt_ref_asset(val).is_some() {
+                continue;
+            }
+            let Some(p_obj) = val.as_object() else { continue };
+            let (Some(xs), Some(ys)) = (
+                p_obj.get("x").and_then(Value::as_array),
+                p_obj.get("y").and_then(Value::as_array),
+            ) else {
+                continue;
+            };
+            if xs.is_empty() || xs.len() != ys.len() {
+                continue;
+            }
+            let bytes = encode_painting_json_to_dwpt(p_obj)
+                .map_err(|e| ExportError::Refused(format!("encode painting `{key}` to dwpt/v1: {e}")))?;
+            let width = p_obj
+                .get("width")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(640.0) as f32;
+            let height = p_obj
+                .get("height")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(480.0) as f32;
+            let painted = p_obj
+                .get("painted")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+                .map(|v| v as f32);
+            let palette: Vec<String> = p_obj
+                .get("palette")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToOwned::to_owned).collect())
+                .unwrap_or_default();
+            let parts: Vec<String> = p_obj
+                .get("parts")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToOwned::to_owned).collect())
+                .unwrap_or_default();
+
+            let asset_key = crate::export::hash::content_hash(&bytes);
+            new_assets.push((asset_key.clone(), bytes));
+            replacements.push((
+                key.clone(),
+                make_dwpt_ref(&asset_key, width, height, painted, xs.len(), &palette, &parts),
+            ));
+        }
+    }
+
+    for (_, bytes) in new_assets {
+        packed.add_asset(DWPT_MIME_TYPE, bytes, Some(Preload::Initial), None);
+    }
+
+    if let Some(paintings) = packed
+        .bundle
+        .skin
+        .book
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|b| b.get_mut("paintings"))
+        .and_then(Value::as_object_mut)
+    {
+        for key in prune_keys {
+            paintings.remove(&key);
+        }
+        for (key, dwpt_ref) in replacements {
+            paintings.insert(key, dwpt_ref);
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod backplate_entity_tests {
+    use super::derive_backplate_entities;
+    use serde_json::{json, Value};
+
+    fn painting() -> Value {
+        json!({ "width": 10, "height": 10, "palette": ["#ffffff"], "x": [5], "y": [5], "brush": 0.7 })
+    }
+
+    fn book() -> Value {
+        json!({
+            "paintings": { "mid_paint": painting(), "light_paint": painting(), "actor_paint": painting() },
+            "entities": { "actor": { "forms": { "main": { "painting": "actor_paint" } } } },
+            "backplates": [
+                { "id": "sky", "depth": 0.9, "size": 1.12, "imageUrl": "assets/layers/sky.png" },
+                { "id": "mid", "label": "Cottage", "depth": 0.48, "size": 1.344, "painting": "mid_paint" },
+                { "id": "light", "depth": 0.475, "size": 1.344, "parent": "mid", "painting": "light_paint" },
+                { "id": "ghost", "depth": 0.3, "size": 1.0, "painting": "missing_paint" },
+                { "id": "actor", "depth": 0.2, "size": 1.0, "painting": "actor_paint" }
+            ],
+            "scenes": [
+                { "name": "living", "holds": { "actor": { "as": "main", "at": [0.1, 0.2], "size": 0.4 } } },
+                { "name": "calm", "holds": { "actor": { "as": "main", "at": [0.1, 0.2], "size": 0.4 } } },
+                { "name": "empty" }
+            ]
+        })
+    }
+
+    #[test]
+    fn bound_plates_become_entities_with_nested_holds_in_every_scene() {
+        let mut b = book();
+        derive_backplate_entities(&mut b);
+        // Unbound and missing-binding plates stay web-only; an authored entity id is untouched.
+        assert!(b["entities"].get("sky").is_none());
+        assert!(b["entities"].get("ghost").is_none());
+        assert_eq!(b["entities"]["actor"], json!({ "forms": { "main": { "painting": "actor_paint" } } }));
+        assert_eq!(b["entities"]["mid"]["forms"]["main"]["painting"], "mid_paint");
+        assert_eq!(b["entities"]["mid"]["label"], "Cottage");
+        assert_eq!(b["entities"]["mid"]["brush"], json!(0.7));
+        assert_eq!(b["entities"]["light"]["forms"]["main"]["painting"], "light_paint");
+        for scene in b["scenes"].as_array().unwrap() {
+            let holds = &scene["holds"];
+            assert!(holds.get("light").is_none(), "child is nested, not top-level: {holds}");
+            let mid = &holds["mid"];
+            assert_eq!(mid["size"], json!(1.344));
+            assert_eq!(mid["depth"], json!(0.48));
+            assert_eq!(mid["order"], json!(1));
+            assert_eq!(mid["at"], json!([0.0, 0.0]));
+            let light = &mid["children"]["light"];
+            assert_eq!(light["size"], json!(1.0), "relative to parent");
+            assert_eq!(light["depth"], json!(0.475));
+            assert_eq!(light["order"], json!(2));
+            // The `actor` plate collides with an authored entity, so nothing is derived for it:
+            // scenes that authored the hold keep it verbatim, and `empty` never gains one.
+            match scene["name"].as_str().unwrap() {
+                "living" | "calm" => assert_eq!(
+                    holds["actor"],
+                    json!({ "as": "main", "at": [0.1, 0.2], "size": 0.4 }),
+                    "authored hold untouched in {}",
+                    scene["name"]
+                ),
+                "empty" => assert!(holds.get("actor").is_none(), "no derived actor hold in empty: {holds}"),
+                other => panic!("unexpected scene {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn derivation_is_idempotent_and_orphans_or_cycles_fall_back_to_top_level() {
+        let mut b = book();
+        derive_backplate_entities(&mut b);
+        let once = b.clone();
+        derive_backplate_entities(&mut b);
+        assert_eq!(b, once);
+
+        let mut cyclic = json!({
+            "paintings": { "p": painting() },
+            "entities": {},
+            "backplates": [
+                { "id": "a", "depth": 0.5, "size": 1.0, "parent": "b", "painting": "p" },
+                { "id": "b", "depth": 0.4, "size": 2.0, "parent": "a", "painting": "p" },
+                { "id": "c", "depth": 0.3, "size": 0.5, "parent": "gone", "painting": "p" }
+            ],
+            "scenes": [{ "name": "s", "holds": {} }]
+        });
+        derive_backplate_entities(&mut cyclic);
+        let holds = &cyclic["scenes"][0]["holds"];
+        assert_eq!(holds["c"]["size"], json!(0.5), "orphan keeps its effective size at top level");
+        assert!(holds["a"].is_object(), "first cycle member is promoted to a root: {holds}");
+        assert_eq!(holds["a"]["children"]["b"]["size"], json!(2.0));
+        assert!(holds.get("b").is_none());
+    }
+
+    #[test]
+    fn books_without_bindings_are_left_as_they_were() {
+        let mut legacy = json!({
+            "entities": { "sky": { "forms": { "main": { "painting": "sky_paint" } } } },
+            "paintings": { "sky_paint": painting() },
+            "backplates": [{ "id": "sky", "depth": 0.9, "size": 1.12 }],
+            "scenes": [{ "name": "s", "holds": { "sky": { "as": "main", "size": 1.12 } } }]
+        });
+        let before = legacy.clone();
+        derive_backplate_entities(&mut legacy);
+        assert_eq!(legacy, before);
+    }
 }

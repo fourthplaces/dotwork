@@ -598,10 +598,21 @@ pub fn encode_portable_html(
     let safe_title = dotwork_compiler::export::player::html_escape(title);
     let safe_bundle_json = escape_inline_script_json(bundle_json);
 
-    // Load the built standalone shader player + its WASM so the exported HTML runs offline anywhere.
+    let is_brushwork = bundle_json.contains("\"brushwork\"") && bundle_json.contains("\"runtimeClass\"");
+    // Load the built standalone player + its WASM so the exported HTML runs offline anywhere.
     let player_assets = find_player_dist_dir().and_then(|dir| {
-        let js = std::fs::read_to_string(dir.join("dotwork-player-shader.js")).ok()?;
-        let wasm = std::fs::read(dir.join("player_wasm_bg.wasm")).ok()?;
+        let js_name = if is_brushwork && dir.join("dotwork-player.js").is_file() {
+            "dotwork-player.js"
+        } else {
+            "dotwork-player-shader.js"
+        };
+        let wasm_name = if is_brushwork && dir.join("brushwork_wasm_bg.wasm").is_file() {
+            "brushwork_wasm_bg.wasm"
+        } else {
+            "player_wasm_bg.wasm"
+        };
+        let js = std::fs::read_to_string(dir.join(js_name)).ok()?;
+        let wasm = std::fs::read(dir.join(wasm_name)).ok()?;
         Some((js, wasm))
     });
 

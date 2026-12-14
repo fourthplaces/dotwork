@@ -43,16 +43,17 @@ struct Stroke {
     p0: [f32; 2],
     p1: [f32; 2],
     radius: f32,
-    bend: u8,
+    bend_px_val: f32,
+    rest_angle: u8,
 }
 
 impl Stroke {
     fn seg_len(&self) -> f32 {
         (self.p1[0] - self.p0[0]).hypot(self.p1[1] - self.p0[1])
     }
-    /// Decoded signed bend in px, as the shader does.
+    /// Exact signed bend in px from 48-byte `motion.x` (no 8-bit quantization!).
     fn bend_px(&self) -> f32 {
-        ((f32::from(self.bend) - 128.0) / 127.0).clamp(-1.0, 1.0) * self.radius
+        self.bend_px_val
     }
     /// Unit direction and its `perp = (-dir.y, dir.x)` (the shader's frame).
     fn frame(&self) -> ([f32; 2], [f32; 2]) {
@@ -67,18 +68,24 @@ fn stroke(eng: &mut BrushworkEngine) -> Stroke {
     eng.step(0.0, 1.0 / 60.0, 960.0, 720.0, None, Some(0.0), false);
     let c = &eng.instance_bytes()[..BRUSHWORK_INSTANCE_STRIDE_BYTES];
     let f = |o: usize| f32::from_le_bytes(c[o..o + 4].try_into().unwrap());
-    let [_, _, _, _, smaller, dark_from, dark_over, _] = *eng.params_f32();
+    let p = eng.params_f32();
+    let (smaller, dark_from, dark_over) = (p[4], p[5], p[6]);
     let depth_t = ((f(20) - dark_from) / dark_over.max(0.05)).clamp(0.0, 1.0);
     let radius = (f(16) * (1.0 - smaller * 0.22 * depth_t)).max(1.0);
-    Stroke { p0: [f(0), f(4)], p1: [f(8), f(12)], radius, bend: c[29] }
+    Stroke {
+        p0: [f(0), f(4)],
+        p1: [f(8), f(12)],
+        radius,
+        bend_px_val: f(32),
+        rest_angle: c[29],
+    }
 }
 
-/// The contract's byte for `y = x²` at the head, `sign` +1 flowing right.
-fn expected(s: &Stroke, sign: f32) -> f32 {
+/// The contract's signed bend in px for `y = x²` at the head, `sign` +1 flowing right.
+fn expected_bend_px(s: &Stroke, sign: f32) -> f32 {
     let lx = (s.p1[0] - CX) / UNIT;
     let kappa = sign * (2.0 / UNIT) / (1.0 + 4.0 * lx * lx).powf(1.5);
-    let v = (0.5 * kappa * s.seg_len().powi(2) / s.radius).clamp(-1.0, 1.0);
-    (128.0 + 127.0 * v).round()
+    (0.5 * kappa * s.seg_len().powi(2)).clamp(-s.radius, s.radius)
 }
 
 #[test]
@@ -87,11 +94,11 @@ fn curved_guide_bends_toward_its_inside_and_flips_on_reverse() {
     let left = stroke(&mut engine(Some(parabola(-0.1)), 28.0, 0.0));
     for (s, sign) in [(&right, 1.0), (&left, -1.0)] {
         assert!(s.seg_len() >= 0.35, "a guided dab moves: {}", s.seg_len());
-        let want = expected(s, sign);
-        assert!((f32::from(s.bend) - want).abs() <= 2.0, "byte {} vs {want}", s.bend);
+        let want = expected_bend_px(s, sign);
+        assert!((s.bend_px() - want).abs() <= 0.25, "bend {} vs {want}", s.bend_px());
     }
-    assert!(right.bend > 128 + 4 && left.bend < 128 - 4, "{} / {}", right.bend, left.bend);
-    assert!((i32::from(right.bend) + i32::from(left.bend) - 256).abs() <= 1, "mirror");
+    assert!(right.bend_px() > 1.0 && left.bend_px() < -1.0, "{} / {}", right.bend_px(), left.bend_px());
+    assert!((right.bend_px() + left.bend_px()).abs() <= 0.2, "mirror");
 }
 
 #[test]
@@ -99,8 +106,8 @@ fn longer_dabs_bend_more() {
     let short = stroke(&mut engine(Some(parabola(0.1)), 6.0, 0.0));
     let long = stroke(&mut engine(Some(parabola(0.1)), 28.0, 0.0));
     assert!(long.seg_len() > short.seg_len());
-    assert!(long.bend > short.bend && short.bend >= 128, "{} vs {}", long.bend, short.bend);
-    assert!((f32::from(short.bend) - expected(&short, 1.0)).abs() <= 2.0);
+    assert!(long.bend_px() > short.bend_px() && short.bend_px() >= 0.0, "{} vs {}", long.bend_px(), short.bend_px());
+    assert!((short.bend_px() - expected_bend_px(&short, 1.0)).abs() <= 0.25);
 }
 
 #[test]
@@ -108,12 +115,14 @@ fn straight_guide_is_neutral_and_resting_dabs_keep_painted_angles() {
     for speed in [0.1, -0.1] {
         let s = stroke(&mut engine(Some(straight(speed)), 28.0, 45.0));
         assert!(s.seg_len() >= 0.35);
-        assert_eq!(s.bend, 128, "a straight guide does not bend");
+        assert!(s.bend_px().abs() < 1e-4, "a straight guide does not bend: {}", s.bend_px());
+        // With 48-byte layout, `brush.y` ALWAYS preserves painted 45° (byte 64) even while moving!
+        assert_eq!(s.rest_angle, 64);
     }
     // no guide: a resting dab keeps its painted 45° (byte 64)
     let rest = stroke(&mut engine(None, 28.0, 45.0));
     assert!(rest.seg_len() < 0.35);
-    assert_eq!(rest.bend, 64);
+    assert_eq!(rest.rest_angle, 64);
 }
 
 #[test]

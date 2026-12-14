@@ -163,10 +163,17 @@ export function Selectable({
       }
     };
 
+    const onPointerCancel = () => {
+      cleanup();
+      swallowClickAfterCancel();
+      resetUi();
+      handlers.onCancel();
+    };
+
     const cleanup = () => {
       window.removeEventListener('pointermove', handlers.onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
       window.removeEventListener('keydown', onKeyDown, true);
       if (cleanupGestureRef.current === cleanup) {
         cleanupGestureRef.current = null;
@@ -179,7 +186,7 @@ export function Selectable({
     onGestureActiveChange?.(true);
     window.addEventListener('pointermove', handlers.onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointercancel', onPointerCancel);
     window.addEventListener('keydown', onKeyDown, true);
   };
 

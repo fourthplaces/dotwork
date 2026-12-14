@@ -166,6 +166,77 @@ int32_t dotwork_brushwork_clear_entity_override(
     DotworkBrushworkHandle *handle,
     size_t entity_index
 );
+typedef struct DotworkAssetEntry {
+    const char *key;
+    const uint8_t *bytes;
+    size_t len;
+} DotworkAssetEntry;
+
+typedef struct DotworkBrushworkEntityRange {
+    uint32_t entity_index;
+    uint32_t first;
+    uint32_t count;
+} DotworkBrushworkEntityRange;
+
+DotworkBrushworkHandle *dotwork_brushwork_create_with_assets(
+    const uint8_t *book_bytes,
+    size_t book_len,
+    const DotworkAssetEntry *assets,
+    size_t asset_count,
+    size_t max_instances
+);
+size_t dotwork_brushwork_instance_stride_bytes(void);
+size_t dotwork_brushwork_params_f32_count(void);
+int32_t dotwork_brushwork_step_between(
+    DotworkBrushworkHandle *handle,
+    double time_secs,
+    double dt_secs,
+    double width_px,
+    double height_px,
+    size_t from,
+    size_t to,
+    double progress,
+    bool calm,
+    size_t *out_instance_count,
+    size_t *out_scene_index
+);
+bool dotwork_brushwork_set_transition(
+    DotworkBrushworkHandle *handle,
+    const char *mode,
+    double strength,
+    double fade,
+    uint32_t seed
+);
+double dotwork_brushwork_transition_duration(
+    const DotworkBrushworkHandle *handle,
+    size_t from,
+    size_t to
+);
+int32_t dotwork_brushwork_pick_entity(
+    const DotworkBrushworkHandle *handle,
+    float x_px,
+    float y_px,
+    float tolerance_px
+);
+const DotworkBrushworkEntityRange *dotwork_brushwork_entity_ranges_ptr(
+    const DotworkBrushworkHandle *handle,
+    size_t *out_count
+);
+void dotwork_brushwork_set_stroke_controls(
+    DotworkBrushworkHandle *handle,
+    float life,
+    float length,
+    float size
+);
+bool dotwork_brushwork_set_swirl(
+    DotworkBrushworkHandle *handle,
+    size_t scene,
+    const char *id,
+    size_t arrow_index,
+    double speed,
+    double width,
+    double time
+);
 void dotwork_brushwork_clear_all_entity_overrides(
     DotworkBrushworkHandle *handle
 );

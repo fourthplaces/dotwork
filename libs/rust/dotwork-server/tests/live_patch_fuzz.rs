@@ -307,7 +307,7 @@ fn collect_all_text_values(state: &PatchedHtmlState) -> Vec<String> {
 fn new_playground_session() -> (Arc<SessionStore>, String, ShadowClient) {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid, _, _) = store

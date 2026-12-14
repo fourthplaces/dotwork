@@ -325,8 +325,8 @@ function findSliderValue(
 }
 
 function createBrushworkSelectionManipulator(): EngineSelectionManipulator {
-  let moveStart: { x: number; y: number } | null = null;
-  let sizeStart: number | null = null;
+  const moveStarts = new Map<string, { x: number; y: number }>();
+  const sizeStarts = new Map<string, number>();
 
   return {
     describeSelection(ctx) {
@@ -342,14 +342,18 @@ function createBrushworkSelectionManipulator(): EngineSelectionManipulator {
     planTransform(gesture, ctx) {
       switch (gesture.kind) {
         case 'move': {
+          if (gesture.phase === 'cancel') {
+            moveStarts.delete(ctx.entityId);
+            return null;
+          }
           const curX = findSliderValue(ctx.inspectorSections, 'entity.x');
           const curY = findSliderValue(ctx.inspectorSections, 'entity.y');
           if (curX === null || curY === null) return null;
           if (gesture.phase === 'start') {
-            moveStart = { x: curX, y: curY };
+            moveStarts.set(ctx.entityId, { x: curX, y: curY });
             return null;
           }
-          const base = moveStart ?? { x: curX, y: curY };
+          const base = moveStarts.get(ctx.entityId) ?? { x: curX, y: curY };
           const denomW = Math.max(120, ctx.stageSize.width * ctx.zoom);
           const denomH = Math.max(120, ctx.stageSize.height * ctx.zoom);
           const nextX = Math.max(
@@ -360,7 +364,7 @@ function createBrushworkSelectionManipulator(): EngineSelectionManipulator {
             -0.8,
             Math.min(0.8, Number((base.y + gesture.dyScreen / denomH).toFixed(3))),
           );
-          if (gesture.phase === 'end') moveStart = null;
+          if (gesture.phase === 'end') moveStarts.delete(ctx.entityId);
           return {
             kind: 'controls',
             updates: [
@@ -380,18 +384,22 @@ function createBrushworkSelectionManipulator(): EngineSelectionManipulator {
           };
         }
         case 'scale': {
+          if (gesture.phase === 'cancel') {
+            sizeStarts.delete(ctx.entityId);
+            return null;
+          }
           const curSize = findSliderValue(ctx.inspectorSections, 'entity.size');
           if (curSize === null) return null;
           if (gesture.phase === 'start') {
-            sizeStart = curSize;
+            sizeStarts.set(ctx.entityId, curSize);
             return null;
           }
-          const baseSize = sizeStart ?? curSize;
+          const baseSize = sizeStarts.get(ctx.entityId) ?? curSize;
           const nextSize = Math.max(
             0.05,
             Math.min(2.2, Number((baseSize * gesture.scaleRatio).toFixed(2))),
           );
-          if (gesture.phase === 'end') sizeStart = null;
+          if (gesture.phase === 'end') sizeStarts.delete(ctx.entityId);
           return {
             kind: 'controls',
             updates: [
@@ -661,7 +669,10 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         setControl(controlId, value, targetEntityId) {
           inner?.authoring?.setControl?.(controlId, value, targetEntityId);
         },
-        previewControl(controlId, value) {
+        previewControl(controlId, value, targetEntityId) {
+          if (controlId.startsWith('entity.') || controlId.startsWith('style.')) {
+            return Boolean(inner?.authoring?.previewControl?.(controlId, value, targetEntityId));
+          }
           const propName = controlId.startsWith('pc.prop:')
             ? controlId.slice('pc.prop:'.length)
             : controlId.startsWith('pc.arg:')
@@ -689,6 +700,9 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           pendingParamOverrides.set(propName, value);
           inner?.send({ kind: 'applyControl', control: { kind: 'param', id: propName, value } });
           return true;
+        },
+        clearPreviewControl(controlId, targetEntityId) {
+          inner?.authoring?.clearPreviewControl?.(controlId, targetEntityId);
         },
         undo() {
           inner?.authoring?.undo?.();

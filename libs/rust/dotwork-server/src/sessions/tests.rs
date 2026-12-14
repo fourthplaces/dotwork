@@ -33,8 +33,15 @@ mod brushwork_bundle_tests {
         });
         let images = BTreeMap::from([("backplates/sky.png".to_string(), sky.clone())]);
         let pack = || {
-            export::pack_brushwork_book("Fallback", book.clone(), &images, Some(&poster), Some("export default {};"))
-                .expect("pack brushwork .dotwork")
+            export::pack_brushwork_book(
+                "Fallback",
+                book.clone(),
+                &images,
+                Some(&poster),
+                Some("export default {};"),
+                None,
+            )
+            .expect("pack brushwork .dotwork")
         };
         let exported = pack();
         assert_eq!(exported.filename, "finding-light.dotwork");

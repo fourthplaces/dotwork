@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 fn make_store() -> Arc<SessionStore> {
     SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     )
 }

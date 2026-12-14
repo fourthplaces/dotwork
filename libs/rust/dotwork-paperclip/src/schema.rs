@@ -177,6 +177,7 @@ pub fn brushwork_target_schema() -> TargetSchema {
                     "role",
                     "image",
                     "imageUrl",
+                    "painting",
                     "color",
                     "depth",
                     "size",
@@ -265,10 +266,12 @@ pub fn brushwork_target_schema() -> TargetSchema {
         ],
         reserved_props: Vec::new(),
         instance_args: [
-            "depth", "palette", "tint", "scale", "alpha", "opacity", "turn", "spin", "swing",
-            "stretch", "brush", "density", "behind", "inFrontOf", "rides", "follows", "runs",
-            "look", "facing", "stay", "from", "into", "form", "paint", "only", "still", "solid",
-            "stroke", "body", "arc", "move", "duration", "returns", "lift", "shift", "order", "z",
+            "at", "size", "on", "as", "change", "enter", "exit", "depth", "palette", "tint",
+            "scale", "alpha", "opacity", "turn", "spin", "swing", "stretch", "brush", "density",
+            "dots", "arrows", "flows", "curve", "faces", "under", "behind", "inFrontOf", "rides",
+            "follows", "runs", "look", "facing", "stay", "from", "into", "form", "paint", "only",
+            "still", "solid", "stroke", "body", "arc", "move", "duration", "returns", "lift",
+            "shift", "order", "z",
         ]
         .into_iter()
         .map(str::to_string)

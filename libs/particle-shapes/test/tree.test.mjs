@@ -491,7 +491,7 @@ test('and so up the tree: a child of a child of a thing that faces the other way
   }
 });
 
-test('a child says how deep it is from where it stands on its parent: so much farther back than a child that says none', () => {
+test('a child with explicit depth keeps independent world depth while omitting depth rides its parent', () => {
   const at = depth => {
       const picture = bookWith(said => {
         ridingAWave({})(said);
@@ -499,10 +499,12 @@ test('a child says how deep it is from where it stands on its parent: so much fa
       }).picture(SEA);
       const { z, deep } = heldIn(picture).find(one => one.entity === 'boat').made.frame;
       return z * deep;
-    },
-    wave = holds(structuredClone(written.book)).wave_mid;
-  // (a share of its parent's width, set apart as the book sets its depths)
-  near(at(0.1) - at(null), onPage(0.1, wave.size ?? 1) * BOOK_NUMBERS.apart, 'how much deeper');
+    };
+  // Explicit `depth` on a nested child is independent world depth (not scaled by parent size or offset by parent depth).
+  near(at(0.1), onPage(0.1, 1) * BOOK_NUMBERS.apart, 'explicit world depth');
+  // Omitted `depth` still rides the parent plane slightly nearer.
+  const waveDepth = heldIn(bookWith(ridingAWave({})).picture(SEA)).find(one => one.entity === 'wave_mid').made.frame;
+  assert.ok(at(null) < waveDepth.z * waveDepth.deep, 'omitted depth rides slightly nearer than parent');
 });
 
 // A TURN IS A MOTION OF THE THING. The plan, rule 4: "A turn about a point: a motion of the

@@ -24,7 +24,7 @@ fn swiftui_session_mounts_brushwork_and_procedural_lottie_live() {
     let lottie_schema = include_str!("../../../../examples/paperclip/engines/lottie/schema.json");
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid, _, _) = store
@@ -221,7 +221,7 @@ fn swiftui_session_mounts_brushwork_portable_gpu_watercolor_marker_and_lottie_to
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid, _, _) = store

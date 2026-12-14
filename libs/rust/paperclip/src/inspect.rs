@@ -649,9 +649,23 @@ fn search_element(
     let ctx = mode_ctx_owned.as_ref().unwrap_or(ctx);
 
     let resolved_comp = resolve_instance_component(graph, ctx.file, el);
+    let is_scene = resolved_comp.is_none() && el.namespace.is_none() && {
+        let target = graph
+            .documents
+            .get(ctx.file)
+            .map(|d| d.effective_target())
+            .unwrap_or("html");
+        match ctx.registry.and_then(|reg| reg.get(target)) {
+            Some(schema) => schema
+                .elements
+                .iter()
+                .any(|s| s.tag == el.tag && s.role == crate::schema::ElementRole::Scene),
+            None => el.tag.eq_ignore_ascii_case("scene"),
+        }
+    };
     let kind = if resolved_comp.is_some() {
         PcLayerKind::Instance
-    } else if el.tag == "Scene" {
+    } else if is_scene {
         PcLayerKind::Scene
     } else {
         PcLayerKind::Element

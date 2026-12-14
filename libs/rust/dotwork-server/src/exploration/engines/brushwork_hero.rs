@@ -21,8 +21,9 @@ use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{chroma_key_magenta_to_rgba, VisionLayerOutput, VisionResult};
-use crate::designer::{DesignerProvider, VisionImageInput};
+use crate::designer::VisionImageInput;
+use crate::exploration::protocol::HostCapabilities;
+use crate::vision::{chroma_key_magenta_to_rgba, VisionLayerOutput, VisionResult};
 
 /// Provider label stamped on Hero-peel [`VisionResult`]s.
 pub const HERO_PEEL_PROVIDER: &str = "hero-guided-peel";
@@ -457,8 +458,8 @@ fn prepare_hero(image_bytes: &[u8]) -> Result<HeroInput, String> {
     })
 }
 
-async fn direct_scene_plan(
-    designer: &dyn DesignerProvider,
+async fn direct_scene_plan_with_host(
+    host: &dyn HostCapabilities,
     hero: &HeroInput,
 ) -> Result<HeroScenePlan, String> {
     let images = std::slice::from_ref(&hero.reference);
@@ -467,7 +468,7 @@ async fn direct_scene_plan(
         let user = director_user_prompt(hero.width, hero.height, rejection.as_deref());
         let reply = tokio::time::timeout(
             DIRECTOR_TIMEOUT,
-            designer.vision_json(DIRECTOR_SYSTEM_PROMPT, &user, images),
+            host.inference_json(DIRECTOR_SYSTEM_PROMPT, &user, images),
         )
         .await
         .map_err(|_| "Hero peel director timed out.".to_string())?;
@@ -608,8 +609,8 @@ fn finalize_layer(
     Ok(FinalLayer { raw_dims, png })
 }
 
-async fn edit_layer(
-    designer: &dyn DesignerProvider,
+async fn edit_layer_with_host(
+    host: &dyn HostCapabilities,
     hero: &HeroInput,
     id: &str,
     role: HeroRole,
@@ -618,7 +619,7 @@ async fn edit_layer(
     let refs = std::slice::from_ref(&hero.reference);
     let mut last_err = String::new();
     for _ in 0..EDIT_ATTEMPTS {
-        let edit = tokio::time::timeout(EDIT_TIMEOUT, designer.edit_image(prompt, refs)).await;
+        let edit = tokio::time::timeout(EDIT_TIMEOUT, host.edit_image(prompt, refs)).await;
         let bytes = match edit {
             Err(_) => {
                 last_err = format!("{id}: raster edit timed out.");
@@ -643,16 +644,26 @@ async fn edit_layer(
     Err(last_err)
 }
 
-/// Plan + peel the Hero into back-to-front multiplane layers. Fails closed: either every layer
-/// validates or an error is returned.
-pub async fn peel_hero(
-    designer: &dyn DesignerProvider,
+/// Plan + peel the Hero into back-to-front multiplane layers using generic [`HostCapabilities`]
+/// (`inference_json` + `edit_image`). Fails closed: either every layer validates or an error is
+/// returned.
+pub async fn peel_hero_with_host(
+    host: &dyn HostCapabilities,
     image_bytes: &[u8],
     max_concurrency: usize,
 ) -> Result<VisionResult, String> {
+    let cancel = host.cancellation();
+    if cancel.is_cancelled() {
+        return Err("Hero peel cancelled.".to_string());
+    }
     let hero = prepare_hero(image_bytes)?;
-    let plan = direct_scene_plan(designer, &hero).await?;
-    let limit = max_concurrency.clamp(1, MAX_HERO_CONCURRENCY);
+    let plan = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("Hero peel cancelled.".to_string()),
+        res = direct_scene_plan_with_host(host, &hero) => res?,
+    };
+    let budget_cap = host.budget().max_concurrency.max(1);
+    let limit = max_concurrency.clamp(1, MAX_HERO_CONCURRENCY).min(budget_cap);
     let n = plan.layers.len();
 
     // Build every job eagerly from owned data (index, id, prompt, Copy role) so no future borrows
@@ -665,13 +676,21 @@ pub async fn peel_hero(
         let prompt = build_edit_prompt(&plan, idx, hero.width, hero.height);
         let role = plan.layers[idx].role;
         jobs.push(async move {
-            let res = edit_layer(designer, hero_ref, &id, role, &prompt).await;
+            let res = edit_layer_with_host(host, hero_ref, &id, role, &prompt).await;
             (idx, res)
         });
     }
     let mut pending = stream::iter(jobs).buffer_unordered(limit);
     let mut slots: Vec<Option<FinalLayer>> = (0..n).map(|_| None).collect();
-    while let Some((idx, res)) = pending.next().await {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("Hero peel cancelled.".to_string()),
+            item = pending.next() => item,
+        };
+        let Some((idx, res)) = next else {
+            break;
+        };
         // Fail fast: dropping `pending` cancels every in-flight edit; nothing partial escapes.
         slots[idx] = Some(res.map_err(|e| format!("Hero peel failed: {e}"))?);
     }
@@ -719,6 +738,87 @@ pub async fn peel_hero(
         cutout_png,
         layers,
     })
+}
+
+#[cfg(test)]
+pub(crate) async fn peel_hero(
+    designer: &dyn crate::designer::DesignerProvider,
+    image_bytes: &[u8],
+    max_concurrency: usize,
+) -> Result<VisionResult, String> {
+    struct DesignerAsHost<'a>(&'a dyn crate::designer::DesignerProvider);
+    impl HostCapabilities for DesignerAsHost<'_> {
+        fn read_artifact(&self, _: &str) -> Result<(String, Vec<u8>), String> {
+            Err("unused".into())
+        }
+        fn write_artifact(
+            &self,
+            _: &[u8],
+            _: &str,
+            _: &str,
+            _: crate::exploration::protocol::ArtifactRole,
+            _: &str,
+            _: u32,
+            _: Vec<String>,
+        ) -> Result<crate::exploration::protocol::ArtifactRef, String> {
+            Err("unused".into())
+        }
+        fn has_inference(&self) -> bool {
+            true
+        }
+        fn inference_json<'a>(
+            &'a self,
+            system_prompt: &'a str,
+            user_prompt: &'a str,
+            images: &'a [VisionImageInput],
+        ) -> crate::exploration::protocol::CapInferenceFuture<'a> {
+            self.0.vision_json(system_prompt, user_prompt, images)
+        }
+        fn has_image_generation(&self) -> bool {
+            true
+        }
+        fn generate_image<'a>(
+            &'a self,
+            prompt: &'a str,
+            reference_images: &'a [VisionImageInput],
+        ) -> crate::exploration::protocol::CapImageFuture<'a> {
+            self.0.generate_image(prompt, reference_images)
+        }
+        fn edit_image<'a>(
+            &'a self,
+            prompt: &'a str,
+            reference_images: &'a [VisionImageInput],
+        ) -> crate::exploration::protocol::CapImageFuture<'a> {
+            self.0.edit_image(prompt, reference_images)
+        }
+        fn vision_guarantees(&self) -> crate::exploration::protocol::VisionGuarantees {
+            Default::default()
+        }
+        fn run_vision<'a>(
+            &'a self,
+            _: crate::vision::VisionOp,
+            _: &'a [u8],
+        ) -> crate::exploration::protocol::CapVisionFuture<'a> {
+            Box::pin(async { Err("unused".into()) })
+        }
+        fn validate_pc_draft(
+            &self,
+            _: &std::collections::BTreeMap<String, String>,
+        ) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn cancellation(&self) -> crate::exploration::protocol::CancellationSignal {
+            Default::default()
+        }
+        fn budget(&self) -> crate::exploration::protocol::ExecutionBudget {
+            crate::exploration::protocol::ExecutionBudget {
+                max_concurrency: MAX_HERO_CONCURRENCY,
+                ..Default::default()
+            }
+        }
+        fn emit(&self, _: crate::exploration::protocol::EngineEvent) {}
+    }
+    peel_hero_with_host(&DesignerAsHost(designer), image_bytes, max_concurrency).await
 }
 
 #[cfg(test)]
@@ -1299,43 +1399,23 @@ mod tests {
         assert_eq!(fake.director_calls.load(Ordering::SeqCst), 0);
     }
 
-    fn auto_provider(override_provider: Option<&str>) -> AutoVisionProvider {
-        AutoVisionProvider {
-            http: reqwest::Client::new(),
-            override_provider: override_provider.map(str::to_string),
-            fal_key: None,
-            replicate_token: None,
-            custom_url: None,
-            vision_bin: None,
-            local_qwen_bin: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn hero_peel_auto_vision_provider_respects_explicit_override() {
-        let hero = hero_png(W, H);
+    #[test]
+    fn auto_vision_provider_reports_provider_pinned_for_explicit_override() {
         for pinned in ["coreml", "qwen"] {
-            let fake = FakeHeroDesigner::new(vec![Ok(canonical_plan())], |_| FakeEdit::Correct {
-                w: W,
-                h: H,
-            });
-            let err = auto_provider(Some(pinned))
-                .peel_hero(&*fake, &hero, 2)
-                .await
-                .unwrap_err();
-            assert!(err.contains("DOTWORK_VISION_PROVIDER"), "{err}");
-            assert_eq!(fake.director_calls.load(Ordering::SeqCst), 0);
+            let caps = AutoVisionProvider::from_env_with_override_for_test(Some(pinned))
+                .capabilities();
+            assert!(
+                caps.provider_pinned,
+                "expected provider_pinned=true for DOTWORK_VISION_PROVIDER={pinned}"
+            );
         }
-        for allowed in [None, Some("hero"), Some("auto")] {
-            let fake = FakeHeroDesigner::new(vec![Ok(plan_with(&["sky_base", "mid", "light"]))], |_| {
-                FakeEdit::Correct { w: W, h: H }
-            });
-            let res = auto_provider(allowed)
-                .peel_hero(&*fake, &hero, 2)
-                .await
-                .unwrap();
-            let ids: Vec<&str> = res.layers.iter().map(|l| l.id.as_str()).collect();
-            assert_eq!(ids, vec!["sky_base_0", "mid_1", "light_2"]);
+        for unpinned in [None, Some("hero"), Some("auto")] {
+            let caps = AutoVisionProvider::from_env_with_override_for_test(unpinned)
+                .capabilities();
+            assert!(
+                !caps.provider_pinned,
+                "expected provider_pinned=false for DOTWORK_VISION_PROVIDER={unpinned:?}"
+            );
         }
     }
 }

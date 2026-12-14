@@ -196,16 +196,15 @@ fn sprite_variant_poses_survive() {
         back.scenes[scene]
             .hold(id)
             .unwrap_or_else(|| panic!("hold {id}\n{pc}"))
-            .unknown
-            .get("as")
-            .cloned()
+            .as_form
+            .clone()
     };
-    assert_eq!(pose(0, "boat"), Some(json!("main")));
-    assert_eq!(pose(1, "boat"), Some(json!("sailing")));
+    assert_eq!(pose(0, "boat").as_deref(), Some("main"));
+    assert_eq!(pose(1, "boat").as_deref(), Some("sailing"));
     // Hyphenated hold id keeps its key, its cast link, and its pose.
-    assert_eq!(pose(1, "boat-twin"), Some(json!("sailing")));
+    assert_eq!(pose(1, "boat-twin").as_deref(), Some("sailing"));
     let twin = back.scenes[1].hold("boat-twin").unwrap();
-    assert_eq!(twin.unknown.get("of"), Some(&json!("boat")));
+    assert_eq!(twin.of.as_deref(), Some("boat"));
     assert_eq!(twin.at, Some([0.7, 0.5]));
 }
 
@@ -229,8 +228,8 @@ fn backplate_identity_and_motion_fields_survive() {
     assert_eq!(got.wrap, Some(true));
     assert_eq!(got.opacity, Some(0.9));
     assert_eq!(got.visible, Some(false));
-    assert_eq!(f64s(&got.unknown["sway"]), [0.03, 1.6, 0.9], "\n{pc}");
-    assert_eq!(f64s(&got.unknown["pulse"]), [0.25, 1.0, 8.0], "\n{pc}");
+    assert_eq!(f64s(got.sway.as_ref().expect("sway")), [0.03, 1.6, 0.9], "\n{pc}");
+    assert_eq!(f64s(got.pulse.as_ref().expect("pulse")), [0.25, 1.0, 8.0], "\n{pc}");
 
     let sky = &plates[1];
     assert_eq!(sky.color.as_deref().map(str::to_ascii_lowercase), Some("#102030".to_string()));
@@ -413,7 +412,7 @@ public component Story {
 
     // Parsing never switches poses. Each instance selects its pose explicitly.
     let moth = book.scenes[0].hold("moth").expect("moth hold");
-    assert_eq!(moth.unknown.get("as"), Some(&json!("lift")));
+    assert_eq!(moth.as_form.as_deref(), Some("lift"));
     let effects = moth.unknown["effects"].as_array().expect("effects");
     assert_eq!(num(&effects[0]["duration"]), 0.4, "Effect 400ms");
     assert_eq!(effects[0]["returns"], json!(true));
@@ -421,8 +420,8 @@ public component Story {
     assert_eq!(num(&effects[1]["duration"]), 2.5, "Effect style 2.5s");
 
     let twin = book.scenes[0].hold("twin").expect("twin hold");
-    assert_eq!(twin.unknown.get("as"), Some(&json!("main")));
-    let twin_ent = twin.unknown.get("of").and_then(Value::as_str).unwrap_or("twin");
+    assert_eq!(twin.as_form.as_deref(), Some("main"));
+    let twin_ent = twin.of.as_deref().unwrap_or("twin");
     let twin_forms = &book.entity(twin_ent).expect("twin entity").unknown["forms"];
     assert_eq!(num(&twin_forms["main"]["swing"][0]["duration"]), 0.8, "override 800ms");
     assert_eq!(num(&twin_forms["lift"]["swing"][0]["duration"]), 0.25);

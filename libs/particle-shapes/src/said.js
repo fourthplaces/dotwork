@@ -893,8 +893,20 @@ function readBook(book, paintingNamed) {
       if (here.palette !== NOT_SAID) paintings.add(paletteEntryOf(here.palette));
       if (!itself.has(kind)) itself.set(kind, (entity.paint && entity.paint.size) || one.size);
       // (which form it is shown as is handed on once, by its name: "form"; and the tree is handed
-      // on as what each stands on, where it is, and what carries it)
-      const placed = { ...placing, at: one.at, size: one.size, depth: placing.depth * share };
+      // on as what each stands on, where it is, and what carries it. When a child hold explicitly
+      // authors `depth`, it keeps independent world depth while still inheriting parent `at`/`size`
+      // and parent motion; omitting `depth` preserves legacy riding on the parent's depth plane.)
+      const hasExplicitDepth =
+        parent != null &&
+        one.said != null &&
+        Object.prototype.hasOwnProperty.call(one.said, 'depth') &&
+        one.said.depth !== NOT_SAID;
+      const placed = {
+        ...placing,
+        at: one.at,
+        size: one.size,
+        depth: hasExplicitDepth ? placing.depth : placing.depth * share
+      };
       for (const word of ['turn', 'stretch', 'follows', 'curve']) if (placed[word] === NOT_SAID) delete placed[word];
       delete placed.as;
       delete placed.of;
@@ -938,7 +950,11 @@ function readBook(book, paintingNamed) {
         counted: (entity.countedAs !== NOT_SAID ? entity.forms[entity.countedAs] : form).painting,
         ...form,
         ...placed,
-        ...(parent ? { parent: parent.name, on: parent.name } : {}),
+        ...(parent
+          ? hasExplicitDepth
+            ? { parent: parent.name, explicitDepth: true }
+            : { parent: parent.name, on: parent.name }
+          : {}),
         sways: one.sways,
         form: as
       };

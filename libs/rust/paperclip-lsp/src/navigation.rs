@@ -63,8 +63,8 @@ pub fn hover(ws: &mut Workspace, doc_path: &str, pos: Position) -> Option<Hover>
     let col_in_line = full_start.saturating_sub(line_start);
     let before_on_line = &line_str[..col_in_line.min(line_str.len())];
 
-    // 2. Style mixin reference (`extends web.panelSurface`) or local style decl
-    if before_on_line.contains("extends") {
+    // 2. Style mixin reference (`style extends web.panelSurface`) or local style decl
+    if before_on_line.contains("extends") && before_on_line.contains("style") {
         if let Some((owner, st)) = graph.resolve_style_mixin(&norm, &ref_path) {
             return Some(Hover {
                 contents: MarkupContent::markdown(format_style_hover(&full_path, &owner, st)),

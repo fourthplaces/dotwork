@@ -1315,9 +1315,7 @@ impl SessionStore {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|v| !v.is_empty());
-                    // `group_edits`: explicit edit-group members that follow the root in the
-                    // same batch, so one reconcile and one undo cover the whole group.
-                    let (raw_id, element_id, group_edits) = if let Some(bp_id) = backplate_id {
+                    let (raw_id, element_id, backplate_authored_size) = if let Some(bp_id) = backplate_id {
                         // Book-level plane: size only (planes have no `at`), never a hold edit.
                         let stray = ["holdId", "elementId", "scene", "at", "depth", "style"]
                             .into_iter()
@@ -1332,11 +1330,10 @@ impl SessionStore {
                                 .to_string()
                         })?;
                         let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
-                        let stored = brushwork_transforms::StoredGroups::read(&s.workspace);
-                        let (root, siblings) = brushwork_transforms::backplate_resize(
-                            &lowered, &stored, &path, bp_id, size,
+                        let (src, authored_size) = brushwork_transforms::backplate_resize(
+                            &lowered, &path, bp_id, size,
                         )?;
-                        (bp_id, root, siblings)
+                        (bp_id, src, Some(authored_size))
                     } else {
                         let raw_id = params
                             .get("holdId")
@@ -1358,25 +1355,16 @@ impl SessionStore {
                         if is_stable_hold {
                             // Genuine stable `holdId`: resolve strictly via the lowered source map.
                             let lowered = brushwork_transforms::lower_source(&s.workspace, &path)?;
-                            let (scene_idx, element_id) =
+                            let (_scene_idx, element_id) =
                                 resolve_brushwork_hold_element(&lowered, &path, scene_param, raw_id)?;
-                            let stored = brushwork_transforms::StoredGroups::read(&s.workspace);
-                            let group_edits = brushwork_transforms::hold_group_edits(
-                                &lowered,
-                                &stored,
-                                scene_idx,
-                                raw_id,
-                                params.get("at"),
-                                params.get("size").and_then(Value::as_f64),
-                            )?;
-                            (raw_id, element_id, group_edits)
+                            (raw_id, element_id, None)
                         } else {
                             // Legacy `elementId` / `scene/name` paths: unchanged name addressing.
                             let element_id = match scene_param {
                                 Some(scene) if !raw_id.contains('/') => format!("{scene}/{raw_id}"),
                                 _ => raw_id.to_string(),
                             };
-                            (raw_id, element_id, Vec::new())
+                            (raw_id, element_id, None)
                         }
                     };
                     let mut pc_ops = Vec::new();
@@ -1388,7 +1376,7 @@ impl SessionStore {
                             value: json_value_to_pc_expr(at),
                         });
                     }
-                    if let Some(size) = params.get("size").and_then(Value::as_f64) {
+                    if let Some(size) = backplate_authored_size.or_else(|| params.get("size").and_then(Value::as_f64)) {
                         pc_ops.push(paperclip::MutationOp::SetElementArg {
                             element_id: element_id.clone(),
                             arg: "size".to_string(),
@@ -1432,14 +1420,6 @@ impl SessionStore {
                                 .to_string(),
                         );
                     }
-                    pc_ops.extend(group_edits.into_iter().map(|(element_id, arg, v)| {
-                        paperclip::MutationOp::SetElementArg {
-                            element_id,
-                            arg: arg.to_string(),
-                            path: Vec::new(),
-                            value: json_value_to_pc_expr(&v),
-                        }
-                    }));
                     let ops: Vec<StateOp> = pc_ops
                         .into_iter()
                         .map(|op| StateOp::Pc {
@@ -1450,13 +1430,14 @@ impl SessionStore {
                     let label = format!("Transform {raw_id}");
                     let policy = parse_conflict_policy(params);
                     let actor = Actor::from_origin(origin);
+                    let resolved_rev = expected_rev.or(Some(s.rev));
                     drop(guard);
                     let old_tree = self.pc_layer_tree(session_id, Some(&path)).ok();
                     let outcome = self.reconcile_batch_inner(
                         session_id,
                         actor,
                         &label,
-                        expected_rev,
+                        resolved_rev,
                         ops,
                         policy,
                         None,

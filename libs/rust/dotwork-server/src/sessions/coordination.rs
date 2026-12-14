@@ -745,7 +745,13 @@ pub(super) fn finish_reconciled_command(
             );
             Ok((outcome.rev, outcome.snapshot))
         }
-        ReconcileStatus::Deferred { .. } => Ok((outcome.rev, outcome.snapshot)),
+        ReconcileStatus::Deferred {
+            holder,
+            lease_id,
+            ..
+        } => Err(format!(
+            "Deferred: field is currently held by active lease `{lease_id}` ({holder})."
+        )),
         ReconcileStatus::Blocked { conflicts } => Err(format!(
             "Conflict: {}",
             serde_json::to_string(&conflicts).unwrap_or_else(|_| format!("{conflicts:?}"))

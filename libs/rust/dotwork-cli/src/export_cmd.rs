@@ -648,18 +648,20 @@ fn execute_html_web_export(args: &ExportArgs, input: HtmlWebExportInput) -> Resu
     let mut compiled_bundles: Vec<String> = Vec::new();
     let mut bundle_by_mount: BTreeMap<(String, String), String> = BTreeMap::new();
 
-    // 1. Copy dotwork-player.js + sibling player_wasm_bg.wasm (required by portable-gpu `dotwork/skin` shaders!)
+    // 1. Copy dotwork-player.js + sibling WASM binaries (`player_wasm_bg.wasm`, `brushwork_wasm_bg.wasm`)
     write_atomic(&args.to.join("dotwork-player.js"), &player_js)
         .map_err(|e| format!("write dotwork-player.js: {e}"))?;
     written_files.push("dotwork-player.js".to_string());
     if let Some(player_dir) = player_path.parent() {
-        let wasm_src = player_dir.join("player_wasm_bg.wasm");
-        if wasm_src.is_file() {
-            let wasm_bytes = std::fs::read(&wasm_src)
-                .map_err(|e| format!("failed to read {}: {e}", wasm_src.display()))?;
-            write_atomic(&args.to.join("player_wasm_bg.wasm"), &wasm_bytes)
-                .map_err(|e| format!("write player_wasm_bg.wasm: {e}"))?;
-            written_files.push("player_wasm_bg.wasm".to_string());
+        for wasm_file in ["player_wasm_bg.wasm", "brushwork_wasm_bg.wasm"] {
+            let wasm_src = player_dir.join(wasm_file);
+            if wasm_src.is_file() {
+                let wasm_bytes = std::fs::read(&wasm_src)
+                    .map_err(|e| format!("failed to read {}: {e}", wasm_src.display()))?;
+                write_atomic(&args.to.join(wasm_file), &wasm_bytes)
+                    .map_err(|e| format!("write {wasm_file}: {e}"))?;
+                written_files.push(wasm_file.to_string());
+            }
         }
     }
 

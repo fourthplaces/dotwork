@@ -4,7 +4,7 @@
 // 2) Lean shader-only standalone browser embed `dist/dotwork-player-shader.js` (+ `dist/player_wasm_bg.wasm`)
 //    with ZERO Brushwork/particle-shapes/web-frame/legacy-ReaderPlayer bloat.
 // 3) Full multi-engine standalone browser embed `dist/dotwork-player.js` (+ `dist/player_wasm_bg.wasm`).
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -12,6 +12,7 @@ import { build } from 'esbuild';
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..');
 const playerWasmPath = resolve(pkgRoot, '../render-host/wasm/pkg-player/player_wasm_bg.wasm');
+const brushworkWasmPath = resolve(pkgRoot, '../render-host/wasm/pkg-brushwork/brushwork_wasm_bg.wasm');
 
 const shared = {
   bundle: true,
@@ -103,6 +104,9 @@ await build({
 
 mkdirSync(resolve(pkgRoot, 'dist'), { recursive: true });
 copyFileSync(playerWasmPath, resolve(pkgRoot, 'dist/player_wasm_bg.wasm'));
+if (existsSync(brushworkWasmPath)) {
+  copyFileSync(brushworkWasmPath, resolve(pkgRoot, 'dist/brushwork_wasm_bg.wasm'));
+}
 
 // 4) Self-contained ESM package (`dist/standalone/`) bundling internal workspace deps
 //    (`@dotwork/particle-host`, `@dotwork/render-host`, `@dotwork/code-runtime`) with ONLY
@@ -129,6 +133,9 @@ await build({
   logLevel: 'info',
 });
 copyFileSync(playerWasmPath, resolve(standaloneDir, 'player_wasm_bg.wasm'));
+if (existsSync(brushworkWasmPath)) {
+  copyFileSync(brushworkWasmPath, resolve(standaloneDir, 'brushwork_wasm_bg.wasm'));
+}
 writeFileSync(
   resolve(standaloneDir, 'index.d.ts'),
   `export type DotworkSource = string | URL | ArrayBuffer | Uint8Array;

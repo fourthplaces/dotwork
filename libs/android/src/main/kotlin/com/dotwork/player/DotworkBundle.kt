@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipInputStream
@@ -64,12 +65,17 @@ class DotworkBundle private constructor(
     val brushworkBookJson: ByteArray?,
     val portableGpuSpec: DotworkPortableGpuSpec?,
     private val entries: Map<String, ByteArray>,
+    private val assetChunks: Map<String, String>,
 ) {
     val allAssetKeys: List<String>
-        get() = entries.keys.sorted()
+        get() = (entries.keys + assetChunks.keys).distinct().sorted()
 
-    fun assetData(key: String): ByteArray? =
-        entries[key] ?: entries["assets/$key"]
+    fun assetData(key: String): ByteArray? {
+        entries[key]?.let { return it }
+        entries["assets/$key"]?.let { return it }
+        val chunk = assetChunks[key] ?: return null
+        return entries[chunk] ?: entries["assets/$chunk"]
+    }
 
     companion object {
         private const val MAX_ENTRY_BYTES = 64 * 1024 * 1024
@@ -127,6 +133,19 @@ class DotworkBundle private constructor(
                 null
             }
 
+            val assetChunks = HashMap<String, String>()
+            val bakedAssets = root.optJSONObject("baked")?.optJSONObject("assets")
+            if (bakedAssets != null) {
+                val keys = bakedAssets.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val chunk = bakedAssets.optJSONObject(key)?.optString("chunk", "") ?: ""
+                    if (chunk.isNotEmpty()) {
+                        assetChunks[key] = chunk
+                    }
+                }
+            }
+
             val title = root.optString("title", "").ifEmpty { root.optString("id", "Dotwork") }
             return DotworkBundle(
                 kind = kind,
@@ -135,6 +154,7 @@ class DotworkBundle private constructor(
                 brushworkBookJson = bookBytes,
                 portableGpuSpec = portableSpec,
                 entries = entries,
+                assetChunks = assetChunks,
             )
         }
 
@@ -147,16 +167,32 @@ class DotworkBundle private constructor(
 
         private fun readZipEntries(bytes: ByteArray, out: MutableMap<String, ByteArray>) {
             var totalBytes = 0L
+            val chunkBuf = ByteArray(16 * 1024)
             ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
                 while (true) {
                     val entry = zis.nextEntry ?: break
                     val name = entry.name
-                    if (!entry.isDirectory && isSafePath(name)) {
-                        val data = zis.readBytes()
-                        if (data.size <= MAX_ENTRY_BYTES && totalBytes + data.size <= MAX_TOTAL_BYTES) {
-                            totalBytes += data.size
-                            out[name] = data
+                    if (!entry.isDirectory) {
+                        if (!isSafePath(name)) {
+                            throw IllegalArgumentException("Unsafe ZIP entry path: $name")
                         }
+                        val baos = ByteArrayOutputStream()
+                        var entryBytes = 0L
+                        while (true) {
+                            val read = zis.read(chunkBuf)
+                            if (read < 0) break
+                            entryBytes += read
+                            if (entryBytes > MAX_ENTRY_BYTES) {
+                                throw IllegalArgumentException("ZIP entry $name exceeds maximum allowed size ($MAX_ENTRY_BYTES bytes).")
+                            }
+                            if (totalBytes + entryBytes > MAX_TOTAL_BYTES) {
+                                throw IllegalArgumentException("ZIP archive exceeds maximum total uncompressed size ($MAX_TOTAL_BYTES bytes).")
+                            }
+                            baos.write(chunkBuf, 0, read)
+                        }
+                        val data = baos.toByteArray()
+                        totalBytes += data.size
+                        out[name] = data
                     }
                     zis.closeEntry()
                 }

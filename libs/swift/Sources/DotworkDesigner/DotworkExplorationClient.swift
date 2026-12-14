@@ -203,10 +203,37 @@ public struct ExplorationSlotProgress: Codable, Equatable, Sendable {
     public var fraction: Double?
 }
 
+public struct NormalizedRegion: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
 public struct ExplorationSelectionRef: Codable, Equatable, Sendable {
     public var nodeId: String?
     public var layerId: String?
+    public var region: NormalizedRegion?
     public var label: String?
+
+    public init(
+        nodeId: String? = nil,
+        layerId: String? = nil,
+        region: NormalizedRegion? = nil,
+        label: String? = nil
+    ) {
+        self.nodeId = nodeId
+        self.layerId = layerId
+        self.region = region
+        self.label = label
+    }
 }
 
 public struct ExplorationStartAck: Codable, Equatable, Sendable {

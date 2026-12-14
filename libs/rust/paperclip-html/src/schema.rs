@@ -47,6 +47,11 @@ pub fn html_target_schema() -> TargetSchema {
             "key".to_string(),
             "$$scopeClassName".to_string(),
         ],
+        instance_args: vec![
+            "className".to_string(),
+            "style".to_string(),
+            "as".to_string(),
+        ],
         allow_arbitrary_global_style_targets: true,
         motion: Some(MotionSchema {
             drivers: vec!["time".to_string(), "scroll".to_string(), "view".to_string()],

@@ -5,6 +5,7 @@ import {
 } from '@dotwork/code-runtime';
 import type { HtmlCssOutput } from '@dotwork/html-host';
 import type {
+  BookDocument,
   EngineAiFixError,
   PersistedBoardSnapshot,
   RenderEngineRegistry,
@@ -690,6 +691,34 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
               })
               .catch(() => {});
           }
+        } else if (
+          activeEntryPath &&
+          payload.streaming !== true &&
+          activeProj.engine === 'particle'
+        ) {
+          const reqGen = ++htmlPatchGen;
+          const expectedProjId = activeProj.id;
+          void sessionClient
+            .compilePcFile(activeEntryPath)
+            .then((compiled) => {
+              const book = compiled?.payload as BookDocument | null | undefined;
+              const st = deps.getState();
+              if (
+                !disposed &&
+                reqGen === htmlPatchGen &&
+                st.workspace.openProjectId === expectedProjId &&
+                book &&
+                Array.isArray(book.scenes)
+              ) {
+                deps.dispatch({
+                  type: 'catalog/bookLoaded',
+                  projectId: expectedProjId,
+                  book,
+                  sceneIndex: Math.max(0, Math.min(st.stage.sceneIndex, book.scenes.length - 1)),
+                });
+              }
+            })
+            .catch(() => {});
         } else if (
           host &&
           activeEntryPath &&

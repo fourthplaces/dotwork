@@ -238,6 +238,7 @@ function frameOf(said = {}) {
     set = said.set || TURNS_NOTHING,
     deep = said.deep ?? 1;
   return {
+    ...(said.entityName ? { entityName: said.entityName } : {}),
     ...{ x: at[0], y: at[1], z: at[2] || 0, size: said.size ?? 1, set, deep },
     ...{ motions: said.motions || [], sways: said.sways || [], nearer: said.nearer || 0 },
     lay: set.map((v, k) => (k > 5 ? v * deep : v))

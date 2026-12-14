@@ -276,7 +276,7 @@ fn make_store(
     )
     .expect("write project.json");
 
-    let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(designer, AutoVisionProvider::disabled(), false);
     let (ws_id, _, _) = store
         .open_session(OpenSessionInput {
             source_path: Some(tmp.path().to_path_buf()),

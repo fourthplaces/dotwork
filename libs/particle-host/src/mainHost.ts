@@ -102,387 +102,25 @@ export type MainStageHostOptions = {
   shouldMeasureLiveRects?: () => boolean;
 };
 
-function hexToRgbUnit(hex: string): [number, number, number] | null {
-  const s = hex.trim().replace(/^#/, '');
-  if (s.length === 3) {
-    return [
-      parseInt(s[0]! + s[0]!, 16) / 255,
-      parseInt(s[1]! + s[1]!, 16) / 255,
-      parseInt(s[2]! + s[2]!, 16) / 255,
-    ];
-  }
-  if (s.length === 6 || s.length === 8) {
-    const r = parseInt(s.slice(0, 2), 16);
-    const g = parseInt(s.slice(2, 4), 16);
-    const b = parseInt(s.slice(4, 6), 16);
-    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
-    return [r / 255, g / 255, b / 255];
-  }
-  return null;
-}
-
-interface StyleDelta {
-  look?: string;
-  knobs?: Partial<RenderStyle['knobs']>;
-  overrides?: Record<string, unknown>;
-}
-
-interface ParticleSavedVariant {
-  id: string;
-  label: string;
-  sceneIndex: number;
-  style: RenderStyle;
-  delta: StyleDelta;
-}
-
-interface ParticleEphemeralCandidate {
-  id: string;
-  label: string;
-  exploredOutsideSweet: boolean;
-  values: Record<string, InspectorControlValue>;
-  patches: VariantPatchItem[];
-}
-
-interface SurfaceCheckpoint {
-  style: RenderStyle;
-  baseStyle: RenderStyle;
-  sceneIndex: number;
-  activeVariantIds: string[];
-  savedVariants: ParticleSavedVariant[];
-  comboOverrides: Record<string, StyleDelta>;
-}
-
-interface ParticleSurfaceSlot {
-  id: SurfaceId;
-  title: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  sceneIndex: number;
-  style: RenderStyle;
-  baseStyle: RenderStyle;
-  activeVariantId: string | null;
-  activeVariantIds: string[];
-  canvas: HTMLCanvasElement | null;
-  painter: ReturnType<typeof strokePainter> | null;
-  show: ShowHandle | null;
-  undoStack: SurfaceCheckpoint[];
-  redoStack: SurfaceCheckpoint[];
-}
-
-function canonicalComboKey(ids: string[]): string {
-  return [...new Set(ids)].sort().join('+');
-}
-
-function computeStyleDelta(base: RenderStyle, next: RenderStyle): StyleDelta {
-  const delta: StyleDelta = {};
-  if (next.look !== base.look) {
-    delta.look = next.look;
-  }
-  const baseKnobs = base.knobs ?? DEFAULT_STYLE_KNOBS;
-  const nextKnobs = next.knobs ?? DEFAULT_STYLE_KNOBS;
-  for (const key of ['fat', 'vivid'] as const) {
-    if (nextKnobs[key] !== baseKnobs[key]) {
-      delta.knobs = delta.knobs ?? {};
-      delta.knobs[key] = nextKnobs[key];
-    }
-  }
-  const baseOv = base.overrides ?? {};
-  const nextOv = next.overrides ?? {};
-  for (const [k, v] of Object.entries(nextOv)) {
-    if (JSON.stringify(baseOv[k]) !== JSON.stringify(v)) {
-      delta.overrides = delta.overrides ?? {};
-      delta.overrides[k] = cloneJson(v);
-    }
-  }
-  return delta;
-}
-
-function mergeStyleDelta(target: StyleDelta, patch: StyleDelta): StyleDelta {
-  const out: StyleDelta = cloneJson(target);
-  if (patch.look !== undefined) out.look = patch.look;
-  if (patch.knobs) {
-    out.knobs = { ...(out.knobs ?? {}), ...patch.knobs };
-  }
-  if (patch.overrides) {
-    out.overrides = { ...(out.overrides ?? {}), ...cloneJson(patch.overrides) };
-  }
-  return out;
-}
-
-function applyStyleDelta(base: RenderStyle, delta: StyleDelta): RenderStyle {
-  const out: RenderStyle = cloneJson(base);
-  if (delta.look !== undefined) out.look = delta.look;
-  if (delta.knobs) {
-    out.knobs = { ...out.knobs, ...delta.knobs };
-  }
-  if (delta.overrides && Object.keys(delta.overrides).length > 0) {
-    out.overrides = { ...(out.overrides ?? {}), ...cloneJson(delta.overrides) };
-  }
-  return out;
-}
-
-function countStyleDeltaKeys(delta: StyleDelta): number {
-  let count = 0;
-  if (delta.look !== undefined) count += 1;
-  if (delta.knobs) count += Object.keys(delta.knobs).length;
-  if (delta.overrides) count += Object.keys(delta.overrides).length;
-  return count;
-}
-
-function cloneJson<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
-}
-
-function prettyName(id: string): string {
-  return String(id || '')
-    .replace(/^sk_/, '')
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function formatPatchVal(v: InspectorControlValue): string {
-  if (typeof v === 'number') {
-    return Math.abs(v) >= 10
-      ? String(Math.round(v * 10) / 10)
-      : String(Math.round(v * 100) / 100);
-  }
-  if (typeof v === 'boolean') return v ? 'On' : 'Off';
-  return String(v);
-}
-
-function primaryColorOf(
-  entityId: string,
-  hold: BookHold,
-  book: BookDocument,
-  paintingNamed: PaintingResolver,
-): string {
-  const ent = (book.entities?.[entityId] ?? {}) as Record<string, unknown>;
-  if (Array.isArray(hold.palette) && hold.palette.length > 0) {
-    return String(hold.palette[Math.floor(hold.palette.length * 0.65)]);
-  }
-  if (Array.isArray(ent.palette) && ent.palette.length > 0) {
-    return String(ent.palette[Math.floor(ent.palette.length * 0.65)]);
-  }
-  const forms = (ent.forms ?? {}) as Record<string, Record<string, unknown>>;
-  const form = typeof hold.as === 'string' ? forms[hold.as] : forms.main ?? Object.values(forms)[0];
-  if (form) {
-    if (Array.isArray(form.palette) && form.palette.length > 0) {
-      return String(form.palette[Math.floor(form.palette.length * 0.65)]);
-    }
-    const thread = form.thread as { palette?: string[] } | undefined;
-    if (thread?.palette?.length) {
-      return String(thread.palette[Math.floor(thread.palette.length * 0.65)]);
-    }
-    const pObj = form.painting as { colours?: string[]; palette?: string[] } | string | undefined;
-    if (typeof pObj === 'string') {
-      const resolved = paintingNamed(pObj) as { palette?: string[] } | null;
-      if (resolved?.palette?.length) {
-        return String(resolved.palette[Math.floor(resolved.palette.length * 0.65)]);
-      }
-    } else if (pObj && Array.isArray(pObj.colours) && pObj.colours.length > 0) {
-      return String(pObj.colours[Math.floor(pObj.colours.length * 0.65)]);
-    } else if (pObj && Array.isArray(pObj.palette) && pObj.palette.length > 0) {
-      return String(pObj.palette[Math.floor(pObj.palette.length * 0.65)]);
-    }
-  }
-  return '#e8c47a';
-}
-
-function extractEntitiesForScene(
-  book: BookDocument,
-  sceneIndex: number,
-  paintingNamed: PaintingResolver,
-): { entities: RenderedEntity[]; rects: Record<string, Box>; palette: Swatch[] } {
-  const sc = book.scenes?.[Math.max(0, Math.min(sceneIndex, (book.scenes?.length || 1) - 1))];
-  if (!sc?.holds) {
-    return {
-      entities: [],
-      rects: {},
-      palette: DEFAULT_PALETTE.map((c) => ({ hex: c.hex, name: c.name, entities: [] })),
-    };
-  }
-
-  type RawNode = { id: string; parentId: string | null; entity: RenderedEntity };
-  const raw: RawNode[] = [];
-
-  const collectHolds = (
-    holdsMap: Record<string, BookHold>,
-    treeParentId: string | null,
-    parentAt: [number, number],
-    parentSize: number,
-  ) => {
-    for (const [id, hold] of Object.entries(holdsMap)) {
-      if (!hold || typeof hold !== 'object') continue;
-      const entityKey = typeof hold.of === 'string' ? hold.of : id;
-      const ent = (book.entities?.[entityKey] ?? {}) as Record<string, unknown>;
-      const forms = (ent.forms ?? {}) as Record<string, Record<string, unknown>>;
-      const form = typeof hold.as === 'string' ? forms[hold.as] : forms.main ?? Object.values(forms)[0];
-      const localAt: [number, number] =
-        Array.isArray(hold.at) && hold.at.length >= 2
-          ? [Number(hold.at[0]) || 0, Number(hold.at[1]) || 0]
-          : [0, 0];
-      const localSize = typeof hold.size === 'number' && Number.isFinite(hold.size) ? hold.size : 1.0;
-      const worldAt: [number, number] = treeParentId
-        ? [parentAt[0] + localAt[0] * parentSize, parentAt[1] + localAt[1] * parentSize]
-        : localAt;
-      const worldSize = treeParentId ? localSize * parentSize : localSize;
-      const isBackdrop = /sky|backdrop|background|night/i.test(id);
-      const normRect = computeEntityNormRect(id, { ...hold, at: worldAt, size: worldSize });
-      const body = form?.body as { shape?: string } | undefined;
-      const parentId = treeParentId ?? (typeof hold.on === 'string' ? hold.on : null);
-      const isPrimitive = Boolean(
-        form?.thread ||
-          (form?.painting && typeof form.painting === 'object') ||
-          body?.shape === 'ball' ||
-          /ripple|orb|sphere|thread/i.test(id),
-      );
-
-      raw.push({
-        id,
-        parentId,
-        entity: {
-          id,
-          name: typeof ent.label === 'string' && ent.label.trim() ? ent.label.trim() : prettyName(id),
-          color: primaryColorOf(entityKey, hold, book, paintingNamed),
-          dots: typeof hold.dots === 'number' ? hold.dots : typeof ent.dots === 'number' ? ent.dots : 0,
-          indent: 0,
-          parentId,
-          hasChildren: false,
-          bodyShape: body?.shape ?? null,
-          at: worldAt,
-          size: worldSize,
-          isBackdrop,
-          renderMode: isPrimitive ? 'primitive' : 'particles',
-          role: typeof ent.role === 'string' ? ent.role : undefined,
-          depth: typeof hold.depth === 'number' ? hold.depth : 0,
-          normRect,
-        },
-      });
-
-      if (hold.children && typeof hold.children === 'object' && !Array.isArray(hold.children)) {
-        collectHolds(hold.children, id, worldAt, worldSize);
-      }
-    }
-  };
-
-  collectHolds(sc.holds, null, [0, 0], 1);
-
-  const byId = new Map(raw.map((r) => [r.id, r]));
-  const childrenByParent = new Map<string, RawNode[]>();
-  const roots: RawNode[] = [];
-  for (const r of raw) {
-    if (r.parentId && r.parentId !== r.id && byId.has(r.parentId)) {
-      const list = childrenByParent.get(r.parentId) ?? [];
-      list.push(r);
-      childrenByParent.set(r.parentId, list);
-    } else {
-      roots.push(r);
-    }
-  }
-
-  const entities: RenderedEntity[] = [];
-  const visited = new Set<string>();
-  const visit = (node: RawNode, depth: number) => {
-    if (visited.has(node.id)) return;
-    visited.add(node.id);
-    const kids = childrenByParent.get(node.id) ?? [];
-    entities.push({
-      ...node.entity,
-      indent: depth,
-      parentId: depth > 0 ? node.parentId : null,
-      hasChildren: kids.length > 0,
-    });
-    for (const child of kids) visit(child, depth + 1);
-  };
-  for (const r of roots) visit(r, 0);
-  for (const r of raw) visit(r, 0);
-
-  const backplateEntities: RenderedEntity[] = [];
-  if (Array.isArray(book.backplates)) {
-    const sortedBp = [...book.backplates].sort((a, b) => (b.depth ?? 0) - (a.depth ?? 0));
-    for (const bp of sortedBp) {
-      if (!bp || !bp.id || bp.visible === false || visited.has(bp.id)) continue;
-      visited.add(bp.id);
-      const b = Array.isArray(bp.bbox) && bp.bbox.length >= 4 ? bp.bbox : [0.02, 0.02, 0.98, 0.98];
-      const normRect: Box = {
-        x: Math.max(0.01, Math.min(0.95, b[0])),
-        y: Math.max(0.01, Math.min(0.95, b[1])),
-        width: Math.max(0.04, Math.min(0.98, b[2] - b[0])),
-        height: Math.max(0.04, Math.min(0.98, b[3] - b[1])),
-      };
-      backplateEntities.push({
-        id: bp.id,
-        name: bp.label || prettyName(bp.id),
-        color: bp.color || '#8ec5e8',
-        dots: 0,
-        indent: 0,
-        parentId: null,
-        hasChildren: false,
-        bodyShape: null,
-        at: [0, 0],
-        size: bp.size || 1.12,
-        isBackdrop: bp.role === 'sky' || bp.role === 'background' || /sky|backdrop|background/i.test(bp.id),
-        renderMode: 'plane',
-        role: bp.role || 'sky',
-        depth: typeof bp.depth === 'number' ? bp.depth : 0.4,
-        normRect,
-      });
-    }
-  }
-  const allEntities = [...backplateEntities, ...entities];
-  const rects: Record<string, Box> = {};
-  for (const e of allEntities) rects[e.id] = e.normRect;
-  const palette: Swatch[] = DEFAULT_PALETTE.map((c) => ({
-    hex: c.hex,
-    name: c.name,
-    entities: allEntities.filter((e) => e.color.toLowerCase() === c.hex.toLowerCase()).map((e) => e.id),
-  }));
-  return { entities: allEntities, rects, palette };
-}
-
-function applyStyleValuesMap(
-  baseStyle: RenderStyle,
-  values: Record<string, InspectorControlValue>,
-  book: BookDocument,
-  sceneIndex: number,
-  subset?: string[],
-): RenderStyle {
-  const allow = subset && subset.length > 0 ? new Set(subset) : null;
-  let next: RenderStyle = {
-    look: baseStyle.look,
-    knobs: { ...baseStyle.knobs },
-    overrides: baseStyle.overrides ? cloneJson(baseStyle.overrides) : {},
-  };
-  for (const [controlId, val] of Object.entries(values)) {
-    if (allow && !allow.has(controlId)) continue;
-    const patch = particleInspectorAdapter.translateChange(book, sceneIndex, next, null, controlId, val);
-    if (!patch || patch.kind !== 'style') continue;
-    if (patch.look) next.look = patch.look;
-    if (patch.resetOverrides) next.overrides = {};
-    if (patch.overrides) {
-      next.overrides = { ...(next.overrides ?? {}), ...patch.overrides };
-    }
-  }
-  return next;
-}
-
-function entitiesToLayerNodes(entities: RenderedEntity[]): LayerNode[] {
-  return entities.map((e) => ({
-    id: e.id,
-    parentId: e.parentId ?? null,
-    name: e.name,
-    kind: e.renderMode === 'plane' ? 'plane' : 'entity',
-    badge: e.renderMode === 'plane' ? 'Plane' : e.dots > 0 ? `${Math.round(e.dots / 100) / 10}k` : null,
-    color: e.color,
-    indent: e.indent,
-    hasChildren: e.hasChildren,
-    toggleable: true,
-    focusable: true,
-    normRect: e.normRect,
-  }));
-}
+import {
+  applyStyleDelta,
+  applyStyleValuesMap,
+  canonicalComboKey,
+  cloneJson,
+  computeStyleDelta,
+  countStyleDeltaKeys,
+  entitiesToLayerNodes,
+  extractEntitiesForScene,
+  formatPatchVal,
+  hexToRgbUnit,
+  mergeStyleDelta,
+  prettyName,
+  type ParticleEphemeralCandidate,
+  type ParticleSavedVariant,
+  type ParticleSurfaceSlot,
+  type StyleDelta,
+  type SurfaceCheckpoint,
+} from "./hostHelpers.ts";
 
 export function createMainStageHost(
   fallbackCanvas: HTMLCanvasElement,
@@ -720,20 +358,85 @@ export function createMainStageHost(
     for (const k of Object.keys(defaults)) targetShow.set(k, defaults[k]);
   }
 
+  type PreviewHoldPatch = { x?: number; y?: number; size?: number; depth?: number };
+  const previewHoldTransforms = new Map<string, PreviewHoldPatch>();
+  const previewBackplateSizes = new Map<string, number>();
+  type SavedFrame = { x: number; y: number; z: number; size: number };
+  type LiveHoldingRef = {
+    id: number;
+    entity: string;
+    frame?: { x: number; y: number; z: number; size: number; held?: Array<{ x: number; y: number; z: number; size: number; entityName?: string }> };
+    made?: { sum?: string; targetFrames?: Array<{ x: number; y: number; z: number; entityName?: string; offset?: [number, number, number] }> };
+  };
+  const baselineHoldFrames = new Map<object, SavedFrame>();
+  const baselineThreadFrames = new Map<object, { x: number; y: number; z: number }>();
+
+  function clearLivePreviewState() {
+    previewHoldTransforms.clear();
+    previewBackplateSizes.clear();
+    baselineHoldFrames.clear();
+    baselineThreadFrames.clear();
+  }
+
   function applyHighlightToSurface(slot: ParticleSurfaceSlot) {
     if (!slot.painter) return;
     const activeBackplates: BookBackplate[] = Array.isArray(book?.backplates) ? book!.backplates! : [];
     const isActive = slot.id === activeSurfaceId;
     const hasHighlight = isActive && Boolean(highlightIds && highlightIds.length > 0);
     const hlSet = hasHighlight ? new Set(highlightIds!) : null;
+    const hasBpSizePreview = isActive && previewBackplateSizes.size > 0;
 
     if (typeof slot.painter.setBackplateState === 'function') {
-      if (!hlSet || activeBackplates.length === 0) {
+      if ((!hlSet && !hasBpSizePreview) || activeBackplates.length === 0) {
         slot.painter.setBackplateState(null);
       } else {
-        const bpState: Record<string, { dim: number }> = {};
+        // Cascade highlight and live size preview to nested child Backplates via their `parent` chain.
+        const parentById = new Map<string, string>();
+        const bpById = new Map<string, BookBackplate>();
         for (const bp of activeBackplates) {
-          bpState[bp.id] = { dim: hlSet.has(bp.id) ? 1 : 0.18 };
+          bpById.set(bp.id, bp);
+          const parentId = (bp as BookBackplate & { parent?: string }).parent;
+          if (typeof parentId === 'string' && parentId.length > 0) {
+            parentById.set(bp.id, parentId);
+          }
+        }
+        const isHighlightedBackplate = (bpId: string): boolean => {
+          if (!hlSet) return true;
+          let cur: string | undefined = bpId;
+          const seen = new Set<string>();
+          while (cur && !seen.has(cur)) {
+            if (hlSet.has(cur)) return true;
+            seen.add(cur);
+            cur = parentById.get(cur);
+          }
+          return false;
+        };
+        const previewedBackplateSize = (bp: BookBackplate): number | undefined => {
+          const direct = previewBackplateSizes.get(bp.id);
+          if (direct !== undefined) return direct;
+          let cur = parentById.get(bp.id);
+          const seen = new Set<string>([bp.id]);
+          let factor = 1;
+          let changed = false;
+          while (cur && !seen.has(cur)) {
+            seen.add(cur);
+            const pPreview = previewBackplateSizes.get(cur);
+            const pBase = bpById.get(cur)?.size;
+            if (pPreview !== undefined && typeof pBase === 'number' && pBase > 0) {
+              factor *= pPreview / pBase;
+              changed = true;
+            }
+            cur = parentById.get(cur);
+          }
+          return changed && typeof bp.size === 'number' && bp.size > 0 ? bp.size * factor : undefined;
+        };
+        const bpState: Record<string, { dim?: number; size?: number }> = {};
+        for (const bp of activeBackplates) {
+          const entry: { dim?: number; size?: number } = {};
+          if (hlSet) entry.dim = isHighlightedBackplate(bp.id) ? 1 : 0.18;
+          const sz = hasBpSizePreview ? previewedBackplateSize(bp) : undefined;
+          if (sz !== undefined) entry.size = sz;
+          bpState[bp.id] = entry;
         }
         slot.painter.setBackplateState(bpState);
       }
@@ -1628,6 +1331,7 @@ export function createMainStageHost(
       }
       compiled = built;
       lastCompileSig = nextCompileSig;
+      clearLivePreviewState();
 
       const resolvedInitialStyle: RenderStyle = nextStyle
         ? cloneJson(nextStyle)
@@ -2131,6 +1835,232 @@ export function createMainStageHost(
       applyStyleToSurface(slot);
       paintSurface(slot);
       emitActiveState();
+    },
+    previewControl(controlId, value, targetEntityId) {
+      const slot = getActiveSurface();
+      if (!slot || !book) return false;
+      if (controlId.startsWith('style.')) {
+        slot.style = applyStyleValuesMap(slot.style, { [controlId]: value }, book, slot.sceneIndex);
+        applyStyleToSurface(slot);
+        paintSurface(slot);
+        return true;
+      }
+      if (
+        !targetEntityId ||
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        (controlId !== 'entity.x' &&
+          controlId !== 'entity.y' &&
+          controlId !== 'entity.size' &&
+          controlId !== 'entity.depth')
+      ) {
+        return false;
+      }
+      // 1. Book-level Backplate live resize (0ms uniform update, cascades via `parent` chain)
+      const bps = Array.isArray(book.backplates) ? book.backplates : [];
+      if (bps.some((bp) => bp?.id === targetEntityId)) {
+        if (controlId !== 'entity.size' || value <= 0) return false;
+        previewBackplateSizes.set(targetEntityId, value);
+        applyHighlightToSurface(slot);
+        paintSurface(slot);
+        return true;
+      }
+      // 2. Scene hold live transform (0ms holding.frame + descendants + live Thread anchors + picture.touch())
+      if (!compiled || compiled.count <= 0) return false;
+      const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
+      const pic = compiled.picture(clampedIdx) as unknown as {
+        touch?: () => void;
+        made?: { top?: { holdings?: () => LiveHoldingRef[] } };
+      };
+      const holdings = pic?.made?.top?.holdings?.();
+      if (!holdings || holdings.length === 0) return false;
+
+      const sc = book.scenes?.[clampedIdx];
+      const sceneWide = ((typeof (sc as { wide?: number } | undefined)?.wide === 'number'
+        ? (sc as { wide?: number }).wide!
+        : 1) || 1) * 2.4;
+
+      const patch: PreviewHoldPatch = { ...(previewHoldTransforms.get(targetEntityId) ?? {}) };
+      if (controlId === 'entity.x') patch.x = value;
+      else if (controlId === 'entity.y') patch.y = value;
+      else if (controlId === 'entity.size' && value > 0) patch.size = value;
+      else if (controlId === 'entity.depth') patch.depth = value;
+      else return false;
+      previewHoldTransforms.set(targetEntityId, patch);
+
+      // Snapshot baseline frames for all holdings and Thread targetFrames once per compiled scene.
+      for (const h of holdings) {
+        if (h.frame && !baselineHoldFrames.has(h.frame)) {
+          baselineHoldFrames.set(h.frame, {
+            x: h.frame.x,
+            y: h.frame.y,
+            z: h.frame.z,
+            size: h.frame.size,
+          });
+        }
+        if (h.frame?.held) {
+          for (const anc of h.frame.held) {
+            if (!baselineHoldFrames.has(anc)) {
+              baselineHoldFrames.set(anc, { x: anc.x, y: anc.y, z: anc.z, size: anc.size });
+            }
+          }
+        }
+        if (h.made?.sum === 'thread' && Array.isArray(h.made.targetFrames)) {
+          for (const tf of h.made.targetFrames) {
+            if (!baselineThreadFrames.has(tf)) {
+              baselineThreadFrames.set(tf, { x: tf.x, y: tf.y, z: tf.z });
+            }
+          }
+        }
+      }
+
+      // Build parent -> child hold map for the active scene so dragging a parent moves its nested subtree.
+      const parentOf = new Map<string, string>();
+      const explicitDepthSet = new Set<string>();
+      const walkHolds = (holds: Record<string, BookHold> | undefined, parentId: string | null) => {
+        if (!holds) return;
+        for (const [id, h] of Object.entries(holds)) {
+          if (parentId) parentOf.set(id, parentId);
+          if (h && typeof h.depth === 'number' && Number.isFinite(h.depth)) {
+            explicitDepthSet.add(id);
+          }
+          if (h?.children && typeof h.children === 'object' && !Array.isArray(h.children)) {
+            walkHolds(h.children, id);
+          }
+        }
+      };
+      walkHolds(sc?.holds, null);
+
+      // Compute effective world frame for every entity from baseline + active preview overrides.
+      const baseByEntity = new Map<string, SavedFrame>();
+      for (const h of holdings) {
+        if (h.frame && !baseByEntity.has(h.entity)) {
+          baseByEntity.set(h.entity, baselineHoldFrames.get(h.frame)!);
+        }
+      }
+      const resolvedByEntity = new Map<string, SavedFrame>();
+      const resolveEntityFrame = (eid: string): SavedFrame | null => {
+        const cached = resolvedByEntity.get(eid);
+        if (cached) return cached;
+        const base = baseByEntity.get(eid);
+        if (!base) return null;
+        let x = base.x;
+        let y = base.y;
+        let z = base.z;
+        let size = base.size;
+        const pid = parentOf.get(eid);
+        if (pid) {
+          const pBase = baseByEntity.get(pid);
+          const pNow = resolveEntityFrame(pid);
+          if (pBase && pNow && pBase.size > 0) {
+            const k = pNow.size / pBase.size;
+            x = pNow.x + (base.x - pBase.x) * k;
+            y = pNow.y + (base.y - pBase.y) * k;
+            size = base.size * k;
+            if (!explicitDepthSet.has(eid)) {
+              z = pNow.z + (base.z - pBase.z) * k;
+            }
+          }
+        }
+        const ov = previewHoldTransforms.get(eid);
+        if (ov) {
+          if (ov.x !== undefined) x = ov.x * sceneWide;
+          if (ov.y !== undefined) y = ov.y * sceneWide;
+          if (ov.size !== undefined) size = ov.size;
+          if (ov.depth !== undefined) z = ov.depth * sceneWide;
+        }
+        const out = { x, y, z, size };
+        resolvedByEntity.set(eid, out);
+        return out;
+      };
+
+      for (const h of holdings) {
+        if (h.frame) {
+          const next = resolveEntityFrame(h.entity);
+          if (next) {
+            h.frame.x = next.x;
+            h.frame.y = next.y;
+            h.frame.z = next.z;
+            h.frame.size = next.size;
+          }
+          if (h.frame.held) {
+            for (const anc of h.frame.held) {
+              if (!anc.entityName) continue;
+              const ancNext = resolveEntityFrame(anc.entityName);
+              if (ancNext) {
+                anc.x = ancNext.x;
+                anc.y = ancNext.y;
+                anc.z = ancNext.z;
+                anc.size = ancNext.size;
+              }
+            }
+          }
+        }
+        if (h.made?.sum === 'thread' && Array.isArray(h.made.targetFrames)) {
+          for (const tf of h.made.targetFrames) {
+            if (!tf.entityName) continue;
+            const next = resolveEntityFrame(tf.entityName);
+            const off = tf.offset ?? [0, 0, 0];
+            if (next) {
+              tf.x = next.x + off[0];
+              tf.y = next.y + off[1];
+              tf.z = next.z + off[2];
+            }
+          }
+        }
+      }
+
+      pic.touch?.();
+      paintSurface(slot);
+      const { entities } = extractEntitiesForScene(book, clampedIdx, paintingNamed);
+      const rects = measureCompiledRects(compiled, clampedIdx, entities, slot.width, slot.height);
+      emit({ kind: 'rectsUpdated', rects });
+      return true;
+    },
+    clearPreviewControl(controlId, targetEntityId) {
+      const slot = getActiveSurface();
+      if (targetEntityId) {
+        if (!controlId || controlId === 'entity.size') previewBackplateSizes.delete(targetEntityId);
+        if (!controlId) {
+          previewHoldTransforms.delete(targetEntityId);
+        } else {
+          const cur = previewHoldTransforms.get(targetEntityId);
+          if (cur) {
+            if (controlId === 'entity.x') delete cur.x;
+            else if (controlId === 'entity.y') delete cur.y;
+            else if (controlId === 'entity.size') delete cur.size;
+            else if (controlId === 'entity.depth') delete cur.depth;
+            if (Object.keys(cur).length === 0) previewHoldTransforms.delete(targetEntityId);
+          }
+        }
+      } else {
+        previewHoldTransforms.clear();
+        previewBackplateSizes.clear();
+      }
+      if (previewHoldTransforms.size === 0) {
+        for (const [frameObj, saved] of baselineHoldFrames.entries()) {
+          const f = frameObj as SavedFrame;
+          f.x = saved.x;
+          f.y = saved.y;
+          f.z = saved.z;
+          f.size = saved.size;
+        }
+        for (const [tfObj, saved] of baselineThreadFrames.entries()) {
+          const tf = tfObj as { x: number; y: number; z: number };
+          tf.x = saved.x;
+          tf.y = saved.y;
+          tf.z = saved.z;
+        }
+      }
+      if (slot) {
+        applyHighlightToSurface(slot);
+        if (compiled && compiled.count > 0) {
+          const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
+          const pic = compiled.picture(clampedIdx) as unknown as { touch?: () => void };
+          pic?.touch?.();
+        }
+        paintSurface(slot);
+      }
     },
     setParam(paramId, value) {
       const cid = paramId.startsWith('style.') ? paramId : `style.${paramId}`;

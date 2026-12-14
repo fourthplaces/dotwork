@@ -31,6 +31,8 @@ export {
   type PortableGpuInstanceAttr,
   type PortableGpuInstanceFormat,
   type PortableGpuLoadOp,
+  type PortableGpuPassDrawSlice,
   type PortableGpuPassSpec,
   type PortableGpuStaticTextureSpec,
 } from './portableGpu.ts';
+export { PortableGpuWebGPURunner } from './portableWebGpu.ts';

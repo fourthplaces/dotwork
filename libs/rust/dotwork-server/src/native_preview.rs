@@ -388,6 +388,7 @@ fn build_shared_harness_source(
     );
     format!(
         r#"import AppKit
+import Compression
 import ImageIO
 import UniformTypeIdentifiers
 {extra_imports}
@@ -582,16 +583,61 @@ public struct DotworkView: View {{
         let base = name.hasSuffix(".dotwork") ? String(name.dropLast(".dotwork".count)) : name
         guard let dir = ProcessInfo.processInfo.environment["DOTWORK_PREVIEW_RESOURCES_DIR"], !dir.isEmpty else {{ return nil }}
         let url = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("\(base).dotwork")
-        guard let data = try? Data(contentsOf: url), !data.isEmpty else {{ return nil }}
-        if data.first == 0x7B, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {{
+        guard let raw = try? Data(contentsOf: url), !raw.isEmpty else {{ return nil }}
+        let manifestData: Data? = (raw.count >= 4 && raw[0] == 0x50 && raw[1] == 0x4B)
+            ? extractBundleJsonFromZip(raw)
+            : (raw.first == 0x7B ? raw : nil)
+        if let jsonBytes = manifestData, let obj = try? JSONSerialization.jsonObject(with: jsonBytes) as? [String: Any] {{
             let rc = (obj["runtimeClass"] as? String) ?? (obj["kind"] as? String) ?? "skin"
             let title = (obj["title"] as? String) ?? (obj["id"] as? String) ?? base
             let eng = rc == "portable-gpu" ? "Metal GPU" : (rc == "brushwork" ? "Brushwork Metal" : "Skin Metal")
             return (eng, title, nil, nil)
         }}
-        if data.count >= 4, data[0] == 0x50, data[1] == 0x4B {{
-            let isBw = data.range(of: Data("brushwork".utf8)) != nil
-            return (isBw ? "Brushwork Metal" : "Metal Bundle", base, nil, nil)
+        if raw.count >= 4, raw[0] == 0x50, raw[1] == 0x4B {{
+            return ("Metal Bundle", base, nil, nil)
+        }}
+        return nil
+    }}
+
+    private static func extractBundleJsonFromZip(_ data: Data) -> Data? {{
+        let bytes = [UInt8](data)
+        let n = bytes.count
+        guard n >= 22 else {{ return nil }}
+        let minOff = max(0, n - 65557)
+        var eocd = -1
+        for i in stride(from: n - 22, through: minOff, by: -1) {{
+            if bytes[i] == 0x50, bytes[i + 1] == 0x4B, bytes[i + 2] == 0x05, bytes[i + 3] == 0x06 {{ eocd = i; break }}
+        }}
+        guard eocd >= 0 else {{ return nil }}
+        func u16(_ o: Int) -> Int {{ Int(bytes[o]) | (Int(bytes[o + 1]) << 8) }}
+        func u32(_ o: Int) -> Int {{ Int(bytes[o]) | (Int(bytes[o + 1]) << 8) | (Int(bytes[o + 2]) << 16) | (Int(bytes[o + 3]) << 24) }}
+        let total = u16(eocd + 10); let cdSize = u32(eocd + 12); let cdOff = u32(eocd + 16)
+        guard cdOff >= 0, cdSize >= 0, cdOff + cdSize <= n else {{ return nil }}
+        var pos = cdOff
+        for _ in 0..<total {{
+            guard pos + 46 <= cdOff + cdSize else {{ return nil }}
+            let method = u16(pos + 10); let compSize = u32(pos + 20); let uncompSize = u32(pos + 24)
+            let nameLen = u16(pos + 28); let extraLen = u16(pos + 30); let commentLen = u16(pos + 32)
+            let localOff = u32(pos + 42)
+            let nameEnd = pos + 46 + nameLen
+            guard nameEnd <= n else {{ return nil }}
+            let name = String(decoding: bytes[(pos + 46)..<nameEnd], as: UTF8.self)
+            pos = nameEnd + extraLen + commentLen
+            guard name == "bundle.json", localOff + 30 <= n, uncompSize <= 16 * 1024 * 1024 else {{ continue }}
+            let dataStart = localOff + 30 + u16(localOff + 26) + u16(localOff + 28)
+            let dataEnd = dataStart + compSize
+            guard dataStart >= 0, dataEnd <= n else {{ return nil }}
+            if method == 0 {{ return Data(bytes[dataStart..<dataEnd]) }}
+            if method == 8 {{
+                var dst = [UInt8](repeating: 0, count: max(uncompSize + 1, 64))
+                let src = Array(bytes[dataStart..<dataEnd])
+                let decoded = src.withUnsafeBufferPointer {{ sb in
+                    dst.withUnsafeMutableBufferPointer {{ db in
+                        compression_decode_buffer(db.baseAddress!, db.count, sb.baseAddress!, sb.count, nil, COMPRESSION_ZLIB)
+                    }}
+                }}
+                return decoded == uncompSize ? Data(dst.prefix(decoded)) : nil
+            }}
         }}
         return nil
     }}

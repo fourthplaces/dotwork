@@ -102,9 +102,9 @@ func runHeadless(args: PreviewArgs) throws {
     let bundle = try DotworkBundle(url: bundleURL)
 
     let image: CGImage
-    if bundle.kind == .brushwork, let spec = bundle.portableGpuSpec, let bookData = bundle.brushworkBookJSON {
+    if bundle.kind == .brushwork, let spec = bundle.portableGpuSpec, bundle.brushworkBookJSON != nil {
         let renderer = try DotworkPortableGpuRenderer(passes: spec.passes)
-        let engine = try DotworkBrushworkMetalEngine(bookData: bookData, maxInstances: spec.maxInstances)
+        let engine = try DotworkBrushworkMetalEngine(bundle: bundle)
         let dt = 1.0 / 60.0
         var lastCount = 0
         var lastScene = ""
@@ -233,8 +233,7 @@ private struct PreviewBundleMetadata {
         if bundle.kind == .brushwork {
             var scenes = bundle.brushworkInterface?.scenes.map(\.id) ?? []
             var dots = 0
-            if let bookData = bundle.brushworkBookJSON,
-               let eng = try? DotworkBrushworkMetalEngine(bookData: bookData) {
+            if let eng = try? DotworkBrushworkMetalEngine(bundle: bundle) {
                 if scenes.isEmpty { scenes = eng.sceneNames }
                 dots = eng.totalPaintingDots
             }

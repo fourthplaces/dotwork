@@ -23,7 +23,7 @@ async fn spawn_test_http(store: Arc<SessionStore>) -> (String, tokio::task::Join
 fn test_store() -> Arc<SessionStore> {
     SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     )
 }

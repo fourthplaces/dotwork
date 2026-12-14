@@ -3,6 +3,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use dotwork_runtime::dwpt::{validate_dwpt, DWPT_MIME_TYPE};
 use dotwork_runtime::schema::{BundleAsset, RuntimeClass, SpirvTarget, SPIRV_MIME_TYPE};
 use image::ImageFormat;
 
@@ -21,6 +22,7 @@ pub fn extension_for(mime_type: &str) -> &'static str {
         "text/plain" => "txt",
         "model/gltf-binary" => "glb",
         SPIRV_MIME_TYPE => "spv",
+        DWPT_MIME_TYPE => "dwpt",
         _ => "bin",
     }
 }
@@ -88,6 +90,8 @@ pub fn check_asset(key: &str, asset: &BundleAsset, bytes: &[u8], runtime_class: 
         }
     } else if mime == SPIRV_MIME_TYPE {
         SpirvTarget::bytes_to_words(bytes).map_err(|problem| ExportError::Container(format!("{name}: {problem}")))?;
+    } else if mime == DWPT_MIME_TYPE {
+        validate_dwpt(bytes).map_err(|problem| ExportError::Container(format!("{name}: {problem}")))?;
     } else if mime == "application/json" {
         serde_json::from_slice::<serde_json::Value>(bytes)
             .map_err(|error| ExportError::Container(format!("{name} says it is JSON and doesn't parse: {error}.")))?;

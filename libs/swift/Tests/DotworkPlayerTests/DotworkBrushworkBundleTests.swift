@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import Testing
 @testable import DotworkPlayer
@@ -423,5 +424,164 @@ struct DotworkBrushworkBundleTests {
             boatPixels[i] > 140 || boatPixels[i + 1] > 140
         }.count
         #expect(brightBoatPixels > 10)
+    }
+
+    @Test("Brushwork params uniform block always carries the exported float count, including fallbacks")
+    func brushworkParamsBlockUsesExportedLength() throws {
+        // The exported count is the single source of truth (24 floats today); never a hard-coded 8/32.
+        #expect(DotworkBrushworkMetalEngine.paramsFloatCount > 8)
+        #expect(DotworkBrushworkMetalEngine.paramsByteCount
+            == DotworkBrushworkMetalEngine.paramsFloatCount * MemoryLayout<Float>.size)
+
+        let book = #"""
+        {
+          "paintings": { "dot": { "width": 10, "height": 10, "palette": ["#ffffff"],
+            "x": [5], "y": [5], "c": [0], "a": [0], "w": [100], "rl": [4] } },
+          "entities": { "dot": { "density": 1, "forms": { "main": { "painting": "dot" } } } },
+          "scenes": [{ "name": "only", "holds": { "dot": { "as": "main", "at": [0, 0], "size": 0.5 } } }]
+        }
+        """#
+        let engine = try DotworkBrushworkMetalEngine(bookData: Data(book.utf8), maxInstances: 1024)
+        let out = engine.step(time: 0.1, dt: 1.0 / 60.0, width: 64, height: 64)
+        #expect(out.paramsUniforms.count == DotworkBrushworkMetalEngine.paramsByteCount)
+
+        // Unknown scene ids still evaluate a frame; whatever path is taken, the params block
+        // handed to the renderer has the exported length.
+        engine.withSteppedFrame(time: 0.2, dt: 1.0 / 60.0, width: 64, height: 64, sceneId: "missing") {
+            _, _, params, _, _ in
+            #expect(params.count == DotworkBrushworkMetalEngine.paramsByteCount)
+        }
+    }
+
+    @Test("Bundle engine constructor resolves baked DWPT chunks and builds from the bundle's book")
+    func bundleEngineConstructorResolvesDwptAssets() throws {
+        let dwptHex = String(repeating: "e", count: 64)
+        let pngHex = String(repeating: "f", count: 64)
+        let dwptKey = "sha256:\(dwptHex)"
+        let pngKey = "sha256:\(pngHex)"
+        let dwpt = Data("DWPT".utf8) + Data([0x01, 0x02, 0x03])
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let manifest = """
+        {
+          "format": "dotwork.bundle",
+          "version": 1,
+          "runtimeClass": "brushwork",
+          "capabilities": ["brushwork-gpu"],
+          "skin": { "book": { "name": "Assets", "entities": {}, "scenes": [] } },
+          "baked": {
+            "assets": {
+              "\(dwptKey)": { "mimeType": "application/x-dotwork-dwpt", "hash": "\(dwptKey)", "chunk": "assets/\(dwptHex).dwpt", "bytes": \(dwpt.count) },
+              "\(pngKey)": { "mimeType": "image/png", "hash": "\(pngKey)", "chunk": "assets/\(pngHex).png", "bytes": \(png.count) }
+            }
+          }
+        }
+        """
+        let packed = try DotworkBundle(data: makeTestZip([
+            ("bundle.json", Data(manifest.utf8)),
+            ("assets/\(dwptHex).dwpt", dwpt),
+            ("assets/\(pngHex).png", png),
+        ]))
+        // Only DWPT chunks are handed to the engine, keyed by their manifest key.
+        #expect(DotworkBrushworkMetalEngine.brushworkAssets(in: packed) == [dwptKey: dwpt])
+
+        // The bundle constructor builds from the bundle's own book (inline skin.book here).
+        let book = #"""
+        {
+          "paintings": { "dot": { "width": 10, "height": 10, "palette": ["#ffffff"],
+            "x": [5], "y": [5], "c": [0], "a": [0], "w": [100], "rl": [4] } },
+          "entities": { "dot": { "density": 1, "forms": { "main": { "painting": "dot" } } } },
+          "scenes": [{ "name": "only", "holds": { "dot": { "as": "main", "at": [0, 0], "size": 0.5 } } }]
+        }
+        """#
+        let inline = """
+        { "format": "dotwork.bundle", "version": 1, "runtimeClass": "brushwork",
+          "capabilities": ["brushwork-gpu"], "skin": { "book": \(book) } }
+        """
+        let engine = try DotworkBrushworkMetalEngine(bundle: try DotworkBundle(data: Data(inline.utf8)))
+        #expect(engine.sceneNames == ["only"])
+    }
+
+    @Test("DEFLATE ZIP entries round-trip, reject truncated uncompSize lies, and reject CRC-32 corruption")
+    func deflateZipValidationAndCrc32() throws {
+        func crc32(_ data: Data) -> UInt32 {
+            var crc: UInt32 = 0xFFFF_FFFF
+            for b in data {
+                crc ^= UInt32(b)
+                for _ in 0..<8 {
+                    crc = (crc & 1) != 0 ? ((crc >> 1) ^ 0xEDB8_8320) : (crc >> 1)
+                }
+            }
+            return ~crc
+        }
+        func deflateRaw(_ data: Data) -> Data {
+            let src = [UInt8](data)
+            var dst = [UInt8](repeating: 0, count: max(src.count + 64, 128))
+            let written = src.withUnsafeBufferPointer { sb in
+                dst.withUnsafeMutableBufferPointer { db in
+                    compression_encode_buffer(db.baseAddress!, db.count, sb.baseAddress!, sb.count, nil, COMPRESSION_ZLIB)
+                }
+            }
+            return Data(dst.prefix(written))
+        }
+        func makeDeflateZip(
+            _ files: [(name: String, raw: Data, claimedUncompSize: Int?, corruptCrc: Bool)]
+        ) -> Data {
+            func u16(_ v: UInt16) -> Data { Data([UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)]) }
+            func u32(_ v: UInt32) -> Data {
+                Data([UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)])
+            }
+            var body = Data()
+            var central = Data()
+            for f in files {
+                let nameBytes = Data(f.name.utf8)
+                let comp = deflateRaw(f.raw)
+                let crc = f.corruptCrc ? (crc32(f.raw) ^ 0xDEAD_BEEF) : crc32(f.raw)
+                let uncomp = UInt32(f.claimedUncompSize ?? f.raw.count)
+                let localOffset = UInt32(body.count)
+
+                body.append(u32(0x0403_4B50))
+                body.append(u16(20)); body.append(u16(0)); body.append(u16(8))
+                body.append(u16(0)); body.append(u16(0))
+                body.append(u32(crc)); body.append(u32(UInt32(comp.count))); body.append(u32(uncomp))
+                body.append(u16(UInt16(nameBytes.count))); body.append(u16(0))
+                body.append(nameBytes); body.append(comp)
+
+                central.append(u32(0x0201_4B50))
+                central.append(u16(20)); central.append(u16(20)); central.append(u16(0)); central.append(u16(8))
+                central.append(u16(0)); central.append(u16(0))
+                central.append(u32(crc)); central.append(u32(UInt32(comp.count))); central.append(u32(uncomp))
+                central.append(u16(UInt16(nameBytes.count))); central.append(u16(0)); central.append(u16(0))
+                central.append(u16(0)); central.append(u16(0)); central.append(u32(0)); central.append(u32(localOffset))
+                central.append(nameBytes)
+            }
+            var out = Data()
+            out.append(body); out.append(central)
+            out.append(u32(0x0605_4B50)); out.append(u16(0)); out.append(u16(0))
+            out.append(u16(UInt16(files.count))); out.append(u16(UInt16(files.count)))
+            out.append(u32(UInt32(central.count))); out.append(u32(UInt32(body.count))); out.append(u16(0))
+            return out
+        }
+
+        let manifest = Data("""
+        {"format":"dotwork.bundle","version":1,"runtimeClass":"brushwork","capabilities":["brushwork-gpu"],"id":"deflate-test","skin":{"book":{"scenes":[{"name":"S1","holds":{}}]}}}
+        """.utf8)
+
+        let goodZip = makeDeflateZip([("bundle.json", manifest, nil, false)])
+        let loaded = try DotworkBundle(data: goodZip)
+        #expect(loaded.kind == .brushwork)
+        #expect(loaded.brushworkBookJSON != nil)
+        #expect(loaded.brushworkInterface?.scenes.map(\.id) == ["S1"])
+
+        // Tampered DEFLATE claiming uncompSize 10 bytes smaller must NOT silently truncate!
+        let truncatedZip = makeDeflateZip([("bundle.json", manifest, manifest.count - 10, false)])
+        #expect(throws: DotworkError.self) {
+            _ = try DotworkBundle(data: truncatedZip)
+        }
+
+        // Corrupted CRC-32 must be rejected.
+        let badCrcZip = makeDeflateZip([("bundle.json", manifest, nil, true)])
+        #expect(throws: DotworkError.self) {
+            _ = try DotworkBundle(data: badCrcZip)
+        }
     }
 }

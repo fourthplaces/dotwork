@@ -74,20 +74,31 @@ export function findUniqueVisibleBackplate(
   return matches.length === 1 && matches[0]!.visible !== false ? matches[0]! : null;
 }
 
-/**
- * Explicit edit-group siblings of backplate `id`: `layeredManifest.layers` whose `editGroup` is
- * `id`, only when `id` names itself as the group root. Never guessed (mirrors the server).
- */
-export function backplateGroupSiblings(book: BookDocument, id: string): string[] {
-  const layers = (book.layeredManifest as { layers?: unknown } | undefined)?.layers;
-  if (!Array.isArray(layers)) return [];
-  const group = layers.filter(
-    (l): l is { id?: unknown; editGroup?: unknown } =>
-      !!l && typeof l === 'object' && (l as { editGroup?: unknown }).editGroup === id,
-  );
-  if (!group.some((l) => l.id === id)) return [];
-  const ids = group.map((l) => l.id).filter((s): s is string => typeof s === 'string' && s !== id);
-  return [...new Set(ids)].sort();
+/** Descendant backplate ids whose `parent` chain leads to `id`. */
+export function backplateChildIds(book: BookDocument, id: string): string[] {
+  const plates = Array.isArray(book.backplates) ? book.backplates : [];
+  const parentById = new Map<string, string>();
+  for (const bp of plates) {
+    const p = (bp as BookBackplate & { parent?: unknown } | undefined)?.parent;
+    if (bp?.id && typeof p === 'string' && p.length > 0) {
+      parentById.set(bp.id, p);
+    }
+  }
+  const out: string[] = [];
+  for (const bp of plates) {
+    if (!bp?.id || bp.id === id) continue;
+    let cur = parentById.get(bp.id);
+    const seen = new Set<string>([bp.id]);
+    while (cur && !seen.has(cur)) {
+      if (cur === id) {
+        out.push(bp.id);
+        break;
+      }
+      seen.add(cur);
+      cur = parentById.get(cur);
+    }
+  }
+  return [...new Set(out)].sort();
 }
 
 /**
@@ -166,52 +177,9 @@ function patchHolds(
   return null;
 }
 
-const xy = (at: unknown): [number, number] =>
-  Array.isArray(at) && isFiniteNumber(at[0]) && isFiniteNumber(at[1]) ? [at[0], at[1]] : [0, 0];
-
 /**
- * Group preview for a top-level hold that is the explicit root of its `editGroup` (names itself):
- * members scale their `size` by the root's factor and keep their offset to the root (scaled),
- * following its move, as `hold_group_edits` writes them. Factors come from the current (possibly
- * recompiled) holds, so a preview that already landed in the Book projects as a no-op.
- */
-function previewHoldGroup(
-  holds: Record<string, BookHold>,
-  rootId: string,
-  patch: HoldTransform,
-): Record<string, BookHold> {
-  const root = Object.prototype.hasOwnProperty.call(holds, rootId) ? holds[rootId] : undefined;
-  if (!root || root.editGroup !== rootId || (!patch.at && patch.size === undefined)) return holds;
-  const rootAt = xy(root.at);
-  const newAt = patch.at ? xy(patch.at) : rootAt;
-  let k = 1;
-  if (patch.size !== undefined) {
-    const old = isFiniteNumber(root.size) ? root.size : 1;
-    if (!isPositive(patch.size) || !isPositive(old)) return holds;
-    k = patch.size / old;
-  }
-  let out: Record<string, BookHold> | null = null;
-  for (const [id, member] of Object.entries(holds)) {
-    if (id === rootId || member?.editGroup !== rootId) continue;
-    const at = xy(member.at);
-    const nextAt = [0, 1].map((i) => round6(newAt[i]! + (at[i]! - rootAt[i]!) * k));
-    const next: BookHold = { ...member };
-    if (nextAt[0] !== at[0] || nextAt[1] !== at[1]) {
-      const tail = Array.isArray(member.at) ? (member.at as number[]).slice(2) : [];
-      next.at = [...nextAt, ...tail] as BookHold['at'];
-    }
-    if (patch.size !== undefined) {
-      next.size = round6((isFiniteNumber(member.size) ? member.size : 1) * k);
-    }
-    out = out ?? { ...holds };
-    out[id] = next;
-  }
-  return out ?? holds;
-}
-
-/**
- * Resize preview for a unique backplate plus its explicit edit-group siblings, scaled by the
- * root's factor from the current sizes (as `backplate_resize` writes them).
+ * Resize preview for a unique backplate plus any nested child Backplates whose `parent` chain
+ * reaches `id`, scaled proportionally from the current effective sizes (matching `.pc` nesting).
  */
 function previewBackplateResize(
   book: BookDocument,
@@ -229,8 +197,8 @@ function previewBackplateResize(
   const next = [...backplates];
   next[rootIndex] = { ...backplates[rootIndex]!, size };
   if (isPositive(old)) {
-    for (const sib of backplateGroupSiblings(book, id)) {
-      const i = indexOf(sib);
+    for (const childId of backplateChildIds(book, id)) {
+      const i = indexOf(childId);
       if (i < 0 || !isFiniteNumber(backplates[i]!.size)) continue;
       next[i] = { ...backplates[i]!, size: round6((backplates[i]!.size * size) / old) };
     }
@@ -257,11 +225,7 @@ export function applyHoldTransformPreviews(
     const source = scenes ?? book.scenes;
     const scene = source?.[entry.sceneIndex];
     if (!scene?.holds) continue;
-    const holds = patchHolds(
-      previewHoldGroup(scene.holds, entry.entityId, entry.hold),
-      entry.entityId,
-      entry.hold,
-    );
+    const holds = patchHolds(scene.holds, entry.entityId, entry.hold);
     if (!holds) continue;
     scenes = scenes ?? [...book.scenes];
     scenes[entry.sceneIndex] = { ...scene, holds };
@@ -369,6 +333,10 @@ export function createHoldTransformCommitter(deps: {
     cancel(key: string) {
       pending.delete(key);
       ready.delete(key);
+    },
+    cancelAll() {
+      pending.clear();
+      ready.clear();
     },
     flush() {
       if (pending.size === 0) return;

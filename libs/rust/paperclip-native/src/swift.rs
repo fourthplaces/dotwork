@@ -2408,6 +2408,125 @@ impl<'a> SwiftCtx<'a> {
                     return;
                 }
             }
+            if target_comp.render.is_none() {
+                if let Some(sc) = self.extract_swift_script(&target_file, target_comp) {
+                    for imp in &sc.imports {
+                        self.require_swift_import(imp);
+                    }
+                    let view_name = sc
+                        .controller
+                        .as_deref()
+                        .filter(|v| crate::is_valid_native_type_ident(v))
+                        .map(|v| v.trim().to_string())
+                        .unwrap_or_else(|| sanitize_swift_type_name(&target_comp.name));
+                    let target_prop_order: Vec<(String, Option<TypeExpr>)> = target_comp
+                        .all_props()
+                        .into_iter()
+                        .filter(|(_, p)| match p.type_expr.as_ref() {
+                            Some(TypeExpr::Primitive {
+                                primitive: PrimitiveType::Slot,
+                            }) => false,
+                            Some(TypeExpr::Optional { inner }) => !matches!(
+                                inner.as_ref(),
+                                TypeExpr::Primitive {
+                                    primitive: PrimitiveType::Slot
+                                }
+                            ),
+                            _ => true,
+                        })
+                        .map(|(_, p)| (p.name.clone(), p.type_expr.clone()))
+                        .collect();
+                    let mut bind_args: Vec<String> = Vec::new();
+                    let mut used_arg_keys = BTreeSet::new();
+                    for (pname, pty) in &target_prop_order {
+                        if let Some((_, v)) = el.args.iter().find(|(k, _)| k == pname) {
+                            let arg_val = self.swift_prop_or_expr(file, comp, v, pty.as_ref());
+                            bind_args.push(format!("{}: {arg_val}", escape_swift_ident(pname)));
+                            used_arg_keys.insert(pname.clone());
+                        }
+                    }
+                    for (k, v) in &el.args {
+                        if used_arg_keys.contains(k)
+                            || matches!(k.as_str(), "id" | "class" | "className" | "mode")
+                        {
+                            continue;
+                        }
+                        let arg_val = self.swift_prop_or_expr(file, comp, v, None);
+                        bind_args.push(format!("{}: {arg_val}", escape_swift_ident(k)));
+                    }
+
+                    let mut named_slots: Vec<(String, Vec<&ChildNode>)> = Vec::new();
+                    let mut default_children: Vec<&ChildNode> = Vec::new();
+                    for c in &el.children {
+                        match c {
+                            ChildNode::Insert { name, children, .. } => {
+                                if name == "children" || name == "content" {
+                                    default_children.extend(children.iter());
+                                } else {
+                                    named_slots.push((name.clone(), children.iter().collect()));
+                                }
+                            }
+                            other => default_children.push(other),
+                        }
+                    }
+
+                    if default_children.is_empty() && named_slots.is_empty() {
+                        out.push_str(&format!("{pad}{view_name}({})", bind_args.join(", ")));
+                    } else {
+                        out.push_str(&format!("{pad}{view_name}({})", bind_args.join(", ")));
+                        if !default_children.is_empty() {
+                            out.push_str(" {\n");
+                            for c in default_children {
+                                self.emit_child_view(
+                                    file,
+                                    comp,
+                                    c,
+                                    indent + 1,
+                                    prop_types,
+                                    override_surface,
+                                    None,
+                                    out,
+                                );
+                            }
+                            out.push_str(&format!("{pad}}}"));
+                        }
+                        for (idx, (sname, schildren)) in named_slots.into_iter().enumerate() {
+                            if idx == 0 && !out.ends_with('}') {
+                                out.push_str(" {\n");
+                            } else {
+                                out.push_str(&format!(" {}: {{\n", escape_swift_ident(&sname)));
+                            }
+                            for c in schildren {
+                                self.emit_child_view(
+                                    file,
+                                    comp,
+                                    c,
+                                    indent + 1,
+                                    prop_types,
+                                    override_surface,
+                                    None,
+                                    out,
+                                );
+                            }
+                            out.push_str(&format!("{pad}}}"));
+                        }
+                    }
+                    self.emit_style_modifiers(
+                        StyleModifierTarget {
+                            file,
+                            comp,
+                            el,
+                            indent,
+                            prop_types,
+                            override_surface,
+                        },
+                        out,
+                    );
+                    self.emit_node_tracking(file, &el.id, false, indent, out);
+                    out.push('\n');
+                    return;
+                }
+            }
             let target_name = sanitize_swift_type_name(&target_comp.name);
             let target_props: BTreeMap<String, Option<TypeExpr>> = target_comp
                 .all_props()
@@ -2417,7 +2536,7 @@ impl<'a> SwiftCtx<'a> {
             let mut call_args: Vec<String> = Vec::new();
             for (k, v) in &el.args {
                 if let Some(pty) = target_props.get(k) {
-                    let arg_val = self.swift_expr_for_type(file, v, pty.as_ref());
+                    let arg_val = self.swift_prop_or_expr(file, comp, v, pty.as_ref());
                     call_args.push(format!("{}: {arg_val}", escape_swift_ident(k)));
                 } else if let Some(vd) = target_comp.variants.iter().find(|vd| match &vd.kind {
                     VariantKind::Boolean { name, .. } => name == k,
@@ -2425,11 +2544,38 @@ impl<'a> SwiftCtx<'a> {
                 }) {
                     match &vd.kind {
                         VariantKind::Boolean { .. } => {
-                            let b = match v {
-                                Expr::Bool(b) => *b,
-                                _ => true,
+                            let forwarded_ident = match v {
+                                Expr::Keyword(name)
+                                    if comp.all_props().iter().any(|(_, p)| p.name == *name)
+                                        || comp.variants.iter().any(|pv| {
+                                            matches!(&pv.kind, VariantKind::Boolean { name: vn, .. } if vn == name)
+                                        }) =>
+                                {
+                                    Some(escape_swift_ident(name))
+                                }
+                                Expr::Reference(r)
+                                    if r.segments.len() == 1
+                                        && (comp
+                                            .all_props()
+                                            .iter()
+                                            .any(|(_, p)| p.name == r.segments[0])
+                                            || comp.variants.iter().any(|pv| {
+                                                matches!(&pv.kind, VariantKind::Boolean { name: vn, .. } if vn == &r.segments[0])
+                                            })) =>
+                                {
+                                    Some(escape_swift_ident(&r.segments[0]))
+                                }
+                                _ => None,
                             };
-                            call_args.push(format!("{}: {b}", escape_swift_ident(k)));
+                            if let Some(ident) = forwarded_ident {
+                                call_args.push(format!("{}: {ident}", escape_swift_ident(k)));
+                            } else {
+                                let b = match v {
+                                    Expr::Bool(b) => *b,
+                                    _ => true,
+                                };
+                                call_args.push(format!("{}: {b}", escape_swift_ident(k)));
+                            }
                         }
                         VariantKind::Exclusive { .. } => {
                             if let Some(s) = v.as_str_like() {

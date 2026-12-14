@@ -243,6 +243,12 @@ still first. Inspect particle positions as well as the finished painting.
 | 5 · Paint | Pause mid-wave, switch dots to oil, then resume and pan. | Positions, phase and attachments agree across looks. Trails turn with their paths. No sideways smear or detached decorative swirls appear. |
 | 6 · Continuity | Undo the arrow, save and reopen, then repeat on a differently shaped hill. | Source strokes survive. The saved direction and timing replay. The same rules follow the new contour without hand-placing a gust. |
 | 7 · Restraint | Watch a full passage with guides off, then turn the current down to zero. | Direction reads from the painting alone. Patches vary together without pulsing in unison. At zero the forced wave settles and the composition holds. |
+| 8 · No curtain effect | Replay Copper October and a second landscape from the same clock with a still camera. Compare Calm and Gentle in both Dots and paint. Follow two branches, a trunk fork, the grass roots and a distant edge for at least eight seconds and through a full gust. | Wind reaches different groups in sequence. Neighbouring clusters turn and recover around their own attachments. A travelling fold that bends the image across unrelated groups fails, even when every dab moves. |
+| 9 · Living paint | Watch each scene at 1× with the camera still and no gesture. Compare Dots with paint. Track a quiet patch and a moving subject separately. | Each visible mark has subtle life. Solid silhouettes hold, and moving subjects carry their own paint. Camera drift, a shimmer over a still subject or tiny jitter alone cannot satisfy the subject's motion requirement. |
+
+Record the exact scene plan and the renderer used for the comparison. If a required
+actor or guide is missing, record a failure even when all available checks pass.
+See the [Field Book review procedure](brushwork-field-book.md#priorities-across-scenes).
 
 ## What exists and what remains
 

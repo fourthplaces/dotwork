@@ -401,7 +401,7 @@ pub struct ReflectedUniformBlock {
     pub fields: Vec<ReflectedUniformField>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompiledPortableGpuPass {
     pub id: String,
@@ -413,6 +413,10 @@ pub struct CompiledPortableGpuPass {
     pub feedback: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feedback_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
     pub wgsl: String,
     pub metal_msl: String,
     pub glsl_es300_vs: String,
@@ -1047,6 +1051,8 @@ pub fn compile_portable_gpu_pass(
         is_final_present: req.is_final_present,
         feedback: req.feedback_format.is_some(),
         feedback_format: req.feedback_format.clone(),
+        scale: None,
+        inputs: Vec::new(),
         wgsl: canonical_wgsl,
         metal_msl,
         glsl_es300_vs,
@@ -1399,13 +1405,16 @@ pub fn compile_portable_gpu_engine_dir(
     compile_portable_gpu_engine_files(&files)
 }
 
-/// Canonical single-source WGSL shaders for `dotwork/brushwork` instanced brushstrokes.
+/// Canonical single-source WGSL shaders for `dotwork/brushwork` 4-pass instanced brushstrokes.
 pub const BRUSHWORK_STROKES_WGSL: &str = include_str!("brushwork_strokes.wgsl");
+pub const BRUSHWORK_BLOOM_H_WGSL: &str = include_str!("brushwork_bloom_h.wgsl");
+pub const BRUSHWORK_BLOOM_V_WGSL: &str = include_str!("brushwork_bloom_v.wgsl");
 pub const BRUSHWORK_PRESENT_WGSL: &str = include_str!("brushwork_present.wgsl");
 pub const BRUSHWORK_MAX_INSTANCES: usize = 65_536;
 
-/// Compiles the canonical Brushwork WGSL pipeline (`brushwork_strokes.wgsl` + `brushwork_present.wgsl`)
-/// through Naga into Apple Metal (MSL 2.4), WebGPU (WGSL), and WebGL2 (GLSL ES 3.00) in one build step.
+/// Compiles the canonical 4-pass Brushwork WGSL pipeline (`brushwork-strokes` -> `brushwork-bloom-h`
+/// -> `brushwork-bloom-v` -> `brushwork-present`) through Naga into Apple Metal (MSL 2.4), WebGPU
+/// (WGSL), and WebGL2 (GLSL ES 3.00) in one build step.
 ///
 /// Memoized via `OnceLock` because both WGSL inputs and layout descriptors are compile-time constants:
 /// subsequent Brushwork rolls and craft variants skip redundant Naga shader compilation completely.
@@ -1439,6 +1448,18 @@ fn compile_brushwork_portable_gpu_uncached() -> Result<serde_json::Value, Vec<Po
             name: "brush".to_string(),
             format: InstanceFormat::Unorm8x4,
         },
+        InstanceFieldSpec {
+            name: "motion".to_string(),
+            format: InstanceFormat::F32x2,
+        },
+        InstanceFieldSpec {
+            name: "taper".to_string(),
+            format: InstanceFormat::Unorm8x4,
+        },
+        InstanceFieldSpec {
+            name: "material".to_string(),
+            format: InstanceFormat::Unorm8x4,
+        },
     ];
     let compiled_layout = compile_instance_layout(&instance_fields, "brushwork_strokes.wgsl")?;
     let strokes_pass = compile_portable_gpu_pass(&PortableGpuPassRequest {
@@ -1452,7 +1473,35 @@ fn compile_brushwork_portable_gpu_uncached() -> Result<serde_json::Value, Vec<Po
         instance_layout: instance_fields,
         asset_textures: Vec::new(),
     })?;
-    let present_pass = compile_portable_gpu_pass(&PortableGpuPassRequest {
+    let mut bloom_h_pass = compile_portable_gpu_pass(&PortableGpuPassRequest {
+        id: "brushwork-bloom-h".to_string(),
+        wgsl_source: BRUSHWORK_BLOOM_H_WGSL.to_string(),
+        file: "brushwork_bloom_h.wgsl".to_string(),
+        blend: PortableBlendMode::None,
+        load_op: PortableLoadOp::Clear,
+        is_final_present: false,
+        feedback_format: None,
+        instance_layout: Vec::new(),
+        asset_textures: Vec::new(),
+    })?;
+    bloom_h_pass.scale = Some(0.5);
+    bloom_h_pass.inputs = vec!["brushwork-strokes".to_string()];
+
+    let mut bloom_v_pass = compile_portable_gpu_pass(&PortableGpuPassRequest {
+        id: "brushwork-bloom-v".to_string(),
+        wgsl_source: BRUSHWORK_BLOOM_V_WGSL.to_string(),
+        file: "brushwork_bloom_v.wgsl".to_string(),
+        blend: PortableBlendMode::None,
+        load_op: PortableLoadOp::Clear,
+        is_final_present: false,
+        feedback_format: None,
+        instance_layout: Vec::new(),
+        asset_textures: Vec::new(),
+    })?;
+    bloom_v_pass.scale = Some(0.5);
+    bloom_v_pass.inputs = vec!["brushwork-bloom-h".to_string()];
+
+    let mut present_pass = compile_portable_gpu_pass(&PortableGpuPassRequest {
         id: "brushwork-present".to_string(),
         wgsl_source: BRUSHWORK_PRESENT_WGSL.to_string(),
         file: "brushwork_present.wgsl".to_string(),
@@ -1463,6 +1512,10 @@ fn compile_brushwork_portable_gpu_uncached() -> Result<serde_json::Value, Vec<Po
         instance_layout: Vec::new(),
         asset_textures: Vec::new(),
     })?;
+    present_pass.inputs = vec![
+        "brushwork-strokes".to_string(),
+        "brushwork-bloom-v".to_string(),
+    ];
 
     Ok(serde_json::json!({
         "profile": PORTABLE_GPU_PROFILE_VERSION,
@@ -1471,7 +1524,7 @@ fn compile_brushwork_portable_gpu_uncached() -> Result<serde_json::Value, Vec<Po
         "fixedStepSecs": 1.0 / 60.0,
         "seed": 42,
         "instanceLayout": compiled_layout,
-        "passes": [strokes_pass, present_pass],
+        "passes": [strokes_pass, bloom_h_pass, bloom_v_pass, present_pass],
     }))
 }
 
@@ -1533,16 +1586,18 @@ struct Frame { res: vec2<f32>, time: f32, dt: f32 };
     fn canonical_brushwork_wgsl_compiles_cleanly_to_msl_wgsl_and_glsl_via_naga() {
         let gpu = compile_brushwork_portable_gpu()
             .expect("brushwork WGSL passes must compile cleanly via Naga");
-        assert_eq!(gpu["strideBytes"], serde_json::json!(32));
+        assert_eq!(gpu["strideBytes"], serde_json::json!(48));
         assert_eq!(gpu["maxInstances"], serde_json::json!(BRUSHWORK_MAX_INSTANCES));
         let passes = gpu["passes"].as_array().expect("passes array");
-        assert_eq!(passes.len(), 2);
+        assert_eq!(passes.len(), 4);
         assert_eq!(passes[0]["id"], "brushwork-strokes");
-        assert_eq!(passes[1]["id"], "brushwork-present");
+        assert_eq!(passes[1]["id"], "brushwork-bloom-h");
+        assert_eq!(passes[2]["id"], "brushwork-bloom-v");
+        assert_eq!(passes[3]["id"], "brushwork-present");
         let msl0 = passes[0]["metalMsl"].as_str().expect("strokes metalMsl");
-        let msl1 = passes[1]["metalMsl"].as_str().expect("present metalMsl");
+        let msl3 = passes[3]["metalMsl"].as_str().expect("present metalMsl");
         assert!(msl0.contains("vs_main") && msl0.contains("fs_main"));
-        assert!(msl1.contains("vs_main") && msl1.contains("fs_main"));
+        assert!(msl3.contains("vs_main") && msl3.contains("fs_main"));
         assert!(passes[0]["glslEs300Vs"].as_str().unwrap().contains("#version 300 es"));
         assert!(passes[0]["glslEs300Fs"].as_str().unwrap().contains("#version 300 es"));
         assert!(passes[0]["wgsl"].as_str().unwrap().contains("fn vs_main"));

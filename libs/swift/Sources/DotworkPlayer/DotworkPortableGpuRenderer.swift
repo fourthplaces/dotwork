@@ -63,6 +63,7 @@ public struct DotworkPortablePassDescriptor: Sendable, Equatable {
     public let isFinalPresent: Bool
     public let feedback: Bool
     public let scale: Double
+    public let inputs: [String]
     public let instanceStrideBytes: Int
     public let instanceAttributes: [DotworkInstanceAttributeDescriptor]
 
@@ -74,6 +75,7 @@ public struct DotworkPortablePassDescriptor: Sendable, Equatable {
         isFinalPresent: Bool = false,
         feedback: Bool = false,
         scale: Double = 1.0,
+        inputs: [String] = [],
         instanceStrideBytes: Int = 0,
         instanceAttributes: [DotworkInstanceAttributeDescriptor] = []
     ) {
@@ -84,6 +86,7 @@ public struct DotworkPortablePassDescriptor: Sendable, Equatable {
         self.isFinalPresent = isFinalPresent
         self.feedback = feedback
         self.scale = scale
+        self.inputs = inputs
         self.instanceStrideBytes = instanceStrideBytes
         self.instanceAttributes = instanceAttributes
     }
@@ -166,6 +169,7 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
 
     // Triple-buffered shared MTLBuffer ring so 60/120fps streaming frames perform zero MTLBuffer allocations.
     private static let ringSlots = 3
+    private let ringSemaphore = DispatchSemaphore(value: DotworkPortableGpuRenderer.ringSlots)
     private var ringCursor: Int = 0
     private var instanceBufferRing: [MTLBuffer?] = Array(repeating: nil, count: ringSlots)
     private var frameBufferRing: [MTLBuffer?] = Array(repeating: nil, count: ringSlots)
@@ -436,6 +440,14 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
         externalTextures: [MTLTexture] = [],
         skipFinalPresent: Bool = false
     ) throws {
+        ringSemaphore.wait()
+        var handedOff = false
+        defer {
+            if !handedOff {
+                ringSemaphore.signal()
+            }
+        }
+
         stateLock.lock()
         defer { stateLock.unlock() }
 
@@ -495,7 +507,20 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
             }
 
             var texSlot = 0
-            if desc.isFinalPresent, let src = lastOffscreenTex, texSlot < Self.maxSamplerSlots {
+            if !desc.inputs.isEmpty {
+                for inPassId in desc.inputs {
+                    guard texSlot < Self.maxSamplerSlots else { break }
+                    let srcTex: MTLTexture
+                    if let target = offscreenTargets[inPassId] {
+                        srcTex = target.textures[target.readIndex]
+                    } else {
+                        srcTex = clearTexture
+                    }
+                    enc.setFragmentTexture(srcTex, index: texSlot)
+                    enc.setFragmentSamplerState(linearClampSampler, index: texSlot)
+                    texSlot += 1
+                }
+            } else if desc.isFinalPresent, let src = lastOffscreenTex, texSlot < Self.maxSamplerSlots {
                 enc.setFragmentTexture(src, index: texSlot)
                 enc.setFragmentSamplerState(linearClampSampler, index: texSlot)
                 texSlot += 1
@@ -533,6 +558,12 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
                 lastOffscreenTex = destTex
             }
         }
+
+        let sem = self.ringSemaphore
+        commandBuffer.addCompletedHandler { _ in
+            sem.signal()
+        }
+        handedOff = true
     }
 
     /// Renders `frames` deterministic frames offscreen to RGBA8 bytes (top-left origin).
@@ -596,7 +627,7 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
                 mipmapped: false
             )
             td.usage = [.renderTarget, .shaderRead]
-            td.storageMode = .shared
+            td.storageMode = .private
             guard let tex = device.makeTexture(descriptor: td) else {
                 throw DotworkError.render("Failed to allocate rgba16Float offscreen target for \(id).")
             }

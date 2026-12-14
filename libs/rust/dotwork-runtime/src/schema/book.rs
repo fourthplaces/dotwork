@@ -107,6 +107,16 @@ pub struct BookHold {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
+    pub as_form: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<KeyedList<BookHold>>,
@@ -133,6 +143,10 @@ pub struct BookBackplate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
@@ -146,6 +160,10 @@ pub struct BookBackplate {
     pub parallax_duration: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sway: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

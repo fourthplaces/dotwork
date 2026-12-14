@@ -26,6 +26,7 @@ export interface PortableGpuInstanceAttr {
 
 export interface PortableGpuPassSpec {
   id: string;
+  wgsl?: string;
   glslEs300Vs: string;
   glslEs300Fs: string;
   glslVertexUboBlocks: string[];
@@ -36,9 +37,16 @@ export interface PortableGpuPassSpec {
   isFinalPresent?: boolean;
   feedback?: boolean;
   scale?: number;
+  inputs?: string[];
   drawMode?: 'instanced-quads' | 'indexed-triangles';
   instanceStrideBytes?: number;
   instanceAttributes?: PortableGpuInstanceAttr[];
+}
+
+export interface PortableGpuPassDrawSlice {
+  firstInstance: number;
+  instanceCount: number;
+  blend?: PortableGpuBlendMode;
 }
 
 export interface PortableGpuStaticTextureSpec {
@@ -88,6 +96,8 @@ export interface PortableGpuDrawInput {
   paramsUniformBytes?: Uint8Array;
   instanceBytes?: Uint8Array;
   instanceCount?: number;
+  /** Optional per-pass draw slices (e.g. depth-interleaved entity ranges with custom blend). */
+  passDraws?: Record<string, readonly PortableGpuPassDrawSlice[]>;
   triangleVertices?: Float32Array;
   triangleIndices?: Uint16Array;
   /** Optional external linear `rgba16float` texture chained from a child `portable-gpu` engine (`embedMode: 'texture'`). */
@@ -98,6 +108,7 @@ export interface PortableGpuDrawInput {
 
 export class PortableGpuWebGL2Runner {
   private readonly gl: WebGL2RenderingContext;
+  private readonly useFloatRt: boolean;
   private passes: PassProgramState[] = [];
   private fbos = new Map<string, PassFboPair>();
   private staticTextures = new Map<string, WebGLTexture>();
@@ -109,15 +120,18 @@ export class PortableGpuWebGL2Runner {
 
   constructor(gl: WebGL2RenderingContext, passes: readonly PortableGpuPassSpec[]) {
     this.gl = gl;
-    // Hard requirement: portable-gpu feedback targets MUST be linear rgba16float (never silent rgba8 fallback!).
+    // Hard requirement: feedback passes MUST have linear rgba16float render targets.
+    // Non-feedback pipelines (e.g. Brushwork on legacy mobile GPUs) may fall back to RGBA8.
     const hasFloatRt = Boolean(gl.getExtension('EXT_color_buffer_float'));
     const hasHalfFloatRt = Boolean(gl.getExtension('EXT_color_buffer_half_float'));
-    if (!hasFloatRt && !hasHalfFloatRt) {
+    const needsFeedback = passes.some((p) => Boolean(p.feedback));
+    if (!hasFloatRt && !hasHalfFloatRt && needsFeedback) {
       throw new GpuRendererError(
         'float-rt-unavailable',
-        'portable-gpu requires linear rgba16float render targets (EXT_color_buffer_float unavailable; refusing silent rgba8 fallback).',
+        'portable-gpu requires linear rgba16float render targets for feedback passes (EXT_color_buffer_float unavailable).',
       );
     }
+    this.useFloatRt = hasFloatRt || hasHalfFloatRt;
     const frameUbo = gl.createBuffer();
     const paramsUbo = gl.createBuffer();
     const clearTex = gl.createTexture();
@@ -201,6 +215,10 @@ export class PortableGpuWebGL2Runner {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    if (typeof gl.pixelStorei === 'function') {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    }
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
@@ -307,7 +325,12 @@ export class PortableGpuWebGL2Runner {
         if (loc) gl.uniform1i(loc, unit);
       };
       let unit = 0;
-      if (pass.spec.isFinalPresent && lastOffscreenTex) {
+      if (pass.spec.inputs && pass.spec.inputs.length > 0) {
+        for (const inPassId of pass.spec.inputs) {
+          const tex = this.getOffscreenTexture(inPassId) ?? this.clearTexture;
+          bindSlot(unit++, tex);
+        }
+      } else if (pass.spec.isFinalPresent && lastOffscreenTex) {
         bindSlot(unit++, lastOffscreenTex);
       } else if (pair && pass.spec.feedback) {
         const readTex = pair.cleared[pair.readIndex]
@@ -340,7 +363,20 @@ export class PortableGpuWebGL2Runner {
       ) {
         gl.bindBuffer(gl.ARRAY_BUFFER, pass.instanceBuffer);
         gl.bufferData(gl.ARRAY_BUFFER, input.instanceBytes, gl.DYNAMIC_DRAW);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, input.instanceCount ?? 0);
+        const slices = input.passDraws?.[pass.spec.id];
+        if (slices && slices.length > 0 && pass.spec.instanceStrideBytes) {
+          const stride = pass.spec.instanceStrideBytes;
+          for (const sl of slices) {
+            if (sl.instanceCount <= 0) continue;
+            if (sl.blend) this.applyBlendMode(sl.blend);
+            const startByte = sl.firstInstance * stride;
+            const endByte = startByte + sl.instanceCount * stride;
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, input.instanceBytes.subarray(startByte, endByte));
+            gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, sl.instanceCount);
+          }
+        } else {
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, input.instanceCount ?? 0);
+        }
       } else {
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
@@ -433,7 +469,11 @@ export class PortableGpuWebGL2Runner {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      if (this.useFloatRt) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
@@ -502,15 +542,22 @@ export class PortableGpuWebGL2Runner {
       }
 
       // Bind BOTH per-stage Naga UBO blocks (`*_block_0Vertex` AND `*_block_0Fragment`) to their
-      // matching uniform buffer binding slots!
+      // matching uniform buffer binding slots! Uses explicit per-stage order with name hint fallback.
+      const bindStageUbos = (blocks: readonly string[]) => {
+        blocks.forEach((blockName, orderIdx) => {
+          const idx = gl.getUniformBlockIndex(program!, blockName);
+          if (idx !== gl.INVALID_INDEX) {
+            const isParams =
+              orderIdx === 1 ||
+              /params/i.test(blockName) ||
+              /_1(?:Vertex|Fragment)?$/.test(blockName);
+            gl.uniformBlockBinding(program!, idx, isParams ? 1 : 0);
+          }
+        });
+      };
+      bindStageUbos(spec.glslVertexUboBlocks);
+      bindStageUbos(spec.glslFragmentUboBlocks);
       const allUboNames = [...spec.glslVertexUboBlocks, ...spec.glslFragmentUboBlocks];
-      for (const blockName of allUboNames) {
-        const idx = gl.getUniformBlockIndex(program, blockName);
-        if (idx !== gl.INVALID_INDEX) {
-          const slot = /params/i.test(blockName) || /_1(Vertex|Fragment)?$/.test(blockName) ? 1 : 0;
-          gl.uniformBlockBinding(program, idx, slot);
-        }
-      }
 
       // Reflect all active sampler uniforms in deterministic binding order so multi-texture
       // passes explicitly bind `gl.uniform1i(loc, unit)` instead of all sampling TEXTURE0.

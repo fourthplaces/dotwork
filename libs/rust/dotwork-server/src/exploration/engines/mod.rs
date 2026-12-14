@@ -4,6 +4,7 @@
 //! strictly through [`crate::exploration::HostCapabilities`].
 
 pub mod brushwork;
+pub mod brushwork_hero;
 pub mod html;
 pub mod remote;
 pub mod schema_agent;

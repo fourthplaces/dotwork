@@ -98,7 +98,7 @@ fn make_multi_file_store() -> (Arc<SessionStore>, String, tempfile::TempDir) {
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (ws_id, _, _) = store
@@ -4367,7 +4367,7 @@ public component HeroCard {
 
     let store = SessionStore::new(
         dotwork_server::designer::LlmDesignerProvider::from_env(),
-        dotwork_server::vision::AutoVisionProvider::from_env(),
+        dotwork_server::vision::AutoVisionProvider::disabled(),
         false,
     );
     let (ws_id, _, _) = store

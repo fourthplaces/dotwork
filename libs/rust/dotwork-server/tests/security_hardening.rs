@@ -88,7 +88,7 @@ fn malformed_host_and_origin_headers_are_rejected() {
 async fn centralized_bearer_auth_guards_standalone_router() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     store.set_security_config(ChannelSecurityConfig {
@@ -176,7 +176,7 @@ async fn allowed_roots_blocks_inline_bytes_source_path_attachments_imports_and_t
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     store.set_allowed_roots(vec![allowed.clone()]);
@@ -281,7 +281,7 @@ async fn allowed_roots_blocks_inline_bytes_source_path_attachments_imports_and_t
 async fn server_bound_surface_origin_blocks_cross_session_fetches_without_referer() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid_a, _, _) = store
@@ -404,7 +404,7 @@ fn dotproj_from_dir_refuses_symlinks() {
 async fn t40_surface_stream_enforces_ws_handshake_auth_and_blocks_null_origin() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     store.set_security_config(ChannelSecurityConfig {
@@ -480,7 +480,7 @@ fn t40_resolve_pc_disk_path_blocks_traversal_and_enforces_allowed_roots() {
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     store.set_allowed_roots(vec![proj_dir.clone()]);

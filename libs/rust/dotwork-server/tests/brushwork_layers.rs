@@ -1,6 +1,7 @@
-//! Studio layer resizes through `brushwork.entity.transform`: a book-level `Backplate` root carries
-//! its attached light, and a hold edit-group root carries its members — both from the generated
-//! `editGroup` metadata in `assets/book.json`, written to the `.pc` source in one undoable batch.
+//! Studio layer resizes through `brushwork.entity.transform`: a book-level `Backplate` parent
+//! carries its nested child `Backplate` natively in `.pc` (1 single AST edit on the parent), and
+//! a nested scene hold carries its child hold natively via `children` with independent explicit
+//! `depth` — zero shadow `editGroup` metadata in `assets/book.json`.
 
 use dotwork_server::workspace_store::{DocOp, WorkspaceTransaction};
 use dotwork_server::{AutoVisionProvider, LlmDesignerProvider, OpenSessionInput, SessionStore};
@@ -20,45 +21,35 @@ public component Orb {
 public component Study {
     render Book(name: "Study") {
         Backplate hills(id: "hills", role: "far", imageUrl: "assets/layers/hills.png", depth: 0.66, size: 1.12, parallax: [0.013, 0.0028], parallaxDuration: 6.5)
-        Backplate cottage(id: "cottage", role: "mid", imageUrl: "assets/layers/cottage.png", depth: 0.48, size: 1.12, parallax: [0.021, 0.0042], parallaxDuration: 6.5, sway: [0.0065, 1.6, 0.9])
-        Backplate cottage_windows(id: "cottage_windows", role: "light", imageUrl: "assets/layers/cottage_windows.png", depth: 0.475, size: 1.1, parallax: [0.021, 0.0042], parallaxDuration: 6.5, pulse: [0, 1, 6.2])
+        Backplate cottage(id: "cottage", role: "mid", imageUrl: "assets/layers/cottage.png", depth: 0.48, size: 1.12, parallax: [0.021, 0.0042], parallaxDuration: 6.5, sway: [0.0065, 1.6, 0.9]) {
+            Backplate cottage_windows(id: "cottage_windows", role: "light", imageUrl: "assets/layers/cottage_windows.png", depth: 0.475, size: 0.982143, parallax: [0.021, 0.0042], parallaxDuration: 6.5, pulse: [0, 1, 6.2])
+        }
         Scene living(name: "Living") {
-            Orb house(at: [0.5, 0.6], size: 0.2, depth: 0.3)
-            Orb window(at: [0.6, 0.5], size: 0.05, depth: 0.25)
+            Orb house(at: [0.5, 0.6], size: 0.2, depth: 0.3) {
+                Orb window(at: [0.5, -0.5], size: 0.25, depth: 0.25)
+            }
             Orb tree(at: [0.2, 0.6], size: 0.3)
         }
         Scene calm(name: "Calm") {
-            Orb house(at: [0.5, 0.6], size: 0.2)
-            Orb window(at: [0.6, 0.5], size: 0.05)
+            Orb house(at: [0.5, 0.6], size: 0.2) {
+                Orb window(at: [0.5, -0.5], size: 0.25)
+            }
         }
     }
 }
 "#;
 
-/// Generated metadata as a peeled exploration leaves it: the light → mid pairing on the manifest
-/// and on both scenes' holds.
+/// Seeded workspace paintings only — ownership comes strictly from `.pc` AST nesting.
 fn seeded_book() -> Value {
-    let group = json!({ "house": { "editGroup": "house" }, "window": { "editGroup": "house" } });
     json!({
-        "layeredManifest": {
-            "version": 1,
-            "layers": [
-                { "id": "hills", "role": "far", "renderMode": "plane" },
-                { "id": "cottage", "role": "mid", "renderMode": "plane", "editGroup": "cottage" },
-                { "id": "cottage_windows", "role": "light", "renderMode": "plane", "editGroup": "cottage" }
-            ]
-        },
         "paintings": { "kept_paint": { "dots": [[0.1, 0.2, 0.3]] } },
         "entities": {},
-        "scenes": [
-            { "name": "Living", "holds": group },
-            { "name": "Calm", "holds": group }
-        ]
+        "scenes": []
     })
 }
 
 fn open() -> (std::sync::Arc<SessionStore>, String) {
-    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), true);
+    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::disabled(), true);
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
             title: Some("Brushwork Layers".to_string()),
@@ -112,7 +103,7 @@ fn nums(v: &Value) -> Vec<f64> {
 fn close(v: &Value, want: &[f64]) {
     let got = nums(v);
     assert!(
-        got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9),
+        got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4),
         "got {v}, want {want:?}"
     );
 }
@@ -123,13 +114,13 @@ fn assert_plates(book: &Value, cottage: f64, windows: f64) {
     close(&plate(book, "hills")["size"], &[1.12]);
     close(&plate(book, "cottage")["size"], &[cottage]);
     close(&plate(book, "cottage_windows")["size"], &[windows]);
+    assert_eq!(plate(book, "cottage_windows")["parent"], json!("cottage"));
     close(&plate(book, "cottage")["depth"], &[0.48]);
     close(&plate(book, "cottage_windows")["depth"], &[0.475]);
     close(&plate(book, "cottage_windows")["pulse"], &[0.0, 1.0, 6.2]);
     close(&plate(book, "cottage_windows")["parallax"], &[0.021, 0.0042]);
     close(&plate(book, "cottage")["sway"], &[0.0065, 1.6, 0.9]);
     close(&plate(book, "cottage")["parallaxDuration"], &[6.5]);
-    assert_eq!(book["layeredManifest"]["layers"][2]["editGroup"], json!("cottage"));
     assert!(book["paintings"]["kept_paint"].is_object(), "stored painting kept");
 }
 
@@ -138,14 +129,14 @@ fn backplate_root_resize_scales_attached_light_in_one_undo() {
     let (store, sid) = open();
     assert_plates(&book(&store, &sid), 1.12, 1.1);
 
-    // Root: the attached light scales by the same 1.2 from its own lowered size.
+    // Parent resize edits ONLY `cottage` in `.pc`; nested `cottage_windows` inherits scale natively.
     transform(&store, &sid, json!({ "path": "pc/brushwork.pc", "backplateId": "cottage", "size": 1.344 }))
         .expect("resize cottage");
     let resized = source(&store, &sid);
-    assert!(resized.contains("1.344") && resized.contains("1.32"), "{resized}");
+    assert!(resized.contains("1.344") && resized.contains("0.982143"), "{resized}");
     assert_plates(&book(&store, &sid), 1.344, 1.32);
 
-    // One undo restores root + light; redo replays both.
+    // One undo restores parent + child effective size; redo replays both.
     assert!(store.undo(&sid).expect("undo").0.is_some());
     assert_eq!(source(&store, &sid), STUDY);
     assert_plates(&book(&store, &sid), 1.12, 1.1);
@@ -154,7 +145,7 @@ fn backplate_root_resize_scales_attached_light_in_one_undo() {
     assert_plates(&book(&store, &sid), 1.344, 1.32);
     assert!(store.undo(&sid).expect("undo again").0.is_some());
 
-    // A direct child changes only itself.
+    // A nested child resize divides by parent effective size so only the child changes.
     transform(&store, &sid, json!({ "backplateId": "cottage_windows", "size": 0.9 }))
         .expect("resize light");
     assert_plates(&book(&store, &sid), 1.12, 0.9);
@@ -182,11 +173,15 @@ fn backplate_root_resize_scales_attached_light_in_one_undo() {
 }
 
 #[test]
-fn hold_group_root_resize_scales_members_about_root_in_one_undo() {
+fn nested_hold_parent_resize_and_move_carries_child_in_one_ast_op() {
     let (store, sid) = open();
     let hold = |b: &Value, scene: usize, id: &str| b["scenes"][scene]["holds"][id].clone();
+    let child = |b: &Value, scene: usize, parent: &str, id: &str| {
+        b["scenes"][scene]["holds"][parent]["children"][id].clone()
+    };
 
-    // 1.5x about the root's position; members keep their own depth.
+    // Resizing the parent edits only `house` in `.pc`; nested `window` inherits parent scale/position natively
+    // while preserving its own independent explicit `depth`.
     transform(
         &store,
         &sid,
@@ -195,35 +190,30 @@ fn hold_group_root_resize_scales_members_about_root_in_one_undo() {
     .expect("resize house");
     let b = book(&store, &sid);
     close(&hold(&b, 0, "house")["size"], &[0.3]);
-    close(&hold(&b, 0, "window")["at"], &[0.65, 0.45]);
-    close(&hold(&b, 0, "window")["size"], &[0.075]);
-    close(&hold(&b, 0, "window")["depth"], &[0.25]);
+    close(&child(&b, 0, "house", "window")["at"], &[0.5, -0.5]);
+    close(&child(&b, 0, "house", "window")["size"], &[0.25]);
+    close(&child(&b, 0, "house", "window")["depth"], &[0.25]);
     close(&hold(&b, 0, "tree")["at"], &[0.2, 0.6]);
     close(&hold(&b, 0, "tree")["size"], &[0.3]);
     close(&hold(&b, 1, "house")["size"], &[0.2]);
-    close(&hold(&b, 1, "window")["at"], &[0.6, 0.5]);
-    close(&hold(&b, 1, "window")["size"], &[0.05]);
 
     assert!(store.undo(&sid).expect("undo").0.is_some());
-    assert_eq!(source(&store, &sid), STUDY, "one undo restores root + member");
-    let b = book(&store, &sid);
-    close(&hold(&b, 0, "window")["at"], &[0.6, 0.5]);
-    close(&hold(&b, 0, "window")["size"], &[0.05]);
+    assert_eq!(source(&store, &sid), STUDY, "one undo restores parent");
 
-    // Moving the root moves members by the same offset, sizes untouched.
+    // Moving the parent edits only `house`; nested child stays attached natively.
     transform(&store, &sid, json!({ "scene": "Living", "holdId": "house", "at": [0.4, 0.6] }))
         .expect("move house");
     let b = book(&store, &sid);
-    close(&hold(&b, 0, "window")["at"], &[0.5, 0.5]);
-    close(&hold(&b, 0, "window")["size"], &[0.05]);
+    close(&hold(&b, 0, "house")["at"], &[0.4, 0.6]);
+    close(&child(&b, 0, "house", "window")["at"], &[0.5, -0.5]);
     close(&hold(&b, 0, "tree")["at"], &[0.2, 0.6]);
     assert!(store.undo(&sid).expect("undo move").0.is_some());
 
-    // A member edits alone.
-    transform(&store, &sid, json!({ "scene": "Living", "holdId": "window", "size": 0.08 }))
+    // A nested child edits alone.
+    transform(&store, &sid, json!({ "scene": "Living", "holdId": "window", "size": 0.4 }))
         .expect("resize window");
     let b = book(&store, &sid);
-    close(&hold(&b, 0, "window")["size"], &[0.08]);
+    close(&child(&b, 0, "house", "window")["size"], &[0.4]);
     close(&hold(&b, 0, "house")["size"], &[0.2]);
     close(&hold(&b, 0, "house")["at"], &[0.5, 0.6]);
 }

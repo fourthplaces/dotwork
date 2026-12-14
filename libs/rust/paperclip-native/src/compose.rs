@@ -1788,6 +1788,129 @@ impl<'a> ComposeCtx<'a> {
                     return;
                 }
             }
+            if target_comp.render.is_none() {
+                if let Some(sc) = self.extract_compose_script(&target_file, target_comp) {
+                    for imp in &sc.imports {
+                        if is_valid_kotlin_import(imp) {
+                            self.require_import(imp.clone());
+                        }
+                    }
+                    let view_name = sc
+                        .controller
+                        .as_deref()
+                        .filter(|v| crate::is_valid_native_type_ident(v))
+                        .map(|v| v.trim().to_string())
+                        .unwrap_or_else(|| pascal_case(&target_comp.name));
+                    let target_prop_order: Vec<(String, Option<TypeExpr>)> = target_comp
+                        .all_props()
+                        .into_iter()
+                        .filter(|(_, p)| match p.type_expr.as_ref() {
+                            Some(TypeExpr::Primitive {
+                                primitive: PrimitiveType::Slot,
+                            }) => false,
+                            Some(TypeExpr::Optional { inner }) => !matches!(
+                                inner.as_ref(),
+                                TypeExpr::Primitive {
+                                    primitive: PrimitiveType::Slot
+                                }
+                            ),
+                            _ => true,
+                        })
+                        .map(|(_, p)| (p.name.clone(), p.type_expr.clone()))
+                        .collect();
+                    let mut call_args: Vec<String> = Vec::new();
+                    let mut used_arg_keys = BTreeSet::new();
+                    for (pname, pty) in &target_prop_order {
+                        if let Some((_, v)) = el.args.iter().find(|(k, _)| k == pname) {
+                            let val = self.kotlin_prop_or_expr(file, comp, v, pty.as_ref());
+                            call_args.push(format!("{pname} = {val}"));
+                            used_arg_keys.insert(pname.clone());
+                        }
+                    }
+                    for (k, v) in &el.args {
+                        if used_arg_keys.contains(k)
+                            || matches!(k.as_str(), "id" | "class" | "className" | "mode")
+                            || !crate::is_valid_native_type_ident(k)
+                        {
+                            continue;
+                        }
+                        let val = self.kotlin_prop_or_expr(file, comp, v, None);
+                        call_args.push(format!("{k} = {val}"));
+                    }
+                    let mount_override =
+                        override_surface.element_parts.get(&el.id).map(String::as_str);
+                    let empty_base = BTreeMap::new();
+                    let mod_s = self
+                        .resolve_element_styles(
+                            file,
+                            comp,
+                            el,
+                            &empty_base,
+                            is_root,
+                            mount_override,
+                            motion_plan,
+                            ComposeStyleRouting::default(),
+                        )
+                        .mod_chain;
+                    if mod_s != "Modifier" {
+                        call_args.push(format!("modifier = {mod_s}"));
+                    }
+
+                    let mut named_slots: Vec<(String, Vec<&ChildNode>)> = Vec::new();
+                    let mut default_children: Vec<&ChildNode> = Vec::new();
+                    for c in &el.children {
+                        match c {
+                            ChildNode::Insert { name, children, .. } => {
+                                if name == "children" || name == "content" {
+                                    default_children.extend(children.iter());
+                                } else {
+                                    named_slots.push((name.clone(), children.iter().collect()));
+                                }
+                            }
+                            other => default_children.push(other),
+                        }
+                    }
+                    for (sname, schildren) in named_slots {
+                        if crate::is_valid_native_type_ident(&sname) {
+                            let mut slot_buf = String::new();
+                            for c in schildren {
+                                self.emit_child(
+                                    file,
+                                    comp,
+                                    c,
+                                    indent + 2,
+                                    &merged_typo,
+                                    override_surface,
+                                    motion_plan,
+                                    None,
+                                    &mut slot_buf,
+                                );
+                            }
+                            call_args.push(format!("{sname} = {{\n{slot_buf}{pad}  }}"));
+                        }
+                    }
+                    if default_children.is_empty() {
+                        out.push_str(&format!("{pad}{view_name}({})\n", call_args.join(", ")));
+                    } else {
+                        out.push_str(&format!("{pad}{view_name}({}) {{\n", call_args.join(", ")));
+                        for c in default_children {
+                            self.emit_child(
+                                file,
+                                comp,
+                                c,
+                                indent + 1,
+                                &merged_typo,
+                                override_surface,
+                                motion_plan,
+                                None,
+                                out,
+                            );
+                        }
+                        out.push_str(&format!("{pad}}}\n"));
+                    }
+                    return;
+                }
+            }
             let target_name = pascal_case(&target_comp.name);
             let target_props: BTreeMap<String, Option<TypeExpr>> = target_comp
                 .all_props()
@@ -1797,18 +1920,48 @@ impl<'a> ComposeCtx<'a> {
             let mut call_args = Vec::new();
             for (k, v) in &el.args {
                 if let Some(pty) = target_props.get(k) {
-                    call_args.push(format!("{k} = {}", self.kotlin_expr(file, v, pty.as_ref())));
+                    call_args.push(format!(
+                        "{k} = {}",
+                        self.kotlin_prop_or_expr(file, comp, v, pty.as_ref())
+                    ));
                 } else if let Some(vd) = target_comp.variants.iter().find(|vd| match &vd.kind {
                     VariantKind::Boolean { name, .. } => name == k,
                     VariantKind::Exclusive { group, .. } => group == k,
                 }) {
                     match &vd.kind {
                         VariantKind::Boolean { .. } => {
-                            let b = match v {
-                                Expr::Bool(b) => *b,
-                                _ => true,
+                            let forwarded_ident = match v {
+                                Expr::Keyword(name)
+                                    if comp.all_props().iter().any(|(_, p)| p.name == *name)
+                                        || comp.variants.iter().any(|pv| {
+                                            matches!(&pv.kind, VariantKind::Boolean { name: vn, .. } if vn == name)
+                                        }) =>
+                                {
+                                    Some(name.clone())
+                                }
+                                Expr::Reference(r)
+                                    if r.segments.len() == 1
+                                        && (comp
+                                            .all_props()
+                                            .iter()
+                                            .any(|(_, p)| p.name == r.segments[0])
+                                            || comp.variants.iter().any(|pv| {
+                                                matches!(&pv.kind, VariantKind::Boolean { name: vn, .. } if vn == &r.segments[0])
+                                            })) =>
+                                {
+                                    Some(r.segments[0].clone())
+                                }
+                                _ => None,
                             };
-                            call_args.push(format!("{k} = {b}"));
+                            if let Some(ident) = forwarded_ident {
+                                call_args.push(format!("{k} = {ident}"));
+                            } else {
+                                let b = match v {
+                                    Expr::Bool(b) => *b,
+                                    _ => true,
+                                };
+                                call_args.push(format!("{k} = {b}"));
+                            }
                         }
                         VariantKind::Exclusive { group, .. } => {
                             if let Some(s) = v.as_str_like() {

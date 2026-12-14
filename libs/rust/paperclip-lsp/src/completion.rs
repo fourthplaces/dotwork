@@ -230,10 +230,33 @@ pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<Comple
         return Vec::new();
     }
 
-    // 4. After `extends ` -> style mixin completions
+    // 4. After `extends ` -> style mixin completions (only in style contexts)
     if let Some(ext_prefix) = extends_prefix(line_prefix) {
-        if let (Some(ref g), Some(ref d)) = (&graph, &doc) {
-            return complete_style_mixins(g, &norm, d, ext_prefix);
+        let before_extends = line_prefix
+            .rfind("extends")
+            .map(|i| line_prefix[..i].trim_start())
+            .unwrap_or("");
+        let is_style_extends = before_extends.starts_with("style")
+            || before_extends.starts_with("public style")
+            || is_inside_style_block(text_before);
+        if is_style_extends {
+            if let (Some(ref g), Some(ref d)) = (&graph, &doc) {
+                return complete_style_mixins(g, &norm, d, ext_prefix);
+            }
+            return Vec::new();
+        }
+        // Non-style element `extends` (e.g. `Scene act2 extends act1`) -> suggest sibling named elements of same tag.
+        if let Some(ref d) = doc {
+            let tag_word = before_extends.split_whitespace().next().unwrap_or("");
+            let mut items = Vec::new();
+            for comp in &d.components {
+                if let Some(ref root) = comp.render {
+                    collect_named_elements_by_tag(root, tag_word, &mut items);
+                }
+            }
+            if !items.is_empty() {
+                return dedup_completions(items);
+            }
         }
         return Vec::new();
     }
@@ -263,7 +286,7 @@ pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<Comple
         }
     }
 
-    // 7. Inside `ComponentName(...)` call argument position -> prop & variant completions
+    // 7. Inside `ComponentName(...)` or `TargetElement(...)` call argument position
     if let Some((comp_ns, comp_name, arg_prefix)) = enclosing_component_call_arg(line_prefix) {
         if let (Some(ref g), Some(ref d)) = (&graph, &doc) {
             // If after `:` in an arg value, complete tokens/props instead of arg names.
@@ -274,10 +297,18 @@ pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<Comple
                 }
                 return dedup_completions(items);
             }
+            let schema = ws.registry.get(d.effective_target());
             if let Some((target_file, comp)) =
                 g.resolve_component(&norm, comp_ns.as_deref(), &comp_name)
             {
-                return complete_component_call_args(g, &target_file, comp);
+                return complete_component_call_args(g, &target_file, comp, schema);
+            }
+            if comp_ns.is_none() {
+                if let Some(schema) = schema {
+                    if let Some(el_schema) = schema.elements.iter().find(|e| e.tag == comp_name) {
+                        return complete_target_element_args(schema, el_schema);
+                    }
+                }
             }
         }
     }
@@ -379,19 +410,43 @@ pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<Comple
             return dedup_completions(items);
         }
 
-        // Property name side of a style block -> CSS & Paperclip properties
-        let mut items: Vec<CompletionItem> = CSS_PROPERTIES
-            .iter()
-            .map(|(prop, desc)| CompletionItem {
-                label: (*prop).to_string(),
-                kind: completion_kind::PROPERTY,
-                detail: Some("CSS / Paperclip property".to_string()),
-                documentation: Some(MarkupContent::markdown(*desc)),
-                insert_text: Some(format!("{prop}: ")),
-                sort_text: None,
-            })
-            .collect();
-        // If inside a non-HTML component (like `dotwork/skin`), also suggest component prop paths (`flow.stir`, etc.)
+        // Property name side of a style block -> gate CSS properties on HTML target;
+        // for non-HTML targets, offer target schema allowed_styles + component prop refs.
+        let target_id = doc
+            .as_ref()
+            .map(|d| d.effective_target())
+            .unwrap_or("html");
+        let mut items: Vec<CompletionItem> = if target_id == "html" || target_id == "any" {
+            CSS_PROPERTIES
+                .iter()
+                .map(|(prop, desc)| CompletionItem {
+                    label: (*prop).to_string(),
+                    kind: completion_kind::PROPERTY,
+                    detail: Some("CSS / Paperclip property".to_string()),
+                    documentation: Some(MarkupContent::markdown(*desc)),
+                    insert_text: Some(format!("{prop}: ")),
+                    sort_text: None,
+                })
+                .collect()
+        } else if let Some(schema) = ws.registry.get(target_id) {
+            let mut style_items = Vec::new();
+            for el in &schema.elements {
+                for prop in &el.allowed_styles {
+                    style_items.push(CompletionItem {
+                        label: prop.clone(),
+                        kind: completion_kind::PROPERTY,
+                        detail: Some(format!("{} style property", schema.id)),
+                        documentation: None,
+                        insert_text: Some(format!("{prop}: ")),
+                        sort_text: None,
+                    });
+                }
+            }
+            style_items
+        } else {
+            Vec::new()
+        };
+        // Also suggest component prop paths (`flow.stir`, etc.)
         if let Some(ref d) = doc {
             if let Some(comp) = enclosing_component(d, offset) {
                 add_component_prop_refs(comp, &mut items);
@@ -520,6 +575,7 @@ fn complete_component_call_args(
     graph: &PcGraph,
     target_file: &str,
     comp: &ComponentDecl,
+    schema: Option<&paperclip::TargetSchema>,
 ) -> Vec<CompletionItem> {
     let mut items = Vec::new();
     let mut deps = std::collections::BTreeMap::new();
@@ -579,7 +635,85 @@ fn complete_component_call_args(
         }
     }
 
+    for common in paperclip::schema::COMMON_INSTANCE_ARGS {
+        items.push(CompletionItem {
+            label: (*common).to_string(),
+            kind: completion_kind::PROPERTY,
+            detail: Some("instance arg".to_string()),
+            documentation: None,
+            insert_text: Some(format!("{common}: ")),
+            sort_text: Some(format!("2_{common}")),
+        });
+    }
+    if let Some(schema) = schema {
+        for arg in &schema.instance_args {
+            items.push(CompletionItem {
+                label: arg.clone(),
+                kind: completion_kind::PROPERTY,
+                detail: Some(format!("{} instance arg", schema.id)),
+                documentation: None,
+                insert_text: Some(format!("{arg}: ")),
+                sort_text: Some(format!("2_{arg}")),
+            });
+        }
+    }
+
     dedup_completions(items)
+}
+
+fn complete_target_element_args(
+    schema: &paperclip::TargetSchema,
+    el: &paperclip::ElementSchema,
+) -> Vec<CompletionItem> {
+    let mut items = Vec::new();
+    for spec in &el.args {
+        items.push(CompletionItem {
+            label: spec.name.clone(),
+            kind: completion_kind::PROPERTY,
+            detail: Some(format!("{} ({})", spec.arg_type, schema.id)),
+            documentation: spec
+                .description
+                .as_ref()
+                .map(|d| MarkupContent::markdown(d.clone())),
+            insert_text: Some(format!("{}: ", spec.name)),
+            sort_text: Some(format!("0_{}", spec.name)),
+        });
+    }
+    for name in &el.allowed_args {
+        items.push(CompletionItem {
+            label: name.clone(),
+            kind: completion_kind::PROPERTY,
+            detail: Some(format!("{} {} arg", schema.id, el.tag)),
+            documentation: None,
+            insert_text: Some(format!("{name}: ")),
+            sort_text: Some(format!("1_{name}")),
+        });
+    }
+    dedup_completions(items)
+}
+
+fn collect_named_elements_by_tag(
+    el: &paperclip::ElementNode,
+    tag: &str,
+    out: &mut Vec<CompletionItem>,
+) {
+    if !tag.is_empty() && el.tag == tag {
+        if let Some(ref name) = el.name {
+            out.push(CompletionItem {
+                label: name.clone(),
+                kind: completion_kind::CLASS,
+                detail: Some(format!("{tag} in document")),
+                documentation: None,
+                insert_text: None,
+                sort_text: None,
+            });
+        }
+    }
+    for child in &el.children {
+        if let paperclip::ChildNode::Element(sub) = child {
+            collect_named_elements_by_tag(sub, tag, out);
+        }
+    }
 }
 
 fn complete_tokens(

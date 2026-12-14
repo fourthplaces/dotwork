@@ -53,7 +53,7 @@ Strict elements reject args not listed below. Non-strict elements also accept ot
 | Tag | Args |
 |---|---|
 | `Book` | `name`, `title`, `change`, `transparent` |
-| `Backplate` | `id`, `label`, `role`, `image`, `imageUrl`, `color`, `depth`, `size`, `parallax`, `parallaxDuration`, `drift`, `sway`, `pulse`, `wrap`, `opacity`, `visible` |
+| `Backplate` | `id`, `label`, `role`, `image`, `imageUrl`, `painting`, `color`, `depth`, `size`, `parallax`, `parallaxDuration`, `drift`, `sway`, `pulse`, `wrap`, `opacity`, `visible` |
 | `Scene` | `name`, `bg`, `ambient`, `wind`, `look`, `paper`, `duration`, `change`, `wide`, `after`, `brush` |
 | `Entity` | `kind`, `dots`, `painting`, `source`, `label` |
 | `Thread` | `label`, `dots` |
@@ -72,15 +72,6 @@ Every Paperclip component instance accepts these args in any target. The list co
 | Arg |
 |---|
 | `id` |
-| `at` |
-| `size` |
-| `on` |
-| `as` |
-| `change` |
-| `enter` |
-| `exit` |
-| `className` |
-| `style` |
 | `mode` |
 
 ## Brushwork instance args
@@ -89,6 +80,13 @@ Component instances in `target dotwork/brushwork` also accept these placement, l
 
 | Arg |
 |---|
+| `at` |
+| `size` |
+| `on` |
+| `as` |
+| `change` |
+| `enter` |
+| `exit` |
 | `depth` |
 | `palette` |
 | `tint` |
@@ -101,6 +99,12 @@ Component instances in `target dotwork/brushwork` also accept these placement, l
 | `stretch` |
 | `brush` |
 | `density` |
+| `dots` |
+| `arrows` |
+| `flows` |
+| `curve` |
+| `faces` |
+| `under` |
 | `behind` |
 | `inFrontOf` |
 | `rides` |

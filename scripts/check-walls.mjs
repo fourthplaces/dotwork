@@ -273,6 +273,37 @@ for (const f of all) {
       );
     }
   }
+  // Wall 20c: HostCapabilities (`exploration/protocol.rs`) and VisionProvider (`vision.rs`) must
+  // remain 100% engine-agnostic (never leak Brushwork-specific `peel_hero` or `HeroRole`).
+  if (
+    f.rel === 'libs/rust/dotwork-server/src/exploration/protocol.rs' ||
+    f.rel === 'libs/rust/dotwork-server/src/vision.rs'
+  ) {
+    const heroLeak = f.code.match(/\b(?:peel_hero|HeroRole|HeroScenePlan)\b/);
+    if (heroLeak) {
+      fail(
+        20,
+        f,
+        `host/vision trait leaks Brushwork-specific symbol (${heroLeak[0]}); keep multiplane peeling inside exploration/engines/brushwork_hero.rs`,
+      );
+    }
+  }
+  // Wall 20d: Shadow `editGroup` metadata is retired — Brushwork grouping lives strictly in native
+  // Paperclip nested `Backplate` and nested entity hold AST hierarchy.
+  if (
+    (f.rel.startsWith('libs/rust/dotwork-server/src/') ||
+      f.rel.startsWith('libs/studio/src/')) &&
+    !f.rel.includes('/test/')
+  ) {
+    const editGroupLeak = f.code.match(/\b(?:carry_edit_groups|hold_group_edits|backplateGroupSiblings|previewHoldGroup|tag_attached_light_edit_groups)\b/);
+    if (editGroupLeak) {
+      fail(
+        20,
+        f,
+        `re-introduced retired shadow editGroup helper (${editGroupLeak[0]}); use native Paperclip AST nesting`,
+      );
+    }
+  }
   // Wall 13: shared libraries cannot depend on any designer, even in build code.
   // Wall 14: a designer can use shared libs and its own UI, never another designer.
   // Wall 15: libs/rust/dotwork-core stays pure & zero-I/O (no studio/wgpu/fs/net/process).
@@ -431,6 +462,14 @@ for (const f of all) {
         ['HtmlPatch', /\bHtmlPatch\b/],
       ]) {
         if (re.test(f.code)) fail(18, f, `pure Paperclip crate references ${label} (HTML/CSS & Dotwork are external outputs)`);
+      }
+      // Wall 18d: COMMON_INSTANCE_ARGS must stay strictly target-agnostic (never leak Brushwork or React/HTML args).
+      if (f.rel === 'libs/rust/paperclip/src/schema.rs') {
+        const commonBlock = f.code.match(/COMMON_INSTANCE_ARGS[\s\S]*?=\s*&\[([\s\S]*?)\];/)?.[1] ?? '';
+        const leaked = commonBlock.match(/"(at|size|on|as|change|enter|exit|className|style)"/);
+        if (leaked) {
+          fail(18, f, `COMMON_INSTANCE_ARGS leaks target-specific arg ${leaked[0]} (move to TargetSchema::instance_args)`);
+        }
       }
     }
   }

@@ -94,6 +94,8 @@ function mediaProblem(mime: string, bytes: Uint8Array): string | null {
     case 'application/spirv':
     case 'application/x-spirv':
       return bytes.length % 4 === 0 && starts(bytes, [0x03, 0x02, 0x23, 0x07]) ? null : 'SPIR-V';
+    case 'application/vnd.dotwork.painting':
+      return bytes.length >= 40 && starts(bytes, ascii('DWPT')) ? null : 'DWPT';
     default: return null;
   }
 }

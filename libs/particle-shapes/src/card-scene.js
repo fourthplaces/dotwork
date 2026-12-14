@@ -819,16 +819,21 @@ function sceneOn(kit) {
         tf => !tf.sways.length && !tf.motions.length && !(tf.held && tf.held.length)
       );
     let solvedMoment = NaN,
-      solvedMotion = NaN;
+      solvedMotion = NaN,
+      solvedRetold = -1;
     return {
       first,
       n,
       letGo: () => letGo(rows, curveGrid),
-      fill(sheet, base, moment, comes, rate, motion, way) {
-        const needsSolve = isNaN(solvedMoment) || (!anchorsStatic && (moment !== solvedMoment || motion !== solvedMotion));
+      fill(sheet, base, moment, comes, rate, motion, way, retold = 0) {
+        const needsSolve =
+          isNaN(solvedMoment) ||
+          retold !== solvedRetold ||
+          (!anchorsStatic && (moment !== solvedMoment || motion !== solvedMotion));
         if (needsSolve) {
           solvedMoment = moment;
           solvedMotion = motion;
+          solvedRetold = retold;
           for (let j = 0; j < made.targetFrames.length; j++) {
             const { about } = standsAt(made.targetFrames[j], moment, motion, STANDS);
             anchors[j][0] = about[0];
@@ -898,8 +903,9 @@ function sceneOn(kit) {
       // after another ("way": at how many places; how long a stroke is; and the reach of each
       // dot, as whoever asks says it).
       write(given, base, tick, way) {
+        const rev = picture.retold;
         for (const shape of shapes)
-          shape.fill(given, base, tick / rate, made.comes, rate, made.motion, way);
+          shape.fill(given, base, tick / rate, made.comes, rate, made.motion, way, rev);
       }
     });
   }

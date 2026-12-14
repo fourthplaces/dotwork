@@ -115,10 +115,21 @@ public final class BrushworkAuthoringAdapter: @unchecked Sendable {
     }
 
     /// Engine-owned foreground-first hit-testing in viewport pixel coordinates,
+    /// delegating directly to Rust `pick_entity` for exact curved brushstroke capsule picking,
     /// returning a canonical `NodeRef` ready for `DotworkDesignerCore.transitionSelection`.
     public func hitTest(at viewportPoint: CGPoint) -> NodeRef? {
         let px = Float(viewportPoint.x)
         let py = Float(viewportPoint.y)
+
+        if let eid = engine.pickEntity(x: px, y: py, tolerance: 4.0) {
+            return NodeRef(
+                targetId: "dotwork/brushwork",
+                surfaceId: surfaceId,
+                mountPath: [],
+                runtimeId: eid,
+                virtId: eid
+            )
+        }
 
         let bestIndex: Int? = lock.withLock {
             let vpArea = max(1.0, Float(latestViewport.width * latestViewport.height))

@@ -2,6 +2,9 @@ import Foundation
 import Metal
 import QuartzCore
 import SwiftUI
+#if os(macOS)
+import CoreVideo
+#endif
 
 #if os(iOS)
 import UIKit
@@ -233,32 +236,35 @@ public struct DotworkViewConfig {
     }
 }
 
+@MainActor
 private final class BundleRouteCache: ObservableObject {
-    private var cachedSource: DotworkView.Source?
-    private var cachedBundle: DotworkBundle?
+    @Published private(set) var loadedSource: DotworkView.Source?
+    @Published private(set) var loadedBundle: DotworkBundle?
+    @Published private(set) var loadFailed: Bool = false
 
-    func loadedBundle(for source: DotworkView.Source) -> DotworkBundle? {
-        if cachedSource == source, let cachedBundle {
-            return cachedBundle
+    func loadOffMainThread(source: DotworkView.Source) async {
+        if loadedSource == source, loadedBundle != nil || loadFailed {
+            return
         }
-        let loaded: DotworkBundle?
-        switch source {
-        case let .named(name, bundle):
-            loaded = try? DotworkBundle.named(name, in: bundle)
-        case let .url(url):
-            loaded = try? DotworkBundle(url: url)
-        case let .data(data):
-            loaded = try? DotworkBundle(data: data)
-        }
-        if let loaded {
-            cachedSource = source
-            cachedBundle = loaded
-        }
-        return loaded
+        let result: DotworkBundle? = await Task.detached(priority: .userInitiated) {
+            switch source {
+            case let .named(name, bundle):
+                return try? DotworkBundle.named(name, in: bundle)
+            case let .url(url):
+                return try? DotworkBundle(url: url)
+            case let .data(data):
+                return try? DotworkBundle(data: data)
+            }
+        }.value
+        guard !Task.isCancelled else { return }
+        self.loadedSource = source
+        self.loadedBundle = result
+        self.loadFailed = (result == nil)
     }
 }
 
 /// Pure-Metal `DotworkView` router. `DotworkPlayer` itself never links `WebKit`:
+/// - Loads `.dotwork` bundles off the main thread so SwiftUI `body` never stalls on ZIP/JSON I/O.
 /// - `.skin` bundles route into `DotworkMetalRenderer`
 /// - `.portableGpu` bundles route directly into `DotworkPortableGpuRenderer` + `DotworkGpuScriptHost` (Metal + JSC)
 /// - `.brushwork` bundles with Naga-compiled `portableGpu` shaders route directly into `DotworkBrushworkMetalRepresentable` (100% pure Metal, zero WebKit), falling back to the embedded poster only for legacy bundles without compiled Metal shaders.
@@ -267,25 +273,32 @@ private struct DotworkRoutedView: View {
     @StateObject private var routeCache = BundleRouteCache()
 
     var body: some View {
-        if let bundle = routeCache.loadedBundle(for: config.source) {
-            switch bundle.kind {
-            case .brushwork:
-                if let spec = bundle.portableGpuSpec, let bookData = bundle.brushworkBookJSON {
-                    DotworkBrushworkMetalRepresentable(spec: spec, bookData: bookData, config: config)
-                } else {
-                    DotworkPosterFallbackView(posterData: bundle.posterData)
+        Group {
+            if routeCache.loadedSource == config.source, let bundle = routeCache.loadedBundle {
+                switch bundle.kind {
+                case .brushwork:
+                    if let spec = bundle.portableGpuSpec, let bookData = bundle.brushworkBookJSON {
+                        DotworkBrushworkMetalRepresentable(bundle: bundle, spec: spec, bookData: bookData, config: config)
+                    } else {
+                        DotworkPosterFallbackView(posterData: bundle.posterData)
+                    }
+                case .portableGpu:
+                    if let spec = bundle.portableGpuSpec {
+                        DotworkPortableGpuRepresentable(spec: spec, config: config)
+                    } else {
+                        Color.clear
+                    }
+                case .skin:
+                    DotworkMetalRepresentable(config: config)
                 }
-            case .portableGpu:
-                if let spec = bundle.portableGpuSpec {
-                    DotworkPortableGpuRepresentable(spec: spec, config: config)
-                } else {
-                    Color.clear
-                }
-            case .skin:
+            } else if routeCache.loadedSource == config.source && routeCache.loadFailed {
                 DotworkMetalRepresentable(config: config)
+            } else {
+                Color.clear
             }
-        } else {
-            DotworkMetalRepresentable(config: config)
+        }
+        .task(id: config.source) {
+            await routeCache.loadOffMainThread(source: config.source)
         }
     }
 }
@@ -806,16 +819,133 @@ private final class DotworkPortableGpuHostNSView: NSView {
 }
 #endif
 
-// MARK: - Pure-Metal Brushwork View (Naga-compiled WGSL -> MSL, zero WebKit)
+// MARK: - Shared Pure-Metal Brushwork Coordinator (Naga-compiled WGSL -> MSL + JSC behavior, zero WebKit)
+
+@MainActor
+private final class DotworkBrushworkMetalCoordinator {
+    let renderer: DotworkPortableGpuRenderer
+    let engine: DotworkBrushworkMetalEngine
+    let bundle: DotworkBundle
+    private var behavior: DotworkBehaviorRuntime?
+    private var behaviorSceneOverride: String?
+    private var lastCueNonce: Int = -1
+    private var lastPointerX: Double = 0.5
+    private var lastPointerY: Double = 0.5
+    private var pointerDown: Bool = false
+    private(set) var simTime: Double = 0
+
+    init(bundle: DotworkBundle, spec: DotworkPortableGpuBundleSpec, bookData: Data) throws {
+        self.bundle = bundle
+        self.renderer = try DotworkPortableGpuRenderer(passes: spec.passes)
+        // `bookData` is `bundle.brushworkBookJSON` at the only call site; the shared bundle
+        // constructor owns book + DWPT asset + maxInstances resolution.
+        _ = bookData
+        self.engine = try DotworkBrushworkMetalEngine(bundle: bundle, maxInstances: spec.maxInstances)
+        if let js = bundle.behaviorJS, !js.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.behavior = DotworkBehaviorRuntime(scriptSource: js)
+        }
+    }
+
+    func setPointer(nx: Double, ny: Double, active: Bool, down: Bool) {
+        lastPointerX = nx
+        lastPointerY = ny
+        pointerDown = down
+        engine.setPointer(x: nx, y: ny, active: active, down: down)
+    }
+
+    func apply(config: DotworkViewConfig) {
+        if let cue = config.cueTrigger, cue.nonce != lastCueNonce {
+            lastCueNonce = cue.nonce
+            if let cmds = behavior?.dispatchEvent("cue", payloadJSON: "{\"id\":\"\(cue.id)\"}") {
+                applyBehaviorCommands(cmds, config: config)
+            }
+            config.onCue?(DotworkEvent(type: "cue", id: cue.id, source: "host"))
+        }
+    }
+
+    private func applyBehaviorCommands(_ cmds: [DotworkBehaviorCommand], config: DotworkViewConfig) {
+        for cmd in cmds {
+            switch cmd {
+            case let .goToScene(scene):
+                behaviorSceneOverride = scene
+            case let .fireCue(name):
+                config.onCue?(DotworkEvent(type: "cue", id: name, source: "behavior"))
+            case let .setActorTransform(id, tr):
+                engine.setEntityOverride(
+                    entityId: id,
+                    scale: Float(tr.scale ?? 1.0),
+                    alpha: Float(tr.opacity ?? 1.0),
+                    offsetX: Float(tr.x ?? 0.0),
+                    offsetY: Float(tr.y ?? 0.0)
+                )
+            default:
+                break
+            }
+        }
+    }
+
+    func drawFrame(dt: Double, into metalLayer: CAMetalLayer, config: DotworkViewConfig?) {
+        simTime += dt
+        let w = Double(metalLayer.drawableSize.width)
+        let h = Double(metalLayer.drawableSize.height)
+        guard w >= 1, h >= 1 else { return }
+
+        if let behavior, let config {
+            let input = DotworkBehaviorInput(
+                time: simTime,
+                pointerX: lastPointerX,
+                pointerY: lastPointerY,
+                pointerDown: pointerDown,
+                scrollY: config.drivers["scroll"],
+                viewportWidth: w,
+                viewportHeight: h
+            )
+            let cmds = behavior.tick(dt: dt, input: input)
+            if !cmds.isEmpty {
+                applyBehaviorCommands(cmds, config: config)
+            }
+        }
+
+        guard let drawable = metalLayer.nextDrawable(),
+              let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
+        var frameU: (Float, Float, Float, Float) = (Float(w), Float(h), Float(simTime), Float(dt))
+        let effectiveScene = behaviorSceneOverride ?? config?.sceneId
+        let encoded = withUnsafeBytes(of: &frameU) { frameRaw in
+            engine.withSteppedFrame(
+                time: simTime,
+                dt: dt,
+                width: w,
+                height: h,
+                sceneId: effectiveScene,
+                storyboard: config?.drivers["storyboard"] ?? config?.drivers["scroll"],
+                calm: config?.calm ?? false
+            ) { instRaw, instCount, paramsRaw, _, _ in
+                (try? renderer.encodeFrame(
+                    into: cmd,
+                    target: drawable.texture,
+                    frameUniforms: frameRaw,
+                    paramsUniforms: paramsRaw,
+                    instanceBytes: instRaw,
+                    instanceCount: instCount
+                )) != nil
+            }
+        }
+        if encoded {
+            cmd.present(drawable)
+            cmd.commit()
+        }
+    }
+}
 
 #if os(iOS)
 private struct DotworkBrushworkMetalRepresentable: UIViewRepresentable {
+    let bundle: DotworkBundle
     let spec: DotworkPortableGpuBundleSpec
     let bookData: Data
     let config: DotworkViewConfig
 
     func makeUIView(context: Context) -> DotworkBrushworkMetalUIView {
-        let view = DotworkBrushworkMetalUIView(spec: spec, bookData: bookData)
+        let view = DotworkBrushworkMetalUIView(bundle: bundle, spec: spec, bookData: bookData)
         view.apply(config: config)
         return view
     }
@@ -829,28 +959,20 @@ private struct DotworkBrushworkMetalRepresentable: UIViewRepresentable {
 private final class DotworkBrushworkMetalUIView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
-    private var renderer: DotworkPortableGpuRenderer?
-    private var engine: DotworkBrushworkMetalEngine?
+    private var coordinator: DotworkBrushworkMetalCoordinator?
     private var displayLink: CADisplayLink?
     private var latestConfig: DotworkViewConfig?
     private var playing = true
-    private var simTime: Double = 0
     private var lastTimestamp: CFTimeInterval = 0
 
-    init(spec: DotworkPortableGpuBundleSpec, bookData: Data) {
+    init(bundle: DotworkBundle, spec: DotworkPortableGpuBundleSpec, bookData: Data) {
         super.init(frame: .zero)
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         backgroundColor = .clear
-        do {
-            let r = try DotworkPortableGpuRenderer(passes: spec.passes)
-            let eng = try DotworkBrushworkMetalEngine(bookData: bookData, maxInstances: spec.maxInstances)
-            metalLayer.device = r.device
-            renderer = r
-            engine = eng
-        } catch {
-            renderer = nil
-            engine = nil
+        if let coord = try? DotworkBrushworkMetalCoordinator(bundle: bundle, spec: spec, bookData: bookData) {
+            metalLayer.device = coord.renderer.device
+            coordinator = coord
         }
     }
 
@@ -861,7 +983,7 @@ private final class DotworkBrushworkMetalUIView: UIView {
         if newWindow == nil {
             displayLink?.invalidate()
             displayLink = nil
-        } else if renderer != nil {
+        } else if coordinator != nil {
             ensureDisplayLink()
             displayLink?.isPaused = !playing
         }
@@ -876,6 +998,7 @@ private final class DotworkBrushworkMetalUIView: UIView {
 
     func apply(config: DotworkViewConfig) {
         latestConfig = config
+        coordinator?.apply(config: config)
         playing = config.playing
         ensureDisplayLink()
         displayLink?.isPaused = !playing
@@ -883,13 +1006,11 @@ private final class DotworkBrushworkMetalUIView: UIView {
     }
 
     private func forwardTouch(_ touches: Set<UITouch>, active: Bool, down: Bool) {
-        guard let engine, bounds.width > 0, bounds.height > 0 else { return }
+        guard let coordinator, bounds.width > 0, bounds.height > 0 else { return }
         if let pt = touches.first?.location(in: self) {
-            let nx = Double(pt.x / bounds.width)
-            let ny = Double(pt.y / bounds.height)
-            engine.setPointer(x: nx, y: ny, active: active, down: down)
+            coordinator.setPointer(nx: Double(pt.x / bounds.width), ny: Double(pt.y / bounds.height), active: active, down: down)
         } else {
-            engine.setPointer(x: 0.5, y: 0.5, active: active, down: down)
+            coordinator.setPointer(nx: 0.5, ny: 0.5, active: active, down: down)
         }
     }
 
@@ -937,48 +1058,19 @@ private final class DotworkBrushworkMetalUIView: UIView {
     }
 
     private func drawOneFrame(dt: Double) {
-        guard let renderer, let engine, bounds.width > 0, bounds.height > 0 else { return }
-        simTime += dt
-        let w = Double(metalLayer.drawableSize.width)
-        let h = Double(metalLayer.drawableSize.height)
-        let cfg = latestConfig
-        guard let drawable = metalLayer.nextDrawable(),
-              let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
-        var frameU: (Float, Float, Float, Float) = (Float(w), Float(h), Float(simTime), Float(dt))
-        let encoded = withUnsafeBytes(of: &frameU) { frameRaw in
-            engine.withSteppedFrame(
-                time: simTime,
-                dt: dt,
-                width: w,
-                height: h,
-                sceneId: cfg?.sceneId,
-                storyboard: cfg?.drivers["storyboard"] ?? cfg?.drivers["scroll"],
-                calm: cfg?.calm ?? false
-            ) { instRaw, instCount, paramsRaw, _, _ in
-                (try? renderer.encodeFrame(
-                    into: cmd,
-                    target: drawable.texture,
-                    frameUniforms: frameRaw,
-                    paramsUniforms: paramsRaw,
-                    instanceBytes: instRaw,
-                    instanceCount: instCount
-                )) != nil
-            }
-        }
-        if encoded {
-            cmd.present(drawable)
-            cmd.commit()
-        }
+        guard let coordinator, bounds.width > 0, bounds.height > 0 else { return }
+        coordinator.drawFrame(dt: dt, into: metalLayer, config: latestConfig)
     }
 }
 #elseif os(macOS)
 private struct DotworkBrushworkMetalRepresentable: NSViewRepresentable {
+    let bundle: DotworkBundle
     let spec: DotworkPortableGpuBundleSpec
     let bookData: Data
     let config: DotworkViewConfig
 
     func makeNSView(context: Context) -> DotworkBrushworkMetalNSView {
-        let view = DotworkBrushworkMetalNSView(spec: spec, bookData: bookData)
+        let view = DotworkBrushworkMetalNSView(bundle: bundle, spec: spec, bookData: bookData)
         view.apply(config: config)
         return view
     }
@@ -991,41 +1083,40 @@ private struct DotworkBrushworkMetalRepresentable: NSViewRepresentable {
 @MainActor
 private final class DotworkBrushworkMetalNSView: NSView {
     private let metalLayer = CAMetalLayer()
-    private var renderer: DotworkPortableGpuRenderer?
-    private var engine: DotworkBrushworkMetalEngine?
-    private var timer: Timer?
+    private var coordinator: DotworkBrushworkMetalCoordinator?
+    nonisolated(unsafe) private var displayLink: CVDisplayLink?
+    private var lastFrameTimestamp: CFTimeInterval = 0
     private var latestConfig: DotworkViewConfig?
     private var playing = true
-    private var simTime: Double = 0
     private var pointerTrackingArea: NSTrackingArea?
     private var isMouseDown = false
 
-    init(spec: DotworkPortableGpuBundleSpec, bookData: Data) {
+    init(bundle: DotworkBundle, spec: DotworkPortableGpuBundleSpec, bookData: Data) {
         super.init(frame: .zero)
         wantsLayer = true
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         layer = metalLayer
-        do {
-            let r = try DotworkPortableGpuRenderer(passes: spec.passes)
-            let eng = try DotworkBrushworkMetalEngine(bookData: bookData, maxInstances: spec.maxInstances)
-            metalLayer.device = r.device
-            renderer = r
-            engine = eng
-        } catch {
-            renderer = nil
-            engine = nil
+        if let coord = try? DotworkBrushworkMetalCoordinator(bundle: bundle, spec: spec, bookData: bookData) {
+            metalLayer.device = coord.renderer.device
+            coordinator = coord
         }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    deinit {
+        if let link = displayLink {
+            CVDisplayLinkStop(link)
+        }
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            stopTimer()
-        } else if renderer != nil && playing {
-            ensureTimer()
+            stopDisplayLink()
+        } else if coordinator != nil && playing {
+            ensureDisplayLink()
         }
     }
 
@@ -1053,11 +1144,14 @@ private final class DotworkBrushworkMetalNSView: NSView {
     }
 
     private func forwardPointer(_ event: NSEvent, active: Bool, down: Bool) {
-        guard let engine, bounds.width > 0, bounds.height > 0 else { return }
+        guard let coordinator, bounds.width > 0, bounds.height > 0 else { return }
         let pt = convert(event.locationInWindow, from: nil)
-        let nx = Double(pt.x / bounds.width)
-        let ny = Double(1.0 - pt.y / bounds.height)
-        engine.setPointer(x: nx, y: ny, active: active, down: down)
+        coordinator.setPointer(
+            nx: Double(pt.x / bounds.width),
+            ny: Double(1.0 - pt.y / bounds.height),
+            active: active,
+            down: down
+        )
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -1096,66 +1190,54 @@ private final class DotworkBrushworkMetalNSView: NSView {
 
     func apply(config: DotworkViewConfig) {
         latestConfig = config
+        coordinator?.apply(config: config)
         playing = config.playing
-        if playing && window != nil && renderer != nil {
-            ensureTimer()
+        if playing && window != nil && coordinator != nil {
+            ensureDisplayLink()
         } else if !playing {
-            stopTimer()
+            stopDisplayLink()
             drawOneFrame(dt: 0)
         }
     }
 
-    private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
+    private func stopDisplayLink() {
+        if let link = displayLink {
+            CVDisplayLinkStop(link)
+            displayLink = nil
+        }
+        lastFrameTimestamp = 0
     }
 
-    private func ensureTimer() {
-        guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
-            guard let self else {
-                t.invalidate()
-                return
-            }
-            Task { @MainActor [weak self] in
-                self?.drawOneFrame(dt: 1.0 / 60.0)
-            }
+    private func ensureDisplayLink() {
+        guard displayLink == nil else { return }
+        var link: CVDisplayLink?
+        guard CVDisplayLinkCreateWithActiveCGDisplays(&link) == kCVReturnSuccess, let link else {
+            return
         }
+        let userInfo = Unmanaged.passUnretained(self).toOpaque()
+        CVDisplayLinkSetOutputCallback(link, { _, _, _, _, _, userInfo -> CVReturn in
+            guard let userInfo else { return kCVReturnSuccess }
+            let view = Unmanaged<DotworkBrushworkMetalNSView>.fromOpaque(userInfo).takeUnretainedValue()
+            DispatchQueue.main.async { [weak view] in
+                view?.handleDisplayLinkTick()
+            }
+            return kCVReturnSuccess
+        }, userInfo)
+        CVDisplayLinkStart(link)
+        displayLink = link
+    }
+
+    private func handleDisplayLinkTick() {
+        guard playing, displayLink != nil else { return }
+        let now = CACurrentMediaTime()
+        let dt = lastFrameTimestamp > 0 ? min(0.05, max(0.001, now - lastFrameTimestamp)) : (1.0 / 60.0)
+        lastFrameTimestamp = now
+        drawOneFrame(dt: dt)
     }
 
     private func drawOneFrame(dt: Double) {
-        guard let renderer, let engine, bounds.width > 0, bounds.height > 0 else { return }
-        simTime += dt
-        let w = Double(metalLayer.drawableSize.width)
-        let h = Double(metalLayer.drawableSize.height)
-        let cfg = latestConfig
-        guard let drawable = metalLayer.nextDrawable(),
-              let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
-        var frameU: (Float, Float, Float, Float) = (Float(w), Float(h), Float(simTime), Float(dt))
-        let encoded = withUnsafeBytes(of: &frameU) { frameRaw in
-            engine.withSteppedFrame(
-                time: simTime,
-                dt: dt,
-                width: w,
-                height: h,
-                sceneId: cfg?.sceneId,
-                storyboard: cfg?.drivers["storyboard"] ?? cfg?.drivers["scroll"],
-                calm: cfg?.calm ?? false
-            ) { instRaw, instCount, paramsRaw, _, _ in
-                (try? renderer.encodeFrame(
-                    into: cmd,
-                    target: drawable.texture,
-                    frameUniforms: frameRaw,
-                    paramsUniforms: paramsRaw,
-                    instanceBytes: instRaw,
-                    instanceCount: instCount
-                )) != nil
-            }
-        }
-        if encoded {
-            cmd.present(drawable)
-            cmd.commit()
-        }
+        guard let coordinator, bounds.width > 0, bounds.height > 0 else { return }
+        coordinator.drawFrame(dt: dt, into: metalLayer, config: latestConfig)
     }
 }
 #endif

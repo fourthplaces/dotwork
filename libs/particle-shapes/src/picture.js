@@ -97,6 +97,9 @@ function pictureOf(top, told = {}) {
     get retold() {
       return retold;
     },
+    touch() {
+      retold++;
+    },
     // (turned in the record, so that there is one of each: the graphics card reads it there)
     set: turnedBy('A picture', {
       comes(seconds) {

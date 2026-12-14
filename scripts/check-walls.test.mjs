@@ -242,3 +242,19 @@ test('wall 15c/15d keeps dotwork-designer-core pure zero-I/O, isolated from dotw
   assert.equal((run.output.match(/wall 15/g) ?? []).length, 7, run.output);
   assert.match(run.output, /wall 15 .*BadWebView\.swift.*WebKit/, run.output);
 });
+
+test('wall 18d + wall 20c/20d prevent target arg leaks, hero-peel protocol leaks, and shadow editGroup', () => {
+  const run = check({
+    'libs/rust/paperclip/src/schema.rs': 'pub const COMMON_INSTANCE_ARGS: &[&str] = &["id", "mode", "at"];\n',
+    'libs/rust/dotwork-server/src/exploration/protocol.rs': 'pub trait HostCapabilities { fn peel_hero(&self); }\n',
+    'libs/rust/dotwork-server/src/vision.rs': 'pub enum HeroRole { SkyBase }\n',
+    'libs/rust/dotwork-server/src/sessions/brushwork_transforms.rs': 'fn hold_group_edits() {}\n',
+    'libs/studio/src/session/brushworkTransform.ts': 'export const backplateGroupSiblings = () => [];\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 18 .*paperclip\/src\/schema\.rs/, run.output);
+  assert.match(run.output, /wall 20 .*exploration\/protocol\.rs/, run.output);
+  assert.match(run.output, /wall 20 .*vision\.rs/, run.output);
+  assert.match(run.output, /wall 20 .*brushwork_transforms\.rs/, run.output);
+  assert.match(run.output, /wall 20 .*brushworkTransform\.ts/, run.output);
+});

@@ -865,7 +865,19 @@ pub fn format_expr(expr: &Expr) -> String {
             "{{ {} }}",
             entries
                 .iter()
-                .map(|(k, v)| format!("{k}: {}", format_expr(v)))
+                .map(|(k, v)| {
+                    let is_bare_key = !k.is_empty()
+                        && k.chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && k.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                    if is_bare_key {
+                        format!("{k}: {}", format_expr(v))
+                    } else {
+                        format!("{}: {}", quote_str(k), format_expr(v))
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         ),

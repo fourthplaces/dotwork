@@ -1,14 +1,22 @@
 //! Canonical fill-missing hydration of a freshly lowered Brushwork Book from the session workspace.
 //!
-//! A `.pc` lowering only carries what the source says. Session-sampled dot paintings
-//! (`assets/book.json` + `assets/paintings/*.json`), calibrated `look` / `changes`, multiplane
-//! `backplates`, the `layeredManifest`, and generated `editGroup` ownership links live in the
-//! workspace. This fills them in **only where the fresh Book is missing them**: authored data
-//! always wins, and hold placements / hold membership always come from the fresh lowering, so a
-//! stale `at` / `size` is never restored and a removed hold is never resurrected.
+//! A `.pc` lowering is the sole authority for structure, hold placement, hold membership, nested
+//! hierarchy (`Backplate` children and nested scene holds) and the set of multiplane `backplates`:
+//! a lowering with no `Backplate` has none, even when `assets/book.json` still lists the planes
+//! it had before the last one was deleted. Session-sampled dot paintings (`assets/paintings/*.json`
+//! and `assets/book.json` `paintings`), plus calibrated `look`, `changes`, and `layeredManifest`
+//! metadata live in the workspace and are filled in **only where the fresh Book is missing them**:
+//! authored `.pc` values always win, and removed holds or backplates are never resurrected from
+//! stale `assets/book.json`. A filled `layeredManifest` keeps only the layers whose id the fresh
+//! Book still has (a backplate, entity or hold), each plane's `parent` taken from the fresh Book.
+//!
+//! A legacy Book read raw from `assets/book.json` (no `.pc`) is its own structure; hydrating it
+//! from the same file changes nothing structural.
 //!
 //! Workspace `assets/...` URLs are left as-is (canonical, portable); live views rewrite them to
 //! blob routes on their own.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
@@ -28,9 +36,7 @@ pub(crate) struct Hydration {
     paintings: Map<String, Value>,
     look: Option<Value>,
     changes: Option<Value>,
-    backplates: Option<Value>,
     layered_manifest: Option<Value>,
-    previous_scenes: Vec<Value>,
 }
 
 impl Hydration {
@@ -45,13 +51,8 @@ impl Hydration {
             }
             out.look = prev.remove("look").filter(|v| !v.is_null());
             out.changes = prev.remove("changes").filter(Value::is_object);
-            out.backplates = prev
-                .remove("backplates")
-                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+            // `backplates` are structure: never read back from `assets/book.json`.
             out.layered_manifest = prev.remove("layeredManifest").filter(Value::is_object);
-            if let Some(Value::Array(scenes)) = prev.remove("scenes") {
-                out.previous_scenes = scenes;
-            }
         }
         // Standalone painting files win over the copy embedded in `book.json`.
         for (rel, bytes) in workspace.bytes_map_under(PAINTINGS_DIR) {
@@ -67,7 +68,8 @@ impl Hydration {
         out
     }
 
-    /// Fill what `book` is missing. Never overwrites authored values.
+    /// Fill what `book` is missing. Never overwrites authored values, never adds structure, and
+    /// never carries shadow `editGroup` metadata.
     pub(crate) fn apply(&self, book: &mut Value) {
         let Some(obj) = book.as_object_mut() else {
             return;
@@ -103,61 +105,174 @@ impl Hydration {
         if let Some(changes) = &self.changes {
             obj.entry("changes").or_insert_with(|| changes.clone());
         }
-        if let Some(backplates) = &self.backplates {
-            let missing = obj
-                .get("backplates")
-                .and_then(Value::as_array)
-                .is_none_or(|a| a.is_empty());
-            if missing {
-                obj.insert("backplates".to_string(), backplates.clone());
-            }
-        }
         if let Some(manifest) = &self.layered_manifest {
-            obj.entry("layeredManifest").or_insert_with(|| manifest.clone());
-        }
-        if let Some(scenes) = obj.get_mut("scenes").and_then(Value::as_array_mut) {
-            self.carry_edit_groups(scenes);
-        }
-    }
-
-    /// Re-attach generated `editGroup` links to holds that still exist in the same scene, only
-    /// while the group's root hold also still exists there (no dangling links). Placement and
-    /// membership are untouched.
-    fn carry_edit_groups(&self, scenes: &mut [Value]) {
-        for (idx, scene) in scenes.iter_mut().enumerate() {
-            let previous = match scene.get("name").and_then(Value::as_str) {
-                Some(name) => self
-                    .previous_scenes
-                    .iter()
-                    .find(|s| s.get("name").and_then(Value::as_str) == Some(name)),
-                None => self
-                    .previous_scenes
-                    .get(idx)
-                    .filter(|s| s.get("name").is_none()),
-            };
-            let Some(prev_holds) = previous
-                .and_then(|s| s.get("holds"))
-                .and_then(Value::as_object)
-            else {
-                continue;
-            };
-            let Some(holds) = scene.get_mut("holds").and_then(Value::as_object_mut) else {
-                continue;
-            };
-            let links: Vec<(String, Value)> = prev_holds
-                .iter()
-                .filter_map(|(id, hold)| {
-                    let group = hold.get("editGroup")?;
-                    let root = group.as_str()?;
-                    (holds.contains_key(id) && holds.contains_key(root))
-                        .then(|| (id.clone(), group.clone()))
-                })
-                .collect();
-            for (id, group) in links {
-                if let Some(hold) = holds.get_mut(&id).and_then(Value::as_object_mut) {
-                    hold.entry("editGroup").or_insert(group);
+            if !obj.contains_key("layeredManifest") {
+                if let Some(filtered) = surviving_manifest(manifest, obj) {
+                    obj.insert("layeredManifest".to_string(), filtered);
                 }
             }
         }
+    }
+}
+
+/// `manifest` with only the `layers` whose `id` names a backplate, entity or hold of `book`
+/// (other manifest keys kept as written). A surviving plane's `parent` follows `book.backplates`.
+/// `None` when the manifest listed layers and none survive.
+fn surviving_manifest(manifest: &Value, book: &Map<String, Value>) -> Option<Value> {
+    let mut out = manifest.as_object()?.clone();
+    let Some(layers) = out.get("layers").and_then(Value::as_array) else {
+        return Some(Value::Object(out));
+    };
+    if layers.is_empty() {
+        return Some(Value::Object(out));
+    }
+    // Plane id -> its parent in the fresh Book.
+    let plates: BTreeMap<&str, Option<&str>> = book
+        .get("backplates")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let id = p.get("id").and_then(Value::as_str)?;
+            Some((id, p.get("parent").and_then(Value::as_str)))
+        })
+        .collect();
+    let mut ids: BTreeSet<&str> = plates.keys().copied().collect();
+    if let Some(entities) = book.get("entities").and_then(Value::as_object) {
+        ids.extend(entities.keys().map(String::as_str));
+    }
+    fn held<'a>(holds: &'a Map<String, Value>, out: &mut BTreeSet<&'a str>) {
+        for (id, hold) in holds {
+            out.insert(id.as_str());
+            if let Some(children) = hold.get("children").and_then(Value::as_object) {
+                held(children, out);
+            }
+        }
+    }
+    for scene in book.get("scenes").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(holds) = scene.get("holds").and_then(Value::as_object) {
+            held(holds, &mut ids);
+        }
+    }
+
+    let kept: Vec<Value> = layers
+        .iter()
+        .filter_map(|layer| {
+            let id = layer.get("id").and_then(Value::as_str)?;
+            if !ids.contains(id) {
+                return None;
+            }
+            let mut layer = layer.clone();
+            if let (Some(parent), Some(obj)) = (plates.get(id), layer.as_object_mut()) {
+                match parent {
+                    Some(pid) => {
+                        obj.insert("parent".to_string(), Value::String((*pid).to_string()));
+                    }
+                    None => {
+                        obj.remove("parent");
+                    }
+                }
+            }
+            Some(layer)
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    out.insert("layers".to_string(), Value::Array(kept));
+    Some(Value::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn hydration(prev: Value) -> Hydration {
+        let mut h = Hydration::default();
+        if let Value::Object(mut prev) = prev {
+            if let Some(Value::Object(p)) = prev.remove("paintings") {
+                h.paintings = p;
+            }
+            h.look = prev.remove("look");
+            h.changes = prev.remove("changes");
+            h.layered_manifest = prev.remove("layeredManifest");
+        }
+        h
+    }
+
+    fn stale_workspace_book() -> Value {
+        json!({
+            "paintings": { "sky_paint": { "x": [1], "y": [1] } },
+            "backplates": [
+                { "id": "sky", "depth": 0.9, "size": 1.0 },
+                { "id": "old", "depth": 0.5, "size": 1.0 },
+                { "id": "lamp", "depth": 0.45, "size": 1.0, "parent": "old" }
+            ],
+            "layeredManifest": {
+                "version": 1,
+                "source": "hero-peel",
+                "layers": [
+                    { "id": "sky", "role": "sky", "renderMode": "plane", "url": "assets/layers/sky.png" },
+                    { "id": "old", "role": "mid", "renderMode": "plane" },
+                    { "id": "lamp", "role": "light", "renderMode": "plane", "parent": "old" },
+                    { "id": "tree", "role": "tree", "renderMode": "particles", "rig": "tree" },
+                    { "role": "orphan-without-id" }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn lowered_book_without_backplates_stays_without_them() {
+        let h = hydration(stale_workspace_book());
+        let mut book = json!({ "entities": {}, "scenes": [{ "name": "s", "holds": {} }] });
+        h.apply(&mut book);
+        assert!(book.get("backplates").is_none(), "deleted planes resurrected: {book}");
+        assert!(book.get("layeredManifest").is_none(), "no surviving layer, no manifest: {book}");
+        assert!(book["paintings"]["sky_paint"].is_object(), "sampled paintings still fill");
+    }
+
+    #[test]
+    fn manifest_keeps_only_surviving_layers_with_fresh_parents_and_metadata() {
+        let h = hydration(stale_workspace_book());
+        // `lamp` survives, re-parented under `sky`; `old` was deleted; actor `tree` is still held.
+        let mut book = json!({
+            "backplates": [
+                { "id": "sky", "depth": 0.9, "size": 1.0 },
+                { "id": "lamp", "depth": 0.45, "size": 1.0, "parent": "sky" }
+            ],
+            "entities": { "tree": {} },
+            "scenes": [{ "name": "s", "holds": { "tree": { "at": [0, 0] } } }]
+        });
+        h.apply(&mut book);
+        assert_eq!(book["backplates"].as_array().map(Vec::len), Some(2), "fresh structure kept");
+        let manifest = &book["layeredManifest"];
+        assert_eq!(manifest["version"], json!(1));
+        assert_eq!(manifest["source"], json!("hero-peel"), "legitimate metadata kept");
+        let ids: Vec<&str> = manifest["layers"].as_array().unwrap().iter().filter_map(|l| l["id"].as_str()).collect();
+        assert_eq!(ids, ["sky", "lamp", "tree"]);
+        assert_eq!(manifest["layers"][0]["url"], json!("assets/layers/sky.png"));
+        assert_eq!(manifest["layers"][1]["parent"], json!("sky"), "parent follows the fresh Book");
+        assert_eq!(manifest["layers"][2]["rig"], json!("tree"));
+
+        // A top-level plane drops a stale `parent`.
+        let mut flat = json!({
+            "backplates": [{ "id": "lamp", "depth": 0.45, "size": 1.0 }],
+            "entities": {},
+            "scenes": []
+        });
+        h.apply(&mut flat);
+        assert!(flat["layeredManifest"]["layers"][0].get("parent").is_none(), "{flat}");
+    }
+
+    #[test]
+    fn authored_manifest_and_legacy_raw_book_are_untouched() {
+        let raw = stale_workspace_book();
+        let h = hydration(raw.clone());
+        let mut legacy = raw.clone();
+        h.apply(&mut legacy);
+        assert_eq!(legacy["backplates"], raw["backplates"]);
+        assert_eq!(legacy["layeredManifest"], raw["layeredManifest"]);
     }
 }

@@ -37,21 +37,21 @@ export CARGO_PROFILE_RELEASE_LTO=fat
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
 
-# build NAME RUST_DIR [wasm-pack arguments...]
+# build NAME CRATE_DIR [wasm-pack arguments...]
 build() {
-  local name="$1" rust="$2" out="$OUT/$1"
-  shift 2
+  local name="$1" crate="$2" rust="$3" out="$OUT/$1"
+  shift 3
   mkdir -p "$out"
   # (a failed build must not leave an old engine beside new shaders)
   rm -f "$out/brushwork.js" "$out/brushwork_bg.wasm" \
     "$out/brushwork_strokes.wgsl" "$out/brushwork_present.wgsl"
-  RUSTC_WRAPPER='' CARGO_TARGET_DIR="$CACHE/$name" wasm-pack build "$rust/dotwork-wasm" \
+  RUSTC_WRAPPER='' CARGO_TARGET_DIR="$CACHE/$name" wasm-pack build "$crate" \
     --target web --release --no-opt --no-pack --out-dir "$out" --out-name brushwork "$@"
   cp "$rust/$SHADERS/brushwork_strokes.wgsl" "$rust/$SHADERS/brushwork_present.wgsl" "$out/"
 }
 
-build rust-before "$scratch/libs/rust"
-build rust-after "$ROOT/libs/rust" -- --features stroke-motion
+build rust-before "$scratch/libs/rust/dotwork-wasm" "$scratch/libs/rust"
+build rust-after "$ROOT/libs/rust/dotwork-brushwork-wasm" "$ROOT/libs/rust"
 
 # The multi-file Paperclip voyage (examples/paperclip/boat-voyage/pc/passage.pc), compiled to
 # plain Book JSON. Written beside its final name and moved into place, so a failed compile

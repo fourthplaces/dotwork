@@ -1717,3 +1717,50 @@ public component DialogShell {
         }
     }
 }
+
+#[test]
+fn swift_and_compose_forward_parent_props_and_boolean_variants_not_identifier_strings() {
+    let pc_src = r#"
+target any
+
+public component TypeLabel {
+  prop value: string = ""
+  variant strongInk
+  render span root {
+    style { fontSize: 13px }
+    style variant strongInk { fontWeight: 600 }
+    text value
+  }
+}
+
+public component TopChrome {
+  prop chatName: string = "Folder moves"
+  variant emphasized
+  render div root {
+    TypeLabel(value: chatName, strongInk: emphasized)
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("chrome.pc", pc_src);
+    let graph = PcGraph::load("chrome.pc", &loader).expect("load chrome.pc");
+
+    let swift = compile_swiftui(&graph).expect("compile SwiftUI").swift;
+    assert!(
+        swift.contains("TypeLabel(value: chatName, strongInk: emphasized)"),
+        "SwiftUI must forward parent prop & variant identifiers, not string literals:\n{swift}"
+    );
+    assert!(
+        !swift.contains("value: \"chatName\""),
+        "SwiftUI leaked identifier string literal:\n{swift}"
+    );
+
+    let kt = compile_compose(&graph).expect("compile Compose").kotlin;
+    assert!(
+        kt.contains("TypeLabel(value = chatName, strongInk = emphasized)"),
+        "Compose must forward parent prop & variant identifiers, not string literals:\n{kt}"
+    );
+    assert!(
+        !kt.contains("value = \"chatName\""),
+        "Compose leaked identifier string literal:\n{kt}"
+    );
+}

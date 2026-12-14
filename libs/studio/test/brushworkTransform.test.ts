@@ -258,10 +258,21 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
 
   function setup(routed: boolean) {
     const sent: Array<Record<string, unknown>> = [];
+    const previews: Array<{ controlId: string; value: unknown; targetId?: string | null }> = [];
+    const cleared: Array<{ controlId?: string; targetId?: string | null }> = [];
     const host = {
       send: (cmd: Record<string, unknown>) => sent.push(cmd),
       subscribe: () => () => {},
       dispose: () => {},
+      authoring: {
+        previewControl: (controlId: string, value: unknown, targetId?: string | null) => {
+          previews.push({ controlId, value, targetId });
+          return true;
+        },
+        clearPreviewControl: (controlId?: string, targetId?: string | null) => {
+          cleared.push({ controlId, targetId });
+        },
+      },
     } as unknown as StageHost;
     const changes: Change[] = [];
     const machine = createMachine<DotworkState, DotworkEvent, StageEngineDeps>({
@@ -299,7 +310,8 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     };
     const lastBook = () =>
       [...sent].reverse().find((c) => c.kind === 'setBook')?.book as BookDocument | undefined;
-    return { machine, changes, history, lastBook };
+    const setBookCount = () => sent.filter((c) => c.kind === 'setBook').length;
+    return { machine, changes, history, lastBook, setBookCount, previews, cleared };
   }
 
   const move = (controlId: string, value: number, gesturePhase?: 'move' | 'end' | 'cancel') =>
@@ -312,8 +324,9 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
       ...(gesturePhase ? { gesturePhase } : {}),
     }) as const;
 
-  it('keeps a scene-scoped preview (with Z) instead of local overrides and hands it to the session', () => {
-    const { machine, changes, history, lastBook } = setup(true);
+  it('keeps a scene-scoped preview (with Z) via zero-recompile previewControl and hands it to the session', () => {
+    const { machine, changes, history, setBookCount, previews } = setup(true);
+    const beforeSetBooks = setBookCount();
     machine.dispatch(move('entity.x', 0.3, 'move'));
     machine.dispatch(move('entity.y', 0.25, 'move'));
     machine.dispatch(move('entity.size', 1.4, 'end'));
@@ -322,6 +335,12 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     const entry = machine.getState().stage.pendingHoldTransforms[key];
     assert.deepEqual(entry?.hold, { at: [0.3, 0.25, 0.2], size: 1.4 });
     assert.equal(history().length, 0, 'routed edits never write the local override op log');
+    assert.equal(setBookCount(), beforeSetBooks, 'zero compileAndSwap / setBook during drag preview');
+    assert.deepEqual(previews, [
+      { controlId: 'entity.x', value: 0.3, targetId: 'clouds' },
+      { controlId: 'entity.y', value: 0.25, targetId: 'clouds' },
+      { controlId: 'entity.size', value: 1.4, targetId: 'clouds' },
+    ]);
 
     assert.deepEqual(
       changes.map((c) => [c.key, c.gesturePhase, c.entry?.seq === entry?.seq]),
@@ -331,10 +350,6 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
         [key, 'end', true],
       ],
     );
-    // Immediate preview reaches the host; the other scene's `clouds` is untouched.
-    const shown = lastBook();
-    assert.deepEqual(shown?.scenes[0]?.holds?.clouds?.at, [0.3, 0.25, 0.2]);
-    assert.deepEqual(shown?.scenes[1]?.holds?.clouds?.at, [0, -0.175]);
     assert.deepEqual(
       buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, entry!),
       { path: PC_PATH, scene: 'calm', holdId: 'clouds', at: [0.3, 0.25, 0.2], size: 1.4 },
@@ -345,16 +360,15 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     assert.ok(machine.getState().stage.pendingHoldTransforms[key]);
     machine.dispatch({ type: 'stage/holdTransformSettled', key, seq: entry!.seq });
     assert.equal(machine.getState().stage.pendingHoldTransforms[key], undefined);
-    assert.deepEqual(lastBook()?.scenes[0]?.holds?.clouds?.at, [0, -0.175, 0.2]);
   });
 
-  it('cancelling a gesture drops the preview and tells the session to discard it', () => {
-    const { machine, changes, lastBook } = setup(true);
+  it('cancelling a gesture drops the preview and calls clearPreviewControl', () => {
+    const { machine, changes, cleared } = setup(true);
     machine.dispatch(move('entity.x', 0.6, 'move'));
     machine.dispatch(move('entity.x', 0.6, 'cancel'));
     assert.deepEqual(machine.getState().stage.pendingHoldTransforms, {});
     assert.equal(changes.at(-1)?.entry, null);
-    assert.deepEqual(lastBook()?.scenes[0]?.holds?.clouds?.at, [0, -0.175, 0.2]);
+    assert.deepEqual(cleared, [{ controlId: undefined, targetId: 'clouds' }]);
   });
 
   it('falls back to the local override op log when no session route is declared', () => {

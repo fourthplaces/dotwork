@@ -60,7 +60,7 @@ public component Voyage {
 
 #[test]
 fn shared_library_and_theme_edits_regenerate_importing_book_with_scoped_undo_redo() {
-    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), true);
+    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::disabled(), true);
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
             title: Some("Brushwork Shared Library".to_string()),
@@ -222,15 +222,20 @@ fn shared_library_and_theme_edits_regenerate_importing_book_with_scoped_undo_red
     ids_intact(&store.read_pc_file(&sid, "brushwork.pc").unwrap().unwrap());
 }
 
-/// Same local actor name (`hero`) in two named scenes, each with a sibling (`lantern`).
+/// Same local actor name (`hero`) in two named scenes; Dawn nests `lantern` under `hero`.
+/// The canonical `sky` backplate is source-authored as a direct child of `Book`, as a real
+/// generated (peeled) project would author it, linking the workspace image asset.
 const STAGED_SCENES: &str = r#"target dotwork/brushwork
 import "./shared.pc" as lib
 
 public component Voyage {
     render Book {
+        Backplate sky(id: "sky", role: "far", imageUrl: "assets/layers/sky.png", depth: 0.9, size: 1.0)
+
         Scene dawn(name: "Dawn") {
-            lib.Bloom hero(at: [0.3, 0.5], size: 0.2, depth: 0.2)
-            lib.Bloom lantern(at: [0.7, 0.5], size: 0.1)
+            lib.Bloom hero(at: [0.3, 0.5], size: 0.2, depth: 0.2) {
+                lib.Bloom lantern(at: [2, 0], size: 0.5)
+            }
         }
 
         Scene dusk(name: "Dusk") {
@@ -243,15 +248,21 @@ public component Voyage {
 
 const SKY_PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7];
 
+/// Depth authored on `Backplate sky` in `STAGED_SCENES`.
+const SOURCE_SKY_DEPTH: f64 = 0.9;
+/// Different depth left on the stale seeded `book.json` sky; must never win over source.
+const STALE_SKY_DEPTH: f64 = 0.35;
+
 /// What a peeled exploration left in the workspace: calibrated look/changes, a multiplane
 /// backplate + layered manifest linking a real image asset, sampled paintings, and generated
-/// `editGroup` links — plus stale placements and a hold the source no longer has.
+/// `editGroup` links — plus stale placements, a stale `sky` depth that the source-authored
+/// `Backplate sky` must override, and a hold the source no longer has.
 fn seeded_book() -> Value {
     json!({
         "look": { "preset": "gouache", "paper": "#f3ead8", "tooth": 0.4 },
         "changes": { "wind": { "duration": 3.2, "river": "chance" } },
         "backplates": [
-            { "id": "sky", "role": "far", "imageUrl": "assets/layers/sky.png", "depth": 0.9, "size": 1.0 }
+            { "id": "sky", "role": "far", "imageUrl": "assets/layers/sky.png", "depth": STALE_SKY_DEPTH, "size": 1.0 }
         ],
         "layeredManifest": {
             "version": 1,
@@ -286,6 +297,11 @@ fn assert_linked_assets(book: &Value, what: &str) {
         "{what}: canonical book keeps the workspace-relative asset URL"
     );
     assert_eq!(
+        book["backplates"][0]["depth"],
+        json!(SOURCE_SKY_DEPTH),
+        "{what}: source-authored sky depth wins over stale book.json depth {STALE_SKY_DEPTH}: {book}"
+    );
+    assert_eq!(
         book["layeredManifest"]["layers"][0]["url"],
         json!("assets/layers/sky.png"),
         "{what}: layeredManifest"
@@ -294,17 +310,13 @@ fn assert_linked_assets(book: &Value, what: &str) {
     assert!(book["paintings"]["study"].is_object(), "{what}: assets/paintings/study.json");
 }
 
-/// Dawn `hero` size plus its `editGroup` member `lantern` (`at`, `size`), which scales with
-/// the root about the root's position.
+/// Dawn `hero` size; nested `lantern` inherits natively in `hero.children`.
 struct DawnGroup {
     hero_size: f64,
-    lantern_at: [f64; 2],
-    lantern_size: f64,
 }
 
-const DAWN_AUTHORED: DawnGroup = DawnGroup { hero_size: 0.2, lantern_at: [0.7, 0.5], lantern_size: 0.1 };
-/// 15% about hero `[0.3, 0.5]`: lantern x = 0.3 + 0.4 × 1.15, size = 0.1 × 1.15.
-const DAWN_RESIZED: DawnGroup = DawnGroup { hero_size: 0.23, lantern_at: [0.76, 0.5], lantern_size: 0.115 };
+const DAWN_AUTHORED: DawnGroup = DawnGroup { hero_size: 0.2 };
+const DAWN_RESIZED: DawnGroup = DawnGroup { hero_size: 0.23 };
 
 fn assert_hold_placements(book: &Value, dawn: &DawnGroup, what: &str) {
     let hold = |scene: usize, id: &str| &book["scenes"][scene]["holds"][id];
@@ -312,22 +324,21 @@ fn assert_hold_placements(book: &Value, dawn: &DawnGroup, what: &str) {
     assert_eq!(book["scenes"][1]["name"], json!("Dusk"), "{what}");
     assert_eq!(hold(0, "hero")["at"], json!([0.3, 0.5]), "{what}: stale seeded `at` must not return");
     assert_eq!(hold(0, "hero")["size"], json!(dawn.hero_size), "{what}: Dawn hero size");
-    assert_eq!(hold(0, "lantern")["at"], json!(dawn.lantern_at), "{what}: Dawn linked lantern at");
-    assert_eq!(hold(0, "lantern")["size"], json!(dawn.lantern_size), "{what}: Dawn linked lantern size");
+    assert_eq!(hold(0, "hero")["children"]["lantern"]["at"], json!([2.0, 0.0]), "{what}: Dawn nested lantern at");
+    assert_eq!(hold(0, "hero")["children"]["lantern"]["size"], json!(0.5), "{what}: Dawn nested lantern size");
     assert_eq!(hold(1, "hero")["at"], json!([0.4, 0.6]), "{what}: Dusk hero untouched");
     assert_eq!(hold(1, "hero")["size"], json!(0.2), "{what}: Dusk hero untouched");
     assert_eq!(hold(1, "lantern")["at"], json!([0.6, 0.4]), "{what}: Dusk sibling untouched");
     assert_eq!(hold(1, "lantern")["size"], json!(0.1), "{what}: Dusk sibling untouched");
-    // Generated ownership links survive only while compatible; removed holds stay removed.
+    // Removed holds stay removed, and shadow editGroup metadata is never resurrected.
     assert!(hold(0, "ghost").is_null(), "{what}: removed hold resurrected: {book}");
-    assert_eq!(hold(0, "hero")["editGroup"], json!("hero"), "{what}: editGroup root");
-    assert_eq!(hold(0, "lantern")["editGroup"], json!("hero"), "{what}: editGroup member");
-    assert!(hold(1, "lantern").get("editGroup").is_none(), "{what}: dangling editGroup carried");
+    assert!(hold(0, "hero").get("editGroup").is_none(), "{what}: no shadow editGroup");
+    assert!(hold(1, "lantern").get("editGroup").is_none(), "{what}: no dangling editGroup");
 }
 
 #[test]
 fn studio_instance_resize_persists_to_source_with_linked_assets_undo_redo_and_dotproj_reopen() {
-    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), true);
+    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::disabled(), true);
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
             title: Some("Brushwork Instance Resize".to_string()),
@@ -408,10 +419,11 @@ fn studio_instance_resize_persists_to_source_with_linked_assets_undo_redo_and_do
 
     let pc_after = store.read_pc_file(&sid, "brushwork.pc").unwrap().unwrap();
     assert_eq!(pc_after.matches("0.23").count(), 1, "only Dawn hero resized:\n{pc_after}");
-    // The grouped Dawn lantern scales with its root in source; Dusk's lantern is untouched.
-    assert_eq!(pc_after.matches("0.76").count(), 1, "Dawn lantern moved in source:\n{pc_after}");
-    assert_eq!(pc_after.matches("0.115").count(), 1, "Dawn lantern resized in source:\n{pc_after}");
-    assert!(!pc_after.contains("[0.7, 0.5]"), "old Dawn lantern `at` left in source:\n{pc_after}");
+    // Nested Dawn lantern keeps its relative offset/size inside hero { ... }; Dusk's lantern is untouched.
+    assert!(
+        pc_after.contains("lib.Bloom lantern(at: [2, 0], size: 0.5)"),
+        "Dawn nested lantern stays relative inside hero:\n{pc_after}"
+    );
     assert!(
         pc_after.contains("lib.Bloom lantern(at: [0.6, 0.4], size: 0.1)"),
         "Dusk lantern must be untouched:\n{pc_after}"
@@ -447,7 +459,7 @@ fn studio_instance_resize_persists_to_source_with_linked_assets_undo_redo_and_do
     std::fs::write(&proj_path, store.export_dotproj(&sid, None).expect("export .dotproj"))
         .expect("save .dotproj");
 
-    let store2 = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), true);
+    let store2 = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::disabled(), true);
     let (sid2, _, _) = store2
         .open_session(OpenSessionInput {
             source_path: Some(proj_path.clone()),

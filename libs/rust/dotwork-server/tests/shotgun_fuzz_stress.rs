@@ -171,7 +171,7 @@ impl DesignerProvider for ChaosDesigner {
 }
 
 fn setup_session(designer: Arc<ChaosDesigner>, title: &str) -> (Arc<SessionStore>, String) {
-    let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(designer, AutoVisionProvider::disabled(), false);
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
             title: Some(title.into()),

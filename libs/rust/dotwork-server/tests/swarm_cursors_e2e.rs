@@ -155,7 +155,7 @@ async fn agent_focus_projects_synthetic_canvas_cursor_from_rects_and_frame() {
         recorded_calls: Arc::new(Mutex::new(Vec::new())),
         delay_ms_by_marker: Vec::new(),
     });
-    let store = SessionStore::new(provider, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(provider, AutoVisionProvider::disabled(), false);
     let sid = open_pc_session(
         &store,
         "target html\n\
@@ -246,7 +246,7 @@ async fn separate_versions_routes_per_worker_models_and_cleans_up_cursors() {
         recorded_calls: recorded.clone(),
         delay_ms_by_marker: Vec::new(),
     });
-    let store = SessionStore::new(provider, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(provider, AutoVisionProvider::disabled(), false);
     let sid = open_pc_session(&store, "target html\n");
 
     let mut events_rx = store.subscribe();
@@ -320,7 +320,7 @@ async fn explore_variations_chains_previous_source_with_axis_guidance() {
         recorded_calls: recorded.clone(),
         delay_ms_by_marker: Vec::new(),
     });
-    let store = SessionStore::new(provider, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(provider, AutoVisionProvider::disabled(), false);
     let sid = open_pc_session(&store, "target html\n");
 
     let outcome = store
@@ -358,7 +358,7 @@ async fn cancel_single_worker_stops_only_that_worker_while_sibling_commits() {
             ("Agent 2 of 2".into(), 60),
         ],
     });
-    let store = SessionStore::new(provider, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(provider, AutoVisionProvider::disabled(), false);
     let sid = open_pc_session(&store, "target html\n");
 
     let mut events_rx = store.subscribe();
@@ -429,7 +429,7 @@ async fn mcp_upsert_ui_slices_auto_places_colliding_frames_and_projects_distinct
         recorded_calls: Arc::new(Mutex::new(Vec::new())),
         delay_ms_by_marker: Vec::new(),
     });
-    let store = SessionStore::new(provider, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(provider, AutoVisionProvider::disabled(), false);
     let sid = open_pc_session(&store, "target html\n");
 
     // Two multiplexed subagents over the SAME MCP connection submit identical colliding frames `[40, 40, 400, 300]`.
@@ -533,7 +533,7 @@ async fn unified_roster_holds_humans_and_ai_agents_under_one_participation_model
         recorded_calls: Arc::new(Mutex::new(Vec::new())),
         delay_ms_by_marker: Vec::new(),
     });
-    let store = SessionStore::new(provider, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(provider, AutoVisionProvider::disabled(), false);
     let sid = open_pc_session(
         &store,
         "target html\n\

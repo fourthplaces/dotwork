@@ -9,11 +9,6 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[features]
-# Stroke controls, stroke poses and the instance pointer on `WasmBrushworkEngine`.
-# Off by default so these exports do not count against the `pkg-player` size limit.
-stroke-motion = []
-
 [dependencies]
 dotwork-runtime = { workspace = true, default-features = false }
 serde.workspace = true

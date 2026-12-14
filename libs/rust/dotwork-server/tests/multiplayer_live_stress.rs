@@ -80,7 +80,7 @@ fn make_live_store() -> (Arc<SessionStore>, String, tempfile::TempDir) {
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (ws_id, _, _) = store

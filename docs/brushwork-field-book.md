@@ -25,6 +25,8 @@ The gallery builder reads the numbered sections below by scene title. Keep each 
 3. **Make direction visible.** A run of marks should carry the eye along a path. Local tremor gives paint life. A moving cluster gives a tree life. Neither tells you where a river goes. Drawn arrows and swirls give the artist control over that distinction.
 4. **Keep every mark alive.** With Still camera selected, every paint dab should move a little under its own scene rules. Let distant land move by a fraction of a pixel per dab, independently. Keep the ridge shape stable. Use larger, coordinated motion for foliage and directed travel for water. Test with Dots and with paint at normal speed for eight seconds. Check direction, speed, roots, contact, depth and resets in both. A count of moving dots cannot tell us whether the painting feels alive.
 5. **Keep the review traceable.** Record which version was seen, what changed, and which example still fails. Revisit a second scene before making a local fix the default. Keep feedback on individual scenes distinct from the wind transition between scenes.
+6. **Reject the curtain effect.** Compare the same eight seconds with the camera still in Dots and paint at 1×. Extend the comparison through a whole gust. Replay Calm and Gentle from the same instant. A shared wind may reach neighbouring clusters in sequence. Reject a moving band that translates the canopy, trunk, grass roots, ridge or shoreline together. Look for rotation about branch joints, different recovery times and a stable silhouette. Turning wind off must leave local paint motion intact.
+7. **Check the plan before accepting the render.** Verify that each named subject in the review has a corresponding motion or anchor in the loaded plan. A depth plane alone cannot rock a hull or keep water off rocks. Treat a missing guide as an open failure when its behaviour is required. Record any manual review flags alongside the test count.
 
 See [motion and paint](brushwork-motion-and-paint.md), [forces and transitions](brushwork-forces-and-transitions.md) and [landscape studies](brushwork-landscape-studies.md).
 
@@ -414,7 +416,7 @@ Pause and compare the same instant with Depth at zero and one. Check the colors 
 
 **Pipeline** Group leaves by branch, stagger the rustle and let a few leaves release into the same breeze. Keep the trunk rooted.
 
-**Check** Watch a branch before and after a leaf falls. Its neighbors should keep their place. The tree should never wobble as a single cutout.
+**Check** Follow two leaf clusters on different branches and the fork below them through a whole gust. Reject a diagonal fold crossing the crown even if the trunk holds. Watch a branch before and after a leaf falls. Its neighbors should keep their place. Compare the same moment with Calm to isolate the forced motion.
 
 ## 10 Windward
 

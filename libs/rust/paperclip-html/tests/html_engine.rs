@@ -1376,3 +1376,169 @@ public component Hardened {
         "must preserve safe data:image/png URLs:\n{sanitized}"
     );
 }
+
+#[test]
+fn forwarded_prop_defaults_optional_attrs_and_boolean_variants() {
+    let child_pc = r#"
+target html
+
+public component ImportedLabel {
+  prop value = "Child default"
+  prop count: number = 42
+  prop enabled: boolean = true
+  variant active
+
+  render span root {
+    style { display: inline-flex; gap: 4px }
+    style variant active { fontWeight: 700 }
+    span v { text value }
+    span c { text count }
+    span e { text enabled }
+  }
+}
+"#;
+    let parent_pc = r#"
+target html
+
+import "./child.pc" as child
+
+public component LocalLabel {
+  prop value = "Local default"
+  render span root { text value }
+}
+
+public component MidForward {
+  prop midText = "Mid default"
+  render div root {
+    child.ImportedLabel(value: midText)
+  }
+}
+
+public component PropForwardMatrix {
+  prop chatName = "Folder moves"
+  prop numVal: number = 7
+  prop boolVal: boolean = false
+  prop emptyVal = ""
+  prop optWithoutDefault?: string
+  prop ariaHint?: string
+  variant isSelected
+
+  render div root(aria-label: ariaHint) {
+    span direct { text chatName }
+    LocalLabel(value: chatName)
+    child.ImportedLabel(value: chatName, count: numVal, enabled: boolVal, active: boolVal)
+    child.ImportedLabel(value: emptyVal, active: isSelected)
+    child.ImportedLabel(value: optWithoutDefault)
+    MidForward(midText: chatName)
+    input staticField(type: "text", value: "hello") {}
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("child.pc", child_pc)
+        .with_file("parent.pc", parent_pc);
+    let graph = PcGraph::load("parent.pc", &loader).expect("load parent.pc");
+    let out = lower_html_css(&graph).expect("lower html");
+
+    // 1. Designer HTML preview must never leak unresolved optional prop names
+    let html = paperclip_html::emit_html_preview(&out, "PropForwardMatrix");
+    assert!(
+        !html.contains("aria-label=\"ariaHint\""),
+        "optional attr without default leaked identifier into Designer HTML:\n{html}"
+    );
+    assert!(
+        !html.contains(">optWithoutDefault<"),
+        "optional prop without default leaked identifier into Designer HTML:\n{html}"
+    );
+    assert!(
+        html.contains(">Child default<"),
+        "child default should survive when parent optional prop has no default:\n{html}"
+    );
+
+    // 2. React TSX must resolve parent prop defaults, preserve types, omit `??` for defaultless optional props,
+    //    forward boolean props/variants dynamically, and emit defaultValue for static input values
+    let tsx = emit_react_tsx(&out, "./parent.pc.css");
+    assert!(tsx.contains("aria-label={props.ariaHint}"), "expected optional attr passthrough:\n{tsx}");
+    assert!(tsx.contains("value={props.chatName ?? \"Folder moves\"}"), "expected parent default:\n{tsx}");
+    assert!(tsx.contains("count={props.numVal ?? 7}"), "expected typed number default:\n{tsx}");
+    assert!(tsx.contains("enabled={props.boolVal ?? false}"), "expected typed boolean default:\n{tsx}");
+    assert!(tsx.contains("active={props.boolVal ?? false}"), "expected forwarded boolean prop to variant:\n{tsx}");
+    assert!(tsx.contains("active={props.isSelected}"), "expected forwarded parent boolean variant:\n{tsx}");
+    assert!(tsx.contains("value={props.emptyVal ?? \"\"}"), "expected empty string default:\n{tsx}");
+    assert!(tsx.contains("value={props.optWithoutDefault}"), "expected defaultless optional prop without ??:\n{tsx}");
+    assert!(tsx.contains("midText={props.chatName ?? \"Folder moves\"}"), "expected nested forwarding default:\n{tsx}");
+    assert!(tsx.contains("value={props.midText ?? \"Mid default\"}"), "expected MidForward default:\n{tsx}");
+    assert!(tsx.contains("defaultValue=\"hello\""), "expected defaultValue for static input value:\n{tsx}");
+
+    for leaked in [
+        "?? \"chatName\"",
+        "?? \"numVal\"",
+        "?? \"boolVal\"",
+        "?? \"emptyVal\"",
+        "?? \"optWithoutDefault\"",
+        "?? \"ariaHint\"",
+        "?? \"midText\"",
+    ] {
+        assert!(!tsx.contains(leaked), "must never leak identifier fallback `{leaked}`:\n{tsx}");
+    }
+}
+
+#[test]
+fn stripped_slot_bodies_do_not_leak_phantom_named_node_props_or_unused_imports() {
+    let preview_only_pc = r#"
+target html
+public component PreviewBtn {
+  render button root(type: "button") { text "Preview" }
+}
+"#;
+    let card_pc = r#"
+target html
+import "./preview_only.pc" as previewOnly
+
+public component SurfaceCard {
+  render div root {
+    div header {
+      slot actions {
+        previewOnly.PreviewBtn reloadBtn {}
+        slot nestedPreviewSlot
+      }
+    }
+    div body {
+      slot children
+    }
+  }
+}
+
+public component EmptySlotCaller {
+  render SurfaceCard {
+    insert actions {}
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("preview_only.pc", preview_only_pc)
+        .with_file("card.pc", card_pc);
+    let graph = PcGraph::load("card.pc", &loader).expect("load card.pc");
+    let out = lower_html_css(&graph).expect("lower html");
+
+    // Default codegen (slot_fallbacks_at_runtime = false): must NOT leak reloadBtn, nestedPreviewSlot, or unused import
+    let tsx = emit_react_tsx(&out, "./card.pc.css");
+    assert!(tsx.contains("actions?: React.ReactNode;"), "actions slot prop missing:\n{tsx}");
+    assert!(!tsx.contains("reloadBtn?:"), "phantom named-node prop inside stripped slot leaked:\n{tsx}");
+    assert!(!tsx.contains("nestedPreviewSlot?:"), "phantom nested slot prop inside stripped slot leaked:\n{tsx}");
+    assert!(!tsx.contains("import * as previewOnly"), "unused preview-only slot import leaked:\n{tsx}");
+    assert!(tsx.contains("actions={null}"), "explicit empty insert should emit null:\n{tsx}");
+
+    // Opt-in runtime slot fallbacks: reloadBtn, nestedPreviewSlot, and previewOnly import ARE present
+    let tsx_fallback = emit_react_tsx_with_options(
+        &out,
+        "./card.pc.css",
+        &ReactCodegenOptions {
+            slot_fallbacks_at_runtime: true,
+            ..ReactCodegenOptions::default()
+        },
+    );
+    assert!(tsx_fallback.contains("reloadBtn?:"), "expected reloadBtn prop when fallbacks enabled:\n{tsx_fallback}");
+    assert!(tsx_fallback.contains("nestedPreviewSlot?:"), "expected nested slot prop when fallbacks enabled:\n{tsx_fallback}");
+    assert!(tsx_fallback.contains("import * as previewOnly"), "expected import when fallbacks enabled:\n{tsx_fallback}");
+}

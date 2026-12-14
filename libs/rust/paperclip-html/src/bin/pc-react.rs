@@ -189,6 +189,14 @@ fn main() {
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--version" | "-V" => {
+                println!(
+                    "pc-react {} ({})",
+                    env!("CARGO_PKG_VERSION"),
+                    option_env!("PAPERCLIP_GIT_SHA").unwrap_or("unknown")
+                );
+                std::process::exit(0);
+            }
             "--dts" => emit_dts = true,
             "--emit-html" => emit_html = true,
             "--check" => check_only = true,
@@ -250,7 +258,7 @@ fn main() {
     }
     if files.is_empty() {
         eprintln!(
-            "Usage: pc-react [--dts] [--emit-html] [--target <name>] [--check] [--json] [--changed <file.pc>] [--dir <directory>] [<file.pc> ...]"
+            "Usage: pc-react [--version] [--dts] [--emit-html] [--target <name>] [--check] [--json] [--changed <file.pc>] [--dir <directory>] [<file.pc> ...]"
         );
         std::process::exit(1);
     }

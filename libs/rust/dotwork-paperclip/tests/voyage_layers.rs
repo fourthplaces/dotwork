@@ -91,7 +91,7 @@ fn passage_has_named_scenes_and_every_instance_survives() {
     // Every hold points at an entity that exists (directly or through `of`).
     for scene in &lowered.book.scenes {
         for (key, hold) in scene.holds.as_ref().unwrap().iter() {
-            let ent = hold.unknown.get("of").and_then(Value::as_str).unwrap_or(key);
+            let ent = hold.of.as_deref().unwrap_or(key);
             assert!(lowered.book.entity(ent).is_some(), "hold {key} -> missing entity {ent}");
         }
     }
@@ -118,7 +118,7 @@ fn shared_gull_and_galaxy_are_reused_across_files_and_scenes() {
     assert_eq!(gull_entities, ["gull"], "the gull must not be duplicated");
     for i in 0..3 {
         let her = book.scenes[i].hold("her").expect("her in every scene");
-        assert_eq!(her.unknown.get("of"), Some(&json!("gull")), "scene {i}");
+        assert_eq!(her.of.as_deref(), Some("gull"), "scene {i}");
     }
     let gull = book.entity("gull").unwrap();
     let parts: Vec<_> = gull.unknown["forms"]["main"]["swing"]
@@ -130,7 +130,7 @@ fn shared_gull_and_galaxy_are_reused_across_files_and_scenes() {
     assert_eq!(parts, ["left", "right"], "flapping wings");
     assert_eq!(gull.unknown["forms"]["main"]["painting"], json!("bird.starry"));
     let mate = book.scenes[1].hold("mate").expect("mate");
-    assert_eq!(mate.unknown.get("of"), Some(&json!("gull")));
+    assert_eq!(mate.of.as_deref(), Some("gull"));
 
     // Two galaxies, one definition; each keeps its own tilt.
     let galaxy_entities: Vec<_> = book
@@ -142,7 +142,7 @@ fn shared_gull_and_galaxy_are_reused_across_files_and_scenes() {
     assert_eq!(galaxy_entities, ["galaxy"]);
     let g = scene_index(&lowered, "Galaxy");
     let far = book.scenes[g].hold("galaxy_far").unwrap();
-    assert_eq!(far.unknown.get("of"), Some(&json!("galaxy")));
+    assert_eq!(far.of.as_deref(), Some("galaxy"));
     assert_eq!(far.unknown["turn"][0]["angle"], json!(0.7));
     assert_eq!(book.scenes[g].hold("galaxy").unwrap().unknown["turn"][1]["angle"], json!(0.18));
     let swirls = book.entity("galaxy").unwrap().unknown["forms"]["main"]["arrows"]
@@ -243,7 +243,7 @@ fn instance_names_are_scene_local_and_repeat_to_continue_an_actor() {
     // `mate` is a separate actor sharing `her`'s definition.
     let mate = lowered.book.scenes[1].hold("mate").unwrap();
     let her = lowered.book.scenes[1].hold("her").unwrap();
-    assert_eq!(mate.unknown.get("of"), her.unknown.get("of"));
+    assert_eq!(mate.of, her.of);
     assert_ne!(lowered.hold_source_ids[&(1, "mate".to_string())], lowered.hold_source_ids[&(1, "her".to_string())]);
 }
 
@@ -417,7 +417,7 @@ fn a_second_entry_importing_the_cast_resolves_the_same_actor_and_definition() {
     // The same local name `her` across files, of the shared `gull` definition.
     assert_eq!(hold_keys(&encore, 0), ["her"]);
     let hold = encore.book.scenes[0].hold("her").unwrap();
-    assert_eq!(hold.unknown.get("of"), Some(&json!("gull")));
+    assert_eq!(hold.of.as_deref(), Some("gull"));
     assert_eq!(hold.at, Some([0.1, -0.1]));
     assert!(encore.hold_source_ids.contains_key(&(0, "her".to_string())));
 
@@ -477,7 +477,7 @@ fn explicit_ids_and_cross_file_tokens_still_set_the_stable_key() {
     assert_eq!(hold_keys(&stable, 1), ["her"]);
     for (i, key) in [(0, "her"), (0, "mate"), (1, "her")] {
         let hold = stable.book.scenes[i].hold(key).unwrap();
-        assert_eq!(hold.unknown.get("of"), Some(&json!("gull")), "{i} {key}");
+        assert_eq!(hold.of.as_deref(), Some("gull"), "{i} {key}");
     }
     let (a, b) = (&stable.hold_source_ids[&(0, "her".to_string())], &stable.hold_source_ids[&(1, "her".to_string())]);
     assert_ne!(a, b, "distinct call sites");

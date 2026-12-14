@@ -603,6 +603,7 @@ impl SynthesisHost for NullSynthesisHost {
             coreml_available: false,
             qwen_available: false,
             ops: vec![],
+            provider_pinned: false,
         }
     }
 

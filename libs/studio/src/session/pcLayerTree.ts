@@ -377,11 +377,12 @@ function projectNodes(
   allowNameMatch: boolean,
   out: LayerNode[],
   defaultCollapsedIds?: string[],
+  inActiveScene = true,
 ) {
   for (const node of nodes) {
     const children = node.children ?? [];
     const matched =
-      node.kind === 'element' || node.kind === 'instance'
+      inActiveScene && (node.kind === 'element' || node.kind === 'instance')
         ? findMatchingEntity(
             node,
             byId,
@@ -395,6 +396,7 @@ function projectNodes(
       node.kind === 'scene' &&
       typeof node.sceneIndex === 'number' &&
       node.sceneIndex === options.activeSceneIndex;
+    const childInActiveScene = node.kind === 'scene' ? isActiveScene : inActiveScene;
 
     // Strict `virtId`-only selection (eliminates instance <-> slot & repeated-instance sourceId collisions!)
     const isSelected = Boolean(
@@ -561,6 +563,7 @@ function projectNodes(
         allowNameMatch,
         out,
         defaultCollapsedIds,
+        childInActiveScene,
       );
     }
     if (mountedChildNodes.length > 0 && mountCategoryBadge) {
@@ -659,14 +662,21 @@ export function resolvePcNodeByRuntimeId(
     return fallbackEl;
   };
 
-  // 4a. Collect `scene` containers (may sit directly at root or inside a `Book`/`Skin` document root)
+  // 4a. Collect `scene` containers and Book-level elements (e.g. `Backplate` trees inside a document root)
   const scenes: PcLayerNode[] = [];
+  const bookLevelElements: PcLayerNode[] = [];
   const collectScenes = (nodes: PcLayerNode[]) => {
     for (const n of nodes) {
       if (n.kind === 'scene') {
         scenes.push(n);
       } else if (n.kind === 'component' && n.isDocumentRoot && n.children?.length) {
-        collectScenes(n.children);
+        for (const ch of n.children) {
+          if (ch.kind === 'scene') {
+            scenes.push(ch);
+          } else {
+            bookLevelElements.push(ch);
+          }
+        }
       }
     }
   };
@@ -679,10 +689,19 @@ export function resolvePcNodeByRuntimeId(
         const hit = findNamedInNodes(activeScene.children, true);
         if (hit) return hit;
       }
-    }
-    for (const sc of scenes) {
-      if (sc.children?.length) {
-        const hit = findNamedInNodes(sc.children, true);
+      if (bookLevelElements.length > 0) {
+        const hit = findNamedInNodes(bookLevelElements, false);
+        if (hit) return hit;
+      }
+    } else {
+      for (const sc of scenes) {
+        if (sc.children?.length) {
+          const hit = findNamedInNodes(sc.children, true);
+          if (hit) return hit;
+        }
+      }
+      if (bookLevelElements.length > 0) {
+        const hit = findNamedInNodes(bookLevelElements, false);
         if (hit) return hit;
       }
     }

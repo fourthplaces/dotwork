@@ -2081,15 +2081,15 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
         }
         MutationOp::RenameNode { node_id, name } => {
             let trimmed = name.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
             // 1. Component rename (updates same-file instance references too!)
             if let Some(idx) = doc
                 .components
                 .iter()
                 .position(|c| c.id == *node_id || c.name == *node_id)
             {
+                if trimmed.is_empty() {
+                    return None;
+                }
                 let old_name = doc.components[idx].name.clone();
                 let next_name = to_pascal_case(trimmed);
                 if next_name == old_name {
@@ -2105,14 +2105,25 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     name: old_name,
                 });
             }
-            // 2. Element alias rename
+            // 2. Element alias rename (empty name clears back to `None` so undo is exact!)
             if let Some(el) = find_element_mut(doc, node_id) {
-                let old = el.name.clone().unwrap_or_else(|| el.tag.clone());
-                el.name = Some(sanitize_ident(trimmed));
+                let old = el.name.clone().unwrap_or_default();
+                let next = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(sanitize_ident(trimmed))
+                };
+                if el.name == next {
+                    return None;
+                }
+                el.name = next;
                 return Some(MutationOp::RenameNode {
                     node_id: el.id.clone(),
                     name: old,
                 });
+            }
+            if trimmed.is_empty() {
+                return None;
             }
             // 3. Slot / Insert rename
             if let Some((actual_id, old_name)) = rename_slot_or_insert(doc, node_id, &sanitize_ident(trimmed)) {
@@ -2623,6 +2634,11 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 cloned.id = new_comp_id.clone();
                 cloned.name = copy_name;
                 cloned.span = Span::default();
+                // Strip any `@id(...)` doc annotation from the duplicate so two components
+                // never claim the same explicit id.
+                if let Some(ref mut doc_comment) = cloned.doc {
+                    doc_comment.annotations.retain(|a| a.name != "id");
+                }
                 let mut counter = 0usize;
                 if let Some(ref mut render) = cloned.render {
                     restamp_element_ids(render, &new_comp_id, &mut counter);
@@ -4537,22 +4553,71 @@ fn restamp_child_ids(ch: &mut ChildNode, prefix: &str, counter: &mut usize) {
     }
 }
 
+fn collect_used_element_keys(children: &[ChildNode], out: &mut std::collections::BTreeSet<String>) {
+    for ch in children {
+        match ch {
+            ChildNode::Element(el) => {
+                if let Some(ref n) = el.name {
+                    out.insert(n.clone());
+                }
+                if let Some((_, Expr::Str(id_str))) = el.args.iter().find(|(k, _)| k == "id") {
+                    out.insert(id_str.clone());
+                }
+                collect_used_element_keys(&el.children, out);
+            }
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                collect_used_element_keys(children, out);
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+}
+
+fn next_unique_copy_key(base: &str, used: &mut std::collections::BTreeSet<String>) -> String {
+    let mut cand = format!("{base}Copy");
+    let mut n = 2usize;
+    while used.contains(&cand) {
+        cand = format!("{base}Copy{n}");
+        n += 1;
+    }
+    used.insert(cand.clone());
+    cand
+}
+
+fn disambiguate_duplicated_element(
+    el: &mut ElementNode,
+    used: &mut std::collections::BTreeSet<String>,
+) {
+    if let Some(ref existing_name) = el.name {
+        el.name = Some(next_unique_copy_key(existing_name, used));
+    }
+    if let Some((_, Expr::Str(ref mut id_str))) = el.args.iter_mut().find(|(k, _)| k == "id") {
+        *id_str = next_unique_copy_key(id_str, used);
+    }
+    for ch in &mut el.children {
+        match ch {
+            ChildNode::Element(sub) => disambiguate_duplicated_element(sub, used),
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for sub in children {
+                    if let ChildNode::Element(sub_el) = sub {
+                        disambiguate_duplicated_element(sub_el, used);
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+}
+
 fn duplicate_child_in_list(children: &mut Vec<ChildNode>, target_id: &str) -> Option<String> {
     if let Some(idx) = children.iter().position(|ch| child_node_id(ch) == target_id) {
+        let mut used = std::collections::BTreeSet::new();
+        collect_used_element_keys(children, &mut used);
         let mut cloned = children[idx].clone();
-        // Give duplicated named elements a distinct sibling alias so override paths never collide
+        // Give duplicated elements (and their nested descendants + explicit `id:` args)
+        // distinct names/ids so override paths and scene-local hold keys never collide.
         if let ChildNode::Element(ref mut el) = cloned {
-            if let Some(ref existing_name) = el.name {
-                let mut cand = format!("{existing_name}Copy");
-                let mut n = 2usize;
-                while children.iter().any(|c| {
-                    matches!(c, ChildNode::Element(other) if other.name.as_deref() == Some(cand.as_str()))
-                }) {
-                    cand = format!("{existing_name}Copy{n}");
-                    n += 1;
-                }
-                el.name = Some(cand);
-            }
+            disambiguate_duplicated_element(el, &mut used);
         }
         let prefix = format!("dup:{target_id}:{}", children.len());
         let mut counter = 0usize;

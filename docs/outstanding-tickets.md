@@ -1634,3 +1634,22 @@ Let creators browse work published by others and borrow a specific technique for
 
 ### Done when
 One creator can publish a painting and another can reuse its wind motion in a different project without manually copying code. The target painting retains its palette and composition. Dismissing the preview or undoing the edit restores the original painting.
+
+---
+
+## T75 — Demoscene-Scale Procedural `.dotwork` Bundles (16–32 KB AI-Synthesized `portable-gpu` Shaders, Procedural Audio & Sizecoding Benchmark) `[exploration]`
+**Priority:** Low (P3) · **Size:** M · **Tags:** `priority: low`, `exploration`, `portable-gpu`, `shader`, `sizecoding`, `mobile`, `audio`  
+**Scope:** `libs/rust/dotwork-compiler/src/shader/`, `libs/rust/dotwork-runtime/`, `libs/render-host/`, `libs/swift/Sources/DotworkPlayer/`, `engines/`, `benchmarks/`
+
+### Goal
+Explore capturing the demoscene "500k live particles + stereo music in 16 KB" superpower inside Dotwork **without** sacrificing memory safety, cross-platform portability (WebGPU/WebGL2 + iOS/macOS Metal), or editability. Rather than bypassing Rust/compilers to emit unportable, unreviewable raw CPU machine code, test whether frontier coding models can synthesize **ultra-compact (~16–32 KB) procedural `.dotwork` bundles** — pairing `portable-gpu` WGSL particle/SDF shaders with compact procedural audio recipes — that load instantaneously on mobile and remain safely sandboxed and tweakable.
+
+### Key Questions & Exploration Tasks
+- [ ] **16–32 KB Live-Art Sizecoding Spike:** Synthesize 2–3 reference procedural `portable-gpu` bundles (including one seeded from a rough mobile doodle skeleton) targeting high visual density (e.g., 100k–500k GPU-driven particles/strokes with zero baked 180 KB JSON stroke arrays) and measure raw/compressed bundle size, mobile cold-start latency, and 60fps GPU frame time.
+- [ ] **Cross-Backend & Mobile Parity Gate:** Verify generated micro-bundles pass `dotwork-compiler` `portable-gpu` validation, translate cleanly through `naga` to WGSL/GLSL/MSL, and match across WebGPU/WebGL2 and native Apple Metal (`dotwork preview --metal --diff`), with strict bounds against runaway shader loops or GPU OOM.
+- [ ] **Editability vs. Compression ("Anti-Machineslop") Check:** Test whether AI-compressed procedural shaders can still expose a clean, human-legible parameter/uniform contract (`schema.json` + semantic regions) so Studio Inspector and `T73` mobile tap-and-speak edits (*"slow the breeze"*, *"warmer dusk"*) work without opaque full-bundle rewrites.
+- [ ] **Tiny Procedural Audio Companion (Exploratory):** Assess whether a small deterministic audio-synth recipe (a few KB mapped to WebAudio + Apple `AVAudioEngine`/DSP) synced to the `dotwork-runtime` timeline clock unlocks self-contained living audio-visual pieces without shipping binary audio assets.
+- [ ] **Hybrid vs. Pure-Procedural Decision Memo:** Write a concise findings note comparing baked Brushwork stroke clouds vs. pure procedural micro-bundles vs. a hybrid (compact semantic doodle skeleton + procedural GPU expansion), recommending what (if anything) should graduate into `T73` (Mobile Mini Studio) or `T70` (Medium Factory).
+
+### Done when
+(1) At least one AI-synthesized procedural `.dotwork` bundle runs live on both Web and native Metal (`--metal --diff` verified) under a ≤ 32 KB bundle budget with interactive parameter/uniform controls intact; and (2) a short benchmark & architecture memo documents the speed, size, visual quality, and editability tradeoffs to guide a go/no-go decision.

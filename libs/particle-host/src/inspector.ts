@@ -156,12 +156,29 @@ function capitalize(word: string): string {
   return word ? word[0].toUpperCase() + word.slice(1) : word;
 }
 
-function findHold(holds: Record<string, BookHold> | undefined, targetId: string): BookHold | null {
+type ParentWorldFrame = { x: number; y: number; size: number };
+
+function findHoldWithParent(
+  holds: Record<string, BookHold> | undefined,
+  targetId: string,
+  parentWorld: ParentWorldFrame = { x: 0, y: 0, size: 1 },
+): { hold: BookHold; parentWorld: ParentWorldFrame } | null {
   if (!holds) return null;
-  if (targetId in holds) return holds[targetId] ?? null;
+  if (Object.prototype.hasOwnProperty.call(holds, targetId) && holds[targetId]) {
+    return { hold: holds[targetId]!, parentWorld };
+  }
   for (const h of Object.values(holds)) {
     if (h?.children && typeof h.children === 'object' && !Array.isArray(h.children)) {
-      const found = findHold(h.children, targetId);
+      const localAt = Array.isArray(h.at) && h.at.length >= 2
+        ? [Number(h.at[0]) || 0, Number(h.at[1]) || 0]
+        : [0, 0];
+      const localSize = typeof h.size === 'number' && Number.isFinite(h.size) ? h.size : 1;
+      const nextWorld: ParentWorldFrame = {
+        x: parentWorld.x + localAt[0] * parentWorld.size,
+        y: parentWorld.y + localAt[1] * parentWorld.size,
+        size: parentWorld.size * localSize,
+      };
+      const found = findHoldWithParent(h.children, targetId, nextWorld);
       if (found) return found;
     }
   }
@@ -172,6 +189,7 @@ type ResolvedTarget = {
   entityId: string;
   entityKey: string;
   hold: BookHold;
+  parentWorld: ParentWorldFrame;
   mergedHold: Record<string, unknown>;
   entity: Record<string, unknown>;
   formName: string;
@@ -187,8 +205,9 @@ function resolveTarget(
   if (scenes.length === 0) return null;
   const idx = clamp(sceneIndex, 0, scenes.length - 1);
   const scene = scenes[idx];
-  const hold = findHold(scene?.holds, targetId);
-  if (!hold) return null;
+  const located = findHoldWithParent(scene?.holds, targetId);
+  if (!located) return null;
+  const { hold, parentWorld } = located;
 
   const castMap = (book.cast ?? {}) as Record<string, Record<string, unknown>>;
   const castEntry = castMap[targetId] ?? {};
@@ -206,7 +225,7 @@ function resolveTarget(
         : formNames[0] ?? 'main';
   const form = forms[formName] ?? {};
 
-  return { entityId: targetId, entityKey, hold, mergedHold, entity, formName, form };
+  return { entityId: targetId, entityKey, hold, parentWorld, mergedHold, entity, formName, form };
 }
 
 function primaryHexOfTarget(book: BookDocument, target: ResolvedTarget): string {
@@ -1093,13 +1112,17 @@ function inspectEntitySections(
     });
   }
 
-  // Placement (universal for every hold)
-  const at = Array.isArray(target.hold.at) && target.hold.at.length >= 2
+  // Placement (universal for every hold; nested children convert parent-local <-> world so
+  // canvas dragging and sliders operate uniformly in world coordinates).
+  const localAt = Array.isArray(target.hold.at) && target.hold.at.length >= 2
     ? [Number(target.hold.at[0]) || 0, Number(target.hold.at[1]) || 0]
     : [0, 0];
-  const size = typeof target.hold.size === 'number' && Number.isFinite(target.hold.size)
+  const localSize = typeof target.hold.size === 'number' && Number.isFinite(target.hold.size)
     ? target.hold.size
     : 1.0;
+  const pw = target.parentWorld;
+  const at = [pw.x + localAt[0] * pw.size, pw.y + localAt[1] * pw.size];
+  const size = localSize * pw.size;
   const depth = typeof target.hold.depth === 'number' && Number.isFinite(target.hold.depth)
     ? target.hold.depth
     : 0;
@@ -1343,12 +1366,14 @@ function translateEntityChange(
   }
 
   if (controlId === 'entity.size' && typeof value === 'number' && Number.isFinite(value)) {
-    const size = round(clamp(value, 0.05, 3), 3);
+    const worldSize = round(clamp(value, 0.05, 3), 3);
+    const parentScale = Math.max(target.parentWorld.size, 1e-4);
+    const localSize = round(worldSize / parentScale, 4);
     return {
       kind: 'hold',
       entityId: targetId,
-      label: `${labelPrefix}: Size ${size}`,
-      hold: { size },
+      label: `${labelPrefix}: Size ${worldSize}`,
+      hold: { size: localSize },
     };
   }
 
@@ -1363,13 +1388,15 @@ function translateEntityChange(
   }
 
   if ((controlId === 'entity.x' || controlId === 'entity.y') && typeof value === 'number' && Number.isFinite(value)) {
-    const curAt = Array.isArray(target.hold.at) && target.hold.at.length >= 2
+    const curLocalAt = Array.isArray(target.hold.at) && target.hold.at.length >= 2
       ? [Number(target.hold.at[0]) || 0, Number(target.hold.at[1]) || 0]
       : [0, 0];
+    const pw = target.parentWorld;
+    const parentScale = Math.max(pw.size, 1e-4);
     const nextAt: [number, number] =
       controlId === 'entity.x'
-        ? [round(clamp(value, -1, 1), 3), curAt[1]]
-        : [curAt[0], round(clamp(value, -1, 1), 3)];
+        ? [round((clamp(value, -1, 1) - pw.x) / parentScale, 4), curLocalAt[1]]
+        : [curLocalAt[0], round((clamp(value, -1, 1) - pw.y) / parentScale, 4)];
     return {
       kind: 'hold',
       entityId: targetId,

@@ -258,13 +258,7 @@ fn component_variant_names(comp: &ComponentDecl) -> Vec<String> {
 }
 
 fn is_component_call(el: &ElementNode, local_components: &BTreeSet<String>) -> bool {
-    el.namespace.is_some()
-        || local_components.contains(&el.tag)
-        || el
-            .tag
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_uppercase())
+    el.namespace.is_some() || local_components.contains(&el.tag)
 }
 
 #[allow(clippy::too_many_arguments)]

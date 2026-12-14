@@ -307,12 +307,31 @@ impl PackedBundle {
             }
         }
         let zipped = (|| -> zip::result::ZipResult<Vec<u8>> {
-            let options = SimpleFileOptions::default()
+            let stored = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Stored)
                 .last_modified_time(zip::DateTime::default())
                 .unix_permissions(0o644);
+            let deflated = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .compression_level(Some(6))
+                .last_modified_time(zip::DateTime::default())
+                .unix_permissions(0o644);
+            let options_for = |path: &str| {
+                let lower = path.to_ascii_lowercase();
+                if lower.ends_with(".png")
+                    || lower.ends_with(".webp")
+                    || lower.ends_with(".jpg")
+                    || lower.ends_with(".jpeg")
+                    || lower.ends_with(".gif")
+                    || lower.ends_with(".avif")
+                {
+                    stored
+                } else {
+                    deflated
+                }
+            };
             let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-            zip.start_file(BUNDLE_ENTRY, options)?;
+            zip.start_file(BUNDLE_ENTRY, deflated)?;
             zip.write_all(&manifest)?;
             let mut wrote_behavior = false;
             for script in &bundle.scripts {
@@ -321,7 +340,7 @@ impl PackedBundle {
                         .then_some(self.behavior_js.as_ref())
                         .flatten()
                 }) {
-                    zip.start_file(script.entry.as_str(), options)?;
+                    zip.start_file(script.entry.as_str(), deflated)?;
                     zip.write_all(src.as_bytes())?;
                     if script.entry == BEHAVIOR_ENTRY {
                         wrote_behavior = true;
@@ -330,12 +349,12 @@ impl PackedBundle {
             }
             if !wrote_behavior {
                 if let Some(ref js) = self.behavior_js {
-                    zip.start_file(BEHAVIOR_ENTRY, options)?;
+                    zip.start_file(BEHAVIOR_ENTRY, deflated)?;
                     zip.write_all(js.as_bytes())?;
                 }
             }
             for (path, bytes) in entries {
-                zip.start_file(path.as_str(), options)?;
+                zip.start_file(path.as_str(), options_for(&path))?;
                 zip.write_all(bytes)?;
             }
             Ok(zip.finish()?.into_inner())

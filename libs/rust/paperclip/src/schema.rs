@@ -20,19 +20,7 @@ use crate::suggest::{did_you_mean_suffix, format_available_list, suggest_closest
 const MAX_SUGGESTION_CANDIDATES: usize = 8;
 
 /// Common instance-level arguments accepted on every Paperclip component call.
-pub const COMMON_INSTANCE_ARGS: &[&str] = &[
-    "id",
-    "at",
-    "size",
-    "on",
-    "as",
-    "change",
-    "enter",
-    "exit",
-    "className",
-    "style",
-    "mode",
-];
+pub const COMMON_INSTANCE_ARGS: &[&str] = &["id", "mode"];
 
 fn is_pascal_case(tag: &str) -> bool {
     tag.chars().next().is_some_and(|c| c.is_ascii_uppercase())
@@ -440,6 +428,16 @@ impl TargetSchemaRegistry {
         })
     }
 
+    /// Returns `true` when `tag` is registered with `ElementRole::Scene` in `target`'s schema.
+    pub fn is_scene_element(&self, target: &str, tag: &str) -> bool {
+        self.schemas.get(target).is_some_and(|schema| {
+            schema
+                .elements
+                .iter()
+                .any(|el| el.tag == tag && el.role == ElementRole::Scene)
+        })
+    }
+
     /// Compile-time cross-engine composability check (§3.H compatibility matrix).
     /// Returns `Ok(())` when `child_target` may be mounted inside `parent_target`, or `Err(hint)`
     /// with an actionable explanation when the pairing is incompatible (e.g. `web-dom` in `swiftui`).
@@ -731,7 +729,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                     &mut used_imports,
                     &mut diags,
                 );
-            } else {
+            } else if comp.scripts.is_empty() {
                 diags.push(Diagnostic {
                     severity: DiagnosticSeverity::Warning,
                     altitude: DiagnosticAltitude::Component,
@@ -740,7 +738,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                     col: comp.span.col,
                     code: "pc.empty_render".to_string(),
                     message: format!("Component `{}` has no `render` block.", comp.name),
-                    hint: Some("Add a `render <element> root { ... }` block so this component renders.".to_string()),
+                    hint: Some("Add a `render <element> root { ... }` block or attach a `script(...)` binding.".to_string()),
                     fix: None,
                 });
             }
@@ -845,6 +843,31 @@ fn collect_component_slots(el: &ElementNode, out: &mut BTreeSet<String>) {
     }
 }
 
+/// Collect all declared slots on a component: `slot <name>` nodes inside `render` PLUS
+/// `prop <name>[?]: slot` declarations (used by bodyless external `script(...)` components).
+pub(crate) fn collect_declared_component_slots(comp: &ComponentDecl, out: &mut BTreeSet<String>) {
+    if let Some(ref render) = comp.render {
+        collect_component_slots(render, out);
+    }
+    for (_, p) in comp.all_props() {
+        let is_slot = match p.type_expr.as_ref() {
+            Some(TypeExpr::Primitive {
+                primitive: PrimitiveType::Slot,
+            }) => true,
+            Some(TypeExpr::Optional { inner }) => matches!(
+                inner.as_ref(),
+                TypeExpr::Primitive {
+                    primitive: PrimitiveType::Slot
+                }
+            ),
+            _ => false,
+        };
+        if is_slot {
+            out.insert(p.name.clone());
+        }
+    }
+}
+
 fn validate_component_contract(
     graph: &PcGraph,
     file: &str,
@@ -906,9 +929,7 @@ fn validate_component_contract(
         .map(|(_, p)| (p.name.as_str(), p))
         .collect();
     let mut actual_slots = BTreeSet::new();
-    if let Some(ref render) = comp.render {
-        collect_component_slots(render, &mut actual_slots);
-    }
+    collect_declared_component_slots(comp, &mut actual_slots);
 
     for field in fields {
         let (inner_ty, is_opt) = match &field.ty {
@@ -1189,9 +1210,7 @@ fn validate_element(
                     });
                     if !child_wraps_parent {
                         let mut target_slots = BTreeSet::new();
-                        if let Some(ref render) = target_comp.render {
-                            collect_component_slots(render, &mut target_slots);
-                        }
+                        collect_declared_component_slots(target_comp, &mut target_slots);
                         if target_slots.is_empty() {
                             diags.push(Diagnostic {
                                 severity: DiagnosticSeverity::Warning,
@@ -1505,9 +1524,7 @@ fn validate_component_instance_inserts(
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut declared_slots = BTreeSet::new();
-    if let Some(ref render) = target_comp.render {
-        collect_component_slots(render, &mut declared_slots);
-    }
+    collect_declared_component_slots(target_comp, &mut declared_slots);
     let slot_list: Vec<String> = declared_slots.iter().cloned().collect();
     for ch in &el.children {
         if let ChildNode::Insert { name, span, .. } = ch {
@@ -1573,6 +1590,27 @@ fn validate_component_instance_overrides(
     }
 
     for ov in &el.overrides {
+        if target_comp.render.is_none() && !target_comp.scripts.is_empty() {
+            let path_display = ov.path.join(".");
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Component,
+                file: file.to_string(),
+                line: ov.span.line,
+                col: ov.span.col,
+                code: "pc.override_external_component".to_string(),
+                message: format!(
+                    "Cannot `override {path_display}` inside external component `{}`.",
+                    target_comp.name
+                ),
+                hint: Some(format!(
+                    "`{}` is an external script-backed component with an opaque interior; configure it via props, `insert <slot>`, or outer `style {{ ... }}`.",
+                    target_comp.name
+                )),
+                fix: None,
+            });
+            continue;
+        }
         if !graph.resolve_override_path(target_file, target_comp, &ov.path) {
             let path_display = ov.path.join(".");
             let (best, available) =
@@ -2907,6 +2945,7 @@ fn validate_component_instance_args(
     for (k, val_expr) in &el.args {
         if !allowed.contains(k) {
             let best = suggest_closest(k, declared_candidates.iter().map(String::as_str))
+                .or_else(|| suggest_closest(k, schema.instance_args.iter().map(String::as_str)))
                 .or_else(|| suggest_closest(k, COMMON_INSTANCE_ARGS.iter().copied()));
             let dym = best
                 .map(|b| format!(" Did you mean `{b}`?"))

@@ -3,17 +3,46 @@
 // own default transition (Fluid Wind). The host's clock is the player's: it stays paused and each
 // player frame seeks to the tick the session's controls and ambient time give (60 ticks a second;
 // a scroll driver sets the tick to `u * 360`; a cue adds 8), so a frame at a time is a replay.
+//
+// A bundle with compiled `portableGpu` passes plays on the Rust engine (`pkg-brushwork`) instead,
+// but only when every visible book-level plane has a painted stand-in there (the portable renderer
+// draws no plane images; see `brushworkPlayback.ts`). Without any GPU, or when its WebAssembly cannot
+// load, it falls back to the JS host.
 
 import { createMainStageHost, DEFAULT_STYLE_KNOBS, type BookDocument, type RendererFact, type StyleKnobs } from '@dotwork/particle-host';
+import {
+  createBrushworkWasmEngine,
+  loadBrushworkWasm,
+  viewBrushworkInstances,
+  viewBrushworkParams,
+  type WasmBrushworkEngine,
+} from '@dotwork/render-host/brushwork-wasm';
+import {
+  PortableGpuWebGL2Runner,
+  PortableGpuWebGPURunner,
+  type PortableGpuPassSpec,
+} from '@dotwork/render-host/gpu';
 import type { ReaderClock } from '@dotwork/render-host/player-wasm';
 import { bookFromRecipe } from '../bundle.ts';
 import type { Control } from '../clock.ts';
+import { decodeDwptPainting, isDwptRef } from '../dwpt.ts';
 import { DotworkError } from '../types.ts';
-import type { CreateEngine, EngineContext, EngineSession, FrameSize } from './types.ts';
+import {
+  authoredPassages,
+  createTransitionControl,
+  hasInlinePlaneImagery,
+  loadPortableRenderer,
+  openPortableSession,
+  PortableClockStepper,
+  portablePlaneCoverage,
+  withoutPaintedPlaneDuplicates,
+} from './brushworkPlayback.ts';
+import type { CreateEngine, Engine, EngineContext, EngineSession, FrameSize } from './types.ts';
 
 type Box = { x?: number; y?: number; w?: number; h?: number; width?: number; height?: number };
 
-async function resolveBook(ctx: EngineContext): Promise<BookDocument> {
+/** The book for the JS host, and the plates whose image came from the bundle's own assets. */
+async function resolveBook(ctx: EngineContext): Promise<{ book: BookDocument; bundledPlates: ReadonlySet<unknown> }> {
   let book = bookFromRecipe(ctx.bundle);
   if (!book) {
     const key = Object.keys(ctx.loaded.assets).find((k) => ctx.loaded.assets[k]!.mimeType.startsWith('application/json'));
@@ -22,17 +51,266 @@ async function resolveBook(ctx: EngineContext): Promise<BookDocument> {
   if (!book || typeof book.entities !== 'object') throw new DotworkError('invalid-bundle', 'This Brushwork bundle carries no book.');
   // Backplates and paintings that name a bundled asset get a blob: URL for it.
   const backplates = Array.isArray(book.backplates) ? (book.backplates as Array<Record<string, unknown>>) : [];
+  const bundledPlates = new Set<unknown>();
   const resolved = await Promise.all(
     backplates.map(async (plate) => {
       const ref = typeof plate.asset === 'string' ? plate.asset : typeof plate.imageUrl === 'string' ? plate.imageUrl : null;
-      return ref && ctx.loaded.assets[ref] ? { ...plate, imageUrl: await ctx.assetUrl(ref) } : plate;
+      if (!ref || !ctx.loaded.assets[ref]) return plate;
+      const out = { ...plate, imageUrl: await ctx.assetUrl(ref) };
+      bundledPlates.add(out);
+      return out;
     }),
   );
-  return { ...book, ...(backplates.length ? { backplates: resolved } : {}) } as BookDocument;
+  // Decode any binary `.dwpt` v1 painting references directly into TypedArray paintings.
+  let paintingsOut: Record<string, unknown> | undefined;
+  const rawPaintings = book.paintings;
+  if (rawPaintings && typeof rawPaintings === 'object' && !Array.isArray(rawPaintings)) {
+    const entries = Object.entries(rawPaintings as Record<string, unknown>);
+    if (entries.some(([, v]) => isDwptRef(v))) {
+      paintingsOut = {};
+      await Promise.all(
+        entries.map(async ([key, val]) => {
+          if (isDwptRef(val) && ctx.loaded.assets[val.asset]) {
+            const bytes = await ctx.loaded.load(val.asset, ctx.signal);
+            paintingsOut![key] = decodeDwptPainting(bytes);
+          } else {
+            paintingsOut![key] = val;
+          }
+        }),
+      );
+    }
+  }
+  const out = {
+    ...book,
+    ...(backplates.length ? { backplates: resolved } : {}),
+    ...(paintingsOut ? { paintings: paintingsOut } : {}),
+  } as BookDocument;
+  return { book: out, bundledPlates };
+}
+
+interface PortableGpuPayload {
+  maxInstances?: number;
+  strideBytes?: number;
+  passes?: PortableGpuPassSpec[];
+}
+
+function portableGpuOf(bundle: unknown): PortableGpuPayload | null {
+  if (!bundle || typeof bundle !== 'object') return null;
+  const pg = (bundle as { portableGpu?: unknown }).portableGpu;
+  if (!pg || typeof pg !== 'object') return null;
+  const passes = (pg as { passes?: unknown }).passes;
+  if (!Array.isArray(passes) || passes.length === 0) return null;
+  return pg as PortableGpuPayload;
+}
+
+async function loadDwptAssetMap(ctx: EngineContext, book: Record<string, unknown>): Promise<Map<string, Uint8Array>> {
+  const out = new Map<string, Uint8Array>();
+  const rawPaintings = book.paintings;
+  if (!rawPaintings || typeof rawPaintings !== 'object' || Array.isArray(rawPaintings)) return out;
+  await Promise.all(
+    Object.values(rawPaintings as Record<string, unknown>).map(async (val) => {
+      if (isDwptRef(val) && ctx.loaded.assets[val.asset] && !out.has(val.asset)) {
+        out.set(val.asset, await ctx.loaded.load(val.asset, ctx.signal));
+      }
+    }),
+  );
+  return out;
 }
 
 export const createEngine: CreateEngine = async (ctx) => {
-  const book = await resolveBook(ctx);
+  const rawBook = bookFromRecipe(ctx.bundle);
+  const pg = portableGpuOf(ctx.bundle);
+  if (pg && rawBook && typeof rawBook.entities === 'object' && typeof WebAssembly !== 'undefined') {
+    // The portable renderer draws no plane images: a visible plane with no painted hold standing in
+    // for it in every scene would silently vanish there, so such a book stays on the JS host.
+    const planes = portablePlaneCoverage(rawBook, (key) => Boolean(ctx.loaded.assets[key]));
+    // A renderer that cannot load leaves the book on the JS host (warned), as before it existed.
+    if (planes.ok && (await loadPortableRenderer(() => loadBrushworkWasm(), ctx.signal))) {
+      return createPortableEngine(ctx, rawBook, pg);
+    }
+  }
+  return createJsEngine(ctx);
+};
+
+async function createPortableEngine(ctx: EngineContext, rawBook: Record<string, unknown>, pg: PortableGpuPayload): Promise<Engine> {
+  const dwptAssets = await loadDwptAssetMap(ctx, rawBook);
+  const bookJson = JSON.stringify(rawBook);
+  const maxInstances = pg.maxInstances ?? 65_536;
+  const passes = pg.passes!;
+  const config = ctx.bundle.config ?? {};
+  const sceneIds = (ctx.bundle.skin.recipe?.scenes ?? []).map((s) => s.id);
+  const docScenes = (ctx.bundle.skin.document.scenes ?? []).map((s) => String((s as { id: unknown }).id));
+  const allSceneIds = sceneIds.length ? sceneIds : docScenes;
+  const authored = authoredPassages(rawBook);
+
+  // No GPU at all: the JS host plays the book instead of a blank canvas.
+  let jsEngine: Promise<Engine> | null = null;
+  const jsFallback = () => (jsEngine ??= createJsEngine(ctx));
+
+  const createSession = async ({ offscreen }: { offscreen: boolean }): Promise<EngineSession> => {
+    const opened = await openPortableSession<
+      HTMLCanvasElement,
+      PortableGpuWebGPURunner | PortableGpuWebGL2Runner,
+      WasmBrushworkEngine
+    >({
+      makeCanvas: () => {
+        const canvas = document.createElement('canvas');
+        canvas.style.cssText = 'display:block;width:100%;height:100%';
+        return canvas;
+      },
+      createWebGpu: (canvas) => PortableGpuWebGPURunner.create(canvas, passes),
+      createWebGl2: (canvas) => {
+        const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: offscreen });
+        if (!gl) return null;
+        try {
+          return new PortableGpuWebGL2Runner(gl, passes);
+        } catch (err) {
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+          throw err;
+        }
+      },
+      createEngine: () => createBrushworkWasmEngine(bookJson, dwptAssets, maxInstances),
+    });
+    if (!opened) return (await jsFallback()).createSession({ offscreen });
+    if (opened.failures.length) {
+      console.warn(`[dotwork/player] Brushwork is using ${opened.backend} after: ${opened.failures.join('; ')}`);
+    }
+    const { canvas, runner, engine, backend } = opened;
+
+    const frameUniformBuf = new ArrayBuffer(16);
+    const frameUniformView = new Float32Array(frameUniformBuf);
+    const frameUniformBytes = new Uint8Array(frameUniformBuf);
+    let targetSceneId: string | undefined = config.scene ?? allSceneIds[0];
+    let storyboardProgress: number | null = null;
+    const stepper = new PortableClockStepper();
+    const transitions = createTransitionControl(engine, authored);
+    let instanceCount = 0;
+    let stepTime = 0;
+    let stepDt = 0;
+    let disposed = false;
+
+    const onPointer = (ev: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = (ev.clientX - rect.left) / rect.width;
+      const ny = (ev.clientY - rect.top) / rect.height;
+      engine.setPointer(nx, ny, ev.type !== 'pointerleave', (ev.buttons & 1) !== 0);
+      stepper.invalidate();
+    };
+    if (!offscreen) {
+      canvas.addEventListener('pointermove', onPointer);
+      canvas.addEventListener('pointerdown', onPointer);
+      canvas.addEventListener('pointerup', onPointer);
+      canvas.addEventListener('pointerleave', onPointer);
+    }
+
+    const session: EngineSession = {
+      element: canvas,
+      backend,
+      apply(control: Control, clock: ReaderClock) {
+        switch (control.kind) {
+          case 'scene':
+            storyboardProgress = null;
+            targetSceneId = control.id;
+            transitions.scene(control.brushwork);
+            // The passage runs on the transition clock from the moment it was asked for.
+            stepper.anchor(clock);
+            break;
+          case 'driver':
+            if (control.id === 'storyboard' && typeof control.value === 'number') {
+              storyboardProgress = Math.max(0, Math.min(1, control.value));
+              stepper.invalidate();
+            }
+            break;
+          case 'reset':
+            storyboardProgress = null;
+            engine.clearAllEntityOverrides();
+            transitions.reset();
+            stepper.anchor(clock);
+            break;
+          default:
+            break;
+        }
+      },
+      frame(size: FrameSize, clock: ReaderClock) {
+        const w = Math.max(1, Math.round(size.width));
+        const h = Math.max(1, Math.round(size.height));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const tick = stepper.next(clock, w, h);
+        if (tick.step) {
+          instanceCount = engine.step(
+            tick.time,
+            tick.dt,
+            w,
+            h,
+            storyboardProgress === null ? targetSceneId : undefined,
+            storyboardProgress ?? undefined,
+            clock.calm,
+          );
+          stepTime = tick.time;
+          stepDt = tick.dt;
+        }
+        frameUniformView[0] = w;
+        frameUniformView[1] = h;
+        frameUniformView[2] = stepTime;
+        frameUniformView[3] = stepDt;
+        runner.draw(w, h, {
+          frameUniformBytes,
+          paramsUniformBytes: viewBrushworkParams(engine),
+          instanceBytes: viewBrushworkInstances(engine, instanceCount),
+          instanceCount,
+        });
+        return { animate: !clock.calm };
+      },
+      async capture(size, clock) {
+        session.frame(size, clock);
+        return await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Failed to capture Brushwork canvas.'))), 'image/png');
+        });
+      },
+      partAt(x: number, y: number) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+        const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+        return engine.pickEntity(x * scaleX, y * scaleY, 4) ?? null;
+      },
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        if (!offscreen) {
+          canvas.removeEventListener('pointermove', onPointer);
+          canvas.removeEventListener('pointerdown', onPointer);
+          canvas.removeEventListener('pointerup', onPointer);
+          canvas.removeEventListener('pointerleave', onPointer);
+        }
+        runner.dispose();
+        engine.free();
+      },
+    };
+    return session;
+  };
+
+  return {
+    kind: 'brushwork',
+    stateful: false,
+    createSession,
+    dispose() {
+      void jsEngine?.then((e) => e.dispose(), () => {});
+    },
+  };
+}
+
+async function createJsEngine(ctx: EngineContext): Promise<Engine> {
+  const resolved = await resolveBook(ctx);
+  // A packed book can hold a plane both as its image and as a painted stand-in of the same id: show
+  // the image only, and only where it is really there (bundled or inline).
+  const book = withoutPaintedPlaneDuplicates(
+    resolved.book as unknown as Record<string, unknown>,
+    (plate) => resolved.bundledPlates.has(plate) || hasInlinePlaneImagery(plate),
+  ).book as unknown as BookDocument;
   const sceneIds = (ctx.bundle.skin.recipe?.scenes ?? []).map((s) => s.id);
   const docScenes = (ctx.bundle.skin.document.scenes ?? []).map((s) => String((s as { id: unknown }).id));
   const sceneIndex = (id: string) => {
@@ -211,7 +489,7 @@ export const createEngine: CreateEngine = async (ctx) => {
   };
 
   return { kind: 'brushwork', stateful: false, createSession, dispose() {} };
-};
+}
 
 function normalized(rects: Record<string, Box>) {
   const out: Record<string, { x: number; y: number; width: number; height: number }> = {};

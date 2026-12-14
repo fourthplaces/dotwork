@@ -141,7 +141,7 @@ public struct DotworkBundle: Sendable {
     private let entries: [String: Data]
     /// `baked.assets[key].chunk` for ZIP bundles, read once from `bundle.json` so canonical
     /// content-hashed entries (`assets/<hex>.<ext>`) resolve by asset key without re-parsing.
-    private let assetChunks: [String: String]
+    internal let assetChunks: [String: String]
 
     public var allAssetKeys: [String] {
         entries.keys.sorted()
@@ -155,10 +155,9 @@ public struct DotworkBundle: Sendable {
             }
             self.bundleJSON = manifest
             self.entries = files
-            let baked = (try? JSONDecoder().decode(BakedEnvelope.self, from: manifest))?.baked
-            let chunks = (baked?.assets ?? [:]).compactMapValues(\.chunk)
-            self.assetChunks = chunks
-            self.posterData = baked?.poster.flatMap { chunks[$0] }.flatMap { files[$0] }
+            let parsed = Self.parseBundleManifest(manifest, entries: files)
+            self.assetChunks = parsed.assetChunks
+            self.posterData = parsed.posterKey.flatMap { parsed.assetChunks[$0] }.flatMap { files[$0] }
                 ?? files["poster.webp"]
                 ?? files["poster.png"]
             if let jsData = files["behavior.js"] {
@@ -171,7 +170,6 @@ public struct DotworkBundle: Sendable {
             } else {
                 self.brushworkRuntimeJS = nil
             }
-            let parsed = Self.parseBundleManifest(manifest, entries: files)
             self.kind = parsed.kind
             self.brushworkBookJSON = parsed.bookJSON
             self.brushworkInterface = parsed.interface
@@ -179,11 +177,11 @@ public struct DotworkBundle: Sendable {
         } else {
             self.bundleJSON = data
             self.entries = [:]
-            self.assetChunks = [:]
+            let parsed = Self.parseBundleManifest(data, entries: [:])
+            self.assetChunks = parsed.assetChunks
             self.posterData = Self.extractInlinePoster(from: data)
             self.behaviorJS = nil
             self.brushworkRuntimeJS = nil
-            let parsed = Self.parseBundleManifest(data, entries: [:])
             self.kind = parsed.kind
             self.brushworkBookJSON = parsed.bookJSON
             self.brushworkInterface = parsed.interface
@@ -201,6 +199,17 @@ public struct DotworkBundle: Sendable {
         let brushwork: BrushworkSection?
         let portableGpu: PortableGpuSection?
         let scripts: [ScriptSection]?
+        let baked: BakedSection?
+        let interface: RawInterfaceSection?
+        let skin: SkinMetaSection?
+
+        struct RawInterfaceSection: Decodable {
+            let title: String?
+            let scenes: [DotworkBrushworkSceneDescriptor]?
+            let cues: [DotworkBrushworkCueDescriptor]?
+            let drivers: [DotworkBrushworkDriverDescriptor]?
+            let entities: [DotworkBrushworkEntityDescriptor]?
+        }
 
         struct BrushworkSection: Decodable {
             let bookPath: String?
@@ -210,6 +219,67 @@ public struct DotworkBundle: Sendable {
             let role: String?
             let path: String?
             let source: String?
+        }
+
+        struct BakedSection: Decodable {
+            let poster: String?
+            let assets: [String: BakedAsset]?
+        }
+
+        struct BakedAsset: Decodable {
+            let chunk: String?
+        }
+
+        /// Lightweight typed view of `skin.book` and `skin.document` metadata ONLY — intentionally
+        /// skips `paintings` so decoding never allocates objects for dot arrays.
+        struct SkinMetaSection: Decodable {
+            let book: BookMeta?
+            let document: DocumentMeta?
+
+            struct DocumentMeta: Decodable {
+                let name: String?
+                let interface: PublicInterfaceMeta?
+            }
+
+            struct BookMeta: Decodable {
+                let title: String?
+                let name: String?
+                let scenes: [SceneMeta]?
+                let entities: [String: EntityMeta]?
+                let interface: PublicInterfaceMeta?
+            }
+
+            struct SceneMeta: Decodable {
+                let name: String?
+            }
+
+            struct EntityMeta: Decodable {
+                let label: String?
+                let name: String?
+                let forms: [String: EmptyMeta]?
+            }
+
+            struct EmptyMeta: Decodable {}
+
+            struct PublicInterfaceMeta: Decodable {
+                let cues: [CueMeta]?
+                let drivers: [DriverMeta]?
+            }
+
+            struct CueMeta: Decodable {
+                let id: String?
+                let label: String?
+                let scene: String?
+                let manner: String?
+            }
+
+            struct DriverMeta: Decodable {
+                let id: String?
+                let label: String?
+                let min: Double?
+                let max: Double?
+                let `default`: Double?
+            }
         }
 
         struct PortableGpuSection: Decodable {
@@ -229,6 +299,7 @@ public struct DotworkBundle: Sendable {
             let feedback: Bool?
             let feedbackFormat: String?
             let scale: Double?
+            let inputs: [String]?
             let instanceLayout: InstanceLayoutSection?
         }
 
@@ -244,21 +315,145 @@ public struct DotworkBundle: Sendable {
         }
     }
 
-    private struct BrushworkInterfaceEnvelope: Decodable {
-        let interface: DotworkBrushworkInterface?
-    }
+    /// Zero-allocation UTF-8 JSON sub-object slicer: locates `outerKey -> innerKey` in raw UTF-8
+    /// bytes without allocating `JSONSerialization` dictionaries/arrays for large dot payloads.
+    private static func extractJSONObjectField(
+        named innerKey: String,
+        insideObjectNamed outerKey: String,
+        from data: Data
+    ) -> Data? {
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            let len = rawBuf.count
 
-    /// Only `baked.poster` and each `baked.assets[key].chunk` of a canonical Rust `PackedBundle` ZIP.
-    private struct BakedEnvelope: Decodable {
-        let baked: Baked?
+            func skipWS(_ i: inout Int) {
+                while i < len {
+                    let b = base[i]
+                    if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                        i += 1
+                    } else {
+                        break
+                    }
+                }
+            }
 
-        struct Baked: Decodable {
-            let poster: String?
-            let assets: [String: Asset]?
-        }
+            func readString(_ i: inout Int) -> String? {
+                guard i < len, base[i] == 0x22 else { return nil }
+                i += 1
+                let start = i
+                var hasEscape = false
+                while i < len {
+                    let b = base[i]
+                    if b == 0x5C { // '\'
+                        hasEscape = true
+                        i += 2
+                        continue
+                    }
+                    if b == 0x22 { // '"'
+                        let end = i
+                        i += 1
+                        if !hasEscape {
+                            return String(decoding: UnsafeBufferPointer(start: base + start, count: end - start), as: UTF8.self)
+                        }
+                        let rawStr = Data(bytes: base + start - 1, count: end - start + 2)
+                        return try? JSONDecoder().decode(String.self, from: rawStr)
+                    }
+                    i += 1
+                }
+                return nil
+            }
 
-        struct Asset: Decodable {
-            let chunk: String?
+            func skipValue(_ i: inout Int) -> Bool {
+                skipWS(&i)
+                guard i < len else { return false }
+                let b = base[i]
+                if b == 0x22 { // string
+                    i += 1
+                    while i < len {
+                        if base[i] == 0x5C {
+                            i += 2
+                        } else if base[i] == 0x22 {
+                            i += 1
+                            return true
+                        } else {
+                            i += 1
+                        }
+                    }
+                    return false
+                }
+                if b == 0x7B || b == 0x5B { // '{' or '['
+                    var depth = 0
+                    var inStr = false
+                    while i < len {
+                        let c = base[i]
+                        if inStr {
+                            if c == 0x5C {
+                                i += 2
+                                continue
+                            } else if c == 0x22 {
+                                inStr = false
+                            }
+                        } else {
+                            if c == 0x22 {
+                                inStr = true
+                            } else if c == 0x7B || c == 0x5B {
+                                depth += 1
+                            } else if c == 0x7D || c == 0x5D {
+                                depth -= 1
+                                if depth == 0 {
+                                    i += 1
+                                    return true
+                                }
+                            }
+                        }
+                        i += 1
+                    }
+                    return false
+                }
+                while i < len {
+                    let c = base[i]
+                    if c == 0x2C || c == 0x7D || c == 0x5D || c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D {
+                        return true
+                    }
+                    i += 1
+                }
+                return true
+            }
+
+            func findFieldValueRange(in startIdx: Int, endIdx: Int, targetKey: String) -> Range<Int>? {
+                var i = startIdx
+                skipWS(&i)
+                guard i < endIdx, base[i] == 0x7B else { return nil }
+                i += 1
+                while i < endIdx {
+                    skipWS(&i)
+                    if i < endIdx, base[i] == 0x7D { return nil }
+                    guard let key = readString(&i) else { return nil }
+                    skipWS(&i)
+                    guard i < endIdx, base[i] == 0x3A else { return nil } // ':'
+                    i += 1
+                    skipWS(&i)
+                    let valStart = i
+                    guard skipValue(&i) else { return nil }
+                    let valEnd = i
+                    if key == targetKey {
+                        return valStart..<valEnd
+                    }
+                    skipWS(&i)
+                    if i < endIdx, base[i] == 0x2C { // ','
+                        i += 1
+                    }
+                }
+                return nil
+            }
+
+            guard let outerRange = findFieldValueRange(in: 0, endIdx: len, targetKey: outerKey),
+                  let innerRange = findFieldValueRange(in: outerRange.lowerBound, endIdx: outerRange.upperBound, targetKey: innerKey),
+                  innerRange.lowerBound < innerRange.upperBound,
+                  base[innerRange.lowerBound] == 0x7B else {
+                return nil
+            }
+            return data.subdata(in: innerRange)
         }
     }
 
@@ -269,11 +464,17 @@ public struct DotworkBundle: Sendable {
         kind: DotworkBundleKind,
         bookJSON: Data?,
         interface: DotworkBrushworkInterface?,
-        portableGpu: DotworkPortableGpuBundleSpec?
+        portableGpu: DotworkPortableGpuBundleSpec?,
+        assetChunks: [String: String],
+        posterKey: String?
     ) {
+        // Single-pass typed manifest decode: extracts baked assets, interface, portableGpu, and
+        // lightweight Brushwork scene/entity metadata without touching dot arrays.
         guard let header = try? JSONDecoder().decode(ManifestHeader.self, from: manifest) else {
-            return (.skin, nil, nil, nil)
+            return (.skin, nil, nil, nil, [:], nil)
         }
+        let assetChunks = (header.baked?.assets ?? [:]).compactMapValues(\.chunk)
+        let posterKey = header.baked?.poster
         let allCaps = (header.capabilities ?? []) + (header.requiredCapabilities ?? [])
 
         let decodedPortableGpu: DotworkPortableGpuBundleSpec? = {
@@ -295,6 +496,7 @@ public struct DotworkBundle: Sendable {
                     isFinalPresent: p.isFinalPresent ?? false,
                     feedback: p.feedback ?? (p.feedbackFormat != nil),
                     scale: p.scale ?? 1.0,
+                    inputs: p.inputs ?? [],
                     instanceStrideBytes: p.instanceLayout?.strideBytes ?? (pg.strideBytes ?? 0),
                     instanceAttributes: attrs
                 )
@@ -304,18 +506,9 @@ public struct DotworkBundle: Sendable {
                 .source
                 ?? entries["engine.js"].flatMap { String(data: $0, encoding: .utf8) }
                 ?? ""
-            let initialSceneJSON: Data? = {
-                if let sceneFile = entries["scene.json"] {
-                    return sceneFile
-                }
-                if let root = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
-                   let pgDict = root["portableGpu"] as? [String: Any],
-                   let sceneObj = pgDict["scene"],
-                   JSONSerialization.isValidJSONObject(sceneObj) {
-                    return try? JSONSerialization.data(withJSONObject: sceneObj)
-                }
-                return nil
-            }()
+            let initialSceneJSON: Data? =
+                entries["scene.json"]
+                ?? extractJSONObjectField(named: "scene", insideObjectNamed: "portableGpu", from: manifest)
             return DotworkPortableGpuBundleSpec(
                 id: header.id ?? "custom/engine",
                 title: header.title ?? header.id ?? "Portable GPU Engine",
@@ -331,7 +524,7 @@ public struct DotworkBundle: Sendable {
 
         if header.runtimeClass == "portable-gpu" || allCaps.contains("portable-gpu"),
            let spec = decodedPortableGpu {
-            return (.portableGpu, nil, nil, spec)
+            return (.portableGpu, nil, nil, spec, assetChunks, posterKey)
         }
 
         let isBrushwork =
@@ -340,86 +533,80 @@ public struct DotworkBundle: Sendable {
             || allCaps.contains("brushwork-js")
             || allCaps.contains("brushwork-gpu")
         guard isBrushwork else {
-            return (.skin, nil, nil, nil)
+            return (.skin, nil, nil, nil, assetChunks, posterKey)
         }
-        // Support both ZIP-chunked `book.json` (`bookPath`) and canonical `DotworkBundle` inline `skin.book`.
+        // Support both ZIP-chunked `book.json` (`bookPath`) and canonical `DotworkBundle` inline `skin.book`
+        // sliced directly from UTF-8 bytes (zero JSONSerialization allocation over dot arrays).
         let bookPath = header.brushwork?.bookPath ?? "book.json"
-        var bookData = entries[bookPath] ?? entries["assets/\(bookPath)"]
-        var inlineSkin: [String: Any]?
-        if bookData == nil,
-           let root = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
-           let skin = root["skin"] as? [String: Any],
-           let inlineBook = skin["book"],
-           JSONSerialization.isValidJSONObject(inlineBook) {
-            inlineSkin = skin
-            bookData = try? JSONSerialization.data(withJSONObject: inlineBook)
-        }
+        let bookData =
+            entries[bookPath]
+            ?? entries["assets/\(bookPath)"]
+            ?? extractJSONObjectField(named: "book", insideObjectNamed: "skin", from: manifest)
+
         let iface: DotworkBrushworkInterface?
-        if let explicit = (try? JSONDecoder().decode(BrushworkInterfaceEnvelope.self, from: manifest))?.interface {
+        if let explicit = header.interface,
+           explicit.scenes != nil || explicit.cues != nil || explicit.drivers != nil || explicit.entities != nil {
             iface = DotworkBrushworkInterface(
                 title: explicit.title ?? header.title,
-                scenes: explicit.scenes,
-                cues: explicit.cues,
-                drivers: explicit.drivers,
-                entities: explicit.entities
+                scenes: explicit.scenes ?? [],
+                cues: explicit.cues ?? [],
+                drivers: explicit.drivers ?? [],
+                entities: explicit.entities ?? []
             )
-        } else if let skin = inlineSkin, let book = skin["book"] as? [String: Any] {
-            iface = canonicalInterface(book: book, skin: skin, fallbackTitle: header.title)
+        } else if let skin = header.skin, let book = skin.book {
+            iface = canonicalInterface(book: book, document: skin.document, fallbackTitle: header.title)
         } else {
             iface = nil
         }
-        return (.brushwork, bookData, iface, decodedPortableGpu)
+        return (.brushwork, bookData, iface, decodedPortableGpu, assetChunks, posterKey)
     }
 
     /// Host interface for a canonical `bundle_for_book` bundle without a legacy top-level `interface`,
-    /// derived from the already parsed inline `skin.book` (cues/drivers from `book.interface`, else
-    /// `skin.document.interface`). Scene ids mirror the exporter: `name`, else `scene-<index>`.
-    /// Entities and forms are JSON objects, so their ids are sorted for a deterministic order.
+    /// derived from the single-pass typed `ManifestHeader.SkinMetaSection` decode.
     private static func canonicalInterface(
-        book: [String: Any],
-        skin: [String: Any],
+        book: ManifestHeader.SkinMetaSection.BookMeta,
+        document: ManifestHeader.SkinMetaSection.DocumentMeta?,
         fallbackTitle: String?
     ) -> DotworkBrushworkInterface {
-        func text(_ value: Any?) -> String? {
-            (value as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        func text(_ value: String?) -> String? {
+            value.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         }
-        let scenes = (book["scenes"] as? [[String: Any]] ?? []).enumerated().map { index, scene in
-            let id = text(scene["name"]) ?? "scene-\(index)"
+        let scenes = (book.scenes ?? []).enumerated().map { index, scene in
+            let id = text(scene.name) ?? "scene-\(index)"
             return DotworkBrushworkSceneDescriptor(id: id, label: id, index: index)
         }
-        let cast = book["entities"] as? [String: Any] ?? [:]
+        let cast = book.entities ?? [:]
         let entities = cast.keys.sorted().map { id in
-            let entity = cast[id] as? [String: Any] ?? [:]
-            let forms = (entity["forms"] as? [String: Any])?.keys.sorted() ?? []
+            let entity = cast[id]
+            let forms = entity?.forms?.keys.sorted() ?? []
             return DotworkBrushworkEntityDescriptor(
                 id: id,
-                label: text(entity["label"]) ?? text(entity["name"]) ?? id,
+                label: text(entity?.label) ?? text(entity?.name) ?? id,
                 forms: forms
             )
         }
-        let document = skin["document"] as? [String: Any]
-        let publicInterface = book["interface"] as? [String: Any] ?? document?["interface"] as? [String: Any] ?? [:]
-        let cues = (publicInterface["cues"] as? [[String: Any]] ?? []).compactMap { cue -> DotworkBrushworkCueDescriptor? in
-            guard let id = text(cue["id"]) else { return nil }
+        let publicInterface = book.interface ?? document?.interface
+        let cues = (publicInterface?.cues ?? []).compactMap { cue -> DotworkBrushworkCueDescriptor? in
+            guard let id = text(cue.id) else { return nil }
             return DotworkBrushworkCueDescriptor(
                 id: id,
-                label: text(cue["label"]) ?? id,
-                scene: text(cue["scene"]),
-                manner: text(cue["manner"])
+                label: text(cue.label) ?? id,
+                scene: text(cue.scene),
+                manner: text(cue.manner)
             )
         }
-        let drivers = (publicInterface["drivers"] as? [[String: Any]] ?? []).compactMap { driver -> DotworkBrushworkDriverDescriptor? in
-            guard let id = text(driver["id"]) else { return nil }
+        let drivers = (publicInterface?.drivers ?? []).compactMap { driver -> DotworkBrushworkDriverDescriptor? in
+            guard let id = text(driver.id) else { return nil }
             return DotworkBrushworkDriverDescriptor(
                 id: id,
-                label: text(driver["label"]) ?? id,
-                min: (driver["min"] as? NSNumber)?.doubleValue,
-                max: (driver["max"] as? NSNumber)?.doubleValue,
-                default: (driver["default"] as? NSNumber)?.doubleValue
+                label: text(driver.label) ?? id,
+                min: driver.min,
+                max: driver.max,
+                default: driver.default
             )
         }
         return DotworkBrushworkInterface(
-            title: text(book["title"]) ?? text(book["name"]) ?? text(document?["name"]) ?? fallbackTitle,
+            title: text(book.title) ?? text(book.name) ?? text(document?.name) ?? fallbackTitle,
             scenes: scenes,
             cues: cues,
             drivers: drivers,
@@ -554,6 +741,7 @@ public struct DotworkBundle: Sendable {
                 throw DotworkError.invalidBundle("Invalid ZIP central directory signature.")
             }
             let method = readU16(bytes, pos + 10)
+            let expectedCrc = readU32(bytes, pos + 16)
             let compSize = Int(readU32(bytes, pos + 20))
             let uncompSize = Int(readU32(bytes, pos + 24))
             let nameLen = Int(readU16(bytes, pos + 28))
@@ -602,10 +790,16 @@ public struct DotworkBundle: Sendable {
                     )
                 }
                 let entryData = Data(bytes[dataStart..<dataEnd])
+                guard Self.crc32(entryData) == expectedCrc else {
+                    throw DotworkError.invalidBundle("CRC-32 mismatch for ZIP entry \(name).")
+                }
                 totalDecodedBytes += entryData.count
                 result[name] = entryData
             } else if method == 8 {
                 let inflated = try Self.inflateRaw(bytes[dataStart..<dataEnd], expectedSize: uncompSize)
+                guard Self.crc32(inflated) == expectedCrc else {
+                    throw DotworkError.invalidBundle("CRC-32 mismatch for DEFLATE ZIP entry \(name).")
+                }
                 totalDecodedBytes += inflated.count
                 result[name] = inflated
             } else {
@@ -615,13 +809,31 @@ public struct DotworkBundle: Sendable {
         return result
     }
 
+    private static let crc32Table: [UInt32] = (0..<256).map { i in
+        var c = UInt32(i)
+        for _ in 0..<8 {
+            c = (c & 1) != 0 ? ((c >> 1) ^ 0xEDB8_8320) : (c >> 1)
+        }
+        return c
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for b in data {
+            crc = crc32Table[Int((crc ^ UInt32(b)) & 0xFF)] ^ (crc >> 8)
+        }
+        return ~crc
+    }
+
     private static func inflateRaw(_ slice: ArraySlice<UInt8>, expectedSize: Int) throws -> Data {
         if expectedSize == 0 { return Data() }
         let src = Array(slice)
         guard !src.isEmpty else {
             throw DotworkError.invalidBundle("Empty compressed payload for non-empty DEFLATE ZIP entry.")
         }
-        var dst = [UInt8](repeating: 0, count: max(expectedSize, 64))
+        // Allocate at least expectedSize + 1 bytes so compression_decode_buffer cannot silently
+        // truncate an oversized stream and return decodedSize == expectedSize.
+        var dst = [UInt8](repeating: 0, count: max(expectedSize + 1, 64))
         let decodedSize = src.withUnsafeBufferPointer { srcBuf -> Int in
             guard let srcBase = srcBuf.baseAddress else { return 0 }
             return dst.withUnsafeMutableBufferPointer { dstBuf -> Int in

@@ -1,0 +1,297 @@
+use paperclip::{validate_graph, DiagnosticSeverity, MemoryFileLoader, PcGraph, TargetSchemaRegistry};
+use paperclip_html::{
+    emit_react_dts_with_import_ext, emit_react_tsx_with_options, html_target_schema,
+    lower_html_css, ReactCodegenOptions,
+};
+
+const PRISM_DECLS: &str = r#"
+target html
+
+public component Card {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Card", styleMode: "wrapper")
+  prop elevation?: "block" | "flat" | "paper" = "block"
+  prop padding?: "none" | "sm" | "md" | "lg" = "md"
+  prop children?: slot
+}
+
+public component Button {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Button", styleMode: "wrapper")
+  prop label: string
+  prop variant?: "primary" | "secondary" | "ghost" = "secondary"
+  prop icon?: asset
+}
+
+public component Select {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Select", styleMode: "wrapper")
+  prop label: string
+  prop children?: slot
+}
+
+public component SelectItem {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "SelectItem", styleMode: "wrapper", provenanceMode: "attr")
+  prop id: string
+  prop children?: slot
+}
+
+public component DialogTrigger {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "DialogTrigger", provenanceMode: "none")
+  prop children?: slot
+}
+
+public component Dialog {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Dialog", styleMode: "wrapper")
+  prop title?: string
+  prop isOpen?: bool = false
+  prop children?: slot
+  prop footer?: slot
+}
+
+public component ChartCard {
+  script(src: "@fourthplaces/prism-ui/charts", target: "react", name: "ChartCard", styleMode: "wrapper")
+  prop label?: string
+  prop children?: slot
+}
+
+public component UnusedHugeOrganism {
+  script(src: "@fourthplaces/prism-ui/heavy", target: "react", name: "UnusedHugeOrganism")
+  prop title?: string
+}
+"#;
+
+const TOKENS_PC: &str = r#"
+public token s4 = 16px
+public token iconAdd = icon(react: "@fourthplaces/prism-ui#AddIcon", sf: "plus", material: "add")
+"#;
+
+const SCREEN_PC: &str = r#"
+target html
+import "./tokens.pc" as t
+import "./prism.pc" as prism
+
+public component SignalsScreen {
+  prop screenTitle: string = "Daily Signals"
+
+  render div root {
+    style { display: flex; flexDirection: column; gap: t.s4 }
+
+    prism.Card(elevation: "block", padding: "md") {
+      h2 heading { text screenTitle }
+
+      prism.Button exportBtn(label: "Export", variant: "primary", icon: t.iconAdd) {
+        style { alignSelf: center }
+      }
+
+      prism.Select(label: "Status") {
+        prism.SelectItem(id: "open") {
+          span { text "Open" }
+        }
+      }
+
+      prism.DialogTrigger {
+        prism.Dialog(title: "Confirm") {
+          insert children {
+            p { text "Proceed?" }
+          }
+          insert footer {
+            prism.Button(label: "Confirm", variant: "primary")
+          }
+        }
+      }
+
+      prism.ChartCard(label: "Claims / Day")
+    }
+  }
+}
+"#;
+
+fn html_registry() -> TargetSchemaRegistry {
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register(html_target_schema());
+    reg
+}
+
+#[test]
+fn external_script_components_validate_and_emit_direct_zero_barrel_react() {
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", TOKENS_PC)
+        .with_file("prism.pc", PRISM_DECLS)
+        .with_file("screen.pc", SCREEN_PC);
+
+    let graph = PcGraph::load("screen.pc", &loader).expect("load graph");
+    let diags = validate_graph(&graph, &html_registry());
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error || d.code == "pc.empty_render")
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected zero errors and zero empty_render warnings, got: {errors:#?}"
+    );
+
+    let lowered = lower_html_css(&graph).expect("lower html css");
+    let prod_tsx = emit_react_tsx_with_options(
+        &lowered,
+        "./screen.pc.css",
+        &ReactCodegenOptions::default(),
+    );
+
+    // 1. Direct caller-site ES imports (zero barrel file, zero unused heavy package)
+    assert!(
+        prod_tsx.contains("import { AddIcon, Button, Card, Dialog, DialogTrigger, Select, SelectItem } from \"@fourthplaces/prism-ui\";"),
+        "expected deduplicated direct imports from @fourthplaces/prism-ui:\n{prod_tsx}"
+    );
+    assert!(
+        prod_tsx.contains("import { ChartCard } from \"@fourthplaces/prism-ui/charts\";"),
+        "expected direct chart import:\n{prod_tsx}"
+    );
+    assert!(
+        !prod_tsx.contains("./prism.pc"),
+        "must NEVER emit barrel import of declaration-only prism.pc:\n{prod_tsx}"
+    );
+    assert!(
+        !prod_tsx.contains("@fourthplaces/prism-ui/heavy"),
+        "unused external components must never be imported:\n{prod_tsx}"
+    );
+
+    // 2. Zero $$scopeClassName= pollution passed to external components
+    assert!(
+        !prod_tsx.contains("$$scopeClassName="),
+        "external components must not receive $$scopeClassName=:\n{prod_tsx}"
+    );
+
+    // 3. Icon symbol resolution (`icon={AddIcon}`)
+    assert!(
+        prod_tsx.contains("icon={AddIcon}"),
+        "expected icon token to compile to imported symbol `icon={{AddIcon}}`:\n{prod_tsx}"
+    );
+
+    // 4. styleMode: "wrapper" wraps ONLY call sites with outer `style { ... }`
+    assert!(
+        prod_tsx.contains("<div className=\"_pc_inst_"),
+        "Button with outer `style {{ alignSelf: center }}` should be wrapped:\n{prod_tsx}"
+    );
+    // Card has NO outer style -> must NOT be wrapped in an extra style div
+    assert!(
+        !prod_tsx.contains("<div className=\"_pc_inst_el_1\">\n        <Card"),
+        "Card without outer style should not get an extra wrapper div:\n{prod_tsx}"
+    );
+
+    // 5. Production mode emits ZERO dev provenance wrappers or data-pc-inst
+    assert!(
+        !prod_tsx.contains("data-pc-inst") && !prod_tsx.contains("display: \"contents\""),
+        "production TSX must contain zero dev provenance overhead:\n{prod_tsx}"
+    );
+
+    // 6. Named slots & named-instance native prop forwarding
+    assert!(
+        prod_tsx.contains("footer={<><Button label=\"Confirm\" variant=\"primary\" />"),
+        "expected named footer slot as JSX prop:\n{prod_tsx}"
+    );
+    assert!(
+        prod_tsx.contains("exportBtn?: { as?: React.ElementType; className?: string } & Partial<React.ComponentProps<typeof Button>>;"),
+        "expected native Partial<ComponentProps<typeof Button>> on named instance:\n{prod_tsx}"
+    );
+
+    // 7. `.d.ts` emits `import type { Button }` only for named instances
+    let dts = emit_react_dts_with_import_ext(&lowered, Some(".tsx"));
+    assert!(
+        dts.contains("import type { Button } from \"@fourthplaces/prism-ui\";"),
+        "expected type-only import for named external instance in .d.ts:\n{dts}"
+    );
+    assert!(
+        !dts.contains("./prism.pc"),
+        "declaration-only prism.pc must not be imported in .d.ts:\n{dts}"
+    );
+
+    // 8. Dev mode respects provenanceMode: "wrapper" | "attr" | "none" (React Aria collection-safe!)
+    let dev_tsx = emit_react_tsx_with_options(
+        &lowered,
+        "./screen.pc.css",
+        &ReactCodegenOptions {
+            dev_provenance_file: Some("screen.pc".to_string()),
+            ..ReactCodegenOptions::default()
+        },
+    );
+    assert!(
+        dev_tsx.contains("data-pc-external=\"Card\" style={{ display: \"contents\" }}>"),
+        "default provenanceMode should wrap Card in display: contents span:\n{dev_tsx}"
+    );
+    assert!(
+        dev_tsx.contains("<SelectItem data-pc-inst=\"screen.pc#"),
+        "provenanceMode: \"attr\" must stamp data-pc-inst directly on SelectItem (zero wrapper span!):\n{dev_tsx}"
+    );
+    assert!(
+        !dev_tsx.contains("data-pc-external=\"SelectItem\""),
+        "React Aria collection item SelectItem must never be wrapped in a span:\n{dev_tsx}"
+    );
+    assert!(
+        !dev_tsx.contains("data-pc-external=\"DialogTrigger\"")
+            && !dev_tsx.contains("<DialogTrigger data-pc-inst="),
+        "provenanceMode: \"none\" must emit zero wrapper and zero attr on DialogTrigger:\n{dev_tsx}"
+    );
+}
+
+#[test]
+fn override_into_external_component_and_unknown_slot_are_rejected() {
+    let bad_screen = r#"
+target html
+import "./prism.pc" as prism
+
+public component BadScreen {
+  render div root {
+    prism.Card(elevation: "block") {
+      override inner { style { padding: 8px } }
+      insert nonexistent { span { text "nope" } }
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("prism.pc", PRISM_DECLS)
+        .with_file("bad.pc", bad_screen);
+    let graph = PcGraph::load("bad.pc", &loader).expect("load graph");
+    let diags = validate_graph(&graph, &html_registry());
+    assert!(
+        diags.iter().any(|d| d.code == "pc.override_external_component"),
+        "expected pc.override_external_component diagnostic, got: {diags:#?}"
+    );
+    assert!(
+        diags.iter().any(|d| d.code == "pc.unknown_slot"),
+        "expected pc.unknown_slot diagnostic, got: {diags:#?}"
+    );
+}
+
+#[test]
+fn external_component_satisfies_shared_implements_contract() {
+    let props_pc = r#"
+public type CardProps = {
+  elevation?: "block" | "flat" | "paper",
+  padding?: "none" | "sm" | "md" | "lg",
+  children?: slot,
+}
+"#;
+    let web_prism = r#"
+target html
+import "./props.pc" as api
+
+public component Card implements api.CardProps {
+  script(src: "@fourthplaces/prism-ui", target: "react", name: "Card", styleMode: "wrapper")
+  prop elevation?: "block" | "flat" | "paper" = "block"
+  prop padding?: "none" | "sm" | "md" | "lg" = "md"
+  prop children?: slot
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("props.pc", props_pc)
+        .with_file("web.pc", web_prism);
+    let graph = PcGraph::load("web.pc", &loader).expect("load graph");
+    let diags = validate_graph(&graph, &html_registry());
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "external component implementing shared CardProps should pass cleanly, got: {errors:#?}"
+    );
+}

@@ -26,8 +26,8 @@ use dotwork_server::exploration::{
     ExploreFidelity, ExploreIntent, ExploreRequest, ExploreSteering, HostCapabilities, InputKind,
     InputRef, InteractionMode, VisionGuarantees,
 };
-use dotwork_server::vision::hero::{peel_hero, validate_scene_plan, HeroScenePlan};
-use dotwork_server::vision::{VisionOp, VisionResult};
+use dotwork_server::exploration::engines::brushwork_hero::{validate_scene_plan, HeroScenePlan};
+use dotwork_server::vision::VisionOp;
 use dotwork_server::{DotprojArchive, PcEntrypoint};
 use image::{DynamicImage, ImageFormat};
 use serde_json::Value;
@@ -282,7 +282,6 @@ struct ReplayHost {
     doodle_seen: Mutex<bool>,
     artifacts: Mutex<HashMap<String, (String, Vec<u8>)>>,
     events: Mutex<Vec<EngineEvent>>,
-    peel: Mutex<Option<Result<VisionResult, String>>>,
 }
 
 impl HostCapabilities for ReplayHost {
@@ -327,10 +326,13 @@ impl HostCapabilities for ReplayHost {
 
     fn inference_json<'a>(
         &'a self,
-        _system_prompt: &'a str,
-        _user_prompt: &'a str,
-        _images: &'a [VisionImageInput],
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        images: &'a [VisionImageInput],
     ) -> CapInferenceFuture<'a> {
+        if system_prompt.to_ascii_lowercase().contains("multiplane") {
+            return self.designer.vision_json(system_prompt, user_prompt, images);
+        }
         Box::pin(async { Err("offline replay".to_string()) })
     }
 
@@ -354,6 +356,14 @@ impl HostCapabilities for ReplayHost {
         })
     }
 
+    fn edit_image<'a>(
+        &'a self,
+        prompt: &'a str,
+        reference_images: &'a [VisionImageInput],
+    ) -> CapImageFuture<'a> {
+        self.designer.edit_image(prompt, reference_images)
+    }
+
     fn vision_guarantees(&self) -> VisionGuarantees {
         // No blind-vision capability: there is nothing to fall back to.
         VisionGuarantees::default()
@@ -361,18 +371,6 @@ impl HostCapabilities for ReplayHost {
 
     fn run_vision<'a>(&'a self, _op: VisionOp, _image_bytes: &'a [u8]) -> CapVisionFuture<'a> {
         Box::pin(async { Err("blind vision fallback is disabled in replay".to_string()) })
-    }
-
-    fn peel_hero<'a>(
-        &'a self,
-        image_bytes: &'a [u8],
-        max_concurrency: usize,
-    ) -> CapVisionFuture<'a> {
-        Box::pin(async move {
-            let result = peel_hero(&self.designer, image_bytes, max_concurrency).await;
-            *self.peel.lock().map_err(|e| e.to_string())? = Some(result.clone());
-            result
-        })
     }
 
     fn validate_pc_draft(
@@ -455,7 +453,6 @@ async fn replay(input: &Path, output: &Path) -> Result<(), String> {
         doodle_seen: Mutex::new(false),
         artifacts: Mutex::new(HashMap::new()),
         events: Mutex::new(Vec::new()),
-        peel: Mutex::new(None),
     };
     let doodle_ref = host.write_artifact(
         &doodle,
@@ -503,20 +500,6 @@ async fn replay(input: &Path, output: &Path) -> Result<(), String> {
         return Err("generate_image did not receive exactly Doodle.png".to_string());
     }
 
-    let peeled = host
-        .peel
-        .lock()
-        .map_err(|e| e.to_string())?
-        .take()
-        .ok_or("the engine never called peel_hero")?
-        .map_err(|e| format!("peel: {e}"))?;
-    let peeled_ids: Vec<&str> = peeled.layers.iter().map(|l| l.id.as_str()).collect();
-    if peeled_ids != ids {
-        return Err(format!(
-            "peeled layers {peeled_ids:?} differ from the plan {ids:?}"
-        ));
-    }
-
     let events = std::mem::take(&mut *host.events.lock().map_err(|e| e.to_string())?);
     let mut found = None;
     for event in events {
@@ -542,20 +525,14 @@ async fn replay(input: &Path, output: &Path) -> Result<(), String> {
     if asset("study.png")? != hero_png {
         return Err("candidate study is not Hero.png (local study fallback was used)".into());
     }
-    for layer in &peeled.layers {
-        let img = decode(&layer.bytes, &layer.id)?;
+    let mut peeled_layers: Vec<(String, Vec<u8>)> = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let bytes = asset(&format!("layers/{id}.png"))?;
+        let img = decode(&bytes, id)?;
         if !img.color().has_alpha() || (img.width(), img.height()) != (width, height) {
-            return Err(format!(
-                "{}: peel output is not {width}x{height} RGBA",
-                layer.id
-            ));
+            return Err(format!("{id}: peel output is not {width}x{height} RGBA"));
         }
-        if asset(&format!("layers/{}.png", layer.id))? != layer.bytes {
-            return Err(format!(
-                "{}: candidate layer differs from the peel output",
-                layer.id
-            ));
-        }
+        peeled_layers.push((id.clone(), bytes));
     }
     let book = asset("book.json")?;
     let bundle = asset("brushwork.dotwork")?;
@@ -563,8 +540,8 @@ async fn replay(input: &Path, output: &Path) -> Result<(), String> {
         return Err("candidate has no brushwork.pc".into());
     }
 
-    for layer in &peeled.layers {
-        write(&output.join(format!("{}.png", layer.id)), &layer.bytes)?;
+    for (id, bytes) in &peeled_layers {
+        write(&output.join(format!("{id}.png")), bytes)?;
     }
     write(&output.join("plan.json"), &plan_bytes)?;
     write(&output.join("book.json"), &book)?;
@@ -596,7 +573,7 @@ async fn replay(input: &Path, output: &Path) -> Result<(), String> {
         "OK: {} -> {} ({width}x{height}, {} peeled layers)",
         candidate.label,
         output.display(),
-        peeled.layers.len()
+        peeled_layers.len()
     );
     Ok(())
 }

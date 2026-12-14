@@ -8,7 +8,17 @@ import Foundation
 /// Android GLES3, and Web WASM) and emit 32-byte instanced brushstroke records directly into
 /// `DotworkPortableGpuRenderer`'s Naga-compiled Metal shaders. Zero `WebKit`.
 public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
-    public static let instanceStrideBytes = 32
+    public static var instanceStrideBytes: Int { Int(dotwork_brushwork_instance_stride_bytes()) }
+    public static var paramsFloatCount: Int { Int(dotwork_brushwork_params_f32_count()) }
+    /// Byte length of the exported params uniform block (`paramsFloatCount` × `Float`). Every
+    /// fallback (no handle, failed step, missing params pointer) hands the renderer a zeroed block
+    /// of exactly this length so the uniform binding never shrinks below what the shaders read.
+    public static var paramsByteCount: Int { paramsFloatCount * MemoryLayout<Float>.size }
+
+    private static func withZeroParams<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        let zeroParams = [Float](repeating: 0, count: paramsFloatCount)
+        return try zeroParams.withUnsafeBytes(body)
+    }
 
     public struct BrushworkFrameOutput: Sendable {
         public let instanceBytes: Data
@@ -105,14 +115,43 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         return msg.isEmpty ? "Unknown Dotwork Brushwork FFI error." : msg
     }
 
-    public init(bookData: Data, maxInstances: Int = 65_536) throws {
+    public init(bookData: Data, assets: [String: Data] = [:], maxInstances: Int = 65_536) throws {
         guard !bookData.isEmpty else {
             throw DotworkError.invalidBundle("Brushwork book.json is empty.")
         }
         let clampedMax = max(1024, maxInstances)
         let created: OpaquePointer? = bookData.withUnsafeBytes { raw in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
-            return dotwork_brushwork_create_from_json(base, raw.count, clampedMax)
+            if assets.isEmpty {
+                return dotwork_brushwork_create_from_json(base, raw.count, clampedMax)
+            }
+            let pairs = Array(assets)
+            let cKeys: [UnsafeMutablePointer<CChar>?] = pairs.map { strdup($0.key) }
+            defer { for k in cKeys { if let k { free(k) } } }
+            // Keep pinned byte copies alive for the duration of the FFI call.
+            var buffers: [UnsafeMutableRawPointer?] = []
+            buffers.reserveCapacity(pairs.count)
+            defer { for b in buffers { if let b { free(b) } } }
+            var entries: [DotworkAssetEntry] = []
+            entries.reserveCapacity(pairs.count)
+            for (idx, pair) in pairs.enumerated() {
+                let len = pair.value.count
+                let mem = len > 0 ? malloc(len) : nil
+                if let mem, len > 0 {
+                    pair.value.copyBytes(to: mem.assumingMemoryBound(to: UInt8.self), count: len)
+                }
+                buffers.append(mem)
+                entries.append(
+                    DotworkAssetEntry(
+                        key: cKeys[idx],
+                        bytes: mem?.assumingMemoryBound(to: UInt8.self),
+                        len: len
+                    )
+                )
+            }
+            return entries.withUnsafeBufferPointer { buf in
+                dotwork_brushwork_create_with_assets(base, raw.count, buf.baseAddress, buf.count, clampedMax)
+            }
         }
         guard let created else {
             throw DotworkError.invalidBundle(Self.lastErrorMessage())
@@ -135,6 +174,31 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         } else {
             self.entityIds = []
         }
+    }
+
+    /// Shared bundle-aware constructor: resolves the bundle's baked DWPT painting assets and uses
+    /// its portable-GPU `maxInstances`. Use this everywhere a `DotworkBundle` is at hand so asset-backed
+    /// paintings (`… references DWPT asset`) never fail for want of the archive's chunks.
+    public convenience init(bundle: DotworkBundle, maxInstances: Int? = nil) throws {
+        guard let bookData = bundle.brushworkBookJSON else {
+            throw DotworkError.invalidBundle("Brushwork bundle has no book.json.")
+        }
+        try self.init(
+            bookData: bookData,
+            assets: Self.brushworkAssets(in: bundle),
+            maxInstances: maxInstances ?? bundle.portableGpuSpec?.maxInstances ?? 65_536
+        )
+    }
+
+    /// Baked DWPT painting assets keyed by their manifest key (`baked.assets[key].chunk` ends in `.dwpt`).
+    static func brushworkAssets(in bundle: DotworkBundle) -> [String: Data] {
+        var assets: [String: Data] = [:]
+        for (key, chunk) in bundle.assetChunks where chunk.hasSuffix(".dwpt") {
+            if let data = bundle.assetData(forKey: key) {
+                assets[key] = data
+            }
+        }
+        return assets
     }
 
     deinit {
@@ -242,6 +306,50 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         return dotwork_brushwork_clear_entity_override(h, idx) == 0
     }
 
+    /// Exact curved-stroke capsule picking in viewport pixel coordinates via shared Rust runtime.
+    public func pickEntity(x: Float, y: Float, tolerance: Float = 4.0) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return nil }
+        let idx = Int(dotwork_brushwork_pick_entity(h, x, y, tolerance))
+        guard idx >= 0 && idx < entityIds.count else { return nil }
+        return entityIds[idx]
+    }
+
+    @discardableResult
+    public func setTransition(mode: String, strength: Double, fade: Double, seed: UInt32) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return false }
+        return mode.withCString { cMode in
+            dotwork_brushwork_set_transition(h, cMode, strength, fade, seed)
+        }
+    }
+
+    public func transitionDuration(from: Int, to: Int) -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle, from >= 0, to >= 0 else { return 0.0 }
+        return dotwork_brushwork_transition_duration(h, from, to)
+    }
+
+    public func setStrokeControls(life: Float, length: Float, size: Float) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return }
+        dotwork_brushwork_set_stroke_controls(h, life, length, size)
+    }
+
+    @discardableResult
+    public func setSwirl(scene: Int, entityId: String, arrowIndex: Int, speed: Double, width: Double, time: Double) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle, scene >= 0, arrowIndex >= 0 else { return false }
+        return entityId.withCString { cId in
+            dotwork_brushwork_set_swirl(h, scene, cId, arrowIndex, speed, width, time)
+        }
+    }
+
     /// Clears all active temporary per-entity overrides.
     public func clearAllEntityOverrides() {
         lock.lock()
@@ -251,8 +359,9 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
     }
 
     /// Zero-copy hot-path frame evaluation: steps the shared Rust engine and exposes its packed
-    /// 32-byte brushstroke instance buffer and 32-byte params block as raw pointers directly into
-    /// `body` (e.g. `DotworkPortableGpuRenderer.encodeFrame`) without copying into Swift `Data`.
+    /// brushstroke instance buffer (`instanceStrideBytes` per stroke) and params block
+    /// (`paramsByteCount` bytes, zeroed on any fallback) as raw pointers directly into `body`
+    /// (e.g. `DotworkPortableGpuRenderer.encodeFrame`) without copying into Swift `Data`.
     public func withSteppedFrame<R>(
         time: Double,
         dt: Double,
@@ -273,8 +382,7 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         defer { lock.unlock() }
 
         guard let h = handle else {
-            let zeroParams = [Float](repeating: 0, count: 8)
-            return try zeroParams.withUnsafeBytes { pRaw in
+            return try Self.withZeroParams { pRaw in
                 try body(UnsafeRawBufferPointer(start: nil, count: 0), 0, pRaw, 0, "")
             }
         }
@@ -318,8 +426,7 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         }
 
         guard rc == 0 else {
-            let zeroParams = [Float](repeating: 0, count: 8)
-            return try zeroParams.withUnsafeBytes { pRaw in
+            return try Self.withZeroParams { pRaw in
                 try body(UnsafeRawBufferPointer(start: nil, count: 0), 0, pRaw, 0, "")
             }
         }
@@ -328,12 +435,18 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         let instPtr = dotwork_brushwork_instances_ptr(h, &byteLen)
         let instRaw = UnsafeRawBufferPointer(start: instPtr, count: instPtr != nil ? byteLen : 0)
 
-        var floatCount: Int = 0
-        let paramsPtr = dotwork_brushwork_params_ptr(h, &floatCount)
-        let paramsByteLen = paramsPtr != nil ? floatCount * MemoryLayout<Float>.stride : 0
-        let paramsRaw = UnsafeRawBufferPointer(start: paramsPtr, count: paramsByteLen)
-
         let sceneName = (sceneIndex >= 0 && sceneIndex < sceneNames.count) ? sceneNames[sceneIndex] : ""
+
+        var floatCount: Int = 0
+        guard let paramsPtr = dotwork_brushwork_params_ptr(h, &floatCount), floatCount > 0 else {
+            return try Self.withZeroParams { pRaw in
+                try body(instRaw, instanceCount, pRaw, sceneIndex, sceneName)
+            }
+        }
+        let paramsRaw = UnsafeRawBufferPointer(
+            start: UnsafeRawPointer(paramsPtr),
+            count: floatCount * MemoryLayout<Float>.size
+        )
         return try body(instRaw, instanceCount, paramsRaw, sceneIndex, sceneName)
     }
 
@@ -361,7 +474,7 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
                 : Data()
             let paramsData = (paramsRaw.baseAddress != nil && paramsRaw.count > 0)
                 ? Data(bytes: paramsRaw.baseAddress!, count: paramsRaw.count)
-                : Data(count: 32)
+                : Data(count: Self.paramsByteCount)
             return BrushworkFrameOutput(
                 instanceBytes: instData,
                 instanceCount: count,

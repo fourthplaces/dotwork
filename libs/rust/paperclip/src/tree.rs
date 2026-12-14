@@ -145,6 +145,7 @@ fn project_layer_tree_inner(
             graph,
             &graph.entry,
             comp,
+            schemas,
             &mut scene_counter,
             &mut cycles,
         );
@@ -160,6 +161,7 @@ fn project_layer_tree_inner(
             graph,
             &graph.entry,
             frame,
+            schemas,
             &root_stack,
             false,
             false,
@@ -180,6 +182,7 @@ fn project_component(
     graph: &PcGraph,
     file: &str,
     comp: &ComponentDecl,
+    schemas: Option<&crate::schema::TargetSchemaRegistry>,
     scene_counter: &mut usize,
     cycles: &mut CycleStack,
 ) -> PcLayerNode {
@@ -209,6 +212,7 @@ fn project_component(
                         el,
                         &target_file,
                         target_comp,
+                        schemas,
                         &root_stack,
                         true,
                         false,
@@ -226,6 +230,7 @@ fn project_component(
                                 graph,
                                 file,
                                 c,
+                                schemas,
                                 &root_stack,
                                 true,
                                 false,
@@ -287,6 +292,7 @@ fn project_child(
     graph: &PcGraph,
     file: &str,
     child: &ChildNode,
+    schemas: Option<&crate::schema::TargetSchemaRegistry>,
     instance_stack: &[String],
     in_component: bool,
     is_fallback_preview: bool,
@@ -298,6 +304,7 @@ fn project_child(
             graph,
             file,
             el,
+            schemas,
             instance_stack,
             in_component,
             is_fallback_preview,
@@ -363,6 +370,7 @@ fn project_child(
                         graph,
                         file,
                         c,
+                        schemas,
                         instance_stack,
                         in_component,
                         is_fallback_preview,
@@ -402,6 +410,7 @@ fn project_child(
                         graph,
                         file,
                         c,
+                        schemas,
                         instance_stack,
                         in_component,
                         is_fallback_preview,
@@ -419,6 +428,7 @@ fn project_element(
     graph: &PcGraph,
     file: &str,
     el: &ElementNode,
+    schemas: Option<&crate::schema::TargetSchemaRegistry>,
     instance_stack: &[String],
     in_component: bool,
     is_fallback_preview: bool,
@@ -437,6 +447,7 @@ fn project_element(
             el,
             &target_file,
             target_comp,
+            schemas,
             instance_stack,
             in_component,
             is_fallback_preview,
@@ -468,7 +479,20 @@ fn project_element(
         };
     }
 
-    let is_scene = el.namespace.is_none() && el.tag.eq_ignore_ascii_case("scene");
+    let is_scene = el.namespace.is_none() && {
+        let target = graph
+            .documents
+            .get(file)
+            .map(|d| d.effective_target())
+            .unwrap_or("html");
+        match schemas.and_then(|reg| reg.get(target)) {
+            Some(schema) => schema
+                .elements
+                .iter()
+                .any(|s| s.tag == el.tag && s.role == crate::schema::ElementRole::Scene),
+            None => el.tag.eq_ignore_ascii_case("scene"),
+        }
+    };
     let scene_index = if is_scene && !is_fallback_preview {
         let idx = *scene_counter;
         *scene_counter += 1;
@@ -530,6 +554,7 @@ fn project_element(
                     graph,
                     file,
                     c,
+                    schemas,
                     instance_stack,
                     in_component,
                     is_fallback_preview,
@@ -555,6 +580,7 @@ fn project_instance_children(
     instance: &ElementNode,
     def_file: &str,
     def_comp: &ComponentDecl,
+    schemas: Option<&crate::schema::TargetSchemaRegistry>,
     caller_stack: &[String],
     in_component: bool,
     is_fallback_preview: bool,
@@ -579,6 +605,7 @@ fn project_instance_children(
                     graph,
                     caller_file,
                     c,
+                    schemas,
                     caller_stack,
                     in_component,
                     is_fallback_preview,
@@ -603,6 +630,7 @@ fn project_instance_children(
                         graph,
                         caller_file,
                         c,
+                        schemas,
                         caller_stack,
                         in_component,
                         is_fallback_preview,
@@ -619,6 +647,7 @@ fn project_instance_children(
                         graph,
                         def_file,
                         c,
+                        schemas,
                         &inner_stack,
                         false,
                         true,
@@ -669,6 +698,7 @@ fn project_instance_children(
                             graph,
                             caller_file,
                             c,
+                            schemas,
                             caller_stack,
                             in_component,
                             is_fallback_preview,
@@ -706,6 +736,7 @@ fn project_instance_children(
                     graph,
                     caller_file,
                     ch,
+                    schemas,
                     caller_stack,
                     in_component,
                     is_fallback_preview,

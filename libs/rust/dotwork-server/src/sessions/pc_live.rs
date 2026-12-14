@@ -3,14 +3,14 @@ use super::*;
 /// Hybrid session Paperclip loader: serves live in-memory `.pc` workspace files first and
 /// resolves bare external package imports (e.g. `@mothership/kit/buttons`) via
 /// [`paperclip::PackageFileLoader`] bounded by the server's configured `allowed_roots`.
-struct SessionPcLoader {
+pub(super) struct SessionPcLoader {
     memory: paperclip::MemoryFileLoader,
     packages: Option<paperclip::PackageFileLoader>,
     anchor_dir: Option<PathBuf>,
 }
 
 impl SessionPcLoader {
-    fn for_session(
+    pub(super) fn for_session(
         session: &Session,
         files: &BTreeMap<String, String>,
         allowed_roots: Vec<PathBuf>,

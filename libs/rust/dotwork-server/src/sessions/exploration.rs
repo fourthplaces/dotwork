@@ -14,6 +14,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::designer::VisionImageInput;
+use crate::DesignerCapabilities;
 use crate::dotproj::PcEntrypoint;
 use crate::exploration::{
     ArtifactRef, ArtifactRole, CandidateDocPatch, CancellationSignal, CapImageFuture,
@@ -49,6 +50,7 @@ fn vision_guarantees_from_caps(caps: &crate::vision::VisionCapabilities) -> Visi
             0
         },
         supports_independent_layers,
+        vision_provider_pinned: caps.provider_pinned,
     }
 }
 
@@ -62,6 +64,14 @@ struct SessionCapabilitiesHost {
     attempt: u32,
     cancellation: CancellationSignal,
     budget: ExecutionBudget,
+}
+
+fn designer_has_image_generation(caps: &DesignerCapabilities) -> bool {
+    caps.ready
+        && (caps.has_gemini
+            || caps.has_anthropic
+            || caps.provider == "claude-cli"
+            || caps.provider == "codex-cli")
 }
 
 impl HostCapabilities for SessionCapabilitiesHost {
@@ -142,12 +152,7 @@ impl HostCapabilities for SessionCapabilitiesHost {
     }
 
     fn has_image_generation(&self) -> bool {
-        let caps = self.store.designer.capabilities();
-        caps.ready
-            && (caps.has_gemini
-                || caps.has_anthropic
-                || caps.provider == "claude-cli"
-                || caps.provider == "codex-cli")
+        designer_has_image_generation(&self.store.designer.capabilities())
     }
 
     fn generate_image<'a>(
@@ -158,33 +163,29 @@ impl HostCapabilities for SessionCapabilitiesHost {
         self.store.designer.generate_image(prompt, reference_images)
     }
 
+    fn edit_image<'a>(
+        &'a self,
+        prompt: &'a str,
+        reference_images: &'a [VisionImageInput],
+    ) -> CapImageFuture<'a> {
+        let cancellation = self.cancellation.clone();
+        Box::pin(async move {
+            if cancellation.is_cancelled() {
+                return Err("Image edit cancelled.".to_string());
+            }
+            tokio::select! {
+                res = self.store.designer.edit_image(prompt, reference_images) => res,
+                _ = cancellation.cancelled() => Err("Image edit cancelled.".to_string()),
+            }
+        })
+    }
+
     fn vision_guarantees(&self) -> VisionGuarantees {
         vision_guarantees_from_caps(&self.store.vision.capabilities())
     }
 
     fn run_vision<'a>(&'a self, op: VisionOp, image_bytes: &'a [u8]) -> CapVisionFuture<'a> {
         self.store.vision.run(op, image_bytes)
-    }
-
-    fn peel_hero<'a>(
-        &'a self,
-        image_bytes: &'a [u8],
-        max_concurrency: usize,
-    ) -> CapVisionFuture<'a> {
-        // The run budget bounds fan-out; the VisionProvider owns the peel and borrows the
-        // designer's director (vision_json) + raster edit capabilities. Cancelling the run drops
-        // every in-flight edit, so nothing partial escapes.
-        let limit = max_concurrency.clamp(1, self.budget.max_concurrency.max(1));
-        let cancellation = self.cancellation.clone();
-        Box::pin(async move {
-            if cancellation.is_cancelled() {
-                return Err("Hero peel cancelled.".to_string());
-            }
-            tokio::select! {
-                res = self.store.vision.peel_hero(self.store.designer.as_ref(), image_bytes, limit) => res,
-                _ = cancellation.cancelled() => Err("Hero peel cancelled.".to_string()),
-            }
-        })
     }
 
     fn validate_pc_draft(&self, pc_files: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
@@ -290,10 +291,10 @@ impl SessionStore {
         let vision_caps = self.vision.capabilities();
         DescribeContext {
             has_inference: ai_caps.ready,
-            has_image_generation: ai_caps.ready && ai_caps.has_gemini,
+            has_image_generation: designer_has_image_generation(&ai_caps),
             vision: vision_guarantees_from_caps(&vision_caps),
             has_validation: true,
-            has_capture: false,
+            has_capture: true,
             client_output_profiles,
         }
     }
@@ -795,10 +796,13 @@ mod hero_peel_host_tests {
     use std::sync::atomic::Ordering;
 
     use super::*;
-    use crate::vision::hero::test_support::{hero_png, layer, plan, FakeEdit, FakeHeroDesigner};
+    use crate::exploration::engines::brushwork_hero::peel_hero_with_host;
+    use crate::exploration::engines::brushwork_hero::test_support::{
+        hero_png, layer, plan, FakeEdit, FakeHeroDesigner,
+    };
     use crate::vision::{VisionCapabilities, VisionFuture, VisionProvider};
 
-    /// Vision provider relying on the trait's default Hero peel (designer-driven).
+    /// Vision provider relying on unpinned vision guarantees (allowing engine-owned hero peel via `HostCapabilities`).
     struct DefaultPeelVision;
 
     impl VisionProvider for DefaultPeelVision {
@@ -809,6 +813,7 @@ mod hero_peel_host_tests {
                 coreml_available: false,
                 qwen_available: false,
                 ops: Vec::new(),
+                provider_pinned: false,
             }
         }
         fn run<'a>(&'a self, _op: VisionOp, _image_bytes: &'a [u8]) -> VisionFuture<'a> {
@@ -851,7 +856,7 @@ mod hero_peel_host_tests {
             |idx| (6 - idx as u64) * 3,
         );
         let host = host_with(Arc::clone(&fake), 2);
-        let res = host.peel_hero(&hero_png(80, 60), 8).await.unwrap();
+        let res = peel_hero_with_host(&host, &hero_png(80, 60), 8).await.unwrap();
         let ids: Vec<&str> = res.layers.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(ids, vec!["sky_base_0", "far_1", "mid_2", "light_3", "character_4"]);
         assert_eq!(fake.director_calls.load(Ordering::SeqCst), 1);
@@ -871,7 +876,7 @@ mod hero_peel_host_tests {
         });
         let host = host_with(Arc::clone(&fake), 3);
         host.cancellation.cancel();
-        let err = host.peel_hero(&hero_png(80, 60), 3).await.unwrap_err();
+        let err = peel_hero_with_host(&host, &hero_png(80, 60), 3).await.unwrap_err();
         assert!(err.contains("cancelled"), "{err}");
         assert_eq!(fake.director_calls.load(Ordering::SeqCst), 0);
 
@@ -886,7 +891,7 @@ mod hero_peel_host_tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             signal.cancel();
         });
-        let err = host.peel_hero(&hero_png(80, 60), 3).await.unwrap_err();
+        let err = peel_hero_with_host(&host, &hero_png(80, 60), 3).await.unwrap_err();
         assert!(err.contains("cancelled"), "{err}");
         assert!(slow.edit_calls.load(Ordering::SeqCst) >= 1, "edits were in flight");
     }

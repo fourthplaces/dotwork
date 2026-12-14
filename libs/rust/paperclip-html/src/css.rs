@@ -110,6 +110,30 @@ impl ReactPartOverride {
 
 /// Preserved component instantiation metadata for React/framework codegen while
 /// `HtmlNode::Element` still carries the flattened DOM for live Shadow DOM preview & diffing.
+/// External target binding for bodyless `script(...)` components (`render: None`).
+/// Caller-site codegen emits direct ES imports (`import { Card } from "@fourthplaces/prism-ui"`)
+/// instead of barrel re-exports from declaration-only `.pc` files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalReactBinding {
+    /// Package or module specifier (e.g. `"@fourthplaces/prism-ui"`).
+    pub src: String,
+    /// Exported symbol name (e.g. `"Card"`), or default local hint when `is_default` is true.
+    pub export_name: String,
+    /// True when importing the module's default export (`import Card from "..."`).
+    #[serde(default)]
+    pub is_default: bool,
+    /// Outer style attachment mode (`"direct"` default, or `"wrapper"` wrapping only call sites with outer `style`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_mode: Option<String>,
+    /// Dev-only provenance attachment (`"wrapper"` default `display: contents`, `"attr"` React Aria collection-safe, or `"none"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance_mode: Option<String>,
+    /// True when the caller attached outer `style { ... }` rules onto this call site.
+    #[serde(default)]
+    pub has_outer_styles: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactComponentCall {
@@ -129,8 +153,16 @@ pub struct ReactComponentCall {
     pub bool_variants: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slots: BTreeMap<String, Vec<HtmlNode>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub explicit_empty_slots: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub part_overrides: BTreeMap<String, ReactPartOverride>,
+    /// Direct external component import binding when the target component has `render: None` + `script(...)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_script: Option<ExternalReactBinding>,
+    /// Prop values resolved to imported JS symbols (e.g. `icon(react: "@fourthplaces/prism-ui#AddIcon")` -> `icon={AddIcon}`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub external_symbol_args: BTreeMap<String, (String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1580,6 +1612,83 @@ fn extract_lowered_script(graph: &PcGraph, file: &str, decl: &ScriptDecl) -> Opt
     })
 }
 
+/// Extract a direct React external component binding from a bodyless (`render: None`) component's
+/// `script(target: "react" | "tsx" | "", src: "...", name: "...", ...)` declaration.
+fn extract_external_react_binding(
+    graph: &PcGraph,
+    file: &str,
+    comp: &ComponentDecl,
+) -> Option<ExternalReactBinding> {
+    for decl in &comp.scripts {
+        let mut src: Option<String> = None;
+        let mut target: Option<String> = None;
+        let mut name: Option<String> = None;
+        let mut is_default = false;
+        let mut style_mode: Option<String> = None;
+        let mut provenance_mode: Option<String> = None;
+        for (k, v) in &decl.args {
+            let resolved = graph.resolve_expr(file, v);
+            match k.as_str() {
+                "src" => src = Some(expr_to_plain_text(&resolved)),
+                "target" => target = Some(expr_to_plain_text(&resolved)),
+                "name" => name = Some(expr_to_plain_text(&resolved)),
+                "default" | "isDefaultExport" => {
+                    is_default = matches!(resolved, Expr::Bool(true));
+                }
+                "styleMode" => style_mode = Some(expr_to_plain_text(&resolved)),
+                "provenanceMode" => provenance_mode = Some(expr_to_plain_text(&resolved)),
+                _ => {}
+            }
+        }
+        let target_str = target.as_deref().unwrap_or("react");
+        let is_react = target_str.is_empty()
+            || target_str.eq_ignore_ascii_case("react")
+            || target_str.eq_ignore_ascii_case("tsx");
+        if !is_react {
+            continue;
+        }
+        let Some(src) = src.filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let export_name = name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| comp.name.clone());
+        return Some(ExternalReactBinding {
+            src: strip_ts_ext(&src).to_string(),
+            export_name,
+            is_default,
+            style_mode,
+            provenance_mode,
+            has_outer_styles: false,
+        });
+    }
+    None
+}
+
+/// Extract `(package_specifier, export_symbol)` from `icon(react: "@pkg#AddIcon", ...)`.
+fn extract_react_icon_symbol(expr: &Expr) -> Option<(String, String)> {
+    let Expr::FunctionCall { name, args } = expr else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("icon") {
+        return None;
+    }
+    let react_arg = args.iter().find(|a| {
+        matches!(
+            a.name.as_deref(),
+            Some("react" | "tsx" | "component")
+        )
+    })?;
+    let raw = expr_to_plain_text(&react_arg.value);
+    let (pkg, sym) = raw.split_once('#')?;
+    let pkg = pkg.trim();
+    let sym = sym.trim();
+    if pkg.is_empty() || !is_safe_js_ident(sym) {
+        return None;
+    }
+    Some((pkg.to_string(), sym.to_string()))
+}
+
 fn match_component_prop_name(owner_comp: &ComponentDecl, expr: &Expr) -> Option<String> {
     let key = match expr {
         Expr::Var(path) | Expr::Reference(path) => path.display(),
@@ -1597,6 +1706,46 @@ fn match_component_prop_name(owner_comp: &ComponentDecl, expr: &Expr) -> Option<
         }
     }
     None
+}
+
+fn match_component_bool_variant_name(owner_comp: &ComponentDecl, expr: &Expr) -> Option<String> {
+    let key = match expr {
+        Expr::Var(path) | Expr::Reference(path) if path.segments.len() == 1 => &path.segments[0],
+        Expr::Keyword(k) => k,
+        _ => return None,
+    };
+    owner_comp.variants.iter().find_map(|v| match &v.kind {
+        VariantKind::Boolean { name, .. } if name == key => Some(name.clone()),
+        _ => None,
+    })
+}
+
+fn match_component_exclusive_variant_name(
+    owner_comp: &ComponentDecl,
+    expr: &Expr,
+) -> Option<(String, String)> {
+    let key = match expr {
+        Expr::Var(path) | Expr::Reference(path) if path.segments.len() == 1 => &path.segments[0],
+        Expr::Keyword(k) => k,
+        _ => return None,
+    };
+    owner_comp.variants.iter().find_map(|v| match &v.kind {
+        VariantKind::Exclusive { group, initial, .. } if group == key => {
+            Some((group.clone(), initial.clone()))
+        }
+        _ => None,
+    })
+}
+
+fn lookup_component_prop_default<'a>(
+    owner_comp: &'a ComponentDecl,
+    prop_name: &str,
+) -> Option<&'a Expr> {
+    owner_comp
+        .all_props()
+        .into_iter()
+        .find(|(_, p)| p.name == prop_name)
+        .and_then(|(_, p)| p.default.as_ref())
 }
 
 /// Match either a bare component prop (`padding` -> `("padding", [])`) OR a member-path into a
@@ -2133,26 +2282,36 @@ impl<'a> CssLowerCtx<'a> {
                     }
                 }
                 for (k, v) in &el.args {
-                    let forwarded_prop = match v {
-                        Expr::Keyword(name) => prop_bindings.get(name),
-                        Expr::Reference(rp) if rp.segments.len() == 1 => {
-                            prop_bindings.get(&rp.segments[0])
+                    if let Some(pname) = match_component_prop_name(owner_comp, v) {
+                        if let Some(bound_val) = prop_bindings.get(&pname) {
+                            let typed_expr = lookup_component_prop_default(owner_comp, &pname)
+                                .map(|d| self.graph.resolve_expr(file, d))
+                                .filter(|resolved| format_prop_css_value(resolved) == *bound_val)
+                                .unwrap_or_else(|| Expr::Str(bound_val.clone()));
+                            child_expr_props.insert(k.clone(), typed_expr);
+                            child_props.insert(k.clone(), bound_val.clone());
                         }
-                        _ => None,
-                    };
-                    if let Some(bound_val) = forwarded_prop {
-                        child_expr_props.insert(k.clone(), Expr::Str(bound_val.clone()));
-                        child_props.insert(k.clone(), bound_val.clone());
-                    } else {
-                        let resolved = self.graph.resolve_expr(file, v);
-                        child_expr_props.insert(k.clone(), resolved.clone());
-                        child_props.insert(k.clone(), format_prop_css_value(&resolved));
-                        flatten_map_prop_strings(k, &resolved, &mut child_props);
+                        // If the parent prop has no binding/default, leave target's default intact.
+                        continue;
                     }
+                    if match_component_bool_variant_name(owner_comp, v).is_some() {
+                        continue;
+                    }
+                    if let Some((_, initial)) = match_component_exclusive_variant_name(owner_comp, v)
+                    {
+                        child_expr_props.insert(k.clone(), Expr::Str(initial.clone()));
+                        child_props.insert(k.clone(), initial);
+                        continue;
+                    }
+                    let resolved = self.graph.resolve_expr(file, v);
+                    child_expr_props.insert(k.clone(), resolved.clone());
+                    child_props.insert(k.clone(), format_prop_css_value(&resolved));
+                    flatten_map_prop_strings(k, &resolved, &mut child_props);
                 }
 
                 let mut child_slots: BTreeMap<String, (Option<String>, Vec<HtmlNode>)> =
                     BTreeMap::new();
+                let mut explicit_empty_slots: BTreeSet<String> = BTreeSet::new();
                 let mut default_children = Vec::new();
                 for ch in &el.children {
                     match ch {
@@ -2172,6 +2331,9 @@ impl<'a> CssLowerCtx<'a> {
                                     &[],
                                     &mut lowered,
                                 );
+                            }
+                            if lowered.is_empty() && name != "children" {
+                                explicit_empty_slots.insert(name.clone());
                             }
                             child_slots.insert(name.clone(), (Some(id.clone()), lowered));
                         }
@@ -2342,13 +2504,26 @@ impl<'a> CssLowerCtx<'a> {
                                         extra.push(format!("v-{}", sanitize_ident(name)));
                                     }
                                 } else if let Some((_, val)) = el.args.iter().find(|(k, _)| k == name) {
-                                    let is_on = matches!(
-                                        self.graph.resolve_expr(file, val),
-                                        Expr::Bool(true)
-                                    );
-                                    bool_variants.insert(name.clone(), is_on);
-                                    if is_on {
-                                        extra.push(format!("v-{}", sanitize_ident(name)));
+                                    if let Some(pname) = match_component_prop_name(owner_comp, val) {
+                                        let is_on = prop_bindings
+                                            .get(&pname)
+                                            .map(|s| s == "true")
+                                            .unwrap_or(false);
+                                        if is_on {
+                                            extra.push(format!("v-{}", sanitize_ident(name)));
+                                        }
+                                        // Leave out of `bool_variants` so `prop_args` forwards it dynamically in React!
+                                    } else if match_component_bool_variant_name(owner_comp, val).is_some() {
+                                        // Forward parent boolean variant dynamically via `prop_args`.
+                                    } else {
+                                        let is_on = matches!(
+                                            self.graph.resolve_expr(file, val),
+                                            Expr::Bool(true)
+                                        );
+                                        bool_variants.insert(name.clone(), is_on);
+                                        if is_on {
+                                            extra.push(format!("v-{}", sanitize_ident(name)));
+                                        }
                                     }
                                 }
                             }
@@ -2415,7 +2590,32 @@ impl<'a> CssLowerCtx<'a> {
                                 continue;
                             }
                             if let Some(pname) = match_component_prop_name(owner_comp, v) {
-                                prop_args.insert(k.clone(), pname);
+                                prop_args.insert(k.clone(), pname.clone());
+                                if let Some(def) = lookup_component_prop_default(owner_comp, &pname)
+                                {
+                                    let resolved = self.graph.resolve_expr(file, def);
+                                    static_args.insert(k.clone(), expr_to_plain_text(&resolved));
+                                    let resolved_ts = resolve_expr_preserving_token_vars(
+                                        self.graph,
+                                        file,
+                                        def,
+                                        self.token_prefix,
+                                    );
+                                    static_expr_args.insert(k.clone(), resolved_ts);
+                                }
+                                continue;
+                            }
+                            if let Some(vname) = match_component_bool_variant_name(owner_comp, v) {
+                                prop_args.insert(k.clone(), vname);
+                                continue;
+                            }
+                            if let Some((group, initial)) =
+                                match_component_exclusive_variant_name(owner_comp, v)
+                            {
+                                prop_args.insert(k.clone(), group);
+                                static_args.insert(k.clone(), initial.clone());
+                                static_expr_args.insert(k.clone(), Expr::Str(initial));
+                                continue;
                             }
                             let resolved = self.graph.resolve_expr(file, v);
                             static_args.insert(k.clone(), expr_to_plain_text(&resolved));
@@ -2466,11 +2666,180 @@ impl<'a> CssLowerCtx<'a> {
                                 .into_iter()
                                 .map(|(k, (_, nodes))| (k, nodes))
                                 .collect(),
+                            explicit_empty_slots,
                             part_overrides,
+                            external_script: None,
+                            external_symbol_args: BTreeMap::new(),
                         });
                     }
                 }
                 return node;
+            } else if let Some(mut ext_binding) =
+                extract_external_react_binding(self.graph, &target_file, target_comp)
+            {
+                let virt_id = make_virt_id(&el.id, &self.instance_stack);
+                let inst_scope = format!("_pc_inst_{}", sanitize_ident(&el.id));
+                let has_outer_styles = !el.styles.is_empty();
+                ext_binding.has_outer_styles = has_outer_styles;
+                if emit_base_css {
+                    for st in &el.styles {
+                        self.emit_style_rule(file, owner_comp, root_class, &inst_scope, None, st);
+                    }
+                }
+
+                let mut static_args = BTreeMap::new();
+                let mut static_expr_args = BTreeMap::new();
+                let mut prop_args = BTreeMap::new();
+                let mut bool_variants = BTreeMap::new();
+                let mut external_symbol_args = BTreeMap::new();
+
+                let target_bool_variants: BTreeSet<String> = target_comp
+                    .variants
+                    .iter()
+                    .filter_map(|v| match &v.kind {
+                        VariantKind::Boolean { name, .. } => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+
+                for (k, v) in &el.args {
+                    if target_bool_variants.contains(k) {
+                        if let Some(pname) = match_component_prop_name(owner_comp, v) {
+                            prop_args.insert(k.clone(), pname);
+                            continue;
+                        }
+                        if let Some(vname) = match_component_bool_variant_name(owner_comp, v) {
+                            prop_args.insert(k.clone(), vname);
+                            continue;
+                        }
+                        let is_on = matches!(self.graph.resolve_expr(file, v), Expr::Bool(true));
+                        bool_variants.insert(k.clone(), is_on);
+                        continue;
+                    }
+                    if let Some(pname) = match_component_prop_name(owner_comp, v) {
+                        prop_args.insert(k.clone(), pname.clone());
+                        if let Some(def) = lookup_component_prop_default(owner_comp, &pname) {
+                            let resolved = self.graph.resolve_expr(file, def);
+                            static_args.insert(k.clone(), expr_to_plain_text(&resolved));
+                            let resolved_ts = resolve_expr_preserving_token_vars(
+                                self.graph,
+                                file,
+                                def,
+                                self.token_prefix,
+                            );
+                            static_expr_args.insert(k.clone(), resolved_ts);
+                        }
+                        continue;
+                    }
+                    if let Some(vname) = match_component_bool_variant_name(owner_comp, v) {
+                        prop_args.insert(k.clone(), vname);
+                        continue;
+                    }
+                    if let Some((group, initial)) =
+                        match_component_exclusive_variant_name(owner_comp, v)
+                    {
+                        prop_args.insert(k.clone(), group);
+                        static_args.insert(k.clone(), initial.clone());
+                        static_expr_args.insert(k.clone(), Expr::Str(initial));
+                        continue;
+                    }
+                    let resolved = self.graph.resolve_expr(file, v);
+                    if let Some((sym_pkg, sym_name)) = extract_react_icon_symbol(&resolved) {
+                        external_symbol_args.insert(k.clone(), (sym_pkg, sym_name));
+                        continue;
+                    }
+                    static_args.insert(k.clone(), expr_to_plain_text(&resolved));
+                    let resolved_ts = resolve_expr_preserving_token_vars(
+                        self.graph,
+                        file,
+                        v,
+                        self.token_prefix,
+                    );
+                    static_expr_args.insert(k.clone(), resolved_ts);
+                }
+
+                let mut child_slots: BTreeMap<String, Vec<HtmlNode>> = BTreeMap::new();
+                let mut explicit_empty_slots: BTreeSet<String> = BTreeSet::new();
+                let mut default_children = Vec::new();
+                let mut placeholder_children = Vec::new();
+                for ch in &el.children {
+                    match ch {
+                        ChildNode::Insert { name, children, .. } => {
+                            let mut lowered = Vec::new();
+                            for c in children {
+                                self.lower_child_into(
+                                    file,
+                                    owner_comp,
+                                    c,
+                                    root_class,
+                                    emit_base_css,
+                                    prop_bindings,
+                                    slot_inserts,
+                                    &[],
+                                    &mut lowered,
+                                );
+                            }
+                            if lowered.is_empty() && name != "children" {
+                                explicit_empty_slots.insert(name.clone());
+                            }
+                            placeholder_children.extend(lowered.clone());
+                            child_slots.insert(name.clone(), lowered);
+                        }
+                        other => {
+                            self.lower_child_into(
+                                file,
+                                owner_comp,
+                                other,
+                                root_class,
+                                emit_base_css,
+                                prop_bindings,
+                                slot_inserts,
+                                &[],
+                                &mut default_children,
+                            );
+                        }
+                    }
+                }
+                if !default_children.is_empty() && !child_slots.contains_key("children") {
+                    placeholder_children.extend(default_children.clone());
+                    child_slots.insert("children".to_string(), default_children);
+                }
+
+                let mut placeholder_attrs = BTreeMap::new();
+                placeholder_attrs.insert("data-pc-external".to_string(), target_comp.name.clone());
+                placeholder_attrs.insert("data-pc-external-src".to_string(), ext_binding.src.clone());
+
+                return HtmlNode::Element {
+                    source_id: el.id.clone(),
+                    virt_id,
+                    source_file: Some(file.to_string()),
+                    instance_path: self.instance_stack.clone(),
+                    component_ref: Some(ComponentRefMeta {
+                        file: target_file,
+                        name: target_comp.name.clone(),
+                    }),
+                    tag: "div".to_string(),
+                    class_name: inst_scope.clone(),
+                    name: el.name.clone(),
+                    attrs: placeholder_attrs,
+                    attr_props: BTreeMap::new(),
+                    react_instance: Some(ReactComponentCall {
+                        component_name: target_comp.name.clone(),
+                        import_namespace: None,
+                        scope_class: inst_scope,
+                        instance_name: el.name.clone(),
+                        static_args,
+                        static_expr_args,
+                        prop_args,
+                        bool_variants,
+                        slots: child_slots,
+                        explicit_empty_slots,
+                        part_overrides: BTreeMap::new(),
+                        external_script: Some(ext_binding),
+                        external_symbol_args,
+                    }),
+                    children: placeholder_children,
+                };
             }
         }
 
@@ -2639,8 +3008,8 @@ impl<'a> CssLowerCtx<'a> {
                 attr_props.insert(k.clone(), pname.clone());
                 if let Some(bound) = prop_bindings.get(&pname) {
                     attrs.insert(k.clone(), bound.clone());
-                    continue;
                 }
+                continue;
             }
             let resolved = self.graph.resolve_expr(file, v);
             let attr_val = self.resolve_html_attr_value(file, &el.tag, k, &resolved);
@@ -2651,8 +3020,8 @@ impl<'a> CssLowerCtx<'a> {
                 attr_props.insert(k.clone(), pname.clone());
                 if let Some(bound) = prop_bindings.get(&pname) {
                     attrs.insert(k, bound.clone());
-                    continue;
                 }
+                continue;
             }
             let resolved = self.graph.resolve_expr(file, &v);
             let attr_val = self.resolve_html_attr_value(file, &el.tag, &k, &resolved);
@@ -6466,10 +6835,171 @@ struct ComponentReactMeta {
     source_id_to_prop: BTreeMap<String, String>,
 }
 
-fn collect_component_react_meta(node: &HtmlNode, meta: &mut ComponentReactMeta) {
+/// Deduplicated table mapping `(module_src, export_name, is_default)` to collision-free local JS
+/// identifiers for caller-site external component & icon-symbol imports.
+#[derive(Debug, Default)]
+struct ExternalImportTable {
+    reserved: BTreeSet<String>,
+    /// `(src, export_name, is_default) -> local_ident`
+    locals: BTreeMap<(String, String, bool), String>,
+}
+
+impl ExternalImportTable {
+    fn from_output(output: &HtmlCssOutput, include_slot_fallbacks: bool) -> Self {
+        let mut tbl = Self::default();
+        tbl.reserved.insert("React".to_string());
+        for c in &output.components {
+            tbl.reserved.insert(c.name.clone());
+        }
+        for imp in &output.imports {
+            tbl.reserved.insert(imp.namespace.clone());
+        }
+        for (tok, _) in &output.public_tokens {
+            tbl.reserved.insert(tok.clone());
+        }
+        for st in &output.public_styles {
+            tbl.reserved.insert(st.name.clone());
+        }
+        for comp in &output.components {
+            tbl.collect_node(&comp.root, include_slot_fallbacks);
+        }
+        tbl
+    }
+
+    fn alloc(&mut self, src: &str, export_name: &str, is_default: bool) -> String {
+        let key = (src.to_string(), export_name.to_string(), is_default);
+        if let Some(existing) = self.locals.get(&key) {
+            return existing.clone();
+        }
+        let candidate = if is_safe_js_ident(export_name) && !self.reserved.contains(export_name) {
+            export_name.to_string()
+        } else {
+            let base = format!("_ext_{}", sanitize_ident(export_name));
+            let mut name = base.clone();
+            let mut n = 2usize;
+            while self.reserved.contains(&name) {
+                name = format!("{base}_{n}");
+                n += 1;
+            }
+            name
+        };
+        self.reserved.insert(candidate.clone());
+        self.locals.insert(key, candidate.clone());
+        candidate
+    }
+
+    fn local_ident(&self, src: &str, export_name: &str, is_default: bool) -> String {
+        self.locals
+            .get(&(src.to_string(), export_name.to_string(), is_default))
+            .cloned()
+            .unwrap_or_else(|| export_name.to_string())
+    }
+
+    fn collect_children(&mut self, children: &[HtmlNode], include_slot_fallbacks: bool) {
+        let mut slot_depth = 0usize;
+        for ch in children {
+            match ch {
+                HtmlNode::SlotStart { .. } => slot_depth += 1,
+                HtmlNode::SlotEnd { .. } => slot_depth = slot_depth.saturating_sub(1),
+                other => {
+                    if slot_depth == 0 || include_slot_fallbacks {
+                        self.collect_node(other, include_slot_fallbacks);
+                    }
+                }
+            }
+        }
+    }
+
+    fn collect_node(&mut self, node: &HtmlNode, include_slot_fallbacks: bool) {
+        match node {
+            HtmlNode::Element {
+                react_instance,
+                children,
+                ..
+            } => {
+                if let Some(call) = react_instance {
+                    if let Some(ref ext) = call.external_script {
+                        self.alloc(&ext.src, &ext.export_name, ext.is_default);
+                    }
+                    for (sym_pkg, sym_name) in call.external_symbol_args.values() {
+                        self.alloc(sym_pkg, sym_name, false);
+                    }
+                    for slot_nodes in call.slots.values() {
+                        self.collect_children(slot_nodes, include_slot_fallbacks);
+                    }
+                    return;
+                }
+                self.collect_children(children, include_slot_fallbacks);
+            }
+            HtmlNode::MountedTarget { children, .. } => {
+                self.collect_children(children, include_slot_fallbacks);
+            }
+            HtmlNode::SlotStart { .. } | HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } => {}
+        }
+    }
+
+    fn emit_imports(&self, out: &mut String, type_only: bool, filter_locals: Option<&BTreeSet<String>>) {
+        let mut defaults_by_src: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut named_by_src: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+        for ((src, export_name, is_default), local) in &self.locals {
+            if let Some(allowed) = filter_locals {
+                if !allowed.contains(local) {
+                    continue;
+                }
+            }
+            if *is_default {
+                defaults_by_src.entry(src.as_str()).or_default().push(local.as_str());
+            } else {
+                named_by_src
+                    .entry(src.as_str())
+                    .or_default()
+                    .push((export_name.as_str(), local.as_str()));
+            }
+        }
+        let kw = if type_only { "import type" } else { "import" };
+        let mut all_srcs: BTreeSet<&str> = BTreeSet::new();
+        all_srcs.extend(defaults_by_src.keys().copied());
+        all_srcs.extend(named_by_src.keys().copied());
+        for src in all_srcs {
+            let safe_src = serde_json::to_string(src).unwrap_or_else(|_| "\"\"".to_string());
+            if let Some(defs) = defaults_by_src.get(src) {
+                for local in defs {
+                    out.push_str(&format!("{kw} {local} from {safe_src};\n"));
+                }
+            }
+            if let Some(named) = named_by_src.get(src) {
+                let specifiers: Vec<String> = named
+                    .iter()
+                    .map(|(exp, loc)| {
+                        if exp == loc {
+                            (*exp).to_string()
+                        } else {
+                            format!("{exp} as {loc}")
+                        }
+                    })
+                    .collect();
+                out.push_str(&format!("{kw} {{ {} }} from {safe_src};\n", specifiers.join(", ")));
+            }
+        }
+    }
+}
+
+fn collect_component_react_meta(
+    node: &HtmlNode,
+    include_slot_fallbacks: bool,
+    ext_imports: &ExternalImportTable,
+    meta: &mut ComponentReactMeta,
+) {
     let mut raw: Vec<(Vec<String>, String, NamedTargetKind)> = Vec::new();
     let mut path: Vec<String> = Vec::new();
-    collect_component_react_meta_raw(node, &mut path, &mut meta.slots, &mut raw);
+    collect_component_react_meta_raw(
+        node,
+        include_slot_fallbacks,
+        ext_imports,
+        &mut path,
+        &mut meta.slots,
+        &mut raw,
+    );
 
     let mut leaf_counts: BTreeMap<String, usize> = BTreeMap::new();
     for (p, _, _) in &raw {
@@ -6503,8 +7033,46 @@ fn collect_component_react_meta(node: &HtmlNode, meta: &mut ComponentReactMeta) 
     }
 }
 
+fn collect_children_react_meta(
+    children: &[HtmlNode],
+    include_slot_fallbacks: bool,
+    ext_imports: &ExternalImportTable,
+    path: &mut Vec<String>,
+    slots: &mut BTreeSet<String>,
+    out: &mut Vec<(Vec<String>, String, NamedTargetKind)>,
+) {
+    let mut slot_depth = 0usize;
+    for ch in children {
+        match ch {
+            HtmlNode::SlotStart { name, .. } => {
+                if slot_depth == 0 || include_slot_fallbacks {
+                    slots.insert(name.clone());
+                }
+                slot_depth += 1;
+            }
+            HtmlNode::SlotEnd { .. } => {
+                slot_depth = slot_depth.saturating_sub(1);
+            }
+            other => {
+                if slot_depth == 0 || include_slot_fallbacks {
+                    collect_component_react_meta_raw(
+                        other,
+                        include_slot_fallbacks,
+                        ext_imports,
+                        path,
+                        slots,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn collect_component_react_meta_raw(
     node: &HtmlNode,
+    include_slot_fallbacks: bool,
+    ext_imports: &ExternalImportTable,
     path: &mut Vec<String>,
     slots: &mut BTreeSet<String>,
     out: &mut Vec<(Vec<String>, String, NamedTargetKind)>,
@@ -6521,9 +7089,13 @@ fn collect_component_react_meta_raw(
             if let Some(call) = react_instance {
                 let pushed = if let Some(ref inst_name) = call.instance_name {
                     path.push(inst_name.clone());
-                    let qualified = match &call.import_namespace {
-                        Some(ns) => format!("{ns}.{}", call.component_name),
-                        None => call.component_name.clone(),
+                    let qualified = if let Some(ref ext) = call.external_script {
+                        ext_imports.local_ident(&ext.src, &ext.export_name, ext.is_default)
+                    } else {
+                        match &call.import_namespace {
+                            Some(ns) => format!("{ns}.{}", call.component_name),
+                            None => call.component_name.clone(),
+                        }
                     };
                     out.push((
                         path.clone(),
@@ -6535,9 +7107,14 @@ fn collect_component_react_meta_raw(
                     false
                 };
                 for slot_children in call.slots.values() {
-                    for ch in slot_children {
-                        collect_component_react_meta_raw(ch, path, slots, out);
-                    }
+                    collect_children_react_meta(
+                        slot_children,
+                        include_slot_fallbacks,
+                        ext_imports,
+                        path,
+                        slots,
+                        out,
+                    );
                 }
                 if pushed {
                     path.pop();
@@ -6556,9 +7133,14 @@ fn collect_component_react_meta_raw(
             } else {
                 false
             };
-            for ch in children {
-                collect_component_react_meta_raw(ch, path, slots, out);
-            }
+            collect_children_react_meta(
+                children,
+                include_slot_fallbacks,
+                ext_imports,
+                path,
+                slots,
+                out,
+            );
             if pushed {
                 path.pop();
             }
@@ -6567,9 +7149,14 @@ fn collect_component_react_meta_raw(
             slots.insert(name.clone());
         }
         HtmlNode::MountedTarget { children, .. } => {
-            for ch in children {
-                collect_component_react_meta_raw(ch, path, slots, out);
-            }
+            collect_children_react_meta(
+                children,
+                include_slot_fallbacks,
+                ext_imports,
+                path,
+                slots,
+                out,
+            );
         }
         HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } => {}
     }
@@ -7135,7 +7722,30 @@ pub fn emit_react_tsx_with(
     )
 }
 
-fn collect_used_import_namespaces(node: &HtmlNode, out: &mut BTreeSet<String>) {
+fn collect_children_import_namespaces(
+    children: &[HtmlNode],
+    include_slot_fallbacks: bool,
+    out: &mut BTreeSet<String>,
+) {
+    let mut slot_depth = 0usize;
+    for ch in children {
+        match ch {
+            HtmlNode::SlotStart { .. } => slot_depth += 1,
+            HtmlNode::SlotEnd { .. } => slot_depth = slot_depth.saturating_sub(1),
+            other => {
+                if slot_depth == 0 || include_slot_fallbacks {
+                    collect_used_import_namespaces(other, include_slot_fallbacks, out);
+                }
+            }
+        }
+    }
+}
+
+fn collect_used_import_namespaces(
+    node: &HtmlNode,
+    include_slot_fallbacks: bool,
+    out: &mut BTreeSet<String>,
+) {
     match node {
         HtmlNode::Element {
             react_instance,
@@ -7147,19 +7757,14 @@ fn collect_used_import_namespaces(node: &HtmlNode, out: &mut BTreeSet<String>) {
                     out.insert(ns.clone());
                 }
                 for nodes in call.slots.values() {
-                    for ch in nodes {
-                        collect_used_import_namespaces(ch, out);
-                    }
+                    collect_children_import_namespaces(nodes, include_slot_fallbacks, out);
                 }
+                return;
             }
-            for ch in children {
-                collect_used_import_namespaces(ch, out);
-            }
+            collect_children_import_namespaces(children, include_slot_fallbacks, out);
         }
         HtmlNode::MountedTarget { children, .. } => {
-            for ch in children {
-                collect_used_import_namespaces(ch, out);
-            }
+            collect_children_import_namespaces(children, include_slot_fallbacks, out);
         }
         HtmlNode::SlotStart { .. } | HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } => {}
     }
@@ -7378,9 +7983,12 @@ pub fn emit_react_tsx_with_options(
 
     // Emit cross-file `.pc` component module imports only when referenced by JSX calls,
     // and `import type * as ns` for type-only `.pc` imports!
+    let ext_imports = ExternalImportTable::from_output(output, opts.slot_fallbacks_at_runtime);
+    ext_imports.emit_imports(&mut out, false, None);
+
     let mut used_namespaces = BTreeSet::new();
     for comp in &output.components {
-        collect_used_import_namespaces(&comp.root, &mut used_namespaces);
+        collect_used_import_namespaces(&comp.root, opts.slot_fallbacks_at_runtime, &mut used_namespaces);
     }
     let ts_usage = collect_output_ts_type_usage(output);
     let mut emitted_pc_imports = BTreeSet::new();
@@ -7487,7 +8095,12 @@ pub fn emit_react_tsx_with_options(
         .iter()
         .map(|comp| {
             let mut m = ComponentReactMeta::default();
-            collect_component_react_meta(&comp.root, &mut m);
+            collect_component_react_meta(
+                &comp.root,
+                opts.slot_fallbacks_at_runtime,
+                &ext_imports,
+                &mut m,
+            );
             prune_shadowed_named_nodes(comp, &mut m);
             m
         })
@@ -7674,6 +8287,7 @@ pub fn emit_react_tsx_with_options(
             &required_props,
             &comp.name,
             opts,
+            &ext_imports,
         );
         out.push_str("  );\n});\n\n");
 
@@ -7729,22 +8343,27 @@ pub fn emit_react_dts_with_import_ext(
         out.push_str("import type React from \"react\";\n");
     }
     let ts_usage = collect_output_ts_type_usage(output);
+    let ext_imports = ExternalImportTable::from_output(output, false);
     let mut comp_metas: Vec<(&LoweredComponent, ComponentReactMeta)> =
         Vec::with_capacity(output.components.len());
     let mut referenced_comp_namespaces: BTreeSet<String> = BTreeSet::new();
+    let mut referenced_ext_locals: BTreeSet<String> = BTreeSet::new();
     for comp in &output.components {
         let mut meta = ComponentReactMeta::default();
-        collect_component_react_meta(&comp.root, &mut meta);
+        collect_component_react_meta(&comp.root, false, &ext_imports, &mut meta);
         prune_shadowed_named_nodes(comp, &mut meta);
         for kind in meta.named_nodes.values() {
             if let NamedTargetKind::ComponentRef(cref) = kind {
                 if let Some((ns, _)) = cref.split_once('.') {
                     referenced_comp_namespaces.insert(ns.to_string());
+                } else {
+                    referenced_ext_locals.insert(cref.clone());
                 }
             }
         }
         comp_metas.push((comp, meta));
     }
+    ext_imports.emit_imports(&mut out, true, Some(&referenced_ext_locals));
     for imp in &output.imports {
         let needs_types = imp.has_public_types && ts_usage.used_namespaces.contains(&imp.namespace);
         let needs_comps =
@@ -7995,6 +8614,7 @@ fn write_jsx_node(
     required_props: &BTreeSet<String>,
     comp_name: &str,
     opts: &ReactCodegenOptions,
+    ext_imports: &ExternalImportTable,
 ) {
     let named_nodes = &meta.named_nodes;
     let pad = "  ".repeat(indent_lvl);
@@ -8011,6 +8631,154 @@ fn write_jsx_node(
             ..
         } => {
             if let Some(call) = react_instance {
+                if let Some(ref ext) = call.external_script {
+                    let tag_ref =
+                        ext_imports.local_ident(&ext.src, &ext.export_name, ext.is_default);
+                    let use_style_wrapper =
+                        ext.has_outer_styles && ext.style_mode.as_deref() == Some("wrapper");
+                    let prov_mode = ext.provenance_mode.as_deref().unwrap_or("wrapper");
+                    let dev_inst_id = opts.dev_provenance_file.as_deref().and_then(|dev_file| {
+                        (!dev_file.is_empty() && !source_id.is_empty())
+                            .then(|| format!("{}#{}", escape_html(dev_file), escape_html(source_id)))
+                    });
+                    let use_prov_wrapper = dev_inst_id.is_some() && prov_mode == "wrapper";
+
+                    let mut inner_indent = indent_lvl;
+                    if use_prov_wrapper {
+                        let inst_attr = dev_inst_id.as_deref().unwrap_or("");
+                        out.push_str(&format!(
+                            "{pad}<span data-pc-inst=\"{inst_attr}\" data-pc-external=\"{}\" style={{{{ display: \"contents\" }}}}>\n",
+                            escape_html(&call.component_name)
+                        ));
+                        inner_indent += 1;
+                    }
+                    if use_style_wrapper {
+                        let wpad = "  ".repeat(inner_indent);
+                        out.push_str(&format!("{wpad}<div className=\"{}\">\n", call.scope_class));
+                        inner_indent += 1;
+                    }
+                    let cpad = "  ".repeat(inner_indent);
+                    out.push_str(&format!("{cpad}<{tag_ref}"));
+                    if let Some(ref inst_attr) = dev_inst_id {
+                        if prov_mode == "attr" {
+                            out.push_str(&format!(" data-pc-inst=\"{inst_attr}\""));
+                        }
+                    }
+                    let mut all_arg_keys: BTreeSet<&str> = BTreeSet::new();
+                    for k in call.static_args.keys() {
+                        all_arg_keys.insert(k.as_str());
+                    }
+                    for k in call.prop_args.keys() {
+                        all_arg_keys.insert(k.as_str());
+                    }
+                    for k in call.external_symbol_args.keys() {
+                        all_arg_keys.insert(k.as_str());
+                    }
+                    for k in all_arg_keys {
+                        if let Some((sym_pkg, sym_name)) = call.external_symbol_args.get(k) {
+                            let local_sym = ext_imports.local_ident(sym_pkg, sym_name, false);
+                            out.push_str(&format!(" {k}={{{local_sym}}}"));
+                        } else if let Some(pname) = call.prop_args.get(k) {
+                            if let Some(expr) = call.static_expr_args.get(k) {
+                                let def_ts = expr_to_ts_literal(expr);
+                                out.push_str(&format!(" {k}={{props.{pname} ?? {def_ts}}}"));
+                            } else {
+                                out.push_str(&format!(" {k}={{props.{pname}}}"));
+                            }
+                        } else if let Some(expr) = call.static_expr_args.get(k) {
+                            let v = call.static_args.get(k).map(String::as_str).unwrap_or("");
+                            match expr {
+                                Expr::Map(_) | Expr::List(_) | Expr::Number(_) | Expr::Bool(_) => {
+                                    out.push_str(&format!(" {k}={{{}}}", expr_to_ts_literal(expr)));
+                                }
+                                _ => {
+                                    out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                                }
+                            }
+                        } else if let Some(v) = call.static_args.get(k) {
+                            out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                        }
+                    }
+                    for (vname, is_on) in &call.bool_variants {
+                        out.push_str(&format!(" {vname}={{{is_on}}}"));
+                    }
+                    let exposed_inst_name = meta
+                        .source_id_to_prop
+                        .get(source_id)
+                        .map(String::as_str)
+                        .or(call.instance_name.as_deref())
+                        .filter(|n| named_nodes.contains_key(*n));
+                    for (slot_name, slot_nodes) in &call.slots {
+                        if slot_name == "children" {
+                            continue;
+                        }
+                        if slot_nodes.is_empty() {
+                            if call.explicit_empty_slots.contains(slot_name) {
+                                out.push_str(&format!(" {slot_name}={{null}}"));
+                            }
+                            continue;
+                        }
+                        out.push_str(&format!(" {slot_name}={{<>"));
+                        write_jsx_children(
+                            out,
+                            slot_nodes,
+                            0,
+                            meta,
+                            required_props,
+                            comp_name,
+                            opts,
+                            ext_imports,
+                        );
+                        out.push_str("</>}");
+                    }
+                    if ext.has_outer_styles && !use_style_wrapper {
+                        if let Some(inst_name) = exposed_inst_name {
+                            out.push_str(&format!(
+                                " {{..._omit(props.{inst_name} as Record<string, unknown> | undefined, [\"as\", \"className\"])}} className={{[\"{}\", props.{inst_name}?.className].filter(Boolean).join(\" \")}}",
+                                call.scope_class
+                            ));
+                        } else {
+                            out.push_str(&format!(" className=\"{}\"", call.scope_class));
+                        }
+                    } else if let Some(inst_name) = exposed_inst_name {
+                        out.push_str(&format!(
+                            " {{..._omit(props.{inst_name} as Record<string, unknown> | undefined, [\"as\"])}}"
+                        ));
+                    }
+                    if let Some(default_children) = call.slots.get("children") {
+                        if !default_children.is_empty() {
+                            out.push_str(">\n");
+                            write_jsx_children(
+                                out,
+                                default_children,
+                                inner_indent + 1,
+                                meta,
+                                required_props,
+                                comp_name,
+                                opts,
+                                ext_imports,
+                            );
+                            out.push_str(&format!("{cpad}</{tag_ref}>\n"));
+                        } else {
+                            out.push_str(" />\n");
+                        }
+                    } else {
+                        out.push_str(" />\n");
+                    }
+                    if use_style_wrapper {
+                        let wpad = "  ".repeat(if use_prov_wrapper {
+                            indent_lvl + 1
+                        } else {
+                            indent_lvl
+                        });
+                        out.push_str(&format!("{wpad}</div>\n"));
+                    }
+                    if use_prov_wrapper {
+                        out.push_str(&format!("{pad}</span>\n"));
+                    }
+                    return;
+                }
+
                 let tag_ref = match &call.import_namespace {
                     Some(ns) => format!("{ns}.{}", call.component_name),
                     None => call.component_name.clone(),
@@ -8026,17 +8794,23 @@ fn write_jsx_node(
                         ));
                     }
                 }
-                for (k, v) in &call.static_args {
+                let mut all_arg_keys: BTreeSet<&str> = BTreeSet::new();
+                for k in call.static_args.keys() {
+                    all_arg_keys.insert(k.as_str());
+                }
+                for k in call.prop_args.keys() {
+                    all_arg_keys.insert(k.as_str());
+                }
+                for k in all_arg_keys {
                     if let Some(pname) = call.prop_args.get(k) {
-                        let def_ts = call
-                            .static_expr_args
-                            .get(k)
-                            .map(expr_to_ts_literal)
-                            .unwrap_or_else(|| {
-                                serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())
-                            });
-                        out.push_str(&format!(" {k}={{props.{pname} ?? {def_ts}}}"));
+                        if let Some(expr) = call.static_expr_args.get(k) {
+                            let def_ts = expr_to_ts_literal(expr);
+                            out.push_str(&format!(" {k}={{props.{pname} ?? {def_ts}}}"));
+                        } else {
+                            out.push_str(&format!(" {k}={{props.{pname}}}"));
+                        }
                     } else if let Some(expr) = call.static_expr_args.get(k) {
+                        let v = call.static_args.get(k).map(String::as_str).unwrap_or("");
                         match expr {
                             Expr::Map(_) | Expr::List(_) | Expr::Number(_) | Expr::Bool(_) => {
                                 out.push_str(&format!(" {k}={{{}}}", expr_to_ts_literal(expr)));
@@ -8045,7 +8819,7 @@ fn write_jsx_node(
                                 out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
                             }
                         }
-                    } else {
+                    } else if let Some(v) = call.static_args.get(k) {
                         out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
                     }
                 }
@@ -8072,11 +8846,26 @@ fn write_jsx_node(
                     }
                 }
                 for (slot_name, slot_nodes) in &call.slots {
-                    if slot_name == "children" || slot_nodes.is_empty() {
+                    if slot_name == "children" {
+                        continue;
+                    }
+                    if slot_nodes.is_empty() {
+                        if call.explicit_empty_slots.contains(slot_name) {
+                            out.push_str(&format!(" {slot_name}={{null}}"));
+                        }
                         continue;
                     }
                     out.push_str(&format!(" {slot_name}={{<>"));
-                    write_jsx_children(out, slot_nodes, 0, meta, required_props, comp_name, opts);
+                    write_jsx_children(
+                        out,
+                        slot_nodes,
+                        0,
+                        meta,
+                        required_props,
+                        comp_name,
+                        opts,
+                        ext_imports,
+                    );
                     out.push_str("</>}");
                 }
                 if let Some(inst_name) = exposed_inst_name {
@@ -8100,6 +8889,7 @@ fn write_jsx_node(
                             required_props,
                             comp_name,
                             opts,
+                            ext_imports,
                         );
                         out.push_str(&format!("{pad}</{tag_ref}>\n"));
                         return;
@@ -8151,12 +8941,30 @@ fn write_jsx_node(
                     }
                 }
             }
-            for (k, v) in attrs {
+            let is_form_input = matches!(tag.as_str(), "input" | "textarea" | "select");
+            let mut all_attr_keys: BTreeSet<&str> = BTreeSet::new();
+            for k in attrs.keys() {
+                all_attr_keys.insert(k.as_str());
+            }
+            for k in attr_props.keys() {
+                all_attr_keys.insert(k.as_str());
+            }
+            for k in all_attr_keys {
                 if let Some(pname) = attr_props.get(k) {
-                    let def_json = serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string());
-                    out.push_str(&format!(" {k}={{props.{pname} ?? {def_json}}}"));
-                } else {
-                    out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                    if let Some(v) = attrs.get(k) {
+                        let def_json =
+                            serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string());
+                        out.push_str(&format!(" {k}={{props.{pname} ?? {def_json}}}"));
+                    } else {
+                        out.push_str(&format!(" {k}={{props.{pname}}}"));
+                    }
+                } else if let Some(v) = attrs.get(k) {
+                    let jsx_k = if is_form_input && k == "value" {
+                        "defaultValue"
+                    } else {
+                        k
+                    };
+                    out.push_str(&format!(" {jsx_k}=\"{}\"", escape_html(v)));
                 }
             }
             if is_root {
@@ -8220,6 +9028,7 @@ fn write_jsx_node(
                     required_props,
                     comp_name,
                     opts,
+                    ext_imports,
                 );
                 out.push_str(&format!("{pad}  </>)}}\n"));
                 out.push_str(&format!("{pad}</{jsx_tag}>\n"));
@@ -8233,6 +9042,7 @@ fn write_jsx_node(
                     required_props,
                     comp_name,
                     opts,
+                    ext_imports,
                 );
                 out.push_str(&format!("{pad}</{jsx_tag}>\n"));
             }
@@ -8426,6 +9236,7 @@ fn write_jsx_node(
                     required_props,
                     comp_name,
                     opts,
+                    ext_imports,
                 );
                 out.push_str(&format!("{pad}</{}>\n", mc.react_component));
             }
@@ -8433,6 +9244,7 @@ fn write_jsx_node(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_jsx_children(
     out: &mut String,
     children: &[HtmlNode],
@@ -8441,6 +9253,7 @@ fn write_jsx_children(
     required_props: &BTreeSet<String>,
     comp_name: &str,
     opts: &ReactCodegenOptions,
+    ext_imports: &ExternalImportTable,
 ) {
     let pad = "  ".repeat(indent_lvl);
     let mut i = 0;
@@ -8473,6 +9286,7 @@ fn write_jsx_children(
                         required_props,
                         comp_name,
                         opts,
+                        ext_imports,
                     );
                     out.push_str(&format!("{pad}  </>\n"));
                     out.push_str(&format!("{pad})}}\n"));
@@ -8494,6 +9308,7 @@ fn write_jsx_children(
                     required_props,
                     comp_name,
                     opts,
+                    ext_imports,
                 );
                 i += 1;
             }

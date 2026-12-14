@@ -775,7 +775,7 @@ async fn exp6_live_session_store_and_http_routes_end_to_end() {
 
     let store = dotwork_server::sessions::SessionStore::new(
         dotwork_server::designer::LlmDesignerProvider::from_env(),
-        dotwork_server::vision::AutoVisionProvider::from_env(),
+        dotwork_server::vision::AutoVisionProvider::disabled(),
         false,
     );
     let opened = store
@@ -1021,7 +1021,7 @@ async fn exp7_brushwork_and_html_ai_proposal_and_historical_comment_flows() {
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let app = standalone_session_router(store.clone());

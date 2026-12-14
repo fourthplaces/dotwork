@@ -7,23 +7,26 @@ import React, {
   useReducer,
   useRef,
 } from 'react';
-import { createMachine, type Stamped } from '@fourthplaces/machine';
 import { MachineProvider } from '@fourthplaces/machine/react';
 import {
   loadCodeModule,
   loadCustomEnginePlugin,
-  registerPortableGpuWebGL2RunnerFactory,
   restoreEngineSnapshot,
 } from '@dotwork/code-runtime';
+import { ensurePortableGpuWebGL2Registered } from './studio/portableGpuRegistration.ts';
 import {
-  PortableGpuWebGL2Runner,
-  type PortableGpuInstanceAttr,
-  type PortableGpuPassSpec,
-} from '@dotwork/render-host/gpu';
+  createStudioMachine,
+  type PcScrubQueue,
+  type StudioMachine,
+} from './studio/createStudioMachine.ts';
+import type {
+  DotworkStudioHandle,
+  DotworkStudioProps,
+  StudioSelectionContext,
+} from './studio/studioTypes.ts';
 import {
   ShortcutsModal,
 } from '@dotwork/ui';
-import { formatAgentStepBadge } from './session/agentUi.ts';
 import { useHistoryReel } from './session/useHistoryReel.ts';
 import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import {
@@ -63,13 +66,8 @@ import {
   createSkinStageHost,
   skinEnginePlugin,
 } from '@dotwork/render-host';
-import { initialState, type DotworkState } from './app/state.ts';
 import type { DotworkEvent } from './app/events.ts';
-import {
-  findStyleSchemaForControl,
-  registerEnginePluginMeta,
-} from './app/inspector.ts';
-import { rootReducer } from './app/reducer.ts';
+import { registerEnginePluginMeta } from './app/inspector.ts';
 import {
   buildEscapeContext,
   createInitialEditSessionState,
@@ -80,9 +78,7 @@ import {
 import {
   selectActiveBranch,
   selectActiveProject,
-  selectActiveVariantCombo,
 } from './app/selectors.ts';
-import type { RightPanelTab } from './domains/workspace/state.ts';
 import {
   INITIAL_STUDIO_SHELL,
   studioShellReducer,
@@ -100,218 +96,31 @@ import {
 } from './session/focusAndPatch.ts';
 import { attachStudioSessionWs } from './session/wsSessionSync.ts';
 import { createPcActions } from './session/pcActions.ts';
-import { catalogEngine, type CatalogEngineDeps } from './domains/catalog/engine.ts';
-import { stageEngine, type StageEngineDeps } from './domains/stage/engine.ts';
-import {
-  buildStageSessionSyncEvent,
-  stageSessionSyncEngine,
-  type StageSessionSyncDeps,
-} from './domains/stage/pcSyncEngine.ts';
-import { storeEngine, type StoreEngineDeps } from './domains/store/engine.ts';
-import { designerEngine, type DesignerEngineDeps } from './domains/designer/engine.ts';
-import { logEngine, type LogEngineDeps } from './domains/log/engine.ts';
-import { roomEngine, type RoomEngineDeps } from './domains/notes/roomEngine.ts';
-import { pipelineEngine, type PipelineEngineDeps } from './domains/pipeline/engine.ts';
-import { sessionEngine, type SessionEngineDeps } from './domains/session/engine.ts';
-import { channelEngine, type ChannelEngineDeps } from './domains/session/channelEngine.ts';
+import { buildStageSessionSyncEvent } from './domains/stage/pcSyncEngine.ts';
 import { App } from './containers/App.tsx';
 import { SessionOverlays } from './containers/SessionOverlays.tsx';
 import { DotworkSessionClient } from './session/client.ts';
-import {
-  buildBrushworkTransformParams,
-  createHoldTransformCommitter,
-} from './session/brushworkTransform.ts';
-import { hostBridgeEngine, type HostBridgeEngineDeps } from './session/hostBridgeEngine.ts';
-import {
-  resolveComponentInsertPlan,
-  resolveHistoryElementTarget,
-  resolvePcNodeByRuntimeId,
-  resolveScopedInspectVirtId,
-} from './session/pcLayerTree.ts';
-import {
-  buildInsertComponentOp,
-  buildPcControlMutations,
-  buildPcResetMutations,
-  findComponentForSelection,
-} from './session/pcInspector.ts';
+import { createHoldTransformCommitter } from './session/brushworkTransform.ts';
+import { resolveHistoryElementTarget } from './session/pcLayerTree.ts';
 import type {
   ExportDotworkResult,
-  ParticipantPresence,
-  PcLayerNode,
   PcMutationOp,
-  StudioExportProgress,
   StudioRecentEdit,
   StudioSessionSnapshot,
-  StudioTrigger,
 } from './session/types.ts';
-import { FALLBACK_BOOK } from './domains/catalog/loader.ts';
 
 export {
   createBrushworkProject,
   createHtmlProject,
   createRenderProject,
   createTargetProject,
+  type DotworkStudioHandle,
+  type DotworkStudioProps,
   type StudioProject,
+  type StudioSelectionContext,
 };
 
-function computePortableInstanceAttributes(
-  layout: readonly { name: string; format: PortableGpuInstanceAttr['format'] }[],
-): PortableGpuInstanceAttr[] {
-  const meta: Record<PortableGpuInstanceAttr['format'], { size: number; align: number }> = {
-    f32: { size: 4, align: 4 },
-    f32x2: { size: 8, align: 4 },
-    f32x3: { size: 12, align: 4 },
-    f32x4: { size: 16, align: 4 },
-    unorm8x4: { size: 4, align: 4 },
-    u32: { size: 4, align: 4 },
-  };
-  let offset = 0;
-  return layout.map((field, location) => {
-    const info = meta[field.format] ?? { size: 4, align: 4 };
-    offset = Math.ceil(offset / info.align) * info.align;
-    const attr: PortableGpuInstanceAttr = {
-      name: field.name,
-      location,
-      format: field.format,
-      offsetBytes: offset,
-    };
-    offset += info.size;
-    return attr;
-  });
-}
-
-// Register the shared WebGL2 `portable-gpu` runner once so any `defineGpuEngine()` custom engine
-// loaded from `/engines-esm/` executes its compiled WGSL->GLSL ES 300 passes directly on WebGL2.
-registerPortableGpuWebGL2RunnerFactory((gl, passes, layout, strideBytes) => {
-  const instanceAttributes = computePortableInstanceAttributes(layout);
-  const specs: PortableGpuPassSpec[] = passes.map((p) => {
-    const scaleMatch = p.size ? /\*\s*([0-9.]+)/.exec(p.size) : null;
-    const scale = scaleMatch ? Number(scaleMatch[1]) || 1 : 1;
-    return {
-      id: p.id,
-      glslEs300Vs: p.compiled?.glslEs300Vs ?? '',
-      glslEs300Fs: p.compiled?.glslEs300Fs ?? '',
-      glslVertexUboBlocks: p.compiled?.glslVertexUboBlocks ?? [],
-      glslFragmentUboBlocks: p.compiled?.glslFragmentUboBlocks ?? [],
-      glslUsesFirstInstanceUniform: p.compiled?.glslUsesFirstInstanceUniform,
-      blend: p.blend,
-      loadOp: p.loadOp,
-      isFinalPresent: p.isFinalPresent,
-      feedback: Boolean(p.feedback),
-      scale,
-      drawMode: p.drawMode,
-      instanceStrideBytes: p.isFinalPresent ? undefined : strideBytes,
-      instanceAttributes: p.isFinalPresent ? undefined : instanceAttributes,
-    };
-  });
-  const runner = new PortableGpuWebGL2Runner(gl, specs);
-  return {
-    draw: (w, h, input) => runner.draw(w, h, input),
-    clearOffscreen: () => runner.clearOffscreen(),
-    dispose: () => runner.dispose(),
-  };
-});
-
-type EmbeddedEngineDeps = CatalogEngineDeps &
-  StageEngineDeps &
-  StageSessionSyncDeps &
-  StoreEngineDeps &
-  DesignerEngineDeps &
-  LogEngineDeps &
-  RoomEngineDeps &
-  PipelineEngineDeps &
-  SessionEngineDeps &
-  ChannelEngineDeps &
-  HostBridgeEngineDeps;
-
-export interface DotworkStudioHandle {
-  /** Captures a PNG data URL from the live WebGL2/WebGPU canvas for `.dotproj` thumbnails. */
-  capturePreviewPng(): string | null;
-  /** Exports the current design as a `.dotwork` bundle via the session endpoint or live host. */
-  exportDotwork(): Promise<ExportDotworkResult | null>;
-  /** Executes a registered Studio command by ID (e.g. from native OS menus or command palettes). */
-  executeCommand(commandId: string): boolean;
-  /** Lists all registered Studio commands with active-context flags & formatted shortcuts. */
-  listCommands(): CommandListEntry[];
-  /** Engages or clears Follow Mode on a collaborator matching `principalId` (or session `id`). */
-  followPrincipal(principalId: string | null): void;
-}
-
-export interface DotworkStudioProps {
-  /** The project to load inside the real Dotwork Studio canvas. */
-  project: StudioProject;
-  /** Optional custom Brushwork book loader (defaults to built-in Twin Orbs starter). */
-  bookLoader?: (project: StudioProject) => Promise<BookDocument>;
-  /** Optional persisted render-board snapshot to hydrate tuned dials/roles/scenes. */
-  initialSnapshot?: PersistedBoardSnapshot | null;
-  /** Optional active session ID on `dotwork-server`. */
-  sessionId?: string;
-  /** Optional host-provided per-session HTTP endpoint on `dotwork-server`. */
-  endpoint?: string;
-  /** Optional capabilities endpoint; defaults to `<parent-of-endpoint>/capabilities`. */
-  capabilitiesEndpoint?: string;
-  /** `'full'` (left + right panels open), `'slim'` (left panel collapsed for side-by-side embeds), or `'canvas'` (both sidebars collapsed for compact tiles). */
-  layout?: 'full' | 'slim' | 'canvas';
-  /** Host -> Studio active trigger/scene sync. */
-  activeTrigger?: string | null;
-  /** Studio -> Host callback when the user switches scenes/triggers inside the Studio. */
-  onSelectTrigger?: (triggerId: string) => void;
-  /** Studio -> Host callback exposing the active design's scenes & cues. */
-  onTriggersChange?: (triggers: StudioTrigger[]) => void;
-  /** Called when clicking the Home button in the Left Entities panel. */
-  onBackHome?: () => void;
-  /** Called when the user modifies dials, roles, layers, or canvases in this project. */
-  onDirty?: () => void;
-  /** Called when the user exports a `.dotwork` bundle. */
-  onExportDotwork?: (result: ExportDotworkResult) => void | Promise<void>;
-  /** Called with live non-blocking export progress updates (`preparing` -> `capturing` -> `encoding` -> `done` | `error`). */
-  onExportProgress?: (progress: StudioExportProgress) => void;
-  /** Called when collaborator or AI agent presence changes on this session. */
-  onPresenceChange?: (participants: ParticipantPresence[]) => void;
-  /** Called when a `.dotwork` file is dropped directly onto the Studio canvas. */
-  onImportDotworkFile?: (file: File) => void | Promise<void>;
-  /** Called when Chat re-renders from sources or History Undo/Redo restores the project state. */
-  onSessionMutated?: (
-    snapshot: StudioSessionSnapshot,
-    reason: 'resynthesized' | 'restored' | 'turn',
-  ) => void;
-  /** Optional custom fetch implementation. */
-  fetchImpl?: typeof globalThis.fetch;
-  /** Optional additional target engine plugins (e.g. custom WebGL/Canvas/Game engines). */
-  enginePlugins?: RenderEnginePlugin[];
-  /** Optional list of target rendering engines to show in the left sidebar Engine dropdown. */
-  engines?: Array<{ id: string; label: string }>;
-  /** Currently active target engine ID for the left sidebar Engine dropdown. */
-  activeEngineId?: string | null;
-  /** Called when the user switches rendering engines from the left sidebar Engine dropdown. */
-  onSelectEngine?: (engineId: string) => void;
-  /** Optional initial right sidebar tab (`'design' | 'properties' | 'chat'`), preserved across studio reloads. */
-  initialRightTab?: RightPanelTab;
-  /** Called whenever the user switches the right sidebar tab (`'design' | 'properties' | 'chat'`). */
-  onRightTabChange?: (tab: RightPanelTab) => void;
-  /**
-   * Explicit opt-in for live Paperclip self-host CSS HMR (e.g. when the host verifies the open
-   * workspace is Dotwork Studio's own `libs/ui/src/studio-ui.dotproj`). Defaults to `false`.
-   */
-  enableSelfHostHmr?: boolean;
-  /** Stable per-window identity (`?window=<id>` or tab-minted on load) isolating multi-window steering. */
-  windowId?: string | null;
-  /** True when `windowId` came from an explicit `?window=<id>` host/agent binding. */
-  windowBound?: boolean;
-  /** Hide the built-in Chat tab, for hosts whose own agent drives the session over MCP. */
-  hideChat?: boolean;
-  /** Called when the person selects (or clears) something on the canvas, so a host can show it
-   *  to its agent. `data` is `null` when the selection is cleared. */
-  onSelectionContext?: (context: StudioSelectionContext) => void;
-  /** Called when internal Follow Mode starts, switches target, or breaks free (`null`). */
-  onFollowChange?: (targetPrincipalId: string | null) => void;
-}
-
-/** What the person has selected on the canvas, as a host shows it to its agent. */
-export interface StudioSelectionContext {
-  label: string;
-  data: { sessionId: string | null; entityId: string; name: string; parentId: string | null } | null;
-}
+ensurePortableGpuWebGL2Registered();
 
 /**
  * The portable Dotwork Studio experience (`Stage` + Paperclip `ToolsLayer` +
@@ -431,20 +240,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
     }, []);
 
-    const pcScrubQueueRef = useRef<{
-      inFlight: boolean;
-      timer: ReturnType<typeof setTimeout> | null;
-      flush: (() => void) | null;
-      pending: Map<
-        string,
-        {
-          targetId: string | null;
-          controlId: string;
-          value: import('@dotwork/stage-protocol').InspectorControlValue;
-          seq?: number;
-        }
-      >;
-    }>({ inFlight: false, timer: null, flush: null, pending: new Map() });
+    const pcScrubQueueRef = useRef<PcScrubQueue>({
+      inFlight: false,
+      timer: null,
+      flush: null,
+      pending: new Map(),
+    });
     const holdTransformCommitterRef = useRef<ReturnType<typeof createHoldTransformCommitter> | null>(
       null,
     );
@@ -653,7 +454,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const previewProviderRef = useRef(previewProvider);
     previewProviderRef.current = previewProvider;
-    const machineRef = useRef<ReturnType<typeof createMachine<DotworkState, DotworkEvent>> | null>(null);
+    const machineRef = useRef<StudioMachine | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const surfaceRef = useRef<HTMLElement | null>(null);
     const boardElsRef = useRef(new Map<string, HTMLCanvasElement>());
@@ -737,6 +538,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               send: (params) => sessionClient.transformBrushworkEntity(params),
               onCommitted: async (commit, snap) => {
                 syncSnapshotRef.current?.(snap);
+                notifySessionMutated(snap, 'turn');
                 await reloadRoutedBookRef.current();
                 machineRef.current?.dispatch({
                   type: 'stage/holdTransformSettled',
@@ -746,6 +548,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               },
               onFailed: (commit, err) => {
                 // Drop the preview so the canvas visibly reverts to the canonical placement.
+                const targetId =
+                  'holdId' in commit.params && commit.params.holdId
+                    ? commit.params.holdId
+                    : 'backplateId' in commit.params
+                      ? commit.params.backplateId
+                      : null;
+                if (targetId) {
+                  hostRef.current?.authoring?.clearPreviewControl?.(undefined, targetId);
+                }
                 machineRef.current?.dispatch({
                   type: 'stage/holdTransformSettled',
                   key: commit.key,
@@ -754,7 +565,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 machineRef.current?.dispatch({
                   type: 'store/noticeShown',
                   kind: 'error',
-                  text: `Could not save ${commit.params.holdId} placement: ${
+                  text: `Could not save ${targetId ?? 'entity'} placement: ${
                     err instanceof Error ? err.message : String(err)
                   }`,
                 });
@@ -764,688 +575,57 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [sessionClient],
     );
     holdTransformCommitterRef.current = holdTransformCommitter;
-    const createdMachinesRef = useRef<
-      Set<ReturnType<typeof createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>>>
-    >(new Set());
-    const disposedMachineRef = useRef<ReturnType<
-      typeof createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>
-    > | null>(null);
+    const createdMachinesRef = useRef<Set<StudioMachine>>(new Set());
+    const disposedMachineRef = useRef<StudioMachine | null>(null);
 
     const machine = useMemo(() => {
       // NOTE: Do NOT dispose previous machines inside `useMemo`! In React StrictMode,
       // `useMemo` double-invokes and keeps the FIRST return value while discarding the second.
       // Instead, register every created machine and dispose non-committed throwaways inside
       // `useEffect` below once React commits the active `machine`.
-      hostWaitersRef.current.clear();
-      const kept: Stamped<DotworkEvent>[] = [];
-
-      const seedState: DotworkState = {
-        ...initialState,
-        workspace: {
-          ...initialState.workspace,
-          screen: 'workspace',
-          openProjectId: project.id,
-          projects: [project],
-          leftPanelOpen: layout === 'full',
-          rightPanelOpen: layout !== 'canvas',
-        },
-        stage: {
-          ...initialState.stage,
-          renderBoardsByProject: initialSnapshot
-            ? { [project.id]: initialSnapshot }
-            : {},
-        },
-        session: {
-          ...initialState.session,
-          activePcPath: project.pcPath ?? null,
-        },
-      };
-
-      const createdMachine = createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>({
-        reducer: rootReducer,
-        engines: [
-          catalogEngine,
-          stageEngine,
-          stageSessionSyncEngine,
-          storeEngine,
-          designerEngine,
-          pipelineEngine,
-          logEngine,
-          roomEngine,
-          sessionEngine,
-          channelEngine,
-          hostBridgeEngine,
-        ],
-        initialState: seedState,
-        deps: {
-          sessionClient,
-          windowId,
-          windowBound,
-          onChannelClientChanged: (client) => {
-            channelClientRef.current = client;
-          },
-          onPresenceChange: (peers) => {
-            onPresenceChangeRef.current?.(peers);
-          },
-          onRoomEntryUpdated: (message) => {
-            const pid = projectRef.current?.id ?? '';
-            if (pid) {
-              machineDispatchRef.current?.({
-                type: 'notes/roomEntryUpdated',
-                projectId: pid,
-                message,
-              });
-            }
-          },
-          onSnapshotRefreshRequested: () => {
-            if (!sessionClient) return;
-            void sessionClient
-              .getSnapshot()
-              .then((snap) => syncSnapshotRef.current?.(snap))
-              .catch(() => {});
-          },
-          getProjectId: () => projectRef.current.id,
-          getSessionId: () => sessionIdRef.current,
-          getFallbackPcPath: () => projectRef.current.pcPath ?? null,
-          enableSelfHostHmr,
-          buildFocusContext: (state, opts) =>
-            buildStudioFocus(state, recentEditsRef.current, {
-              activePcPath: state.session.activePcPath ?? projectRef.current.pcPath ?? null,
-              cursor: localCursorRef.current,
-              includeLiveUi: opts?.includeLiveUi ?? false,
-            }),
-          capturePresencePng: (state) => {
-            const activeId = state.stage.activeCanvasId;
-            const candidate =
-              (activeId ? boardElsRef.current.get(activeId) : null) ??
-              boardElsRef.current.values().next().value ??
-              canvasRef.current;
-            if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
-            return captureCanvasPngAsync(candidate);
-          },
-          registerPresenceSync: (fn) => {
-            schedulePresenceSyncRef.current = fn;
-          },
-          onFollowSwitchPcPage: (path, targetNodeId) => {
-            handleSelectPcPageRef.current?.(path, targetNodeId, undefined, { preserveFollow: true });
-          },
-          onSelectionContext: (ctx) => onSelectionContextRef.current?.(ctx),
-          onRightTabChange: (tab) => onRightTabChangeRef.current?.(tab),
-          onDirty: () => onDirtyRef.current?.(),
-          onTriggersChange: (triggers) => onTriggersChangeRef.current?.(triggers),
-          onSelectTrigger: (triggerId) => onSelectTriggerRef.current?.(triggerId),
-          recordRecentEdit,
-          loadBook: async (proj) => {
-            let book: BookDocument | null = null;
-            if (bookLoader) {
-              book = await bookLoader(proj);
-            } else {
-              const pcPath =
-                proj.pcPath ??
-                machineRef.current?.getState().session.activePcPath ??
-                null;
-              if (sessionClient && pcPath && proj.engine === 'particle') {
-                try {
-                  const compiled = await sessionClient.compilePcFile(pcPath);
-                  const payload = compiled?.payload as BookDocument | null | undefined;
-                  if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
-                    book = payload;
-                    if (Array.isArray(compiled?.diagnostics)) {
-                      machineRef.current?.dispatch({
-                        type: 'stage/pcDiagnosticsSynced',
-                        diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                      });
-                    }
-                  }
-                } catch {
-                  /* fall through to legacy assets/book.json */
-                }
-              }
-              if (!book && endpoint) {
-                try {
-                  const doFetch = fetchImpl ?? globalThis.fetch;
-                  const cleanEndpoint = endpoint.replace(/\/$/, '');
-                  const res = await doFetch(`${cleanEndpoint}/assets/book.json`);
-                  if (res.ok) {
-                    book = (await res.json()) as BookDocument;
-                  }
-                } catch {
-                  /* fall back to built-in book when session has no embedded book.json */
-                }
-              }
-            }
-            const resolved = book ?? structuredClone(FALLBACK_BOOK);
-            return {
-              book: resolved,
-              sceneIndex: proj.sceneIndex ?? 0,
-              suggestedLook: proj.defaultLook ?? 'brushed',
-            };
-          },
-          getStageHost: () => hostRef.current,
-          onStageHostReady: (cb) => {
-            hostWaitersRef.current.add(cb);
-            return () => hostWaitersRef.current.delete(cb);
-          },
-          getDpr: () => (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1),
-          log: { kept, limit: 500 },
-          ids: () => crypto.randomUUID(),
-          // Disable hardcoded web /api/studio-state and /api/playbook in embedded mode
-          enabled: false,
-          // Inject session-backed CoreML / Qwen Vision cutout & capabilities
-          checkCapabilities: async () => {
-            if (!sessionClient) return { coreMLAvailable: false };
-            const caps = await sessionClient.getCapabilities();
-            return { coreMLAvailable: Boolean(caps?.vision?.ready) };
-          },
-          runCutout: async (dataUrl) => {
-            if (!sessionClient) return { ok: false, error: 'No session Vision backend connected.' };
-            const t0 = performance.now();
-            const res = await sessionClient.runVision(dataUrl, 'cutout', 'source');
-            return {
-              ok: true,
-              maskDataUrl: res.maskDataUrl,
-              cutoutDataUrl: res.cutoutDataUrl,
-              ms: performance.now() - t0,
-            };
-          },
-          onExportBundle: async (bundleJson, filename) => {
-            if (sessionClient) {
-              try {
-                const exported = await sessionClient.exportDotwork();
-                await onExportRef.current?.(exported);
-                return;
-              } catch {
-                /* fall through to direct bundleJson export */
-              }
-            }
-            const bytes = new TextEncoder().encode(bundleJson);
-            await onExportRef.current?.({ filename, skinHash: '', bytes });
-          },
-          sessionUndo: async () => {
-            if (!sessionClient) return;
-            const res = await sessionClient.undo();
-            syncSnapshotRef.current?.(res.snapshot);
-            void reloadRoutedBookRef.current();
-            if (res.restored) {
-              notifySessionMutated(res.snapshot, 'restored');
-            }
-          },
-          sessionRedo: async () => {
-            if (!sessionClient) return;
-            const res = await sessionClient.redo();
-            syncSnapshotRef.current?.(res.snapshot);
-            void reloadRoutedBookRef.current();
-            if (res.restored) {
-              notifySessionMutated(res.snapshot, 'restored');
-            }
-          },
-          sessionRestoreHistory: async (cursor) => {
-            if (!sessionClient) return;
-            const res = await sessionClient.restoreHistory({ cursor });
-            syncSnapshotRef.current?.(res.snapshot);
-            void reloadRoutedBookRef.current();
-            if (res.restored) {
-              notifySessionMutated(res.snapshot, 'restored');
-            }
-          },
-          onPcControlChange: async (targetId, controlId, value, coalesceKey, seq) => {
-            if (!sessionClient) return;
-            const executePcControlChange = async (
-              tId: string | null,
-              cId: string,
-              val: import('@dotwork/stage-protocol').InspectorControlValue,
-              commitSeq?: number,
-            ) => {
-              const st = machineRef.current?.getState();
-              const iface = st?.stage.pcInterface ?? null;
-              const inspected = st?.stage.pcInspectedNode ?? null;
-              const activeNode = inspected;
-              const parentPcPath =
-                st?.session.pcTree?.entry ??
-                iface?.entry ??
-                projectRef.current.pcPath ??
-                'brushwork.pc';
-              const scopeStack = st?.selection.scopeStack ?? [];
-              const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
-              const isPropDefControl =
-                cId.startsWith('pc.prop:') ||
-                cId.startsWith('pc.optprop:') ||
-                cId.startsWith('pc.unionprop:');
-              const activeStyleSchema = findStyleSchemaForControl(
-                cId,
-                activeScope?.targetId ?? iface?.target,
-              );
-              const isEngineStyleControl = Boolean(activeStyleSchema);
-              const editingChildProp = Boolean(activeScope && isPropDefControl);
-              if ((editingChildProp || isEngineStyleControl) && activeScope?.readOnly) {
-                console.warn(
-                  `[dotwork] Blocked mutation on read-only external mount "${activeScope.sourceFile}".`,
-                );
-                return;
-              }
-              const targetPcPath =
-                (editingChildProp || isEngineStyleControl) && activeScope?.sourceFile
-                  ? activeScope.sourceFile
-                  : parentPcPath;
-              const variantCombo = st ? selectActiveVariantCombo(st) : [];
-              const match = findComponentForSelection(iface, activeNode, tId);
-              const ops = buildPcControlMutations(cId, val, {
-                elementId: inspected?.sourceId ?? tId,
-                componentName:
-                  editingChildProp && activeScope
-                    ? activeScope.label
-                    : (match?.component.name ?? tId),
-                iface,
-                node: activeNode,
-                variantCombo,
-                styleSchema: activeStyleSchema,
-              });
-              const overrideKey = `${tId ?? ''}|${cId}`;
-              if (ops.length === 0) {
-                if (typeof commitSeq === 'number') {
-                  machineRef.current?.dispatch({
-                    type: 'stage/liveControlCommitted',
-                    key: overrideKey,
-                    seq: commitSeq,
-                  });
-                }
-                return;
-              }
-              const snap = await sessionClient.mutatePc(targetPcPath, ops);
-              syncSnapshotRef.current?.(snap);
-              const inspectVirtId =
-                inspected?.virtId ??
-                resolveScopedInspectVirtId(
-                  st?.session.pcTree,
-                  tId,
-                  st?.stage.sceneIndex,
-                  st?.selection.selectedRef?.mountPath,
-                );
-              const activeVariants = st ? selectActiveVariantCombo(st) : [];
-              const [refreshedIface, refreshedInspected] = await Promise.all([
-                sessionClient.getPcInterface(parentPcPath),
-                inspectVirtId
-                  ? sessionClient
-                      .inspectPcNode({
-                        entry: parentPcPath,
-                        virtId: inspectVirtId,
-                        activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
-                      })
-                      .catch(() => null)
-                  : Promise.resolve(null),
-              ]);
-              if (refreshedIface) {
-                machineRef.current?.dispatch({
-                  type: 'stage/pcInterfaceSynced',
-                  pcInterface: refreshedIface,
-                });
-              }
-              if (refreshedInspected) {
-                machineRef.current?.dispatch({
-                  type: 'stage/pcInspectedSynced',
-                  pcInspectedNode: refreshedInspected,
-                });
-              }
-              if (typeof commitSeq === 'number') {
-                const latestSeq =
-                  machineRef.current?.getState().stage.liveControlOverrides[overrideKey]?.seq;
-                if (latestSeq === commitSeq) {
-                  hostRef.current?.authoring?.clearPreviewControl?.(cId, tId);
-                }
-                machineRef.current?.dispatch({
-                  type: 'stage/liveControlCommitted',
-                  key: overrideKey,
-                  seq: commitSeq,
-                });
-              }
-            };
-
-            // Two-lane persistence: live preview runs synchronously at 0ms in stageEngine, while
-            // AST writes are trailing-debounced during active drags (140ms) and single-flight
-            // coalesced so pointer release always commits cleanly with zero slider jumps.
-            const queue = pcScrubQueueRef.current;
-            const pendingKey = `${targetId ?? ''}::${controlId}`;
-            const drainQueue = async () => {
-              if (queue.inFlight) return;
-              queue.inFlight = true;
-              try {
-                while (queue.pending.size > 0) {
-                  const batch = Array.from(queue.pending.values());
-                  queue.pending.clear();
-                  for (const next of batch) {
-                    try {
-                      await executePcControlChange(next.targetId, next.controlId, next.value, next.seq);
-                    } catch {
-                      // Isolate single control write failures so remaining queued controls still flush
-                    }
-                  }
-                }
-              } finally {
-                queue.inFlight = false;
-              }
-            };
-            queue.flush = () => {
-              if (queue.pending.size > 0 && !queue.inFlight) {
-                void drainQueue();
-              }
-            };
-
-            if (coalesceKey && draggingControlsRef.current.has(controlId)) {
-              const activeEdit = editSessionRef.current.active;
-              const docGen = machineRef.current?.getState()?.session.pcTree?.revision ?? 0;
-              if (activeEdit) {
-                const prevRes = transitionEditSessionCore(editSessionRef.current, {
-                  type: 'preview',
-                  editId: activeEdit.editId,
-                  docGeneration: docGen,
-                  values: { [controlId]: value },
-                });
-                editSessionRef.current = prevRes.state;
-              }
-              queue.pending.set(pendingKey, { targetId, controlId, value, seq });
-              // T4 60fps fast-lane: when the live surface already handles ephemeral CSS-var
-              // previewing synchronously (`previewControl`), defer AST commits completely until
-              // `pointerup` (`handleControlDragStateChange(controlId, false)`) for zero mid-drag
-              // AST round-trips and a single atomic undoable commit on release!
-              const liveTarget = machineRef.current?.getState()?.stage.pcInterface?.target;
-              const hasLiveCssScrub =
-                Boolean(hostRef.current?.authoring?.previewControl) &&
-                (Boolean(findStyleSchemaForControl(controlId, liveTarget)) ||
-                  controlId.startsWith('pc.arg:') ||
-                  controlId.startsWith('pc.prop:'));
-              if (hasLiveCssScrub) {
-                if (queue.timer) {
-                  clearTimeout(queue.timer);
-                  queue.timer = null;
-                }
-                return;
-              }
-              if (queue.timer) clearTimeout(queue.timer);
-              queue.timer = setTimeout(() => {
-                queue.timer = null;
-                void drainQueue();
-              }, 140);
-              return;
-            }
-            if (queue.timer) {
-              clearTimeout(queue.timer);
-              queue.timer = null;
-            }
-            queue.pending.set(pendingKey, { targetId, controlId, value, seq });
-            await drainQueue();
-          },
-          onPcControlReset: async (targetId, controlId) => {
-            if (!sessionClient) return;
-            const st = machineRef.current?.getState();
-            const iface = st?.stage.pcInterface ?? null;
-            const inspected = st?.stage.pcInspectedNode ?? null;
-            const activeNode = inspected;
-            const parentPcPath =
-              st?.session.pcTree?.entry ??
-              iface?.entry ??
-              projectRef.current.pcPath ??
-              'brushwork.pc';
-            const scopeStack = st?.selection.scopeStack ?? [];
-            const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
-            // Resetting an "Overridden at call site" prop while drilled in clears the outer mount's call-site arg!
-            const effectiveControlId =
-              activeScope && controlId.startsWith('pc.prop:')
-                ? `pc.arg:${controlId.slice('pc.prop:'.length)}`
-                : controlId;
-            const outerMountNode = activeScope?.instanceVirtId
-              ? resolvePcNodeByRuntimeId(st?.session.pcTree, activeScope.instanceVirtId)
-              : null;
-            const variantCombo = st ? selectActiveVariantCombo(st) : [];
-            const activeStyleSchema = findStyleSchemaForControl(
-              effectiveControlId,
-              activeScope?.targetId ?? iface?.target,
-            );
-            const isEngineStyleControl = Boolean(activeStyleSchema);
-            const ops = buildPcResetMutations(effectiveControlId, {
-              elementId: isEngineStyleControl
-                ? (inspected?.sourceId ?? targetId)
-                : (outerMountNode?.sourceId ?? inspected?.sourceId ?? targetId),
-              node: activeNode,
-              iface,
-              variantCombo,
-              styleSchema: activeStyleSchema,
-              targetId: activeScope?.targetId ?? iface?.target,
-            });
-            if (ops.length === 0) return;
-            const targetPcPath =
-              isEngineStyleControl && activeScope?.sourceFile
-                ? activeScope.sourceFile
-                : parentPcPath;
-            const snap = await sessionClient.mutatePc(targetPcPath, ops);
-            syncSnapshotRef.current?.(snap);
-            const refreshed = await sessionClient.getPcInterface(parentPcPath);
-            if (refreshed) {
-              machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
-            }
-          },
-          onPcComponentInsert: async (componentName) => {
-            if (!sessionClient) return;
-            const st = machineRef.current?.getState();
-            const iface = st?.stage.pcInterface ?? null;
-            const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
-            const comps = iface?.components ?? [];
-            const rootComp =
-              comps.find((c) => c.file === pcPath && c.isDocumentRoot) ??
-              comps.find((c) => c.file === pcPath && c.isPublic) ??
-              comps.find((c) => c.file === pcPath) ??
-              comps[0];
-            const parentId = rootComp?.rootSourceId;
-            if (!parentId) return;
-            const plan = resolveComponentInsertPlan(componentName, iface, pcPath);
-            const ops: PcMutationOp[] = [];
-            if (plan.ensureImport) ops.push(plan.ensureImport);
-            ops.push(
-              buildInsertComponentOp(parentId, plan.tag, {
-                namespace: plan.namespace,
-              }),
-            );
-            const snap = await sessionClient.mutatePc(pcPath, ops, 'designer', `Insert ${componentName}`);
-            syncSnapshotRef.current?.(snap);
-            const refreshed = await sessionClient.getPcInterface(pcPath);
-            if (refreshed) {
-              machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
-            }
-          },
-          onPcLayerMutate: (ops, label) => {
-            if (machineRef.current !== createdMachine) return;
-            handlePcLayerMutateRef.current?.(ops, label);
-          },
-          onHoldTransform: ({ key, entry, controlId, coalesceKey, gesturePhase }) => {
-            const committer = holdTransformCommitterRef.current;
-            if (!committer || machineRef.current !== createdMachine) return;
-            if (!entry) {
-              committer.cancel(key);
-              return;
-            }
-            const st = createdMachine.getState();
-            const route = st.stage.holdTransformRoute;
-            // Path and Book scene name are captured now, so later scene switches never retarget it.
-            const params = route
-              ? buildBrushworkTransformParams(route.path, st.stage.baseBook, entry)
-              : null;
-            if (!params) {
-              committer.cancel(key);
-              createdMachine.dispatch({ type: 'stage/holdTransformSettled', key, seq: entry.seq });
-              createdMachine.dispatch({
-                type: 'store/noticeShown',
-                kind: 'error',
-                text: `Could not save ${entry.entityId} placement: not found in the loaded Book.`,
-              });
-              return;
-            }
-            // Canvas gestures commit on `end`; inspector scrubs commit on slider release (flush).
-            const final = gesturePhase
-              ? gesturePhase === 'end'
-              : !(coalesceKey && draggingControlsRef.current.has(controlId));
-            committer.submit({ key, seq: entry.seq, params }, final);
-          },
-          onRoomCreateThread: async (req) => {
-            if (!sessionClient) return;
-            await sessionClient.createRoomThread(req);
-          },
-          onRoomPostMessage: async (req) => {
-            if (!sessionClient) return;
-            await sessionClient.postRoomMessage(req.threadId, req.text, req.messageId);
-          },
-          onRoomResolveThread: async (req) => {
-            if (!sessionClient) return;
-            await sessionClient.resolveRoomThread(
-              req.threadId,
-              req.resolved ? 'resolved' : 'open',
-            );
-          },
-          onRoomCancelThread: async (threadId) => {
-            if (channelClientRef.current) {
-              try {
-                await channelClientRef.current.requestCancel(threadId);
-                return;
-              } catch {
-                /* fall back to HTTP route if WS is reconnecting */
-              }
-            }
-            if (!sessionClient) return;
-            await sessionClient.cancelRoomThread(threadId);
-          },
-          onRoomRevertTx: async ({ txId, txGroupId }) => {
-            if (!sessionClient) return;
-            if (txGroupId && channelClientRef.current) {
-              try {
-                await channelClientRef.current.revertGroup(txGroupId);
-                const snap = await sessionClient.getSnapshot();
-                syncSnapshotRef.current?.(snap);
-                return;
-              } catch {
-                /* fall back to direct tx.revert */
-              }
-            }
-            const snap = await sessionClient.revertTx(txId);
-            syncSnapshotRef.current?.(snap);
-          },
-          onRoomTyping: async ({ threadId, typing }) => {
-            if (!channelClientRef.current) return;
-            await channelClientRef.current.typing(threadId || 'main', typing ? 3500 : 0);
-          },
-          onRoomAnswerPrompt: async (req) => {
-            if (!channelClientRef.current) return;
-            await channelClientRef.current.answerPrompt({ ...req, appendReply: true });
-          },
-          onRoomSelectGallery: async ({ entryId, galleryId, itemId }) => {
-            if (!channelClientRef.current) return;
-            await channelClientRef.current.selectGallery(entryId, galleryId, itemId);
-          },
-          onRoomReact: async ({ entryId, emoji }) => {
-            if (!channelClientRef.current) return;
-            await channelClientRef.current.react(entryId, emoji);
-          },
-          onRoomMarkRead: async ({ threadId, lastEntryId }) => {
-            if (!channelClientRef.current) return;
-            await channelClientRef.current.markRead(threadId, lastEntryId);
-          },
-          onThreadUploadFile: async ({ threadId, file }) => {
-            const ch = channelClientRef.current;
-            if (!ch) return;
-            const uploaded = await ch.uploadBlob(
-              file,
-              file.name || 'attachment',
-              file.type || 'application/octet-stream',
-            );
-            await ch.postThreadEntry({
-              threadId,
-              text: `Attached ${uploaded.blob.name}`,
-              attachments: [uploaded.blob],
-              blocks: [{ type: 'attachment', blob: uploaded.blob }],
-            });
-          },
-          onDoodleLiveStroke: (liveStroke) => {
-            channelClientRef.current?.publishVolatile({ liveStroke });
-          },
-          onDoodleStrokeCommit: async (req) => {
-            if (!channelClientRef.current) return;
-            await channelClientRef.current.doodleUpsertStroke(req);
-          },
-          onDoodleEraseStroke: async (strokeId) => {
-            if (!channelClientRef.current) return;
-            await channelClientRef.current.doodleEraseStroke(strokeId);
-          },
-          onDoodleClear: async (document) => {
-            if (!channelClientRef.current) return;
-            await channelClientRef.current.doodleClear(document);
-          },
-          // Inject session-backed Rust dotwork-server LLM Designer
-          supportsFrameCapture: () =>
-            Boolean(activeEngineId && engineRegistry.get(activeEngineId)?.capabilities?.supportsFrameCapture),
-          sessionStatus: async () => {
-            if (!sessionClient) {
-              return {
-                ready: false,
-                provider: null,
-                model: null,
-                fastModel: null,
-                availableModels: [],
-              };
-            }
-            const caps = await sessionClient.getCapabilities();
-            return {
-              ready: Boolean(caps?.designer?.ready),
-              provider: caps?.designer?.provider ?? null,
-              model: caps?.designer?.model ?? null,
-              fastModel: caps?.designer?.fastModel ?? null,
-              availableModels: caps?.designer?.availableModels ?? [],
-            };
-          },
-          sessionTurn: async (prompt, frames, threadId, runSettings) => {
-            if (!sessionClient) throw new Error('No session LLM backend connected.');
-            machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
-            const res = await sessionClient.designerTurn(
-              prompt,
-              frames,
-              threadId || runSettings
-                ? {
-                    ...(threadId ? { threadId } : {}),
-                    ...(runSettings ? { runSettings } : {}),
-                  }
-                : undefined,
-            );
-            machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
-            syncSnapshotRef.current?.(res.snapshot);
-            if (res.resynthesized) {
-              notifySessionMutated(res.snapshot, 'resynthesized');
-            } else {
-              notifySessionMutated(res.snapshot, 'turn');
-            }
-            return {
-              reply: res.reply,
-              provider: res.provider,
-              model: res.model,
-              patch: res.patch as {
-                setParams?: Record<string, unknown>;
-                setRoles?: Record<string, string>;
-                setScene?: string | null;
-                fireCue?: string | null;
-              },
-              quickReplies: res.quickReplies,
-              agentSteps: res.agentSteps?.map(formatAgentStepBadge),
-            };
-          },
-          sessionSteer: async (text, threadId) => {
-            if (!sessionClient) return { steeredActiveTurn: false };
-            const res = await sessionClient.steerDesignerTurn(text, threadId);
-            return { steeredActiveTurn: res.steeredActiveTurn };
-          },
-          sessionCancel: async () => {
-            if (!sessionClient) return;
-            await sessionClient.cancelDesignerTurn();
-            machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
-          },
-          sessionCancelWorker: async (runId, workerId) => {
-            if (!sessionClient) return;
-            await sessionClient.cancelShotgun(runId, workerId);
-          },
+      const createdMachine = createStudioMachine({
+        project,
+        layout,
+        initialSnapshot,
+        sessionClient,
+        endpoint,
+        fetchImpl,
+        bookLoader,
+        windowId,
+        windowBound,
+        enableSelfHostHmr,
+        activeEngineId,
+        engineRegistry,
+        recordRecentEdit,
+        notifySessionMutated,
+        refs: {
+          machineRef,
+          projectRef,
+          sessionIdRef,
+          channelClientRef,
+          machineDispatchRef,
+          syncSnapshotRef,
+          reloadRoutedBookRef,
+          recentEditsRef,
+          localCursorRef,
+          boardElsRef,
+          canvasRef,
+          hostRef,
+          hostWaitersRef,
+          schedulePresenceSyncRef,
+          handleSelectPcPageRef,
+          handlePcLayerMutateRef,
+          pcScrubQueueRef,
+          draggingControlsRef,
+          editSessionRef,
+          holdTransformCommitterRef,
+          onPresenceChangeRef,
+          onSelectionContextRef,
+          onRightTabChangeRef,
+          onDirtyRef,
+          onTriggersChangeRef,
+          onSelectTriggerRef,
+          onExportRef,
         },
       });
       createdMachinesRef.current.add(createdMachine);
@@ -1841,6 +1021,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           }
         },
         async exportDotwork(): Promise<ExportDotworkResult | null> {
+          await holdTransformCommitterRef.current?.whenIdle();
           if (sessionClient) {
             return sessionClient.exportDotwork();
           }

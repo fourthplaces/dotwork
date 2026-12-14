@@ -1,0 +1,23 @@
+[package]
+name = "dotwork-brushwork-wasm"
+description = "Dedicated WASM bindings over dotwork-runtime's BrushworkEngine (`pkg-brushwork`, kept strictly separate from lean `pkg-player`)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dotwork-runtime = { workspace = true, default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "=0.2.130"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["--merge-similar-functions", "-Oz", "--converge", "--dce", "--vacuum", "--low-memory-unused", "--reorder-functions-by-name", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--strip-debug"]

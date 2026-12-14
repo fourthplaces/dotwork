@@ -29,11 +29,27 @@ const BOOK_LOOK_NUMERIC_KEYS = [
   'bristles',
   'dry',
   'grain',
+  'vary',
   'vivid',
   'strength',
   'longest',
   'bend',
+  'painterly',
+  'brushScale',
+  'framed',
+  'accumulate',
+  'depthBrush',
+  'flowOrient',
+  'pigmentMix',
+  'lightX',
+  'lightY',
+  'lightHeight',
+  'outlines',
+  'glow',
+  'trail',
 ] as const;
+
+const BOOK_LOOK_STRING_KEYS = ['mark', 'blend'] as const;
 
 export function extractBookLookDefaults(bookLook: unknown): {
   preset?: string;
@@ -59,6 +75,9 @@ export function extractBookLookDefaults(bookLook: unknown): {
   if (typeof rec.bg === 'string') {
     const rgb = parseHexToRgb(rec.bg);
     if (rgb) overrides.ground = rgb;
+  } else if (typeof rec.ground === 'string') {
+    const rgb = parseHexToRgb(rec.ground);
+    if (rgb) overrides.ground = rgb;
   } else if (Array.isArray(rec.ground) && rec.ground.length === 3 && rec.ground.every((v) => typeof v === 'number' && Number.isFinite(v))) {
     overrides.ground = [rec.ground[0], rec.ground[1], rec.ground[2]];
   }
@@ -66,6 +85,14 @@ export function extractBookLookDefaults(bookLook: unknown): {
     const val = rec[key];
     if (typeof val === 'number' && Number.isFinite(val)) {
       overrides[key] = val;
+    } else if (typeof val === 'boolean') {
+      overrides[key] = val ? 1 : 0;
+    }
+  }
+  for (const key of BOOK_LOOK_STRING_KEYS) {
+    const val = rec[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      overrides[key] = val.trim();
     }
   }
   return { preset, overrides };
@@ -86,9 +113,9 @@ export function resolveRenderStyle(style: RenderStyle, bookLook?: unknown): Reco
         : { ...(STYLES.painted ?? {}), ...(STYLES.brushed ?? {}) };
 
   const out: Record<string, unknown> = { ...base };
-  // Apply book-authored look defaults (such as warm cotton paper ground & tooth)
-  // when rendering with the default look so explicit user look presets still win cleanly.
-  if (isDefaultLook && Object.keys(bookDefaults.overrides).length > 0) {
+  // Apply book-authored look defaults both on the default look AND when the selected preset
+  // matches the book's authored preset (so calibrated non-default presets keep their overrides).
+  if ((isDefaultLook || look === bookDefaults.preset) && Object.keys(bookDefaults.overrides).length > 0) {
     Object.assign(out, bookDefaults.overrides);
   }
   if (typeof k.fat === 'number' && Number.isFinite(k.fat)) {

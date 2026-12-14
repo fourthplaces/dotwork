@@ -1,0 +1,116 @@
+// Dedicated Brushwork WASM entry (`@dotwork/render-host/brushwork-wasm`):
+// Loads `wasm/pkg-brushwork/brushwork_wasm.js` (`WasmBrushworkEngine` ONLY over pure
+// `dotwork-runtime`). Kept strictly separate from lean `pkg-player` (< 1 MB).
+
+import initBrushworkWasm, {
+  initSync,
+  WasmBrushworkEngine,
+} from '../wasm/pkg-brushwork/brushwork_wasm.js';
+
+export { WasmBrushworkEngine };
+
+export interface BrushworkEntityBound {
+  id: string;
+  visible: boolean;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  depth: number;
+  presence: number;
+}
+
+export interface BrushworkEntityRange {
+  id: string;
+  entityIndex: number;
+  first: number;
+  count: number;
+  depth: number;
+}
+
+let initPromise: Promise<void> | null = null;
+let initialized = false;
+
+/** Lazily initializes `pkg-brushwork` WASM once per runtime context. */
+export function loadBrushworkWasm(moduleOrUrl?: Parameters<typeof initBrushworkWasm>[0]): Promise<void> {
+  if (initialized) return Promise.resolve();
+  if (!initPromise) {
+    initPromise = Promise.resolve(initBrushworkWasm(moduleOrUrl))
+      .then(() => {
+        initialized = true;
+      })
+      .catch((err) => {
+        initPromise = null;
+        throw err;
+      });
+  }
+  return initPromise;
+}
+
+/** Synchronously initializes `pkg-brushwork` WASM from preloaded bytes (e.g. Node tests / inline embeds). */
+export function initBrushworkWasmSync(bytes: BufferSource | WebAssembly.Module): void {
+  if (initialized) return;
+  initSync({ module: bytes });
+  initialized = true;
+}
+
+/**
+ * Constructs a `WasmBrushworkEngine` from a `skin.book` JSON string (or object) plus optional
+ * `.dwpt` v1 binary painting assets keyed by bundle asset key (`sha256:...`).
+ */
+export function createBrushworkWasmEngine(
+  book: string | Record<string, unknown>,
+  assets?: ReadonlyMap<string, Uint8Array> | Record<string, Uint8Array> | null,
+  maxInstances = 65_536,
+): WasmBrushworkEngine {
+  const bookJson = typeof book === 'string' ? book : JSON.stringify(book);
+  const entries: Array<[string, Uint8Array]> = [];
+  if (assets instanceof Map) {
+    for (const [k, v] of assets.entries()) entries.push([k, v]);
+  } else if (assets && typeof assets === 'object') {
+    for (const [k, v] of Object.entries(assets)) {
+      if (v instanceof Uint8Array) entries.push([k, v]);
+    }
+  }
+  if (entries.length === 0) {
+    return new WasmBrushworkEngine(bookJson, maxInstances);
+  }
+  let totalBytes = 0;
+  for (const [, bytes] of entries) totalBytes += bytes.byteLength;
+  const flat = new Uint8Array(totalBytes);
+  const keys: string[] = [];
+  const offsets = new Uint32Array(entries.length);
+  const lengths = new Uint32Array(entries.length);
+  let cursor = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const [k, bytes] = entries[i]!;
+    keys.push(k);
+    offsets[i] = cursor;
+    lengths[i] = bytes.byteLength;
+    flat.set(bytes, cursor);
+    cursor += bytes.byteLength;
+  }
+  return WasmBrushworkEngine.fromBookWithAssets(bookJson, keys, flat, offsets, lengths, maxInstances);
+}
+
+/**
+ * Zero-copy read-only `Uint8Array` view over the latest stepped brushstroke instance buffer in
+ * WASM linear memory. Valid only until the next `step` / `free` / WASM allocation.
+ */
+export function viewBrushworkInstances(engine: WasmBrushworkEngine, instanceCount: number): Uint8Array {
+  const stride = WasmBrushworkEngine.instanceStrideBytes();
+  const byteLen = Math.max(0, instanceCount * stride);
+  if (byteLen === 0) return new Uint8Array(0);
+  const mem = WasmBrushworkEngine.memory() as WebAssembly.Memory;
+  return new Uint8Array(mem.buffer, engine.instancePtr(), byteLen);
+}
+
+/**
+ * Zero-copy read-only `Uint8Array` view over the latest `BrushworkParams` uniform block in
+ * WASM linear memory. Valid only until the next `step` / `free` / WASM allocation.
+ */
+export function viewBrushworkParams(engine: WasmBrushworkEngine): Uint8Array {
+  const byteLen = WasmBrushworkEngine.paramsF32Count() * 4;
+  const mem = WasmBrushworkEngine.memory() as WebAssembly.Memory;
+  return new Uint8Array(mem.buffer, engine.paramsPtr(), byteLen);
+}

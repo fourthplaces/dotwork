@@ -125,15 +125,15 @@ A key reaching a host is not proof that both hosts draw it the same way. Compare
 
 ## Instance arguments
 
-This is a lookup for the 11 common and 37 Brushwork args listed in [brushwork-syntax-reference.md](brushwork-syntax-reference.md). It adds no syntax. These args are placements on an instance such as `cast.Gull her(at: [0, -0.05])`. They are not form or entity fields. Prop and variant names such as `pose:` or `gliding:` are consumed first, and only the remaining keys are read as placements.
+This is a lookup for the 2 common and 50 Brushwork args listed in [brushwork-syntax-reference.md](brushwork-syntax-reference.md). It adds no syntax. These args are placements on an instance such as `cast.Gull her(at: [0, -0.05])`. They are not form or entity fields. Prop and variant names such as `pose:` or `gliding:` are consumed first, and only the remaining keys are read as placements.
 
 | Group | Args | What reads them |
 |---|---|---|
 | Rust hold | `id`, `as`, `at`, `size`, `depth`, `alpha`, `turn`, `order`, `palette`, `tint` | [brushwork.rs](../libs/rust/dotwork-runtime/src/brushwork.rs) reads these at the top level of a hold. `id` is the hold key. `tint` lowers to `palette`. `turn` takes an object or list with axes `across`, `upright` and `depth`, or a 3-vector, with angles in radians. |
 | Rust hold transition | `change`, `enter`, `exit` | Each maps to the hold's `transition` for that phase. |
-| JS placing | `on`, `stretch`, `follows`, `swing`, `still`, `spin`, `stroke`, `runs`, `body`, `density`, `brush`, `solid` | `SAYS.placing` in `said.js`. `follows` places a `Thread`. Rust ignores `on`. |
+| JS placing | `on`, `stretch`, `follows`, `swing`, `still`, `spin`, `stroke`, `runs`, `body`, `density`, `brush`, `solid`, `dots`, `arrows`, `flows`, `curve`, `faces`, `under` | `SAYS.placing` in `said.js`. `follows` places a `Thread`. Rust ignores `on`. |
 | Same name, different field | `runs`, `swing`, `brush` | Rust reads `runs` and `swing` from the form and `brush` from the entity. A direct hold arg of the same name does not replace them. |
-| Schema only | `className`, `style`, `mode`, `scale`, `opacity`, `behind`, `inFrontOf`, `rides`, `look`, `facing`, `stay`, `from`, `into`, `form`, `paint`, `only`, `arc`, `move`, `duration`, `returns`, `lift`, `shift`, `z` | Validation accepts these but no renderer support is claimed. Prefer `depth` over `z` and `alpha` over `opacity`. For `move`, `duration` and `returns`, use an `Effect` child. |
+| Schema only | `mode`, `scale`, `opacity`, `behind`, `inFrontOf`, `rides`, `look`, `facing`, `stay`, `from`, `into`, `form`, `paint`, `only`, `arc`, `move`, `duration`, `returns`, `lift`, `shift`, `z` | Validation accepts these but no renderer support is claimed. Prefer `depth` over `z` and `alpha` over `opacity`. For `move`, `duration` and `returns`, use an `Effect` child. |
 
 Rust ignores nested children of an instance and any other extra keys.
 

@@ -256,7 +256,7 @@ fn select_hero_icon(store: &SessionStore, sid: &str) {
 fn open_mixed_media_session(
     designer: Arc<ScriptedMixedMediaDesigner>,
 ) -> (Arc<SessionStore>, String) {
-    let store = SessionStore::new(designer, AutoVisionProvider::from_env(), false);
+    let store = SessionStore::new(designer, AutoVisionProvider::disabled(), false);
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
             title: Some("Mixed Media Vibe Session".into()),

@@ -268,6 +268,36 @@ impl AuthoredStrokes {
         })
     }
 
+    /// Decodes pre-parsed `[f32; FIELDS]` rows (e.g. from `.dwpt` v1 binary chunks).
+    pub(super) fn from_rows(id: &str, rows: &[[f32; FIELDS]], count: usize) -> Result<Self, String> {
+        if rows.len() != count {
+            return Err(format!(
+                "Painting `{id}`: `strokes` needs {count} rows of {FIELDS} numbers, got {} rows.",
+                rows.len()
+            ));
+        }
+        let mut strokes = Vec::with_capacity(count);
+        for (row_idx, row) in rows.iter().enumerate() {
+            for (field, &v) in row.iter().enumerate() {
+                let spatial = field <= 5 || field == LONG;
+                if !v.is_finite() || (spatial && v.abs() > REACH) {
+                    let at = row_idx * FIELDS + field;
+                    return Err(format!(
+                        "Painting `{id}`: `strokes[{at}]` is not a finite number in range."
+                    ));
+                }
+            }
+            strokes.push(Stroke {
+                row: *row,
+                seed: DriftSeed::sow(row[KEY].to_bits()),
+            });
+        }
+        Ok(Self {
+            id: id.to_string(),
+            strokes,
+        })
+    }
+
     /// Replaces every row in place, or none when any is refused.
     fn update(&mut self, rows: &[f32]) -> Result<(), String> {
         check(&self.id, rows, self.strokes.len())?;

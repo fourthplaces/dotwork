@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 fn make_store() -> std::sync::Arc<SessionStore> {
     SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         true,
     )
 }
@@ -438,7 +438,7 @@ async fn paperclip_verify_captures_filmstrip_png_and_supports_standalone_files()
 
     let store = SessionStore::with_renderer(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         Some(std::sync::Arc::new(VerifyTestRenderer)),
         false,
     );

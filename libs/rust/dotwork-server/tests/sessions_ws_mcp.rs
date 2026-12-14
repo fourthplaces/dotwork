@@ -494,7 +494,7 @@ async fn mcp_live_eyes_motion_filmstrip_locks_and_staged_variations() {
 async fn collaborator_awareness_tracks_humans_and_mcp_agents_silently() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (_currents_tmp, _currents_path) = isolated_currents_dir();
@@ -577,7 +577,7 @@ async fn paperclip_pc_file_opens_edits_and_exports_end_to_end() {
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid, _, snap) = store
@@ -670,7 +670,7 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
 
@@ -866,7 +866,7 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
 async fn live_html_pc_compile_and_incremental_patch_stream() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (_currents_tmp, _currents_path) = isolated_currents_dir();
@@ -937,7 +937,7 @@ public component Badge {
 async fn project_pc_index_classifies_files_and_fans_out_token_edits() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (_currents_tmp, _currents_path) = isolated_currents_dir();
@@ -998,7 +998,7 @@ async fn project_pc_index_classifies_files_and_fans_out_token_edits() {
 async fn code_bundling_ai_validate_and_portable_behavior_dotwork_export() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (_currents_tmp, _currents_path) = isolated_currents_dir();
@@ -1065,7 +1065,7 @@ public component InteractiveCard {
 async fn streaming_pc_chunks_emit_incremental_html_patches_and_update_live_tree() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (_currents_tmp, _currents_path) = isolated_currents_dir();
@@ -1118,7 +1118,7 @@ async fn streaming_pc_chunks_emit_incremental_html_patches_and_update_live_tree(
 async fn custom_project_engine_registers_schema_bundles_esm_and_compiles_pc() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (_currents_tmp, _currents_path) = isolated_currents_dir();
@@ -1368,7 +1368,7 @@ async fn engine_synthesizer_streams_progress_and_builds_3d_skyline_entities() {
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let mut rx = store.subscribe();
@@ -1452,7 +1452,7 @@ async fn chat_rerender_direction_change_and_full_undo_redo_history() {
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid, _, _) = store
@@ -1571,7 +1571,7 @@ async fn chat_rerender_direction_change_and_full_undo_redo_history() {
 async fn unified_workspace_doc_store_agent_js_and_pc_tx_reactors_and_undo_redo() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let mut rx = store.subscribe();
@@ -1864,7 +1864,7 @@ async fn all_render_module_starters_compile_clean_paperclip() {
     ));
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
 
@@ -2931,7 +2931,7 @@ async fn live_view_streams_conversation_staging_and_feedback_with_cursor_resume(
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid, _, _) = store
@@ -3265,7 +3265,7 @@ async fn opening_exploded_studio_ui_dotproj_exposes_active_pc_path_and_streams_l
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid, _, snap) = store
@@ -3426,7 +3426,7 @@ public component StudioShowcase {
 async fn unified_room_threads_fenced_claims_anchor_orphaning_policy_and_enriched_brief() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid, _, _) = store
@@ -3604,7 +3604,7 @@ public component Card {
 async fn ws_refactor_pc_and_dispatch_command_unity() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws");
@@ -3733,7 +3733,7 @@ async fn ws_refactor_pc_and_dispatch_command_unity() {
 async fn ws_bidirectional_stream_pc_and_mcp_pc_refactor() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws");

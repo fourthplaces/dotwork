@@ -1097,6 +1097,229 @@ pub unsafe extern "C" fn dotwork_brushwork_clear_entity_override(
     .unwrap_or(-1)
 }
 
+#[repr(C)]
+pub struct DotworkAssetEntry {
+    pub key: *const c_char,
+    pub bytes: *const u8,
+    pub len: usize,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_create_with_assets(
+    book_bytes: *const u8,
+    book_len: usize,
+    assets: *const DotworkAssetEntry,
+    asset_count: usize,
+    max_instances: usize,
+) -> *mut DotworkBrushworkHandle {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        if book_bytes.is_null() || book_len == 0 {
+            return Err("Empty Brushwork book JSON.".to_string());
+        }
+        let bytes = slice::from_raw_parts(book_bytes, book_len);
+        let mut table: std::collections::HashMap<&str, &[u8]> =
+            std::collections::HashMap::with_capacity(asset_count);
+        if asset_count > 0 && !assets.is_null() {
+            let entries = slice::from_raw_parts(assets, asset_count);
+            for entry in entries {
+                if entry.key.is_null() || entry.bytes.is_null() || entry.len == 0 {
+                    continue;
+                }
+                if let Ok(key) = CStr::from_ptr(entry.key).to_str() {
+                    let data = slice::from_raw_parts(entry.bytes, entry.len);
+                    table.insert(key, data);
+                }
+            }
+        }
+        let engine = dotwork_runtime::brushwork::BrushworkEngine::from_book_json_bytes_with_assets(
+            bytes,
+            |k| table.get(k).copied(),
+            max_instances,
+        )?;
+        Ok(Box::into_raw(Box::new(DotworkBrushworkHandle { engine })))
+    }));
+    match res {
+        Ok(Ok(ptr)) => ptr,
+        Ok(Err(msg)) => {
+            set_last_error(msg);
+            ptr::null_mut()
+        }
+        Err(payload) => {
+            set_last_error(panic_message(payload));
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_instance_stride_bytes() -> usize {
+    dotwork_runtime::brushwork::BRUSHWORK_INSTANCE_STRIDE_BYTES
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_params_f32_count() -> usize {
+    dotwork_runtime::brushwork::BRUSHWORK_PARAMS_F32_COUNT
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_step_between(
+    handle: *mut DotworkBrushworkHandle,
+    time_secs: f64,
+    dt_secs: f64,
+    width_px: f64,
+    height_px: f64,
+    from: usize,
+    to: usize,
+    progress: f64,
+    calm: bool,
+    out_instance_count: *mut usize,
+    out_scene_index: *mut usize,
+) -> i32 {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        let Some(h) = handle.as_mut() else {
+            set_last_error("Null brushwork handle.");
+            return -1;
+        };
+        let summary = h
+            .engine
+            .step_between(time_secs, dt_secs, width_px, height_px, from, to, progress, calm);
+        if !out_instance_count.is_null() {
+            *out_instance_count = summary.instance_count;
+        }
+        if !out_scene_index.is_null() {
+            *out_scene_index = summary.scene_index;
+        }
+        0
+    }));
+    match res {
+        Ok(code) => code,
+        Err(payload) => {
+            set_last_error(panic_message(payload));
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_set_transition(
+    handle: *mut DotworkBrushworkHandle,
+    mode: *const c_char,
+    strength: f64,
+    fade: f64,
+    seed: u32,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_mut() else {
+            return false;
+        };
+        if mode.is_null() {
+            return false;
+        }
+        let Ok(mode_str) = CStr::from_ptr(mode).to_str() else {
+            return false;
+        };
+        h.engine.set_transition(mode_str, strength, fade, seed)
+    }))
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_transition_duration(
+    handle: *const DotworkBrushworkHandle,
+    from: usize,
+    to: usize,
+) -> f64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        handle
+            .as_ref()
+            .map(|h| h.engine.transition_duration(from, to))
+            .unwrap_or(0.0)
+    }))
+    .unwrap_or(0.0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_pick_entity(
+    handle: *const DotworkBrushworkHandle,
+    x_px: f32,
+    y_px: f32,
+    tolerance_px: f32,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_ref() else {
+            return -1;
+        };
+        match h.engine.pick_entity(x_px, y_px, tolerance_px) {
+            Some(idx) => i32::try_from(idx).unwrap_or(-1),
+            None => -1,
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_entity_ranges_ptr(
+    handle: *const DotworkBrushworkHandle,
+    out_count: *mut usize,
+) -> *const dotwork_runtime::brushwork::BrushworkEntityRange {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_ref() else {
+            if !out_count.is_null() {
+                *out_count = 0;
+            }
+            return ptr::null();
+        };
+        let ranges = h.engine.entity_ranges();
+        if !out_count.is_null() {
+            *out_count = ranges.len();
+        }
+        if ranges.is_empty() { ptr::null() } else { ranges.as_ptr() }
+    }));
+    res.unwrap_or(ptr::null())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_set_stroke_controls(
+    handle: *mut DotworkBrushworkHandle,
+    life: f32,
+    length: f32,
+    size: f32,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(h) = handle.as_mut() {
+            h.engine.set_stroke_controls(life, length, size);
+        }
+    }));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_set_swirl(
+    handle: *mut DotworkBrushworkHandle,
+    scene: usize,
+    id: *const c_char,
+    arrow_index: usize,
+    speed: f64,
+    width: f64,
+    time: f64,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_mut() else {
+            return false;
+        };
+        if id.is_null() {
+            return false;
+        }
+        let Ok(id_str) = CStr::from_ptr(id).to_str() else {
+            return false;
+        };
+        h.engine
+            .set_swirl(scene, id_str, arrow_index, speed, width, time)
+    }))
+    .unwrap_or(false)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn dotwork_brushwork_clear_all_entity_overrides(
     handle: *mut DotworkBrushworkHandle,

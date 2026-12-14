@@ -16,228 +16,60 @@
 use std::f32::consts::PI;
 use std::f64::consts::TAU;
 
-use serde_json::{Map, Value};
-
+mod bones;
+mod fields;
+mod loader;
+mod picking;
+#[cfg(test)]
+mod tests;
 mod flight;
 mod layer_motion;
 mod passage;
 mod path;
+mod quat;
 mod stream;
 mod stroke_motion;
 mod transition;
 
 use crate::eval::motion::Phase;
+use bones::SwingMotion;
+use fields::{
+    apply_flows, apply_root_pin, sample_catmull_rom, FlowOp, MaterialProfile, ThreadSpec,
+};
 use flight::{FlightTrack, LocalLook};
 use layer_motion::{LayerFrame, LayerMotion};
 use passage::{Choice, HoldRules, Passages, Rule};
 use path::{FlowPath, PACE_SPREAD};
+use quat::slerp_mat3;
 use stream::Streams;
 use stroke_motion::{AuthoredStrokes, StrokeControls};
 pub use transition::{TransitionMode, TransitionSettings, WindField};
 
 /// Most `effects` (`move`, `duration`, `returns: true`) one hold carries; more are ignored.
 const MAX_HOLD_EFFECTS: usize = 4;
+/// Most live anchor targets a `Thread` hold's `follows` list binds to.
+const MAX_THREAD_FOLLOWS: usize = 16;
 
-/// Fixed 32-byte per-instance stride matching `brushwork_strokes.wgsl`:
-/// `p0: vec2<f32>` (0..8), `p1: vec2<f32>` (8..16), `size_depth: vec2<f32>` (16..24),
-/// `color: unorm8x4` (24..28), `brush: unorm8x4` (28..32).
-///
-/// `brush` bytes: 28 elongation, 30 seed, 31 focus. Byte 29 (`brush.y`) depends on the stroke:
-/// at rest (`|p1 - p0| < 0.35` px) it is the painted angle (`byte / 255 * PI`), kept exactly;
-/// moving, it is the signed tail bend `round(128 + 127 * clamp(bend_px / rendered_radius, -1, 1))`,
-/// where `rendered_radius` is the depth-shrunk radius and `bend_px` the tail's offset along the
-/// left normal `(-dir.y, dir.x)` of `dir = (p1 - p0) / |p1 - p0|`. Only guide-flowed strokes bend;
-/// every other moving stroke (history ribbons, authored tails) is neutral 128. The shader and
-/// `pick_entity` bend the core as `qy = local_y - bend_px * clamp(0.5 - local_x / seg_len, 0, 1)^2`.
-pub const BRUSHWORK_INSTANCE_STRIDE_BYTES: usize = 32;
+/// Fixed 48-byte per-instance stride matching `brushwork_strokes.wgsl` (8 attributes):
+/// - `0..8`   `p0: vec2<f32>` (tail px)
+/// - `8..16`  `p1: vec2<f32>` (head px)
+/// - `16..24` `size_depth: vec2<f32>` (`radius_px`, `depth`)
+/// - `24..28` `color: unorm8x4` (`r, g, b, a`)
+/// - `28..32` `brush: unorm8x4` (`elong`, `rest_angle`, `seed`, `focus`) — never overloaded with bend
+/// - `32..40` `motion: vec2<f32>` (`bend_px` signed tail bend in px, `motion_blend` smooth 0..1)
+/// - `40..44` `taper: unorm8x4` (`tail_taper`, `softness`, `bristle`, `impasto`)
+/// - `44..48` `material: unorm8x4` (`material_kind`, `glow_mul`, `roughness`, `reserved`)
+pub const BRUSHWORK_INSTANCE_STRIDE_BYTES: usize = 48;
 
-/// Number of `f32` values in `BrushworkParams` uniform block (32 bytes):
-/// `[ground_r, ground_g, ground_b, darker, smaller, dark_from, dark_over, glow]`.
-pub const BRUSHWORK_PARAMS_F32_COUNT: usize = 8;
+/// Number of `f32` values in `BrushworkParams` uniform block (`6 x vec4<f32>` = 96 bytes):
+/// - `[0..4]`   `ground_rgb` (xyz), `darker` (w)
+/// - `[4..8]`   `smaller`, `dark_from`, `dark_over`, `glow`
+/// - `[8..12]`  `relief`, `bristle`, `paper`, `matte`
+/// - `[12..16]` `bloom_threshold`, `bloom_intensity`, `saturation`, `contrast`
+/// - `[16..20]` `key_light_xyz`, `specular`
+/// - `[20..24]` `ambient_tint_rgb`, `transparent`
+pub const BRUSHWORK_PARAMS_F32_COUNT: usize = 24;
 
-#[derive(Debug, Clone)]
-struct SwingMotion {
-    part_index: i32, // -1 means whole entity
-    about_x: f32,
-    about_y: f32,
-    angle: f32,
-    duration: f32,
-    phase: f32,
-    lag: f32,
-    /// Bones (`hinge` / `joints` / `set`), web `painted.js` `chainOf`. `None`: the legacy planar plate.
-    chain: Option<BoneChain>,
-}
-
-/// Most joints a boned swing carries: its own place plus at most two more (web `shape-at.js` `JOINTS`).
-const BONE_JOINTS: usize = 3;
-
-/// One joint of a limb, in painting-width units (web `chainOf` with `wide = 1`).
-#[derive(Debug, Clone, Copy, Default)]
-struct BoneJoint {
-    /// Rest place the joint turns about.
-    x: f32,
-    y: f32,
-    /// Unit direction the limb comes into this joint from the previous one (zero for the root).
-    dx: f32,
-    dy: f32,
-    /// How far it bends each way (radians), the middle of its bend (radians), and how late (rounds).
-    angle: f32,
-    set: f32,
-    late: f32,
-    /// How long the bend is along the limb (always > 0).
-    soft: f32,
-}
-
-/// A part that swings as a limb (web `shape-at.js` "BONES"): every joint turns all beyond it about
-/// one shared line through where that joint is *now*; a dot bends by where it lies along the limb.
-/// Timing is the web's: `pace = 1 / (2 * duration)` rounds per second, `phase` / `late` in rounds,
-/// and the uneven `power` stroke.
-#[derive(Debug, Clone)]
-struct BoneChain {
-    /// The one line every joint turns about: `[0, 0, 1]` (on the painting) or a unit `hinge` in it.
-    axis: [f32; 3],
-    joints: [BoneJoint; BONE_JOINTS],
-    len: usize,
-    pace: f64,
-    phase: f64,
-    power: f64,
-    /// Per-moment joint places (across, down, deep) and turn angles, refreshed once per entity per
-    /// frame by [`BoneChain::bones_at`] (pre-sized: zero per-dot work or allocation).
-    now: [[f32; 4]; BONE_JOINTS],
-}
-
-impl BoneChain {
-    /// Decodes the bones of a swing, matching web `said.js` validation: only a named part has bones,
-    /// with no `lag`, a finite `about` / `angle` / `set`, a positive `duration`, `power` in (-1, 1),
-    /// a non-zero `hinge`, and at most two `joints`, each placed, finite and soft. `None` when any is
-    /// broken: the caller then leaves the whole swing out rather than guess.
-    fn decode(sw: &Map<String, Value>, part_index: i32, set: f32) -> Option<Self> {
-        if part_index < 0 || said_f32(sw.get("lag"), 0.0)? != 0.0 {
-            return None;
-        }
-        let about = pair_f32(sw.get("about"))?;
-        let angle = finite_f32(sw.get("angle")?)?;
-        let duration = finite_f32(sw.get("duration")?)?;
-        let phase = said_f32(sw.get("phase"), 0.0)?;
-        let power = said_f32(sw.get("power"), 0.0)?;
-        if duration <= 0.0 || power <= -1.0 || power >= 1.0 {
-            return None;
-        }
-        let axis = if is_said(sw.get("hinge")) {
-            let [hx, hy] = pair_f32(sw.get("hinge"))?;
-            let long = hx.hypot(hy);
-            if !(long > 0.0 && long.is_finite()) {
-                return None;
-            }
-            [hx / long, hy / long, 0.0]
-        } else {
-            [0.0, 0.0, 1.0]
-        };
-        let listed: &[Value] = match sw.get("joints") {
-            None | Some(Value::Null) => &[],
-            Some(Value::Array(list)) => list,
-            Some(one @ Value::Object(_)) => std::slice::from_ref(one),
-            Some(_) => return None,
-        };
-        if listed.len() > BONE_JOINTS - 1 {
-            return None;
-        }
-        let mut chain = Self {
-            axis,
-            joints: [BoneJoint::default(); BONE_JOINTS],
-            len: 1,
-            pace: 0.5 / f64::from(duration),
-            phase: f64::from(phase),
-            power: f64::from(power),
-            now: [[0.0; 4]; BONE_JOINTS],
-        };
-        chain.joints[0] = BoneJoint {
-            x: about[0],
-            y: about[1],
-            angle,
-            set,
-            soft: 1.0,
-            ..BoneJoint::default()
-        };
-        for raw in listed {
-            let joint = raw.as_object()?;
-            let at = pair_f32(joint.get("about"))?;
-            let soft = said_f32(joint.get("soft"), 0.06)?;
-            if soft <= 0.0 {
-                return None;
-            }
-            let from = chain.joints[chain.len - 1];
-            let (fx, fy) = (at[0] - from.x, at[1] - from.y);
-            let far = match fx.hypot(fy) {
-                d if d > 0.0 && d.is_finite() => d,
-                _ => 1.0,
-            };
-            chain.joints[chain.len] = BoneJoint {
-                x: at[0],
-                y: at[1],
-                dx: fx / far,
-                dy: fy / far,
-                angle: finite_f32(joint.get("angle")?)?,
-                set: said_f32(joint.get("set"), 0.0)?,
-                late: said_f32(joint.get("late"), 0.0)?,
-                soft,
-            };
-            chain.len += 1;
-        }
-        Some(chain)
-    }
-
-    /// Where each joint is at `moment`, and how far it is turned (web `bonesAt`): each joint is
-    /// carried by every joint before it, turned by that joint's whole angle.
-    fn bones_at(&mut self, moment: f64) {
-        for k in 0..self.len {
-            let joint = self.joints[k];
-            let turn = self.pace * moment + self.phase - f64::from(joint.late);
-            let round = TAU * (turn - turn.floor());
-            let mut place = [joint.x, joint.y, 0.0];
-            for q in 0..k {
-                let [x, y, z, angle] = self.now[q];
-                turned_about(&mut place, self.axis, [x, y, z], angle);
-            }
-            let swung = (round + self.power * round.sin()).sin() as f32;
-            self.now[k] = [place[0], place[1], place[2], joint.set + joint.angle * swung];
-        }
-    }
-
-    /// Where a dot painted at `(x, y)` is now (web `bent`): across, down, and how far out of its
-    /// painting. The root turns it wholly; each later joint by a smoothstep share of how far past
-    /// that joint the dot lies along the limb (`soft` long, centred on the joint).
-    fn bent(&self, x: f32, y: f32) -> [f32; 3] {
-        let mut out = [x, y, 0.0];
-        for k in 0..self.len {
-            let joint = &self.joints[k];
-            let share = if k == 0 {
-                1.0
-            } else {
-                let past = ((x - joint.x) * joint.dx + (y - joint.y) * joint.dy) / joint.soft + 0.5;
-                let t = past.clamp(0.0, 1.0);
-                t * t * (3.0 - 2.0 * t)
-            };
-            if share > 0.0 {
-                let [jx, jy, jz, angle] = self.now[k];
-                turned_about(&mut out, self.axis, [jx, jy, jz], share * angle);
-            }
-        }
-        out
-    }
-}
-
-/// Turns `p` by `angle` about the unit line `axis` through `center` (Rodrigues; web `turnedAbout`).
-/// With `axis = [0, 0, 1]` this is exactly the planar `(dx·c − dy·s, dx·s + dy·c)` turn.
-fn turned_about(p: &mut [f32; 3], axis: [f32; 3], center: [f32; 3], angle: f32) {
-    let (s, c) = angle.sin_cos();
-    let [ax, ay, az] = axis;
-    let (ex, ey, ez) = (p[0] - center[0], p[1] - center[1], p[2] - center[2]);
-    let along = (ax * ex + ay * ey + az * ez) * (1.0 - c);
-    p[0] = center[0] + ex * c + (ay * ez - az * ey) * s + ax * along;
-    p[1] = center[1] + ey * c + (az * ex - ax * ez) * s + ay * along;
-    p[2] = center[2] + ez * c + (ax * ey - ay * ex) * s + az * along;
-}
 
 #[derive(Debug, Clone)]
 struct RunMotion {
@@ -283,6 +115,13 @@ struct EntityForm {
     /// The first full-width, moving `arrows` path: paint streams along it. `None` otherwise (a
     /// short-reach or broken path moves nothing).
     flow: Option<FlowPath>,
+    /// Composable authored spatial field ops (`Flow(...)` -> `orbit`, `torus`, `wander`, `wave`,
+    /// `twist`, `pulse`, `swell`, `curl`), evaluated in order in `f64` phase space.
+    flows: Vec<FlowOp>,
+    /// Declarative material response profile (`Solid`, `Flex`, `Flow`, `Loose`, `SoftCluster`).
+    material: MaterialProfile,
+    /// Optional live 3D `Thread` specification (sampled along live `follows` anchor entities).
+    thread: Option<ThreadSpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -315,6 +154,10 @@ pub struct BrushworkEntityBounds {
 /// The run of instances one entity emitted in the latest [`BrushworkEngine::step`]: instances
 /// `first .. first + count` of [`BrushworkEngine::instance_bytes`]. Runs are listed in draw order
 /// (back to front), at most one per entity, and only for entities that emitted any instance.
+///
+/// Layout is `#[repr(C)]`: `dotwork_brushwork_entity_ranges_ptr` hands this slice across the C ABI
+/// as `DotworkBrushworkEntityRange` (three `uint32_t`, 12 bytes, 4-byte aligned).
+#[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BrushworkEntityRange {
     pub entity_index: u32,
@@ -333,6 +176,7 @@ struct BrushworkEntityOverride {
     alpha_mul: f32,
     offset_x: f32,
     offset_y: f32,
+    rotation_rad: f32,
 }
 
 impl Default for BrushworkEntityOverride {
@@ -343,6 +187,7 @@ impl Default for BrushworkEntityOverride {
             alpha_mul: 1.0,
             offset_x: 0.0,
             offset_y: 0.0,
+            rotation_rad: 0.0,
         }
     }
 }
@@ -350,6 +195,7 @@ impl Default for BrushworkEntityOverride {
 #[derive(Debug, Clone, Copy)]
 struct SceneHold {
     entity_idx: usize,
+    parent_entity_idx: Option<usize>,
     form_idx: usize,
     order: i32,
     at_x: f32,
@@ -357,6 +203,8 @@ struct SceneHold {
     size: f32,
     depth: f32,
     alpha: f32,
+    follows: [u16; MAX_THREAD_FOLLOWS],
+    follows_len: u8,
     /// Hold `effects` that `returns: true`: `[move.x, move.y, move.z, duration]` (web `swayed`).
     effects: [[f32; 4]; MAX_HOLD_EFFECTS],
     effect_len: usize,
@@ -440,6 +288,14 @@ pub struct BrushworkEngine {
     scratch_hold_a: Vec<Option<usize>>,
     scratch_hold_b: Vec<Option<usize>>,
     scratch_ordered: Vec<usize>,
+    scratch_eff_depth: Vec<f32>,
+    scratch_demand: Vec<usize>,
+    scratch_quota: Vec<usize>,
+    scratch_live_pos: Vec<[f32; 3]>,
+    scratch_thread_anchors: Vec<[f32; 3]>,
+
+    /// Optional declarative `PaintStyle` uniform tail (`params_f32[8..24]`).
+    paint_style_params: [f32; 16],
 
     current_scene_pos: f32,
     target_scene_index: usize,
@@ -503,828 +359,8 @@ enum Target<'a> {
     Between { from: usize, to: usize, progress: f64 },
 }
 
+
 impl BrushworkEngine {
-    /// Decodes a Brushwork `book.json` (`skin.book`) byte slice into an executable engine.
-    pub fn from_book_json_bytes(book_bytes: &[u8], max_instances: usize) -> Result<Self, String> {
-        let text = std::str::from_utf8(book_bytes)
-            .map_err(|e| format!("Invalid Brushwork book UTF-8: {e}"))?;
-        let root: Value = serde_json::from_str(text)
-            .map_err(|e| format!("Invalid Brushwork book JSON: {e}"))?;
-        Self::from_book_value(&root, max_instances)
-    }
-
-    /// Decodes a parsed Brushwork `book` JSON [`Value`].
-    pub fn from_book_value(root: &Value, max_instances: usize) -> Result<Self, String> {
-        let Some(obj) = root.as_object() else {
-            return Err("Brushwork book JSON must be an object.".to_string());
-        };
-        let max_instances = max_instances.max(1024);
-
-        let mut ground = [0.055_f32, 0.071, 0.110];
-        if let Some(hex) = obj
-            .get("palette")
-            .and_then(Value::as_object)
-            .and_then(|p| p.get("ground"))
-            .and_then(Value::as_str)
-            .or_else(|| obj.get("ground").and_then(Value::as_str))
-        {
-            ground = parse_hex_color(hex);
-        }
-
-        // 1. Decode paintings into compact SoA vectors indexed by `usize`.
-        let mut paintings: Vec<PaintedCloud> = Vec::new();
-        let mut painting_names: Vec<&str> = Vec::new();
-        let mut painting_parts: Vec<Vec<&str>> = Vec::new();
-
-        if let Some(raw_paintings) = obj.get("paintings").and_then(Value::as_object) {
-            for (key, val) in raw_paintings {
-                let Some(p_obj) = val.as_object() else { continue };
-                let Some(xs) = p_obj.get("x").and_then(Value::as_array) else { continue };
-                let Some(ys) = p_obj.get("y").and_then(Value::as_array) else { continue };
-                if xs.is_empty() || xs.len() != ys.len() {
-                    continue;
-                }
-                let width = num_f32(p_obj.get("width"), 640.0).max(1.0);
-                let height = num_f32(p_obj.get("height"), 480.0).max(1.0);
-                let aspect = height / width;
-
-                let pal_rgb: Vec<[f32; 3]> = p_obj
-                    .get("palette")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(parse_hex_color)
-                            .collect()
-                    })
-                    .filter(|v: &Vec<[f32; 3]>| !v.is_empty())
-                    .unwrap_or_else(|| vec![[0.9, 0.9, 0.9]]);
-
-                let parts_list: Vec<&str> = p_obj
-                    .get("parts")
-                    .and_then(Value::as_array)
-                    .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
-
-                let cs = p_obj.get("c").and_then(Value::as_array);
-                let ps = p_obj.get("p").and_then(Value::as_array);
-                let angles = p_obj.get("a").and_then(Value::as_array);
-                let ws = p_obj.get("w").and_then(Value::as_array);
-                let rls = p_obj.get("rl").and_then(Value::as_array);
-                // Web `scaleOfDot` / `alphaOfDot`: per-dot thickness (`s`) and opacity (`o`), both 1
-                // when unsaid. A missing, non-numeric or non-finite entry is 1; `s` is clamped to
-                // [0, 16] and `o` to [0, 1], so a bad value can never blow up or invert a stroke.
-                let scales = p_obj.get("s").and_then(Value::as_array);
-                let opacities = p_obj.get("o").and_then(Value::as_array);
-
-                let n = xs.len();
-                let mut ux = Vec::with_capacity(n);
-                let mut uy = Vec::with_capacity(n);
-                let mut r_arr = Vec::with_capacity(n);
-                let mut g_arr = Vec::with_capacity(n);
-                let mut b_arr = Vec::with_capacity(n);
-                let mut a_arr = Vec::with_capacity(n);
-                let mut part_arr = Vec::with_capacity(n);
-                let mut angle_arr = Vec::with_capacity(n);
-                let mut elong_arr = Vec::with_capacity(n);
-                let mut size_arr = Vec::with_capacity(n);
-                let mut seed_arr = Vec::with_capacity(n);
-                let mut colour_arr = Vec::with_capacity(n);
-
-                for i in 0..n {
-                    let x_px = xs[i].as_f64().unwrap_or(0.0) as f32;
-                    let y_px = ys[i].as_f64().unwrap_or(0.0) as f32;
-                    ux.push(x_px / width - 0.5);
-                    uy.push((y_px / height - 0.5) * aspect);
-
-                    let ci = cs
-                        .and_then(|arr| arr.get(i))
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0)
-                        .clamp(0, (pal_rgb.len() - 1) as i64) as usize;
-                    let rgb = pal_rgb[ci];
-                    colour_arr.push(ci.min(usize::from(u16::MAX)) as u16);
-                    r_arr.push((rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8);
-                    g_arr.push((rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8);
-                    b_arr.push((rgb[2] * 255.0).round().clamp(0.0, 255.0) as u8);
-                    // `232 * 1.0` rounds to exactly 232: an unsaid `o` keeps the legacy byte.
-                    let dot_o = per_dot_multiplier(opacities, i, 1.0);
-                    a_arr.push((232.0 * dot_o).round().clamp(0.0, 255.0) as u8);
-
-                    // A dot's part: an integral index (`2` or `2.0`, as web `===` compares). A
-                    // missing, fractional or out-of-range one is no part (-1), never an alias of
-                    // part 0 or a wrapped index, so no part swing can carry it.
-                    let p_idx = ps
-                        .and_then(|arr| arr.get(i))
-                        .and_then(|v| {
-                            v.as_i64().or_else(|| {
-                                v.as_f64().filter(|f| f.fract() == 0.0 && f.abs() <= 32_767.0).map(|f| f as i64)
-                            })
-                        })
-                        .and_then(|v| i16::try_from(v).ok())
-                        .unwrap_or(-1);
-                    part_arr.push(p_idx);
-
-                    let ang_byte = angles
-                        .and_then(|arr| arr.get(i))
-                        .and_then(Value::as_f64)
-                        .map(|deg| {
-                            let d = (deg as f32).rem_euclid(180.0) / 180.0;
-                            (d * 255.0).round().clamp(0.0, 255.0) as u8
-                        })
-                        .unwrap_or(0);
-                    angle_arr.push(ang_byte);
-
-                    let elong_byte = rls
-                        .and_then(|arr| arr.get(i))
-                        .and_then(Value::as_f64)
-                        .map(|rl| {
-                            let v = (rl as f32 / 28.0).clamp(0.0, 1.0);
-                            (v * 255.0).round().clamp(0.0, 255.0) as u8
-                        })
-                        .unwrap_or(90);
-                    elong_arr.push(elong_byte);
-
-                    let sz = ws
-                        .and_then(|arr| arr.get(i))
-                        .and_then(Value::as_f64)
-                        .map(|wv| (0.65 + (wv as f32 / 160.0) * 0.7).clamp(0.55, 1.8))
-                        .unwrap_or(1.0);
-                    // `sz * 1.0` is exactly `sz`: an unsaid `s` keeps the legacy scale.
-                    size_arr.push(sz * per_dot_multiplier(scales, i, 16.0));
-
-                    let h = (i as u32).wrapping_mul(2_654_435_761);
-                    seed_arr.push(((h >> 24) & 0xFF) as u8);
-                }
-
-                let strokes = match p_obj.get("strokes") {
-                    None | Some(Value::Null) => None,
-                    Some(raw) => Some(AuthoredStrokes::decode(key, raw, n)?),
-                };
-
-                painting_names.push(key.as_str());
-                painting_parts.push(parts_list);
-                paintings.push(PaintedCloud {
-                    aspect,
-                    count: n,
-                    ux,
-                    uy,
-                    r: r_arr,
-                    g: g_arr,
-                    b: b_arr,
-                    a: a_arr,
-                    part: part_arr,
-                    angle_byte: angle_arr,
-                    elong_byte: elong_arr,
-                    size_scale: size_arr,
-                    seed_byte: seed_arr,
-                    colour_idx: colour_arr,
-                    strokes,
-                });
-            }
-        }
-
-        // 2. Decode entities and forms into dense `usize`-indexed arrays, pre-allocating previous-position slots.
-        //    These are definitions; the engine's entities are the instances built from them below.
-        let mut defs: Vec<EntityDef> = Vec::new();
-        let mut entity_names: Vec<&str> = Vec::new();
-        let mut entity_form_maps: Vec<(Vec<&str>, usize)> = Vec::new();
-        let mut def_palettes: Vec<Vec<Option<[u8; 3]>>> = Vec::new();
-
-        if let Some(raw_entities) = obj.get("entities").and_then(Value::as_object) {
-            for (eid, val) in raw_entities {
-                let Some(e_obj) = val.as_object() else { continue };
-                let brush = num_f32(e_obj.get("brush"), 0.5);
-                let mut forms: Vec<EntityForm> = Vec::new();
-                let mut form_names: Vec<&str> = Vec::new();
-                let mut default_form_idx = 0usize;
-
-                if let Some(raw_forms) = e_obj.get("forms").and_then(Value::as_object) {
-                    for (fname, fval) in raw_forms {
-                        let Some(f_obj) = fval.as_object() else { continue };
-                        let painting_key = f_obj
-                            .get("painting")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let painting_idx = painting_names.iter().position(|&k| k == painting_key);
-                        let p_parts = painting_idx.map(|p_idx| &painting_parts[p_idx]);
-
-                        let mut swings = Vec::new();
-                        if let Some(raw_swings) = f_obj.get("swing").and_then(Value::as_array) {
-                            for sw in raw_swings {
-                                let Some(sw_obj) = sw.as_object() else { continue };
-                                if let Some(swing) = decode_swing(sw_obj, p_parts.map(Vec::as_slice)) {
-                                    swings.push(swing);
-                                }
-                            }
-                        }
-
-                        let runs = f_obj.get("runs").and_then(Value::as_object).map(|r_obj| {
-                            let by = r_obj.get("by").and_then(Value::as_array);
-                            RunMotion {
-                                by_x: by.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(-1.0) as f32,
-                                by_y: by.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                                speed: num_f32(r_obj.get("speed"), 0.01),
-                                round: r_obj.get("round").and_then(Value::as_bool).unwrap_or(true),
-                            }
-                        });
-
-                        let raw_arrows = f_obj.get("arrows").and_then(Value::as_array);
-                        let streams = raw_arrows.zip(painting_idx.map(|p| &paintings[p])).and_then(|(list, cloud)| {
-                            Streams::from_arrows(list, &cloud.ux, &cloud.uy, cloud.strokes.is_none())
-                        });
-                        let flow = raw_arrows.and_then(|list| FlowPath::from_arrows(list));
-
-                        let f_idx = forms.len();
-                        if f_idx == 0 || fname == "main" {
-                            default_form_idx = f_idx;
-                        }
-                        form_names.push(fname.as_str());
-                        forms.push(EntityForm {
-                            brush_scale: brush,
-                            palette: hex_palette(f_obj.get("palette")),
-                            painting_idx,
-                            // Slots are per instance, allocated once the instances are known.
-                            prev_slot_idx: None,
-                            swings,
-                            runs,
-                            streams,
-                            flow,
-                        });
-                    }
-                }
-
-                entity_names.push(eid.as_str());
-                entity_form_maps.push((form_names, default_form_idx));
-                def_palettes.push(hex_palette(e_obj.get("palette")));
-                defs.push(EntityDef {
-                    id: eid.clone(),
-                    forms,
-                    layer_motion: None,
-                });
-            }
-        }
-
-        // Instances: one per definition (a legacy book stops here, unchanged); scene holds add one
-        // per new hold key and append each further definition (`of`) an instance is held as.
-        // `segments[instance]` lists `(definition, first form)`, so a hold's `as` resolves only
-        // within the definition that hold names, never another's.
-        let mut entities: Vec<EntityDef> = defs.clone();
-        let mut segments: Vec<Vec<(usize, usize)>> = (0..defs.len()).map(|d| vec![(d, 0)]).collect();
-        let mut palettes: Vec<Vec<Option<[u8; 3]>>> = Vec::new();
-
-        // 3. Decode scenes using purely generic painter's order:
-        //    depth descending (farthest first) -> explicit `order` ascending -> size descending (broader backdrop behind smaller subject) -> entity_idx.
-        let mut scenes = Vec::new();
-        let changes = obj.get("changes").and_then(Value::as_object);
-        let raw_defs = obj.get("entities").and_then(Value::as_object);
-        if let Some(raw_scenes) = obj.get("scenes").and_then(Value::as_array) {
-            for (idx, sc) in raw_scenes.iter().enumerate() {
-                let Some(sc_obj) = sc.as_object() else { continue };
-                let name = sc_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("scene-{idx}"));
-                let sc_ground = sc_obj
-                    .get("ground")
-                    .and_then(Value::as_str)
-                    .map(parse_hex_color)
-                    .unwrap_or(ground);
-                let mut holds = Vec::new();
-                if let Some(raw_holds) = sc_obj.get("holds").and_then(Value::as_object) {
-                    for (eid, hval) in raw_holds {
-                        let Some(h_obj) = hval.as_object() else { continue };
-                        // The hold key is the stable instance id; `of`, when said, names the shared
-                        // definition, else the key is the definition. An unknown `of` is skipped,
-                        // never resolved to some other entity.
-                        let def_name = h_obj.get("of").and_then(Value::as_str).unwrap_or(eid.as_str());
-                        let Some(def_idx) = entity_names.iter().position(|&k| k == def_name) else { continue };
-                        if defs[def_idx].forms.is_empty() {
-                            continue;
-                        }
-                        let entity_idx = match entities.iter().position(|e| e.id == *eid) {
-                            Some(idx) => idx,
-                            None => {
-                                entities.push(EntityDef { id: eid.clone(), forms: Vec::new(), layer_motion: None });
-                                segments.push(Vec::new());
-                                entities.len() - 1
-                            }
-                        };
-                        let form_offset = match segments[entity_idx].iter().find(|&&(d, _)| d == def_idx) {
-                            Some(&(_, offset)) => offset,
-                            None => {
-                                let offset = entities[entity_idx].forms.len();
-                                let def_forms = defs[def_idx].forms.clone();
-                                entities[entity_idx].forms.extend(def_forms);
-                                segments[entity_idx].push((def_idx, offset));
-                                offset
-                            }
-                        };
-                        let at = h_obj.get("at").and_then(Value::as_array);
-                        let (ref form_names, default_form_idx) = entity_form_maps[def_idx];
-                        let form_name = h_obj.get("as").and_then(Value::as_str).unwrap_or("main");
-                        // (the same named-form fallback picks both the painting and the form palette)
-                        let local_form = form_names.iter().position(|&k| k == form_name).unwrap_or(default_form_idx);
-                        let form_idx = form_offset + local_form;
-                        // Hold > selected form > entity > painting, index by index.
-                        let palette = resolve_palette(
-                            &mut palettes,
-                            &[
-                                hex_palette(h_obj.get("palette")).as_slice(),
-                                defs[def_idx].forms[local_form].palette.as_slice(),
-                                def_palettes[def_idx].as_slice(),
-                            ],
-                        );
-                        let turn = decode_hold_turn(h_obj.get("turn"));
-                        let order = h_obj
-                            .get("order")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0) as i32;
-                        let (effects, effect_len) = decode_hold_effects(h_obj.get("effects"));
-                        holds.push(SceneHold {
-                            entity_idx,
-                            form_idx,
-                            order,
-                            at_x: at.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                            at_y: at.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                            size: num_f32(h_obj.get("size"), 1.0),
-                            depth: num_f32(h_obj.get("depth"), 0.0),
-                            alpha: num_f32(h_obj.get("alpha"), 1.0),
-                            effects,
-                            effect_len,
-                            palette,
-                            turn,
-                            rules: passage::hold_rules(
-                                h_obj.get("transition"),
-                                raw_defs.and_then(|d| d.get(def_name)).and_then(|d| d.get("transition")),
-                            ),
-                        });
-                    }
-                }
-                holds.sort_by(compare_holds);
-                scenes.push(SceneDef {
-                    name,
-                    ground_rgb: sc_ground,
-                    holds,
-                    change: passage::change_of(sc_obj.get("change"), changes),
-                });
-            }
-        }
-
-        // 3b. Multiplane backplates: each raw web `Backplate` whose `id` names a natively painted
-        //     entity (instance) drives its layer motion (first match wins; others are web-only).
-        if let Some(raw_backplates) = obj.get("backplates").and_then(Value::as_array) {
-            for bp in raw_backplates {
-                let Some(id) = bp.get("id").and_then(Value::as_str) else { continue };
-                let Some(ent) = entities.iter_mut().find(|e| e.id == id) else { continue };
-                if ent.layer_motion.is_none() && ent.forms.iter().any(|f| f.painting_idx.is_some()) {
-                    ent.layer_motion = Some(LayerMotion::decode(bp));
-                }
-            }
-        }
-
-        // 3c. Previous-position slots: one per (instance, painting), so every instance keeps its
-        //     own trail even when several share one definition and painting.
-        let mut prev_slots: Vec<PrevPositionSlot> = Vec::new();
-        for ent in &mut entities {
-            let mut slot_by_painting: Vec<Option<usize>> = vec![None; paintings.len()];
-            for form in &mut ent.forms {
-                form.prev_slot_idx = form.painting_idx.map(|p_idx| {
-                    *slot_by_painting[p_idx].get_or_insert_with(|| {
-                        prev_slots.push(PrevPositionSlot {
-                            positions: vec![[0.0; 2]; paintings[p_idx].count],
-                            valid_len: 0,
-                            flight: FlightTrack::new(paintings[p_idx].count),
-                        });
-                        prev_slots.len() - 1
-                    })
-                });
-            }
-        }
-
-        // Pre-reserve exact worst-case instance buffer capacity so `step()` never reallocates.
-        // A direct passage can draw two distinct paintings of one entity at once (a paired
-        // crossfade), and paintings can be reused across entities: count each entity's two
-        // largest distinct paintings too.
-        let total_dots: usize = paintings.iter().map(|p| p.count).sum();
-        let paired_dots: usize = entities
-            .iter()
-            .map(|ent| {
-                let (mut top, mut second): (Option<usize>, Option<usize>) = (None, None);
-                for p_idx in ent.forms.iter().filter_map(|f| f.painting_idx) {
-                    if top == Some(p_idx) || second == Some(p_idx) {
-                        continue;
-                    }
-                    let count = paintings[p_idx].count;
-                    if top.map_or(true, |t| count > paintings[t].count) {
-                        second = top;
-                        top = Some(p_idx);
-                    } else if second.map_or(true, |s| count > paintings[s].count) {
-                        second = Some(p_idx);
-                    }
-                }
-                top.map_or(0, |t| paintings[t].count) + second.map_or(0, |s| paintings[s].count)
-            })
-            .sum();
-        let reserve_instances = total_dots.max(paired_dots).min(max_instances);
-        let entity_count = entities.len();
-
-        let initial_params = pack_params(ground);
-        let modes = scenes.iter().flat_map(|s| {
-            let held = s.holds.iter().flat_map(|h| h.rules.iter().flatten().map(|r| r.mode));
-            s.change.map(|r| r.mode).into_iter().chain(held)
-        });
-        let book_change = passage::change_of(obj.get("change"), changes);
-        // A book that authors any passage (a book or scene `change`, or a hold rule) starts on
-        // its own styles for named navigation; an unauthored one keeps the legacy dt easing.
-        let authored = book_change.is_some()
-            || scenes
-                .iter()
-                .any(|s| s.change.is_some() || s.holds.iter().any(|h| h.rules.iter().any(Option::is_some)));
-        let passages = Passages::new(book_change, modes);
-        Ok(Self {
-            paintings,
-            entities,
-            palettes,
-            scenes,
-            default_ground: ground,
-            max_instances,
-            prev_slots,
-            scratch_hold_a: vec![None; entity_count],
-            scratch_hold_b: vec![None; entity_count],
-            scratch_ordered: Vec::with_capacity(entity_count),
-            current_scene_pos: 0.0,
-            target_scene_index: 0,
-            last_scene_index: None,
-            pointer_x: 0.5,
-            pointer_y: 0.5,
-            pointer_prev_x: 0.5,
-            pointer_prev_y: 0.5,
-            pointer_vx: 0.0,
-            pointer_vy: 0.0,
-            pointer_active: false,
-            pointer_down: false,
-            pointer_energy: 0.0,
-            instance_bytes: Vec::with_capacity(reserve_instances * BRUSHWORK_INSTANCE_STRIDE_BYTES),
-            instance_count: 0,
-            params_f32: initial_params,
-            active_scene_index: 0,
-            entity_bounds: (0..entity_count)
-                .map(|idx| BrushworkEntityBounds {
-                    entity_index: idx as u32,
-                    ..BrushworkEntityBounds::default()
-                })
-                .collect(),
-            entity_ranges: Vec::with_capacity(entity_count),
-            entity_overrides: vec![BrushworkEntityOverride::default(); entity_count],
-            stroke_controls: StrokeControls::default(),
-            transition: TransitionSettings::default(),
-            wind: WindField::new(),
-            choice: if authored { Choice::Authored } else { Choice::Unset },
-            passages,
-            nav: None,
-            route: None,
-            route_secs: passage::DEFAULT_SECONDS,
-        })
-    }
-
-    /// Stable entity IDs declared by the loaded Brushwork book, indexed by `entity_index`.
-    pub fn entity_ids(&self) -> Vec<&str> {
-        self.entities.iter().map(|e| e.id.as_str()).collect()
-    }
-
-    /// Same-frame evaluated viewport-pixel bounds for every entity from the latest [`Self::step`].
-    pub fn entity_bounds(&self) -> &[BrushworkEntityBounds] {
-        &self.entity_bounds
-    }
-
-    /// Draw-order instance runs per emitted entity from the latest [`Self::step`] (back to front).
-    pub fn entity_ranges(&self) -> &[BrushworkEntityRange] {
-        &self.entity_ranges
-    }
-
-    /// Stable book id of `entity_index`.
-    pub fn entity_id(&self, entity_index: usize) -> Option<&str> {
-        self.entities.get(entity_index).map(|e| e.id.as_str())
-    }
-
-    /// `entity_index` of the entity with stable book id `id`.
-    pub fn entity_index_of(&self, id: &str) -> Option<usize> {
-        self.entities.iter().position(|e| e.id == id)
-    }
-
-    /// The entity whose visible stroke is under viewport pixel `(x, y)` in the latest frame.
-    ///
-    /// A stroke's footprint is the core capsule `brushwork_strokes.wgsl` draws (no glow or AA):
-    /// its depth-shrunk radius about a rest dab along its painted angle, or, once moving, about
-    /// its ribbon with the shader's capped half length. Instances are searched in reverse draw order and the topmost one that covers the
-    /// point wins; strokes with a zero alpha byte are skipped, so a gap or a hidden stroke in an
-    /// upper layer lets a lower layer be hit. Failing any cover, the stroke nearest outside its
-    /// footprint within `tolerance` px (clamped to [`BRUSHWORK_MAX_PICK_TOLERANCE_PX`]) wins, the
-    /// topmost on a tie. `None` when nothing is that close or the point is not finite.
-    pub fn pick_entity(&self, x: f32, y: f32, tolerance: f32) -> Option<usize> {
-        if !(x.is_finite() && y.is_finite()) {
-            return None;
-        }
-        let tolerance = if tolerance.is_finite() {
-            tolerance.clamp(0.0, BRUSHWORK_MAX_PICK_TOLERANCE_PX)
-        } else {
-            0.0
-        };
-        let [_, _, _, _, smaller, dark_from, dark_over, _] = self.params_f32;
-        let dark_over = dark_over.max(0.05);
-        let mut best: Option<(f32, usize)> = None;
-        for range in self.entity_ranges.iter().rev() {
-            let first = range.first as usize;
-            let end = first + range.count as usize;
-            for k in (first..end).rev() {
-                let off = k * BRUSHWORK_INSTANCE_STRIDE_BYTES;
-                let Some(c) = self.instance_bytes.get(off..off + BRUSHWORK_INSTANCE_STRIDE_BYTES) else {
-                    continue;
-                };
-                if c[27] == 0 {
-                    continue;
-                }
-                let f = |o: usize| f32::from_le_bytes([c[o], c[o + 1], c[o + 2], c[o + 3]]);
-                // The core capsule of `brushwork_strokes.wgsl` (no glow / AA pad).
-                let radius = depth_radius(f(16), f(20), smaller, dark_from, dark_over);
-                let (p0x, p0y, p1x, p1y) = (f(0), f(4), f(8), f(12));
-                let (sx, sy) = (p1x - p0x, p1y - p0y);
-                let seg_len = sx.hypot(sy);
-                let mut bend = 0.0_f32;
-                let (cx, cy, half, dx, dy) = if seg_len >= 0.35 {
-                    let half = (seg_len * 0.5 + radius * 0.2).min(radius * 4.5);
-                    bend = ((f32::from(c[29]) - 128.0) / 127.0).clamp(-1.0, 1.0) * radius;
-                    ((p0x + p1x) * 0.5, (p0y + p1y) * 0.5, half, sx / seg_len, sy / seg_len)
-                } else {
-                    let half = radius * (0.28 + f32::from(c[28]) / 255.0 * 1.05);
-                    // Cheap reject before the trig of the rest orientation.
-                    let reach = half + radius + tolerance;
-                    if (x - p1x).powi(2) + (y - p1y).powi(2) > reach * reach {
-                        continue;
-                    }
-                    let (s, k) = (f32::from(c[29]) / 255.0 * PI).sin_cos();
-                    (p1x, p1y, half, k, s)
-                };
-                let gap = if bend == 0.0 {
-                    segment_distance_sq(x, y, cx - dx * half, cy - dy * half, cx + dx * half, cy + dy * half)
-                        .sqrt()
-                        - radius
-                } else {
-                    // The shader's bent core: in the stroke's frame (x along `dir`, y along its
-                    // left normal), the tail half falls off by `bend * u^2`.
-                    let (ox, oy) = (x - cx, y - cy);
-                    let local_x = ox * dx + oy * dy;
-                    let local_y = -ox * dy + oy * dx;
-                    let qx = (local_x.abs() - half).max(0.0);
-                    let u = (0.5 - local_x / seg_len.max(0.35)).clamp(0.0, 1.0);
-                    let qy = local_y - bend * u * u;
-                    qx.hypot(qy) - radius
-                };
-                if gap <= 0.0 {
-                    return Some(range.entity_index as usize);
-                }
-                if gap <= tolerance && best.is_none_or(|(g, _)| gap < g) {
-                    best = Some((gap, range.entity_index as usize));
-                }
-            }
-        }
-        best.map(|(_, idx)| idx)
-    }
-
-    /// Applies a reversible temporary override to `entity_index` without mutating authored scenes.
-    ///
-    /// A changed override forgets that entity's previous stroke places (and only that entity's), so
-    /// the next frame sets its strokes down whole instead of ribboning them across the edit.
-    pub fn set_entity_override(
-        &mut self,
-        entity_index: usize,
-        scale_mul: f32,
-        alpha_mul: f32,
-        offset_x: f32,
-        offset_y: f32,
-    ) -> bool {
-        let Some(&before) = self.entity_overrides.get(entity_index) else {
-            return false;
-        };
-        let next = BrushworkEntityOverride {
-            active: true,
-            scale_mul: if scale_mul.is_finite() {
-                scale_mul.clamp(0.05, 8.0)
-            } else {
-                1.0
-            },
-            alpha_mul: if alpha_mul.is_finite() {
-                alpha_mul.clamp(0.0, 2.0)
-            } else {
-                1.0
-            },
-            offset_x: if offset_x.is_finite() { offset_x } else { 0.0 },
-            offset_y: if offset_y.is_finite() { offset_y } else { 0.0 },
-        };
-        self.entity_overrides[entity_index] = next;
-        if next != before {
-            self.forget_entity_trails(entity_index);
-        }
-        true
-    }
-
-    /// [`Self::set_entity_override`] for the entity with stable book id `id`; `false` if unknown.
-    pub fn set_entity_override_by_id(
-        &mut self,
-        id: &str,
-        scale_mul: f32,
-        alpha_mul: f32,
-        offset_x: f32,
-        offset_y: f32,
-    ) -> bool {
-        match self.entity_index_of(id) {
-            Some(idx) => self.set_entity_override(idx, scale_mul, alpha_mul, offset_x, offset_y),
-            None => false,
-        }
-    }
-
-    /// Live preview of one swirl's speed and dab width: scene `scene` → its hold keyed `id` → that
-    /// hold's form → the swirl at original `arrows[arrow_index]`. Only a swirl whose Arrow says a
-    /// single-value `size` opts in. `time` is the engine moment; the eddy keeps the turn it has
-    /// reached there, so speed edits (zero and reversal included) never jump. Forms are shared, so
-    /// every scene holding the same form sees the preview. The authored book is never touched.
-    /// Returns `false`, changing nothing, for any unknown target or non-finite / non-positive
-    /// width, non-finite speed or non-finite / negative time.
-    pub fn set_swirl(&mut self, scene: usize, id: &str, arrow_index: usize, speed: f64, width: f64, time: f64) -> bool {
-        if !(speed.is_finite() && width.is_finite() && width > 0.0 && time.is_finite() && time >= 0.0) {
-            return false;
-        }
-        let (speed, width, time) = (speed as f32, width as f32, time as f32);
-        if !(speed.is_finite() && width.is_finite() && width > 0.0 && time.is_finite()) {
-            return false;
-        }
-        let Some(sc) = self.scenes.get(scene) else { return false };
-        let Some(hold) = sc.holds.iter().find(|h| self.entities.get(h.entity_idx).is_some_and(|e| e.id == id)) else {
-            return false;
-        };
-        let (e_idx, f_idx) = (hold.entity_idx, hold.form_idx);
-        let Some(form) = self.entities.get_mut(e_idx).and_then(|e| e.forms.get_mut(f_idx)) else {
-            return false;
-        };
-        let guide = form.streams.as_mut().and_then(|s| s.guides.iter_mut().find(|g| g.previewable(arrow_index)));
-        match guide {
-            Some(g) => {
-                g.preview(speed, width, f64::from(time));
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Clears a temporary override for `entity_index`, restoring authored scene values immediately.
-    pub fn clear_entity_override(&mut self, entity_index: usize) -> bool {
-        let Some(slot) = self.entity_overrides.get_mut(entity_index) else {
-            return false;
-        };
-        let was_set = *slot != BrushworkEntityOverride::default();
-        *slot = BrushworkEntityOverride::default();
-        if was_set {
-            self.forget_entity_trails(entity_index);
-        }
-        true
-    }
-
-    /// Clears all active temporary entity overrides.
-    pub fn clear_all_entity_overrides(&mut self) {
-        for idx in 0..self.entity_overrides.len() {
-            self.clear_entity_override(idx);
-        }
-    }
-
-    /// Forgets the previous stroke places of every form of `entity_index` (slots are per entity).
-    fn forget_entity_trails(&mut self, entity_index: usize) {
-        let Some(ent) = self.entities.get(entity_index) else { return };
-        for form in &ent.forms {
-            if let Some(slot) = form.prev_slot_idx {
-                self.prev_slots[slot].forget();
-            }
-        }
-    }
-
-    /// Scene names declared by the loaded Brushwork book, in order.
-    pub fn scene_names(&self) -> Vec<&str> {
-        self.scenes.iter().map(|s| s.name.as_str()).collect()
-    }
-
-    /// Total painted brushstrokes across all loaded paintings.
-    pub fn total_painting_dots(&self) -> usize {
-        self.paintings.iter().map(|p| p.count).sum()
-    }
-
-    /// Latest 32-byte-per-instance brushstroke vertex buffer generated by [`Self::step`].
-    pub fn instance_bytes(&self) -> &[u8] {
-        &self.instance_bytes
-    }
-
-    /// Latest instance count generated by [`Self::step`].
-    pub fn instance_count(&self) -> usize {
-        self.instance_count
-    }
-
-    /// Latest `BrushworkParams` uniform block (`8 x f32` = 32 bytes).
-    pub fn params_f32(&self) -> &[f32; BRUSHWORK_PARAMS_F32_COUNT] {
-        &self.params_f32
-    }
-
-    /// Active scene index after the latest [`Self::step`].
-    pub fn active_scene_index(&self) -> usize {
-        self.active_scene_index
-    }
-
-    /// Active scene name after the latest [`Self::step`].
-    pub fn active_scene_name(&self) -> &str {
-        self.scenes
-            .get(self.active_scene_index)
-            .map(|s| s.name.as_str())
-            .unwrap_or("")
-    }
-
-    /// Updates interactive pointer / touch wind-wake coordinates in normalized `[0..1]` viewport space.
-    ///
-    /// - `active = true`: cursor is hovering or touch is on the canvas (parts strokes gently)
-    /// - `down = true`: primary button pressed or touch dragging (stronger wake & directional gust)
-    /// - `active = false`: pointer exited or touch lifted (wake decays smoothly back to rest)
-    pub fn set_pointer(&mut self, x: f64, y: f64, active: bool, down: bool) {
-        if x.is_finite() && y.is_finite() {
-            let nx = (x as f32).clamp(0.0, 1.0);
-            let ny = (y as f32).clamp(0.0, 1.0);
-            if !self.pointer_active && active {
-                self.pointer_prev_x = nx;
-                self.pointer_prev_y = ny;
-                self.pointer_vx = 0.0;
-                self.pointer_vy = 0.0;
-            }
-            self.pointer_x = nx;
-            self.pointer_y = ny;
-        }
-        self.pointer_active = active;
-        self.pointer_down = active && down;
-    }
-
-    /// Sets the live scene-transition preview (`original`, `wind`, `swirl`, `loops`, `dissolve`,
-    /// or one of the fluid winds `starry`, `vortices`, `tide`, `trade`, `gather`, `still`).
-    /// `strength` is clamped to `0..=2`, `fade` to `0..=1`. An unknown mode or a non-finite
-    /// number is refused (`false`) and changes nothing. A real change forgets every trail so no
-    /// stale stretched ribbon is drawn from the old route. Allocation-free; a fluid wind's routes
-    /// are baked here, once per mode and seed.
-    ///
-    /// `paperclip` instead hands every direct passage ([`Self::step_between`] and named
-    /// `scene_id` navigation) to the book's authored styles (`Book.change` / `Scene.change`
-    /// presets and per-hold `transition`s), with `strength` and `seed` scaling and seeding their
-    /// routes; storyboard seeks keep the historic morph. Any other mode is an explicit preview that
-    /// overrides the authored styles everywhere.
-    pub fn set_transition(&mut self, mode: &str, strength: f64, fade: f64, seed: u32) -> bool {
-        if mode == "paperclip" {
-            let Some(next) = TransitionSettings::parse("original", strength, fade, seed) else {
-                return false;
-            };
-            let tuned = self.passages.tune(next.strength, next.fade, seed);
-            if tuned || self.choice != Choice::Authored || self.transition != TransitionSettings::default() {
-                self.choice = Choice::Authored;
-                self.transition = TransitionSettings::default();
-                self.forget_all_trails();
-            }
-            return true;
-        }
-        let Some(next) = TransitionSettings::parse(mode, strength, fade, seed) else {
-            return false;
-        };
-        let was_authored = self.choice == Choice::Authored;
-        self.choice = Choice::Explicit;
-        if next != self.transition || was_authored {
-            self.transition = next;
-            self.wind.bake(&next);
-            self.forget_all_trails();
-        }
-        true
-    }
-
-    fn forget_all_trails(&mut self) {
-        for slot in &mut self.prev_slots {
-            slot.forget();
-        }
-    }
-
-    /// Seconds the direct passage `from` → `to` lasts under the authored styles: the destination's
-    /// (else the book's) change preset `duration` (default 4), or longer when a hold's own
-    /// `delay + duration` outlasts it. Indices past the last scene are clamped.
-    pub fn transition_duration(&self, from: usize, to: usize) -> f64 {
-        let last = self.scenes.len().saturating_sub(1);
-        let (from, to) = (from.min(last), to.min(last));
-        // The live route's seconds are cached when the route is entered.
-        if self.route == Some((from, to)) {
-            return f64::from(self.route_secs);
-        }
-        f64::from(self.passage_secs(from, to))
-    }
-
     /// Whether a shared hold changes between two distinct, valid paintings of its entity.
     fn distinct_paintings(&self, e_idx: usize, a: &SceneHold, b: &SceneHold) -> bool {
         let forms = &self.entities[e_idx].forms;
@@ -1511,7 +547,7 @@ impl BrushworkEngine {
         }
 
         if self.scenes.is_empty() {
-            self.params_f32 = pack_params(self.default_ground);
+            self.params_f32 = pack_params_with_style(self.default_ground, &self.paint_style_params);
             self.active_scene_index = 0;
             return BrushworkStepSummary {
                 instance_count: 0,
@@ -1564,11 +600,20 @@ impl BrushworkEngine {
             }
         };
         if pair.route != self.route {
+            let same_undirected = matches!(
+                (self.route, pair.route),
+                (Some((a1, b1)), Some((a2, b2)))
+                    if (a1 == a2 && b1 == b2) || (a1 == b2 && b1 == a2)
+            );
             self.route = pair.route;
             if let Some((from, to)) = pair.route {
                 self.route_secs = self.passage_secs(from, to);
             }
-            self.forget_all_trails();
+            // Reversible mid-transition continuity: reversing `(A, B) <-> (B, A)` preserves
+            // FlightTrack velocity instead of wiping trails!
+            if !same_undirected {
+                self.forget_all_trails();
+            }
         }
         let (idx_a, idx_b, raw_blend, scene_float) = (pair.a, pair.b, pair.raw, pair.at);
         // Authored passage clock: seconds into the passage and its preset (only `idx_b`'s change).
@@ -1607,9 +652,41 @@ impl BrushworkEngine {
             }
         }
 
-        // Purely generic painter's sort over active union of holds (zero allocations).
+        // Pre-compute post-motion effective depth & live world position per entity (zero alloc)
+        // so painter's sort respects animated depth offsets and live 3D `Thread`s follow moving anchors!
+        for &e_idx in &self.scratch_ordered {
+            let ha = self.scratch_hold_a[e_idx].map(|i| holds_a[i]);
+            let hb = self.scratch_hold_b[e_idx].map(|i| holds_b[i]);
+            let (base_x, base_y, base_d) = match (ha, hb) {
+                (Some(a), Some(b)) => (
+                    mix(a.at_x, b.at_x, blend),
+                    mix(a.at_y, b.at_y, blend),
+                    mix(a.depth, b.depth, blend),
+                ),
+                (Some(a), None) => (a.at_x, a.at_y, a.depth),
+                (None, Some(b)) => (b.at_x, b.at_y, b.depth),
+                (None, None) => (0.0, 0.0, 0.0),
+            };
+            let sw = match (ha, hb) {
+                (Some(a), Some(b)) if a.is_moving() || b.is_moving() => {
+                    let (sa, sb) = (a.swayed(moment), b.swayed(moment));
+                    [mix(sa[0], sb[0], blend), mix(sa[1], sb[1], blend), mix(sa[2], sb[2], blend)]
+                }
+                (Some(h), None) | (None, Some(h)) if h.is_moving() => h.swayed(moment),
+                _ => [0.0; 3],
+            };
+            let ov = self.entity_overrides[e_idx];
+            let lx = base_x + sw[0] + if ov.active { ov.offset_x } else { 0.0 };
+            let ly = base_y + sw[1] + if ov.active { ov.offset_y } else { 0.0 };
+            let ld = base_d + sw[2];
+            self.scratch_eff_depth[e_idx] = ld;
+            self.scratch_live_pos[e_idx] = [lx, ly, ld];
+        }
+
+        // Post-motion painter's sort over active union of holds (zero allocations).
         let hold_a_ref = &self.scratch_hold_a;
         let hold_b_ref = &self.scratch_hold_b;
+        let eff_depth_ref = &self.scratch_eff_depth;
         self.scratch_ordered.sort_by(|&ea, &eb| {
             let ha = hold_a_ref[ea]
                 .map(|i| holds_a[i])
@@ -1618,7 +695,13 @@ impl BrushworkEngine {
                 .map(|i| holds_a[i])
                 .or_else(|| hold_b_ref[eb].map(|i| holds_b[i]));
             match (ha, hb) {
-                (Some(a), Some(b)) => compare_holds(&a, &b),
+                (Some(a), Some(b)) => {
+                    let da = eff_depth_ref[ea];
+                    let db = eff_depth_ref[eb];
+                    db.total_cmp(&da)
+                        .then_with(|| a.order.cmp(&b.order))
+                        .then_with(|| ea.cmp(&eb))
+                }
                 _ => ea.cmp(&eb),
             }
         });
@@ -1628,33 +711,190 @@ impl BrushworkEngine {
         let paired_route =
             pair.route.is_some() && !(clock.is_none() && self.transition.mode == TransitionMode::Original);
 
-        // Estimate total candidate dots for balanced downsampling if a scene exceeds `max_instances`.
-        let mut total_dots = 0usize;
+        // This hold's own progress, transition and wind. Authored: its phase's rule (source
+        // exit, destination enter, destination change), else the passage preset, on the
+        // passage clock; a hold that stays on its painting keeps gliding even when told to cut.
+        // Otherwise the one live transition moves every hold on the shared progress. The budget
+        // and the emitter share it, so a hold asks for exactly the dots it then draws.
+        #[allow(clippy::too_many_arguments)]
+        #[inline]
+        fn hold_clock<'w>(
+            entities: &[EntityDef],
+            passages: &'w Passages,
+            live_wind: &'w WindField,
+            live: TransitionSettings,
+            clock: Option<(f32, Rule)>,
+            raw_blend: f32,
+            e_idx: usize,
+            ha: Option<SceneHold>,
+            hb: Option<SceneHold>,
+        ) -> (f32, TransitionSettings, &'w WindField) {
+            match clock {
+                Some((t, base)) => {
+                    let phase = Phase::of(ha.is_some(), hb.is_some());
+                    let owner = if phase == Phase::Exit { ha } else { hb };
+                    let rule = owner.and_then(|h| h.rules[passage::slot(phase)]).unwrap_or(base);
+                    let same_paint = matches!((ha, hb), (Some(a), Some(b))
+                        if entities[e_idx].forms[a.form_idx].painting_idx
+                            == entities[e_idx].forms[b.form_idx].painting_idx);
+                    let raw = if rule.cut && same_paint {
+                        base.local(t, base.seconds())
+                    } else {
+                        rule.local(t, base.seconds())
+                    };
+                    (raw, passages.settings(&rule), passages.field(rule.mode).unwrap_or(live_wind))
+                }
+                None => (raw_blend, live, live_wind),
+            }
+        }
+
+        // Proportional visible-only dot budgeting with hero floor quotas & fractional stepping
+        // (zero 50% cliff at `max_instances + 1`, hidden `alpha == 0` holds consume 0 budget, zero alloc).
+        self.scratch_demand.fill(0);
+        self.scratch_quota.fill(0);
+        let mut total_visible_dots = 0usize;
         for &e_idx in &self.scratch_ordered {
             let ha = self.scratch_hold_a[e_idx].map(|i| holds_a[i]);
             let hb = self.scratch_hold_b[e_idx].map(|i| holds_b[i]);
-            if let (true, Some(a), Some(b)) = (paired_route, ha, hb) {
+            // Demand follows the emitter's own presence: the hold's own clock, and for one-sided
+            // paint its routed dim, or under a driving fluid wind its authored alpha in the
+            // interior (per-dot ink does the fading) and the crossfade's literal zero at the ends.
+            let (h_raw, tr, wind) = hold_clock(
+                &self.entities,
+                &self.passages,
+                &self.wind,
+                self.transition,
+                clock,
+                raw_blend,
+                e_idx,
+                ha,
+                hb,
+            );
+            let blend = h_raw * h_raw * (3.0 - 2.0 * h_raw);
+            let vis_alpha = match (ha, hb) {
+                (Some(a), Some(b)) => a.alpha.max(b.alpha),
+                (Some(h), None) | (None, Some(h)) => {
+                    let (lit, arc) = if hb.is_none() {
+                        (h.alpha * (1.0 - blend), blend)
+                    } else {
+                        (h.alpha * blend, 1.0 - blend)
+                    };
+                    let routed = arc > 0.001
+                        && !matches!(tr.mode, TransitionMode::Original | TransitionMode::Dissolve);
+                    if routed && tr.mode.is_field() && wind.drives(&tr) {
+                        if blend > 0.0 && blend < 1.0 {
+                            h.alpha
+                        } else {
+                            lit
+                        }
+                    } else if arc > 0.001 {
+                        lit * tr.dim(arc)
+                    } else {
+                        lit
+                    }
+                }
+                (None, None) => 0.0,
+            };
+            let ov_alpha = if self.entity_overrides[e_idx].active {
+                self.entity_overrides[e_idx].alpha_mul
+            } else {
+                1.0
+            };
+            if vis_alpha * ov_alpha <= 0.008 {
+                continue;
+            }
+            let demand = if let (true, Some(a), Some(b)) = (paired_route, ha, hb) {
                 if self.distinct_paintings(e_idx, &a, &b) {
+                    let mut sum = 0usize;
                     for f in [a.form_idx, b.form_idx] {
                         if let Some(p_idx) = self.entities[e_idx].forms[f].painting_idx {
-                            total_dots += self.paintings[p_idx].count;
+                            sum += self.paintings[p_idx].count;
                         }
                     }
+                    sum
+                } else {
+                    let f_idx = if blend >= 0.5 { b.form_idx } else { a.form_idx };
+                    self.entities[e_idx].forms[f_idx]
+                        .painting_idx
+                        .map(|p| self.paintings[p].count)
+                        .or_else(|| self.entities[e_idx].forms[f_idx].thread.as_ref().map(|th| th.dot_count))
+                        .unwrap_or(0)
+                }
+            } else {
+                let form_idx = if blend >= 0.5 {
+                    hb.or(ha).map(|h| h.form_idx)
+                } else {
+                    ha.or(hb).map(|h| h.form_idx)
+                };
+                form_idx
+                    .and_then(|f_idx| {
+                        self.entities[e_idx].forms[f_idx]
+                            .painting_idx
+                            .map(|p| self.paintings[p].count)
+                            .or_else(|| self.entities[e_idx].forms[f_idx].thread.as_ref().map(|th| th.dot_count))
+                    })
+                    .unwrap_or(0)
+            };
+            self.scratch_demand[e_idx] = demand;
+            total_visible_dots += demand;
+        }
+        if total_visible_dots <= self.max_instances {
+            for &e_idx in &self.scratch_ordered {
+                self.scratch_quota[e_idx] = self.scratch_demand[e_idx];
+            }
+        } else {
+            // Two-pass fair water-filling budgeter:
+            // 1. Guarantee every visible entity a fair share up to `hero_floor` (clamped so early
+            //    entities never starve later entities when entity count is large).
+            // 2. Distribute remaining instances proportionally across remaining demand, then assign
+            //    any rounding remainder 1-by-1 so 100% of `max_instances` is utilized.
+            let visible_count = self
+                .scratch_ordered
+                .iter()
+                .filter(|&&e| self.scratch_demand[e] > 0)
+                .count()
+                .max(1);
+            let fair_floor = (self.max_instances / visible_count).clamp(1, 512);
+            let mut remaining_budget = self.max_instances;
+            let mut remaining_demand = 0usize;
+            for &e_idx in &self.scratch_ordered {
+                let d = self.scratch_demand[e_idx];
+                if d == 0 {
                     continue;
                 }
+                let is_hero = d <= 2048 || self.scratch_eff_depth[e_idx] < 0.35;
+                let cap = if is_hero { fair_floor } else { fair_floor.min(128) };
+                let floor = d.min(cap).min(remaining_budget);
+                self.scratch_quota[e_idx] = floor;
+                remaining_budget = remaining_budget.saturating_sub(floor);
+                remaining_demand += d.saturating_sub(floor);
             }
-            let form_idx = if blend >= 0.5 {
-                hb.or(ha).map(|h| h.form_idx)
-            } else {
-                ha.or(hb).map(|h| h.form_idx)
-            };
-            if let Some(f_idx) = form_idx {
-                if let Some(p_idx) = self.entities[e_idx].forms[f_idx].painting_idx {
-                    total_dots += self.paintings[p_idx].count;
+            if remaining_budget > 0 && remaining_demand > 0 {
+                let budget_pool = remaining_budget;
+                for &e_idx in &self.scratch_ordered {
+                    let excess = self.scratch_demand[e_idx].saturating_sub(self.scratch_quota[e_idx]);
+                    if excess == 0 {
+                        continue;
+                    }
+                    let share = ((excess as u128 * budget_pool as u128) / remaining_demand as u128) as usize;
+                    let grant = share.min(excess).min(remaining_budget);
+                    self.scratch_quota[e_idx] += grant;
+                    remaining_budget = remaining_budget.saturating_sub(grant);
+                }
+                // Distribute integer-division remainder so budget utilization reaches 100%.
+                if remaining_budget > 0 {
+                    for &e_idx in &self.scratch_ordered {
+                        if remaining_budget == 0 {
+                            break;
+                        }
+                        if self.scratch_quota[e_idx] < self.scratch_demand[e_idx] {
+                            self.scratch_quota[e_idx] += 1;
+                            remaining_budget -= 1;
+                        }
+                    }
                 }
             }
         }
-        let stride_step = ((total_dots as f64 / self.max_instances as f64).ceil() as usize).max(1);
 
         let unit = w.min(h * (4.0 / 3.0));
         let cx = w * 0.5;
@@ -1690,27 +930,18 @@ impl BrushworkEngine {
                 pair_emitted = false;
             }
 
-            // This hold's own progress, transition and wind. Authored: its phase's rule (source
-            // exit, destination enter, destination change), else the passage preset, on the
-            // passage clock; a hold that stays on its painting keeps gliding even when told to cut.
-            // Otherwise the one live transition moves every hold on the shared progress.
-            let (raw_blend, tr, wind) = match clock {
-                Some((t, base)) => {
-                    let phase = Phase::of(ha.is_some(), hb.is_some());
-                    let owner = if phase == Phase::Exit { ha } else { hb };
-                    let rule = owner.and_then(|h| h.rules[passage::slot(phase)]).unwrap_or(base);
-                    let same_paint = matches!((ha, hb), (Some(a), Some(b))
-                        if self.entities[e_idx].forms[a.form_idx].painting_idx
-                            == self.entities[e_idx].forms[b.form_idx].painting_idx);
-                    let raw = if rule.cut && same_paint {
-                        base.local(t, base.seconds())
-                    } else {
-                        rule.local(t, base.seconds())
-                    };
-                    (raw, self.passages.settings(&rule), self.passages.field(rule.mode).unwrap_or(&self.wind))
-                }
-                None => (raw_blend, self.transition, &self.wind),
-            };
+            // This hold's own progress, transition and wind (see `hold_clock`).
+            let (raw_blend, tr, wind) = hold_clock(
+                &self.entities,
+                &self.passages,
+                &self.wind,
+                self.transition,
+                clock,
+                raw_blend,
+                e_idx,
+                ha,
+                hb,
+            );
             let blend = raw_blend * raw_blend * (3.0 - 2.0 * raw_blend);
 
             let (mut presence, mut at_x, mut at_y, mut size, mut depth, form_idx, morph_arc, travel_sign) = match (ha, hb) {
@@ -1789,6 +1020,36 @@ impl BrushworkEngine {
                 presence *= tr.dim(morph_arc);
             }
 
+            // Propagate ancestor `entity_overrides` (parent drag/scale/alpha) into nested children,
+            // scaling child offsets around the parent's authored position before applying own overrides.
+            let active_hold = hb.or(ha);
+            if let Some(mut pid) = active_hold.and_then(|h| h.parent_entity_idx) {
+                let active_scene_holds = if hb.is_some() { holds_b } else { holds_a };
+                let mut hops = 0usize;
+                while hops < 8 {
+                    hops += 1;
+                    let pov = self.entity_overrides[pid];
+                    if pov.active {
+                        if let Some(ph) = active_scene_holds.iter().find(|h| h.entity_idx == pid) {
+                            at_x = ph.at_x + pov.offset_x + (at_x - ph.at_x) * pov.scale_mul;
+                            at_y = ph.at_y + pov.offset_y + (at_y - ph.at_y) * pov.scale_mul;
+                        } else {
+                            at_x += pov.offset_x;
+                            at_y += pov.offset_y;
+                        }
+                        size *= pov.scale_mul;
+                        presence = (presence * pov.alpha_mul).clamp(0.0, 1.0);
+                    }
+                    match active_scene_holds
+                        .iter()
+                        .find(|h| h.entity_idx == pid)
+                        .and_then(|h| h.parent_entity_idx)
+                    {
+                        Some(next_pid) if next_pid != pid => pid = next_pid,
+                        _ => break,
+                    }
+                }
+            }
             let ov = self.entity_overrides[e_idx];
             if ov.active {
                 size *= ov.scale_mul;
@@ -1853,6 +1114,91 @@ impl BrushworkEngine {
             }
             let ent = &self.entities[e_idx];
             let form = &ent.forms[form_idx];
+
+            // Live 3D `Thread` primitive (Primitive 3): curves dynamically through live anchor entities!
+            if form.painting_idx.is_none() {
+                if let Some(ref th) = form.thread {
+                    let follows_src = active_hold.filter(|h| h.follows_len > 0);
+                    self.scratch_thread_anchors.clear();
+                    if let Some(fh) = follows_src {
+                        for k in 0..usize::from(fh.follows_len) {
+                            let anchor_idx = usize::from(fh.follows[k]);
+                            if let Some(&pos) = self.scratch_live_pos.get(anchor_idx) {
+                                self.scratch_thread_anchors.push(pos);
+                            }
+                        }
+                    }
+                    if self.scratch_thread_anchors.len() >= 2 {
+                        let quota = self.scratch_quota[e_idx].min(th.dot_count);
+                        let first_instance = self.instance_count;
+                        let mut ent_min_x = f32::INFINITY;
+                        let mut ent_min_y = f32::INFINITY;
+                        let mut ent_max_x = f32::NEG_INFINITY;
+                        let mut ent_max_y = f32::NEG_INFINITY;
+                        let radius = (th.width * unit * 1.4).max(1.2);
+                        let seg_px = (radius * 2.4).max(1.0);
+                        for s in 0..quota {
+                            if self.instance_count >= self.max_instances {
+                                break;
+                            }
+                            let base_u = (s as f32 + 0.5) / quota.max(1) as f32;
+                            let travel_u = ((f64::from(base_u) + moment * f64::from(th.speed)).rem_euclid(1.0)) as f32;
+                            let (pos, tan) = sample_catmull_rom(&self.scratch_thread_anchors, travel_u);
+                            let px = cx + pos[0] * unit;
+                            let py = cy + pos[1] * unit;
+                            let p0x = px - tan[0] * seg_px;
+                            let p0y = py - tan[1] * seg_px;
+                            let shim = 1.0 - th.shimmer * 0.45 * (0.5 + 0.5 * ((travel_u * 18.0 + t * 3.5).sin()));
+                            let alpha_byte = (presence * shim * 235.0).round().clamp(0.0, 255.0) as u8;
+                            let seed_byte = (((s as u32).wrapping_mul(2_654_435_761) >> 24) & 0xFF) as u8;
+                            let ang_byte = ((tan[1].atan2(tan[0]).rem_euclid(PI) / PI) * 255.0).round().clamp(0.0, 255.0) as u8;
+                            let dot_r = if th.sparks && (s % 11 == 0) { radius * 1.65 } else { radius };
+                            ent_min_x = ent_min_x.min(px.min(p0x) - dot_r);
+                            ent_min_y = ent_min_y.min(py.min(p0y) - dot_r);
+                            ent_max_x = ent_max_x.max(px.max(p0x) + dot_r);
+                            ent_max_y = ent_max_y.max(py.max(p0y) + dot_r);
+                            self.instance_bytes.extend_from_slice(&p0x.to_le_bytes());
+                            self.instance_bytes.extend_from_slice(&p0y.to_le_bytes());
+                            self.instance_bytes.extend_from_slice(&px.to_le_bytes());
+                            self.instance_bytes.extend_from_slice(&py.to_le_bytes());
+                            self.instance_bytes.extend_from_slice(&dot_r.to_le_bytes());
+                            self.instance_bytes.extend_from_slice(&pos[2].to_le_bytes());
+                            self.instance_bytes.extend_from_slice(&th.color);
+                            self.instance_bytes.push(alpha_byte);
+                            self.instance_bytes.push(190);
+                            self.instance_bytes.push(ang_byte);
+                            self.instance_bytes.push(seed_byte);
+                            self.instance_bytes.push(255);
+                            self.instance_bytes.extend_from_slice(&0.0_f32.to_le_bytes());
+                            self.instance_bytes.extend_from_slice(&1.0_f32.to_le_bytes());
+                            self.instance_bytes.extend_from_slice(&[190, 140, 120, 130]);
+                            self.instance_bytes.extend_from_slice(&[2, 210, 80, 0]);
+                            self.instance_count += 1;
+                        }
+                        if self.instance_count > first_instance {
+                            self.entity_ranges.push(BrushworkEntityRange {
+                                entity_index: e_idx as u32,
+                                first: first_instance as u32,
+                                count: (self.instance_count - first_instance) as u32,
+                            });
+                            if ent_min_x.is_finite() {
+                                self.entity_bounds[e_idx] = BrushworkEntityBounds {
+                                    entity_index: e_idx as u32,
+                                    visible: 1,
+                                    min_x: ent_min_x,
+                                    min_y: ent_min_y,
+                                    max_x: ent_max_x,
+                                    max_y: ent_max_y,
+                                    depth,
+                                    presence,
+                                };
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+
             let Some(p_idx) = form.painting_idx else { continue };
             let Some(slot_idx) = form.prev_slot_idx else { continue };
             let cloud = &self.paintings[p_idx];
@@ -1877,15 +1223,15 @@ impl BrushworkEngine {
                 (None, None) => None,
             };
             let recolour = palette_idx.map(|k| self.palettes[k].as_slice());
-            // Static hold turn, mixed entry by entry across a scene change (an unturned side is
-            // the identity); `None` when neither side turns, so those bytes stay as they were.
+            // Static hold turn: rigid shortest-arc quaternion SLERP across a scene change
+            // (eliminates midpoint shrink/shear on large 3D tilts!).
             const UNTURNED: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
             let turn: Option<[f32; 9]> = match (ha.and_then(|h| h.turn), hb.and_then(|h| h.turn)) {
                 (None, None) => None,
                 (ta, tb) => {
                     let (ta, tb) = (ta.unwrap_or(UNTURNED), tb.unwrap_or(UNTURNED));
                     match (ha.is_some(), hb.is_some()) {
-                        (true, true) => Some(std::array::from_fn(|n| mix(ta[n], tb[n], blend))),
+                        (true, true) => Some(slerp_mat3(ta, tb, blend)),
                         (true, false) => Some(ta),
                         _ => Some(tb),
                     }
@@ -1894,15 +1240,33 @@ impl BrushworkEngine {
 
             let whole_swing = form.swings.iter().find(|s| s.part_index < 0);
             let whole_angle = whole_swing
-                .map(|sw| (t * (2.0 * PI / sw.duration) + sw.phase).sin() * sw.angle)
+                .map(|sw| {
+                    let phase = TAU * ((moment / f64::from(sw.duration)) % 1.0) + f64::from(sw.phase);
+                    (phase.sin() as f32) * sw.angle
+                })
                 .unwrap_or(0.0);
-            let cos_whole = whole_angle.cos();
-            let sin_whole = whole_angle.sin();
+            let total_whole_angle = whole_angle + if ov.active { ov.rotation_rad } else { 0.0 };
+            let cos_whole = total_whole_angle.cos();
+            let sin_whole = total_whole_angle.sin();
+            let has_whole_rot = whole_swing.is_some() || (ov.active && ov.rotation_rad.abs() > 1e-6);
 
-            let sampled_count = (cloud.count + stride_step - 1) / stride_step;
+            let entity_quota = if paired {
+                let demand = self.scratch_demand[e_idx].max(1);
+                let q = self.scratch_quota[e_idx];
+                (((cloud.count as u128 * q as u128) + demand as u128 - 1) / demand as u128)
+                    .min(cloud.count as u128) as usize
+            } else {
+                self.scratch_quota[e_idx].min(cloud.count)
+            };
+            let sampled_count = entity_quota;
+            let eff_stride = if sampled_count > 0 {
+                (cloud.count / sampled_count).max(1)
+            } else {
+                1
+            };
             let prev_slot = &mut self.prev_slots[slot_idx];
             let had_prev = prev_slot.valid_len == sampled_count;
-            let flight_frame = prev_slot.flight.begin(sampled_count, stride_step, time, scene_float);
+            let flight_frame = prev_slot.flight.begin(sampled_count, eff_stride, time, scene_float);
 
             let dot_radius_base = base_radius
                 * (0.85 + form.brush_scale * 1.15).clamp(0.85, 2.4)
@@ -1914,10 +1278,15 @@ impl BrushworkEngine {
             let mut ent_max_y = f32::NEG_INFINITY;
             let mut ent_emitted = false;
             let first_instance = self.instance_count;
+            let mat = form.material;
 
             let mut sample_idx = 0usize;
-            let mut i = 0usize;
-            while i < cloud.count && self.instance_count < self.max_instances {
+            while sample_idx < sampled_count && self.instance_count < self.max_instances {
+                let i = if sampled_count == cloud.count {
+                    sample_idx
+                } else {
+                    ((sample_idx as u64 * cloud.count as u64) / sampled_count as u64) as usize
+                };
                 // An authored stroke says its own head, tail, size, depth and ink; its head then
                 // goes the same way as any dot's.
                 let mark = cloud.strokes.as_ref().map(|s| s.mark(i, &stroke_frame));
@@ -1982,9 +1351,9 @@ impl BrushworkEngine {
                         let dx = lx - sw.about_x;
                         let dy = ly - sw.about_y;
                         let dist = dx.hypot(dy);
-                        let a = (t * (2.0 * PI / sw.duration) + sw.phase - dist * sw.lag * 4.0)
-                            .sin()
-                            * sw.angle;
+                        let ph = TAU * ((moment / f64::from(sw.duration)) % 1.0)
+                            + f64::from(sw.phase - dist * sw.lag * 4.0);
+                        let a = (ph.sin() as f32) * sw.angle;
                         let ca = a.cos();
                         let sa = a.sin();
                         lx = sw.about_x + dx * ca - dy * sa;
@@ -1992,12 +1361,27 @@ impl BrushworkEngine {
                     }
                 }
 
-                // 2. Whole-entity swing.
-                if let Some(sw) = whole_swing {
-                    let dx = lx - sw.about_x;
-                    let dy = ly - sw.about_y;
-                    lx = sw.about_x + dx * cos_whole - dy * sin_whole;
-                    ly = sw.about_y + dx * sin_whole + dy * cos_whole;
+                // 1b. Composable spatial fields (`Flow(...)` -> orbit, torus, wander, wave, twist,
+                //     pulse, swell, curl) weighted by `MaterialProfile.field_gain`, followed by
+                //     optional root pin constraint (0.0 px root drift for grass/trees).
+                if !form.flows.is_empty() {
+                    let mut p3 = [lx, ly, deep];
+                    apply_flows(&form.flows, &mut p3, moment, f32::from(cloud.seed_byte[i]) / 255.0, mat.field_gain);
+                    lx = p3[0];
+                    ly = p3[1];
+                    deep = p3[2];
+                    if mat.pin_bottom {
+                        apply_root_pin(local[0], local[1], &mut lx, &mut ly, cloud.aspect);
+                    }
+                }
+
+                // 2. Whole-entity swing + ActorTransformOverride rotation.
+                if has_whole_rot {
+                    let (ax, ay) = whole_swing.map(|s| (s.about_x, s.about_y)).unwrap_or((0.0, 0.0));
+                    let dx = lx - ax;
+                    let dy = ly - ay;
+                    lx = ax + dx * cos_whole - dy * sin_whole;
+                    ly = ay + dx * sin_whole + dy * cos_whole;
                     if let Some([fx, fy]) = flow_dir {
                         flow_dir = Some([fx * cos_whole - fy * sin_whole, fx * sin_whole + fy * cos_whole]);
                     }
@@ -2032,18 +1416,26 @@ impl BrushworkEngine {
                     [lx, ly] = frame.transform(lx, ly, cloud.aspect);
                 }
 
-                // 3. Wrapping drift (`runs`).
+                // 3. Wrapping drift (`runs`) — f64 phase math & 2-axis wrap when `round` is true.
                 if let Some(ref runs) = form.runs {
-                    lx += (t * runs.speed * runs.by_x) % 1.0;
+                    let dx_run = (moment * f64::from(runs.speed) * f64::from(runs.by_x)) % 1.0;
+                    lx += dx_run as f32;
+                    let h_span = f64::from(cloud.aspect.max(0.01));
+                    let dy_run = (moment * f64::from(runs.speed) * f64::from(runs.by_y)) % h_span;
+                    ly += dy_run as f32;
                     if runs.round {
                         if lx < -0.5 {
                             lx += 1.0;
-                        }
-                        if lx > 0.5 {
+                        } else if lx > 0.5 {
                             lx -= 1.0;
                         }
+                        let half_h = cloud.aspect.max(0.01) * 0.5;
+                        if ly < -half_h {
+                            ly += half_h * 2.0;
+                        } else if ly > half_h {
+                            ly -= half_h * 2.0;
+                        }
                     }
-                    ly += (t * runs.speed * runs.by_y) % cloud.aspect.max(0.01);
                 }
 
                 // 6. Painterly wind-stream dispersion during scene morphs.
@@ -2083,8 +1475,8 @@ impl BrushworkEngine {
                     }
                 }
 
-                // 7. Interactive pointer / touch wind-wake (parts and curls brushstrokes organically).
-                if wake_active {
+                // 7. Interactive pointer / touch wind-wake (scaled by material wake susceptibility).
+                if wake_active && mat.wake_gain > 0.01 {
                     let dx = px - ptr_px;
                     let dy = py - ptr_py;
                     let d2 = dx * dx + dy * dy;
@@ -2094,7 +1486,7 @@ impl BrushworkEngine {
                         let falloff = u * u * (3.0 - 2.0 * u);
                         let depth_gain = (1.12 - depth.clamp(-0.3, 1.0) * 0.45).clamp(0.45, 1.25);
                         let organic = 0.78 + seed_norm * 0.44;
-                        let strength = falloff * self.pointer_energy * depth_gain * organic;
+                        let strength = falloff * self.pointer_energy * depth_gain * organic * mat.wake_gain;
                         let nx = dx / d;
                         let ny = dy / d;
                         let push = unit * 0.055 * strength;
@@ -2164,9 +1556,9 @@ impl BrushworkEngine {
                 let mut depth_sized = false;
                 if let Some(seg) = flow_seg {
                     if seg_len >= 0.35 && flow_k.is_finite() {
-                        let [_, _, _, _, smaller, dark_from, dark_over, _] = pack_params([0.0; 3]);
+                        let p_def = pack_params([0.0; 3]);
                         rendered_radius =
-                            depth_radius(radius, depth + deep * size, smaller, dark_from, dark_over);
+                            depth_radius(radius, depth + deep * size, p_def[4], p_def[5], p_def[6]);
                         depth_sized = true;
                         let reach = unit * size.abs();
                         if reach > 1e-6 {
@@ -2179,9 +1571,9 @@ impl BrushworkEngine {
                 // (wind included), blending from its own look (guide stroke or painted dab).
                 if in_flight && mark.is_none() {
                     if !depth_sized {
-                        let [_, _, _, _, smaller, dark_from, dark_over, _] = pack_params([0.0; 3]);
+                        let p_def = pack_params([0.0; 3]);
                         rendered_radius =
-                            depth_radius(radius, depth + deep * size, smaller, dark_from, dark_over);
+                            depth_radius(radius, depth + deep * size, p_def[4], p_def[5], p_def[6]);
                     }
                     let look = LocalLook {
                         dir: flow_px.filter(|_| flow_seg.is_some()),
@@ -2203,11 +1595,12 @@ impl BrushworkEngine {
                     (p0x, p0y, bend_px) = (tx, ty, bend);
                     seg_len = (px - p0x).hypot(py - p0y);
                 }
-                // Packed `brush.y` (byte 29), see `BRUSHWORK_INSTANCE_STRIDE_BYTES`.
-                let brush_y = if seg_len >= 0.35 {
-                    (128.0 + 127.0 * (bend_px / rendered_radius).clamp(-1.0, 1.0)).round() as u8
+                // Smooth motion blend (eliminates discontinuous `step(0.35, seg_len)` snap!):
+                // guided/tailed strokes are smoothly at 1.0 once past 0.85px, zero below 0.15px.
+                let motion_blend = if flow_seg.is_some() || mark.is_some() {
+                    smoothstep(0.05, 0.35, seg_len)
                 } else {
-                    cloud.angle_byte[i]
+                    smoothstep(0.15, 0.85, seg_len)
                 };
 
                 let ink = match &mark {
@@ -2221,10 +1614,11 @@ impl BrushworkEngine {
                 // An authored stroke spans both ends, and a hidden one takes no room; nor does a
                 // dot a fluid wind has faded out (or not yet brought in).
                 if (mark.is_none() && flight_ink > 0.0) || alpha_byte > 0 {
-                    // Both ends of whatever stroke is drawn (ribbon, flow or authored tail), widened
-                    // by how far a bent tail falls off its line.
+                    // Both ends of whatever stroke is drawn (ribbon, flow, elongated rest dab,
+                    // or authored tail), widened by how far a bent tail falls off its line.
                     let (tx, ty) = (p0x, p0y);
-                    let reach = radius.max(1.0) + bend_px.abs();
+                    let rest_half = radius.max(1.0) * (0.28 + f32::from(cloud.elong_byte[i]) / 255.0 * 1.05);
+                    let reach = radius.max(1.0) + rest_half * (1.0 - motion_blend) + bend_px.abs();
                     ent_min_x = ent_min_x.min(px.min(tx) - reach);
                     ent_min_y = ent_min_y.min(py.min(ty) - reach);
                     ent_max_x = ent_max_x.max(px.max(tx) + reach);
@@ -2232,20 +1626,17 @@ impl BrushworkEngine {
                     ent_emitted = true;
                 }
 
-                // Pack 32 bytes matching `brushwork_strokes.wgsl` InstanceIn layout.
+                // Pack 48 bytes matching `brushwork_strokes.wgsl` 8-attribute InstanceIn layout.
                 self.instance_bytes.extend_from_slice(&p0x.to_le_bytes());
                 self.instance_bytes.extend_from_slice(&p0y.to_le_bytes());
                 self.instance_bytes.extend_from_slice(&px.to_le_bytes());
                 self.instance_bytes.extend_from_slice(&py.to_le_bytes());
                 self.instance_bytes.extend_from_slice(&radius.to_le_bytes());
-                // (what a hinge carried out of the painting is so much deeper, at the entity's
-                // own scale: zero for every planar swing, so their bytes are unchanged)
                 let mut dot_depth = depth + deep * size;
                 let mut rgb = [cloud.r[i], cloud.g[i], cloud.b[i]];
                 if let Some(Some(c)) = recolour.and_then(|t| t.get(usize::from(cloud.colour_idx[i]))) {
                     rgb = *c;
                 }
-                // An authored stroke keeps its own ink.
                 if let Some(m) = &mark {
                     dot_depth += m.depth;
                     rgb = m.rgb;
@@ -2253,21 +1644,34 @@ impl BrushworkEngine {
                 self.instance_bytes.extend_from_slice(&dot_depth.to_le_bytes());
                 self.instance_bytes.extend_from_slice(&rgb);
                 self.instance_bytes.push(alpha_byte);
+                // `brush`: (elong, rest_angle [ALWAYS clean!], seed, focus)
                 self.instance_bytes.push(cloud.elong_byte[i]);
-                self.instance_bytes.push(brush_y);
+                self.instance_bytes.push(cloud.angle_byte[i]);
                 self.instance_bytes.push(seed_byte);
                 self.instance_bytes.push(255);
+                // `motion`: (bend_px, motion_blend)
+                self.instance_bytes.extend_from_slice(&bend_px.to_le_bytes());
+                self.instance_bytes.extend_from_slice(&motion_blend.to_le_bytes());
+                // `taper`: (tail_taper, softness, bristle, impasto)
+                self.instance_bytes.push(mat.tail_taper);
+                self.instance_bytes.push(mat.softness);
+                self.instance_bytes.push(mat.bristle);
+                self.instance_bytes.push(mat.impasto);
+                // `material`: (material_kind, glow_mul, roughness, reserved)
+                self.instance_bytes.push(mat.kind as u8);
+                self.instance_bytes.push(mat.glow_mul);
+                self.instance_bytes.push(128);
+                self.instance_bytes.push(0);
 
                 self.instance_count += 1;
                 sample_idx += 1;
-                i += stride_step;
             }
 
             // Flowing paint keeps no trail: a later frame (or another form on this painting)
             // then never ribbons from where it was swept to.
             prev_slot.valid_len = if form.flow.is_some() || form.streams.is_some() { 0 } else { sample_idx };
             // Flight history is kept across flight frames only (guided paint too, for this alone).
-            prev_slot.flight.finish(if in_flight { sample_idx } else { 0 }, stride_step, time, scene_float);
+            prev_slot.flight.finish(if in_flight { sample_idx } else { 0 }, eff_stride, time, scene_float);
             // Each entity is drawn at most once per frame, so this stays within the capacity
             // reserved at load (`entities.len()`): no allocation.
             // A paired key's second pass follows its first directly, so it extends that range.
@@ -2311,7 +1715,7 @@ impl BrushworkEngine {
             }
         }
 
-        self.params_f32 = pack_params(ground);
+        self.params_f32 = pack_params_with_style(ground, &self.paint_style_params);
         self.active_scene_index = if blend >= 0.5 { idx_b } else { idx_a };
         BrushworkStepSummary {
             instance_count: self.instance_count,
@@ -2320,21 +1724,6 @@ impl BrushworkEngine {
     }
 }
 
-/// A painting's per-dot multiplier (`s` or `o`) at `i`: 1 when the array, its entry, or a finite
-/// number there is missing; otherwise clamped to `[0, max]`.
-fn per_dot_multiplier(arr: Option<&Vec<Value>>, i: usize, max: f32) -> f32 {
-    arr.and_then(|a| a.get(i))
-        .and_then(Value::as_f64)
-        .map(|v| v as f32)
-        .filter(|v| v.is_finite())
-        .map_or(1.0, |v| v.clamp(0.0, max))
-}
-
-/// Purely generic painter's order comparator:
-/// 1. Farthest `depth` drawn first (`depth` descending)
-/// 2. Explicit `order` ascending
-/// 3. Larger `size` backdrop behind smaller foreground subject (`size` descending)
-/// 4. Deterministic `entity_idx` ascending
 fn compare_holds(lhs: &SceneHold, rhs: &SceneHold) -> std::cmp::Ordering {
     if (lhs.depth - rhs.depth).abs() > 1e-4 {
         rhs.depth.total_cmp(&lhs.depth)
@@ -2353,11 +1742,35 @@ fn depth_radius(size: f32, depth: f32, smaller: f32, dark_from: f32, dark_over: 
     (size * (1.0 - smaller * 0.22 * depth_t)).max(1.0)
 }
 
-fn pack_params(ground: [f32; 3]) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
+fn default_paint_style_params(transparent: bool) -> [f32; 16] {
     [
-        ground[0], ground[1], ground[2], 0.35, // ground_rgb + darker
-        0.25, -0.25, 1.35, 0.18, // smaller, dark_from, dark_over, glow
+        // [8..12] relief, bristle, paper, matte
+        0.55, 0.45, 0.35, 0.0,
+        // [12..16] bloom_threshold, bloom_intensity, saturation, contrast
+        0.38, 0.65, 1.0, 1.0,
+        // [16..20] key_light_xyz, specular
+        -0.42, -0.52, 0.74, 0.09,
+        // [20..24] ambient_tint_rgb, transparent
+        1.0, 0.99, 0.97, if transparent { 1.0 } else { 0.0 },
     ]
+}
+
+fn pack_params(ground: [f32; 3]) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
+    pack_params_with_style(ground, &default_paint_style_params(false))
+}
+
+fn pack_params_with_style(ground: [f32; 3], style16: &[f32; 16]) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
+    let mut out = [0.0_f32; BRUSHWORK_PARAMS_F32_COUNT];
+    out[0] = ground[0];
+    out[1] = ground[1];
+    out[2] = ground[2];
+    out[3] = 0.35; // darker
+    out[4] = 0.25; // smaller
+    out[5] = -0.25; // dark_from
+    out[6] = 1.35; // dark_over
+    out[7] = 0.18; // glow
+    out[8..24].copy_from_slice(style16);
+    out
 }
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
@@ -2367,1090 +1780,4 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-/// Squared distance from `(px, py)` to the segment `(ax, ay) -> (bx, by)` (a point when they meet).
-fn segment_distance_sq(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let (dx, dy) = (bx - ax, by - ay);
-    let len_sq = dx * dx + dy * dy;
-    let t = if len_sq > 0.0 {
-        (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let (ex, ey) = (ax + dx * t - px, ay + dy * t - py);
-    ex * ex + ey * ey
-}
-
-fn num_f32(val: Option<&Value>, fallback: f32) -> f32 {
-    val.and_then(Value::as_f64).map(|v| v as f32).unwrap_or(fallback)
-}
-
-/// Decodes one `swing` of a form. Planar fields keep their legacy lenient defaults. A `part` that is
-/// said must name one of the painting's parts (web `partOf` refuses any other): an unknown,
-/// non-string or out-of-range part leaves the swing out instead of turning the whole entity. A swing
-/// that says bones (`hinge`, `joints`, or a non-zero `set`) must say them validly
-/// ([`BoneChain::decode`]) or is likewise left out.
-fn decode_swing(sw: &Map<String, Value>, parts: Option<&[&str]>) -> Option<SwingMotion> {
-    let part_index = match sw.get("part") {
-        None | Some(Value::Null) => -1,
-        Some(Value::String(name)) => {
-            let idx = parts?.iter().position(|&p| p == name.as_str())?;
-            i32::from(i16::try_from(idx).ok()?)
-        }
-        Some(_) => return None,
-    };
-    let about = sw.get("about").and_then(Value::as_array);
-    let set = said_f32(sw.get("set"), 0.0);
-    let boned = is_said(sw.get("hinge")) || is_said(sw.get("joints")) || set != Some(0.0);
-    let chain = if boned {
-        Some(BoneChain::decode(sw, part_index, set?)?)
-    } else {
-        None
-    };
-    Some(SwingMotion {
-        part_index,
-        about_x: about.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-        about_y: about.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-        angle: num_f32(sw.get("angle"), 0.05),
-        duration: num_f32(sw.get("duration"), 2.5).max(0.2),
-        phase: num_f32(sw.get("phase"), 0.0),
-        lag: num_f32(sw.get("lag"), 0.0),
-        chain,
-    })
-}
-
-/// Decodes a hold's `effects` the way web `said.js` keeps them: an object with `returns: true`, a
-/// finite positive `duration` and a `move` of two or three finite numbers (z defaults to 0). Any
-/// other effect is left out; at most [`MAX_HOLD_EFFECTS`] are kept.
-fn decode_hold_effects(val: Option<&Value>) -> ([[f32; 4]; MAX_HOLD_EFFECTS], usize) {
-    let mut out = [[0.0_f32; 4]; MAX_HOLD_EFFECTS];
-    let mut len = 0;
-    let listed: &[Value] = match val {
-        Some(Value::Array(list)) => list,
-        Some(one @ Value::Object(_)) => std::slice::from_ref(one),
-        _ => &[],
-    };
-    for raw in listed {
-        if len == MAX_HOLD_EFFECTS {
-            break;
-        }
-        let Some(fx) = raw.as_object() else { continue };
-        if fx.get("returns") != Some(&Value::Bool(true)) {
-            continue;
-        }
-        let Some(duration) = fx.get("duration").and_then(finite_f32).filter(|d| *d > 0.0) else { continue };
-        let Some(mv) = fx.get("move").and_then(Value::as_array) else { continue };
-        let (Some(mx), Some(my)) = (mv.first().and_then(finite_f32), mv.get(1).and_then(finite_f32)) else {
-            continue;
-        };
-        let mz = match mv.get(2) {
-            None | Some(Value::Null) => 0.0,
-            Some(z) => match finite_f32(z) {
-                Some(z) => z,
-                None => continue,
-            },
-        };
-        if mv.len() > 3 {
-            continue;
-        }
-        out[len] = [mx, my, mz, duration];
-        len += 1;
-    }
-    (out, len)
-}
-
-/// Whether a field is said at all (absent and JSON `null` are both unsaid).
-fn is_said(val: Option<&Value>) -> bool {
-    !matches!(val, None | Some(Value::Null))
-}
-
-/// A finite JSON number as a finite `f32`.
-fn finite_f32(val: &Value) -> Option<f32> {
-    let v = val.as_f64()? as f32;
-    v.is_finite().then_some(v)
-}
-
-/// An optional finite number: unsaid gives `fallback`; said but not a finite number is `None`.
-fn said_f32(val: Option<&Value>, fallback: f32) -> Option<f32> {
-    if is_said(val) {
-        finite_f32(val?)
-    } else {
-        Some(fallback)
-    }
-}
-
-/// Exactly two finite numbers (`[across, down]`).
-fn pair_f32(val: Option<&Value>) -> Option<[f32; 2]> {
-    match val?.as_array()?.as_slice() {
-        [a, b] => Some([finite_f32(a)?, finite_f32(b)?]),
-        _ => None,
-    }
-}
-
-/// A Paperclip-resolved `["#rrggbb", ...]` palette as painted bytes (the paintings' rounding);
-/// an entry that is not a `#rrggbb` string is `None` and keeps the painted colour.
-fn hex_palette(val: Option<&Value>) -> Vec<Option<[u8; 3]>> {
-    let Some(arr) = val.and_then(Value::as_array) else { return Vec::new() };
-    arr.iter()
-        .map(|v| {
-            let hex = v.as_str()?;
-            let ok = hex.len() == 7 && hex.starts_with('#') && hex[1..].bytes().all(|b| b.is_ascii_hexdigit());
-            ok.then(|| parse_hex_color(hex).map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8))
-        })
-        .collect()
-}
-
-/// Merges a hold palette over its entity's, index by index, into a shared table. `None` when
-/// neither recolours anything, so an untouched hold's bytes stay exactly the painting's.
-fn resolve_palette(palettes: &mut Vec<Vec<Option<[u8; 3]>>>, layers: &[&[Option<[u8; 3]>]]) -> Option<usize> {
-    let len = layers.iter().map(|l| l.len()).max().unwrap_or(0);
-    let table: Vec<Option<[u8; 3]>> = (0..len)
-        .map(|k| layers.iter().find_map(|l| l.get(k).copied().flatten()))
-        .collect();
-    if table.iter().all(Option::is_none) {
-        return None;
-    }
-    Some(palettes.iter().position(|t| *t == table).unwrap_or_else(|| {
-        palettes.push(table);
-        palettes.len() - 1
-    }))
-}
-
-/// A hold's static `turn` (one `{ axis, angle }` or a list, the first said first) as web
-/// `standing.js` `setOf` builds it: each `turnAbout(axis, angle)` composed after the table so far.
-/// `axis` is `"across"`, `"upright"`, `"depth"` or three numbers (normalised); an entry without a
-/// finite angle or a usable axis is left out. `None` when nothing is turned, so an unturned book
-/// keeps its exact bytes.
-fn decode_hold_turn(val: Option<&Value>) -> Option<[f32; 9]> {
-    let list: &[Value] = match val? {
-        Value::Array(arr) => arr,
-        one @ Value::Object(_) => std::slice::from_ref(one),
-        _ => return None,
-    };
-    let mut table: Option<[f64; 9]> = None;
-    for one in list {
-        let Some(angle) = one.get("angle").and_then(Value::as_f64).filter(|a| a.is_finite()) else { continue };
-        let axis: [f64; 3] = match one.get("axis") {
-            Some(Value::String(name)) => match name.as_str() {
-                "across" => [1.0, 0.0, 0.0],
-                "upright" => [0.0, 1.0, 0.0],
-                "depth" => [0.0, 0.0, 1.0],
-                _ => continue,
-            },
-            Some(Value::Array(arr)) if arr.len() == 3 => {
-                let mut v = [0.0; 3];
-                for (k, n) in arr.iter().enumerate() {
-                    v[k] = n.as_f64().unwrap_or(f64::NAN);
-                }
-                v
-            }
-            _ => continue,
-        };
-        let long = axis[0].hypot(axis[1]).hypot(axis[2]);
-        if !(long.is_finite() && long > 0.0) {
-            continue;
-        }
-        let [x, y, z] = axis.map(|v| v / long);
-        let (s, c) = angle.sin_cos();
-        let t = 1.0 - c;
-        let turn = [
-            t * x * x + c, t * x * y - s * z, t * x * z + s * y,
-            t * x * y + s * z, t * y * y + c, t * y * z - s * x,
-            t * x * z - s * y, t * y * z + s * x, t * z * z + c,
-        ];
-        table = Some(match table {
-            None => turn,
-            // web `after(turn, table)`: row-major `turn × table`.
-            Some(b) => std::array::from_fn(|n| {
-                let (r, col) = (n / 3 * 3, n % 3);
-                turn[r] * b[col] + turn[r + 1] * b[col + 3] + turn[r + 2] * b[col + 6]
-            }),
-        });
-    }
-    table.map(|t| t.map(|v| v as f32))
-}
-
-fn parse_hex_color(hex: &str) -> [f32; 3] {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() == 6 {
-        if let Ok(val) = u32::from_str_radix(clean, 16) {
-            return [
-                ((val >> 16) & 0xFF) as f32 / 255.0,
-                ((val >> 8) & 0xFF) as f32 / 255.0,
-                (val & 0xFF) as f32 / 255.0,
-            ];
-        }
-    }
-    [0.08, 0.10, 0.16]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn brushwork_engine_decodes_morphs_and_packs_32_byte_instances_deterministically() {
-        let book = serde_json::json!({
-            "name": "GenericUnit",
-            "palette": { "ground": "#0e121c" },
-            "paintings": {
-                "subject_a": {
-                    "width": 100, "height": 100,
-                    "palette": ["#e8c47a", "#c85a3a"],
-                    "x": [40, 50, 60], "y": [40, 50, 60],
-                    "c": [0, 1, 0], "p": [0, 0, 0], "a": [15, 45, 75], "w": [120, 140, 160], "rl": [10, 14, 18]
-                },
-                "subject_b": {
-                    "width": 100, "height": 100,
-                    "palette": ["#f6f1e6"],
-                    "x": [30, 70], "y": [25, 25],
-                    "c": [0, 0], "p": [0, 0], "a": [0, 90], "w": [130, 130], "rl": [12, 12]
-                }
-            },
-            "entities": {
-                "alpha": { "brush": 0.8, "forms": { "main": { "painting": "subject_a" } } },
-                "beta": { "brush": 0.8, "forms": { "lifting": { "painting": "subject_b" } } }
-            },
-            "scenes": [
-                { "name": "first", "holds": { "alpha": { "as": "main", "at": [0.0, 0.0], "size": 0.7 } } },
-                { "name": "second", "holds": { "beta": { "as": "lifting", "at": [0.0, 0.0], "size": 0.7 } } }
-            ]
-        });
-        let bytes = serde_json::to_vec(&book).unwrap();
-        let mut eng = BrushworkEngine::from_book_json_bytes(&bytes, 1024).unwrap();
-        assert_eq!(eng.scene_names(), vec!["first", "second"]);
-        assert_eq!(eng.total_painting_dots(), 5);
-
-        let s0 = eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        assert_eq!(s0.scene_index, 0);
-        assert_eq!(s0.instance_count, 3);
-        assert_eq!(eng.instance_bytes().len(), 3 * BRUSHWORK_INSTANCE_STRIDE_BYTES);
-
-        let smid = eng.step(0.5, 1.0 / 60.0, 640.0, 480.0, None, Some(0.5), false);
-        assert_eq!(smid.instance_count, 5);
-
-        let s1 = eng.step(1.0, 1.0 / 60.0, 640.0, 480.0, None, Some(1.0), false);
-        assert_eq!(s1.scene_index, 1);
-        assert_eq!(s1.instance_count, 2);
-        assert_eq!(eng.active_scene_name(), "second");
-    }
-
-    #[test]
-    fn pointer_wind_wake_parts_nearby_strokes_and_decays_cleanly() {
-        let book = serde_json::json!({
-            "name": "WakeUnit",
-            "paintings": {
-                "field": {
-                    "width": 100, "height": 100,
-                    "palette": ["#ffffff"],
-                    "x": [52, 95], "y": [50, 95],
-                    "c": [0, 0]
-                }
-            },
-            "entities": {
-                "field": { "brush": 0.6, "forms": { "main": { "painting": "field" } } }
-            },
-            "scenes": [
-                { "name": "s", "holds": { "field": { "as": "main", "at": [0.0, 0.0], "size": 1.0 } } }
-            ]
-        });
-        let bytes = serde_json::to_vec(&book).unwrap();
-        let mut eng = BrushworkEngine::from_book_json_bytes(&bytes, 1024).unwrap();
-
-        let read_p1 = |buf: &[u8], idx: usize| -> (f32, f32) {
-            let off = idx * BRUSHWORK_INSTANCE_STRIDE_BYTES;
-            let x = f32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
-            let y = f32::from_le_bytes(buf[off + 12..off + 16].try_into().unwrap());
-            (x, y)
-        };
-
-        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        let rest_near = read_p1(eng.instance_bytes(), 0);
-        let rest_far = read_p1(eng.instance_bytes(), 1);
-
-        eng.set_pointer(0.5, 0.5, true, true);
-        for f in 1..=10 {
-            eng.step(f as f64 / 60.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        }
-        let pushed_near = read_p1(eng.instance_bytes(), 0);
-        let pushed_far = read_p1(eng.instance_bytes(), 1);
-
-        let near_delta = (pushed_near.0 - rest_near.0).hypot(pushed_near.1 - rest_near.1);
-        let far_delta = (pushed_far.0 - rest_far.0).hypot(pushed_far.1 - rest_far.1);
-        assert!(near_delta > 8.0, "nearby stroke should part significantly (delta={near_delta})");
-        assert!(far_delta < 0.01, "distant stroke should stay untouched (delta={far_delta})");
-
-        eng.set_pointer(0.5, 0.5, false, false);
-        for f in 11..=180 {
-            eng.step(f as f64 / 60.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        }
-        let settled_near = read_p1(eng.instance_bytes(), 0);
-        let settled_delta = (settled_near.0 - rest_near.0).hypot(settled_near.1 - rest_near.1);
-        assert!(settled_delta < 0.5, "stroke should settle back to rest after release (delta={settled_delta})");
-    }
-
-    #[test]
-    fn painting_per_dot_scale_and_opacity_multiply_radius_and_alpha_like_web() {
-        // Dot 0: s=2, o=0.5. Dot 1: bad entries (default 1). Dot 2: out of range (clamped).
-        // Dot 3: arrays too short (default 1). `bare` is a control painting with no `s`/`o`.
-        let book = serde_json::json!({
-            "name": "ScaleOpacityUnit",
-            "paintings": {
-                "field": {
-                    "width": 100, "height": 100, "palette": ["#ffffff"],
-                    "x": [10, 30, 50, 70], "y": [50, 50, 50, 50],
-                    "s": [2.0, "x", -3.0], "o": [0.5, null, 7.0]
-                },
-                "bare": { "width": 100, "height": 100, "palette": ["#ffffff"], "x": [90], "y": [50] }
-            },
-            "entities": {
-                "field": { "brush": 0.6, "forms": { "main": { "painting": "field" } } },
-                "bare": { "brush": 0.6, "forms": { "main": { "painting": "bare" } } }
-            },
-            "scenes": [ { "name": "s", "holds": {
-                "field": { "as": "main", "at": [0.0, 0.0], "size": 1.0 },
-                "bare": { "as": "main", "at": [0.0, 0.0], "size": 1.0 }
-            } } ]
-        });
-        let bytes = serde_json::to_vec(&book).unwrap();
-        let mut eng = BrushworkEngine::from_book_json_bytes(&bytes, 1024).unwrap();
-        assert_eq!(eng.paintings.iter().find(|p| p.count == 4).unwrap().a, vec![116, 232, 232, 232]);
-        assert_eq!(eng.paintings.iter().find(|p| p.count == 1).unwrap().a, vec![232]);
-
-        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        let buf = eng.instance_bytes();
-        assert_eq!(buf.len(), 5 * BRUSHWORK_INSTANCE_STRIDE_BYTES);
-        // (radius, alpha byte, x) of every packed instance, left to right.
-        let mut dots: Vec<(f32, u8, f32)> = buf
-            .chunks_exact(BRUSHWORK_INSTANCE_STRIDE_BYTES)
-            .map(|c| {
-                let f = |o: usize| f32::from_le_bytes(c[o..o + 4].try_into().unwrap());
-                (f(16), c[27], f(8))
-            })
-            .collect();
-        dots.sort_by(|a, b| a.2.total_cmp(&b.2));
-        let (base_r, base_a, _) = dots[4]; // the bare control dot (rightmost)
-        assert_eq!(base_a, 232, "unsaid `o` keeps the legacy alpha");
-        assert!(base_r > 0.0);
-        assert_eq!(dots[0].0.to_bits(), (base_r * 2.0).to_bits(), "s=2 doubles the radius");
-        assert_eq!(dots[0].1, 116, "o=0.5 halves the alpha");
-        assert_eq!(dots[1].0.to_bits(), base_r.to_bits(), "bad `s` is 1");
-        assert_eq!(dots[1].1, 232, "null `o` is 1");
-        assert_eq!(dots[2].0, 0.0, "negative `s` clamps to 0");
-        assert_eq!(dots[2].1, 232, "`o` > 1 clamps to 1");
-        assert_eq!(dots[3].0.to_bits(), base_r.to_bits(), "short `s` is 1");
-        assert_eq!(dots[3].1, 232, "short `o` is 1");
-    }
-
-    #[test]
-    fn entity_bounds_track_moving_entities_and_overrides_are_strictly_reversible() {
-        let book = serde_json::json!({
-            "name": "AuthoringProof",
-            "paintings": {
-                "bird": {
-                    "width": 100, "height": 100,
-                    "palette": ["#ffffff"],
-                    "x": [40, 60], "y": [40, 60],
-                    "c": [0, 0]
-                }
-            },
-            "entities": {
-                "gull": {
-                    "brush": 0.5,
-                    "forms": {
-                        "glide": {
-                            "painting": "bird",
-                            "runs": { "by": [1.0, 0.0], "speed": 0.25, "round": true }
-                        }
-                    }
-                }
-            },
-            "scenes": [
-                {
-                    "name": "flight",
-                    "holds": {
-                        "gull": { "as": "glide", "at": [0.0, 0.0], "size": 0.5 }
-                    }
-                }
-            ]
-        });
-        let bytes = serde_json::to_vec(&book).unwrap();
-        let mut eng = BrushworkEngine::from_book_json_bytes(&bytes, 256).unwrap();
-
-        assert_eq!(eng.entity_ids(), vec!["gull"]);
-        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        let base_bounds = eng.entity_bounds()[0];
-        let base_bytes = eng.instance_bytes().to_vec();
-        assert_eq!(base_bounds.visible, 1);
-        assert!(base_bounds.max_x > base_bounds.min_x);
-        assert!(base_bounds.max_y > base_bounds.min_y);
-
-        // Moving entity bounds shift across time
-        eng.step(1.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        let moved_bounds = eng.entity_bounds()[0];
-        assert!(
-            (moved_bounds.min_x - base_bounds.min_x).abs() > 5.0,
-            "moving gull bounds should shift over 1s ({:?} -> {:?})",
-            base_bounds,
-            moved_bounds
-        );
-
-        // Apply temporary authoring override at t=0: shift & double scale
-        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        let baseline_at_t0 = eng.instance_bytes().to_vec();
-        let base_bounds_t0 = eng.entity_bounds()[0];
-        assert!(eng.set_entity_override(0, 2.0, 0.75, 0.15, -0.1));
-        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        let edited_bounds = eng.entity_bounds()[0];
-        let base_w = base_bounds_t0.max_x - base_bounds_t0.min_x;
-        let edited_w = edited_bounds.max_x - edited_bounds.min_x;
-        assert!(edited_w > base_w * 1.4, "scale_mul=2.0 should noticeably expand bounds ({base_w} -> {edited_w})");
-        assert!(edited_bounds.min_x > base_bounds_t0.min_x, "positive offset_x should shift bounds right");
-        assert_ne!(eng.instance_bytes(), baseline_at_t0.as_slice());
-
-        // Clear override and re-evaluate at the exact same timestamp -> exact bounds & instances restored
-        assert!(eng.clear_entity_override(0));
-        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        assert_eq!(eng.entity_bounds()[0], base_bounds_t0);
-        assert_eq!(eng.instance_bytes(), base_bytes.as_slice());
-    }
-
-    // ---- Bones (web `shape-at.js` "BONES" parity) ----
-
-    /// One entity whose painting (100×100, so a dot at painting units `(x, y)` is painted at
-    /// `((x + 0.5)·100, (y + 0.5)·100)`) has the given parts, held at the centre.
-    fn bone_book(parts: &[&str], rest: &[[f64; 2]], ps: Value, swing: Value, size: f64, depth: f64) -> BrushworkEngine {
-        let xs: Vec<f64> = rest.iter().map(|p| (p[0] + 0.5) * 100.0).collect();
-        let ys: Vec<f64> = rest.iter().map(|p| (p[1] + 0.5) * 100.0).collect();
-        let book = serde_json::json!({
-            "paintings": { "limb_paint": {
-                "width": 100, "height": 100, "palette": ["#ffffff"],
-                "parts": parts, "x": xs, "y": ys, "p": ps
-            } },
-            "entities": { "thing": { "brush": 0.5, "forms": { "main": { "painting": "limb_paint", "swing": swing } } } },
-            "scenes": [ { "name": "s", "holds": { "thing": { "as": "main", "at": [0.0, 0.0], "size": size, "depth": depth } } } ]
-        });
-        BrushworkEngine::from_book_value(&book, 1024).unwrap()
-    }
-
-    /// Steps at `moment` (640×480: unit 640, centre 320×240) and reads every dot back in painting
-    /// units (across, down) with its instance depth.
-    fn dots_at(eng: &mut BrushworkEngine, moment: f64, size: f32) -> Vec<[f32; 3]> {
-        eng.step(moment, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-        eng.instance_bytes()
-            .chunks_exact(BRUSHWORK_INSTANCE_STRIDE_BYTES)
-            .map(|c| {
-                let f = |o: usize| f32::from_le_bytes(c[o..o + 4].try_into().unwrap());
-                [(f(8) - 320.0) / (640.0 * size), (f(12) - 240.0) / (640.0 * size), f(20)]
-            })
-            .collect()
-    }
-
-    /// Web `bonesAt` angle of one joint: `set + angle·sin(round + power·sin(round))`.
-    fn web_angle(set: f64, angle: f64, pace: f64, late: f64, power: f64, m: f64) -> f64 {
-        let turn = pace * m - late;
-        let round = TAU * (turn - turn.floor());
-        set + angle * (round + power * round.sin()).sin()
-    }
-
-    /// A planar turn on the painting.
-    fn rot(p: [f64; 2], c: [f64; 2], a: f64) -> [f64; 2] {
-        let (s, k) = a.sin_cos();
-        let (ex, ey) = (p[0] - c[0], p[1] - c[1]);
-        [c[0] + ex * k - ey * s, c[1] + ex * s + ey * k]
-    }
-
-    /// A turn about a vertical hinge (axis `[0, 1, 0]`), in the (across, deep) plane.
-    fn rot_xz(p: [f64; 2], c: [f64; 2], a: f64) -> [f64; 2] {
-        let (s, k) = a.sin_cos();
-        let (ex, ez) = (p[0] - c[0], p[1] - c[1]);
-        [c[0] + ex * k + ez * s, c[1] + ez * k - ex * s]
-    }
-
-    fn assert_dot(got: [f32; 3], want: [f64; 3], what: &str) {
-        for (axis, (g, w)) in got.iter().zip(want).enumerate() {
-            assert!(
-                (f64::from(*g) - w).abs() < 2e-4,
-                "{what}: axis {axis} got {got:?}, want {want:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn bone_chain_anchored_limb_bends_joint_by_joint_with_set_late_and_soft() {
-        // A tree limb / character arm on its painting: rooted at its foot, elbow and wrist above.
-        let swing = serde_json::json!([{
-            "part": "limb", "about": [0.0, 0.3], "angle": 0.3, "set": 0.1, "duration": 1.0, "power": 0.2,
-            "joints": [
-                { "about": [0.0, 0.1], "angle": 0.4, "late": 0.25, "soft": 0.04 },
-                { "about": [0.0, -0.1], "angle": 0.5, "set": -0.05, "late": 0.5, "soft": 0.04 }
-            ]
-        }]);
-        // root anchor, short of the elbow, beside the elbow (half its bend), past the wrist, another part
-        let rest = [[0.0, 0.3], [0.0, 0.25], [0.05, 0.1], [0.0, -0.2], [0.2, 0.1]];
-        let mut eng = bone_book(&["body", "limb"], &rest, serde_json::json!([1, 1, 1, 1, 0]), swing, 1.0, 0.2);
-        let depth = f64::from(0.2_f32);
-
-        for m in [0.0, 0.3, 0.5, 1.7] {
-            let got = dots_at(&mut eng, m, 1.0);
-            let pace = 0.5; // 1 / (2 · duration)
-            let a0 = web_angle(0.1, 0.3, pace, 0.0, 0.2, m);
-            let a1 = web_angle(0.0, 0.4, pace, 0.25, 0.2, m);
-            let a2 = web_angle(-0.05, 0.5, pace, 0.5, 0.2, m);
-            let (j0, j1, j2) = ([0.0, 0.3], [0.0, 0.1], [0.0, -0.1]);
-            let j1_now = rot(j1, j0, a0);
-            let j2_now = rot(rot(j2, j0, a0), j1_now, a1);
-            let want = [
-                j0,
-                rot(rest[1], j0, a0),
-                rot(rot(rest[2], j0, a0), j1_now, 0.5 * a1),
-                rot(rot(rot(rest[3], j0, a0), j1_now, a1), j2_now, a2),
-                rest[4],
-            ];
-            for (k, w) in want.iter().enumerate() {
-                // on its painting: nothing leaves it, so every dot keeps the hold's depth
-                assert_dot(got[k], [w[0], w[1], depth], &format!("m={m} dot {k}"));
-            }
-            // a limb, not a plate: the tip is not where one stiff turn would carry it
-            let stiff = rot(rest[3], j0, a0);
-            let bend = (f64::from(got[3][0]) - stiff[0]).hypot(f64::from(got[3][1]) - stiff[1]);
-            assert!(bend > 0.005, "m={m}: tip should bend past the stiff plate (by {bend})");
-        }
-
-        // `set`: at m = 0 the root's round is 0, so the limb rests turned by exactly `set`.
-        let got = dots_at(&mut eng, 0.0, 1.0);
-        let (ex, ey) = (f64::from(got[1][0]), f64::from(got[1][1]) - 0.3);
-        assert!((ex.atan2(-ey) - 0.1).abs() < 1e-3, "rest turn should be set=0.1, got {}", ex.atan2(-ey));
-    }
-
-    #[test]
-    fn vertical_wing_hinge_swings_out_of_the_painting_and_folds_late_at_the_elbow() {
-        let a = std::f64::consts::FRAC_PI_2;
-        let swing = serde_json::json!([
-            { "part": "rightWing", "about": [0.0, 0.0], "hinge": [0, 1], "angle": a, "duration": 0.5,
-              "joints": [{ "about": [0.2, 0.0], "angle": 0.6, "late": 0.2, "soft": 0.05 }] },
-            // (a hinge is a direction: [0, 2] is the same vertical line)
-            { "part": "leftWing", "about": [0.0, 0.0], "hinge": [0, 2], "angle": -a, "duration": 0.5 }
-        ]);
-        // body, right inner, right tip (past the elbow), on the hinge line, left inner
-        let rest = [[0.0, -0.1], [0.1, 0.05], [0.35, 0.02], [0.0, 0.1], [-0.1, 0.05]];
-        let ps = serde_json::json!([0, 2, 2, 2, 1]);
-        let mut eng = bone_book(&["body", "leftWing", "rightWing"], &rest, ps, swing, 0.5, 0.3);
-        let (size, depth) = (0.5, f64::from(0.3_f32));
-
-        for m in [0.0, 0.125, 0.25, 0.6, 0.75] {
-            let got = dots_at(&mut eng, m, size as f32);
-            let a0 = web_angle(0.0, a, 1.0, 0.0, 0.0, m);
-            let a1 = web_angle(0.0, 0.6, 1.0, 0.2, 0.0, m);
-            let inner = rot_xz([0.1, 0.0], [0.0, 0.0], a0);
-            let elbow = rot_xz([0.2, 0.0], [0.0, 0.0], a0);
-            let tip = rot_xz(rot_xz([0.35, 0.0], [0.0, 0.0], a0), elbow, a1);
-            let left = rot_xz([-0.1, 0.0], [0.0, 0.0], -a0);
-            let want = [
-                [0.0, -0.1, depth],
-                [inner[0], 0.05, depth + inner[1] * size],
-                [tip[0], 0.02, depth + tip[1] * size],
-                [0.0, 0.1, depth],
-                [left[0], 0.05, depth + left[1] * size],
-            ];
-            for (k, w) in want.iter().enumerate() {
-                assert_dot(got[k], *w, &format!("m={m} dot {k}"));
-            }
-            // mirrored wings fold to the same side of the painting
-            assert!((got[1][0] + got[4][0]).abs() < 1e-4 && (got[1][2] - got[4][2]).abs() < 1e-5);
-        }
-
-        // edge-on at the top of the beat: it narrows to nothing, and is seen again the other side
-        let up = dots_at(&mut eng, 0.25, size as f32);
-        assert!(up[1][0].abs() < 1e-4 && up[1][2] < 0.3 - 0.04, "edge-on toward: {:?}", up[1]);
-        let down = dots_at(&mut eng, 0.75, size as f32);
-        assert!(down[1][0].abs() < 1e-4 && down[1][2] > 0.3 + 0.04, "edge-on away: {:?}", down[1]);
-    }
-
-    #[test]
-    fn planar_legacy_swings_keep_their_exact_turn_and_depth() {
-        let swing = serde_json::json!([
-            { "part": "limb", "about": [0.0, 0.2], "angle": 0.3, "duration": 1.5, "phase": 0.4, "lag": 0.5 },
-            { "about": [0.05, 0.0], "angle": 0.1, "duration": 3.0, "phase": 0.2 }
-        ]);
-        let rest = [[0.0, -0.1], [0.15, 0.05], [0.2, 0.1]];
-        let mut eng = bone_book(&["body", "limb"], &rest, serde_json::json!([1, 1, 0]), swing, 0.8, 0.1);
-        let swings = &eng.entities[0].forms[0].swings;
-        assert_eq!(swings.len(), 2);
-        assert!(swings.iter().all(|s| s.chain.is_none()), "no hinge/joints/set: no bones");
-
-        for m in [0.0_f64, 0.4, 2.3] {
-            let got = dots_at(&mut eng, m, 0.8);
-            let t = m as f32;
-            let turn = |x: f32, y: f32, ax: f32, ay: f32, ang: f32| {
-                let (dx, dy) = (x - ax, y - ay);
-                (ax + dx * ang.cos() - dy * ang.sin(), ay + dx * ang.sin() + dy * ang.cos())
-            };
-            let whole = (t * (2.0 * PI / 3.0) + 0.2).sin() * 0.1;
-            for (k, p) in rest.iter().enumerate() {
-                let (mut x, mut y) = (p[0] as f32, p[1] as f32);
-                if k < 2 {
-                    let dist = x.hypot(y - 0.2);
-                    let ang = (t * (2.0 * PI / 1.5) + 0.4 - dist * 0.5 * 4.0).sin() * 0.3;
-                    (x, y) = turn(x, y, 0.0, 0.2, ang);
-                }
-                (x, y) = turn(x, y, 0.05, 0.0, whole);
-                assert!((got[k][0] - x).abs() < 1e-4 && (got[k][1] - y).abs() < 1e-4, "m={m} dot {k}: {:?} vs {x},{y}", got[k]);
-                assert_eq!(got[k][2].to_bits(), 0.1_f32.to_bits(), "planar depth is the hold's, bit for bit");
-            }
-        }
-    }
-
-    #[test]
-    fn invalid_parts_and_broken_bones_leave_the_swing_out_and_never_turn_the_whole_entity() {
-        let swing = serde_json::json!([
-            { "part": "tail", "about": [0.0, 0.0], "angle": 1.0, "duration": 1.0 },
-            { "part": 1, "about": [0.0, 0.0], "angle": 1.0, "duration": 1.0 },
-            { "about": [0.0, 0.0], "hinge": [0, 1], "angle": 1.0, "duration": 1.0 },
-            { "part": "limb", "about": [0.0, 0.0], "hinge": [0, 0], "angle": 1.0, "duration": 1.0 },
-            { "part": "limb", "about": [0.0, 0.0], "hinge": [0, 1], "lag": 0.2, "angle": 1.0, "duration": 1.0 },
-            { "part": "limb", "about": [0.0, 0.0], "hinge": [0, 1], "angle": 1.0, "duration": 0.0 },
-            { "part": "limb", "about": [0.0, 0.0], "hinge": [0, 1], "angle": 1.0, "duration": 1.0, "power": 1.0 },
-            { "part": "limb", "about": [0.0], "set": 0.2, "angle": 1.0, "duration": 1.0 },
-            { "part": "limb", "about": [0.0, 0.0], "set": "x", "angle": 1.0, "duration": 1.0 },
-            { "part": "limb", "about": [0.0, 0.0], "angle": 1.0, "duration": 1.0, "joints": [
-                { "about": [0.0, 0.1], "angle": 0.2 }, { "about": [0.0, 0.2], "angle": 0.2 }, { "about": [0.0, 0.3], "angle": 0.2 }
-            ] },
-            { "part": "limb", "about": [0.0, 0.0], "angle": 1.0, "duration": 1.0,
-              "joints": [{ "about": [0.0, 0.1], "angle": 0.2, "soft": 0.0 }] },
-            { "part": "limb", "about": [0.0, 0.0], "angle": 1.0, "duration": 1.0, "joints": [{ "about": [0.0, 0.1] }] },
-            // the one valid swing: a single joint object (web `listOf`), soft by default
-            { "part": "limb", "about": [0.0, 0.0], "angle": 0.4, "duration": 1.0,
-              "joints": { "about": [0.0, -0.1], "angle": 0.2 } }
-        ]);
-        // body, limb (its part said as 1.0), a dot of no real part (70000), a dot with no part said
-        let rest = [[0.2, 0.2], [0.0, -0.2], [0.25, -0.2], [-0.2, 0.2]];
-        let mut eng = bone_book(&["body", "limb"], &rest, serde_json::json!([0, 1.0, 70000]), swing, 1.0, 0.0);
-
-        let swings = &eng.entities[0].forms[0].swings;
-        assert_eq!(swings.len(), 1, "every invalid swing is left out");
-        let chain = swings[0].chain.as_ref().expect("the valid swing has bones");
-        assert_eq!((swings[0].part_index, chain.len), (1, 2));
-        assert!((chain.joints[1].soft - 0.06).abs() < 1e-6);
-        assert_eq!(eng.paintings[0].part, vec![0, 1, -1, -1]);
-
-        let got = dots_at(&mut eng, 0.37, 1.0);
-        for k in [0, 2, 3] {
-            assert_dot(got[k], [rest[k][0], rest[k][1], 0.0], &format!("dot {k} must stay put"));
-        }
-        let moved = (f64::from(got[1][0]) - rest[1][0]).hypot(f64::from(got[1][1]) - rest[1][1]);
-        assert!(moved > 0.01, "the limb swings (moved {moved})");
-    }
-
-    // ---- Multiplane layer motion (web `Backplate`) and hold effects (web `swayed`) ----
-
-    /// One painted layer entity `layer` (100×100 painting, strokes at painting pixels `rest`) held
-    /// at the centre in scene `living` (form `main`, with `effects`) and scene `calm` (form
-    /// `still`: the same painting, or a copy of it under another name when `other_painting`).
-    fn layer_book(rest: &[[f64; 2]], backplates: Value, effects: Value, size: f64, other_painting: bool) -> BrushworkEngine {
-        let xs: Vec<f64> = rest.iter().map(|p| p[0]).collect();
-        let ys: Vec<f64> = rest.iter().map(|p| p[1]).collect();
-        let painting = serde_json::json!({ "width": 100, "height": 100, "palette": ["#ffffff"], "x": xs, "y": ys });
-        let still = if other_painting { "copy_paint" } else { "layer_paint" };
-        let book = serde_json::json!({
-            "paintings": { "layer_paint": painting.clone(), "copy_paint": painting },
-            "entities": { "layer": { "brush": 0.5, "forms": {
-                "main": { "painting": "layer_paint" }, "still": { "painting": still }
-            } } },
-            "backplates": backplates,
-            "scenes": [
-                { "name": "living", "holds": { "layer": { "as": "main", "at": [0.0, 0.0], "size": size, "depth": 0.1, "effects": effects } } },
-                { "name": "calm", "holds": { "layer": { "as": "still", "at": [0.0, 0.0], "size": size, "depth": 0.1 } } }
-            ]
-        });
-        BrushworkEngine::from_book_value(&book, 1024).unwrap()
-    }
-
-    /// Steps at `moment` on storyboard position `sb` (640×480: unit 640, centre 320×240) and reads
-    /// every stroke as `[p0x, p0y, px, py, radius, depth, alpha]`.
-    fn strokes_at(eng: &mut BrushworkEngine, moment: f64, sb: f64) -> Vec<[f32; 7]> {
-        eng.step(moment, 1.0 / 60.0, 640.0, 480.0, None, Some(sb), false);
-        eng.instance_bytes()
-            .chunks_exact(BRUSHWORK_INSTANCE_STRIDE_BYTES)
-            .map(|c| {
-                let f = |o: usize| f32::from_le_bytes(c[o..o + 4].try_into().unwrap());
-                [f(0), f(4), f(8), f(12), f(16), f(20), f32::from(c[27])]
-            })
-            .collect()
-    }
-
-    fn near(got: f32, want: f32, what: &str) {
-        assert!((got - want).abs() < 1e-2, "{what}: got {got}, want {want}");
-    }
-
-    #[test]
-    fn layer_motion_moving_hold_effect_glides_to_and_fro_and_never_smears() {
-        let fx = serde_json::json!([{ "move": [0.4, -0.2, 0.06], "duration": 10.0, "returns": true }]);
-        let mut eng = layer_book(&[[50.0, 50.0]], serde_json::json!([]), fx, 0.1, false);
-        // share = -cos(pi * t / duration) / 2: from -1/2 of the move, through rest, to +1/2, and back.
-        for (m, share) in [(0.0, -0.5_f32), (5.0, 0.0), (10.0, 0.5), (20.0, -0.5), (1e6, -0.5)] {
-            let s = strokes_at(&mut eng, m, 0.0)[0];
-            near(s[2], 320.0 + 0.4 * share * 640.0, &format!("t={m} x"));
-            near(s[3], 240.0 - 0.2 * share * 640.0, &format!("t={m} y"));
-            near(s[5], 0.1 + 0.06 * share, &format!("t={m} depth"));
-        }
-        // One 60 fps frame stays within a stroke: it ribbons from where it was.
-        strokes_at(&mut eng, 5.0, 0.0);
-        let s = strokes_at(&mut eng, 5.0 + 1.0 / 60.0, 0.0)[0];
-        assert!(s[0] != s[2] && (s[2] - s[0]).abs() < s[4], "a small step ribbons: {s:?}");
-        // A step spanning the gap between strokes (still short of the legacy ribbon cap) never smears.
-        let s = strokes_at(&mut eng, 5.3, 0.0)[0];
-        assert_eq!([s[0], s[1]], [s[2], s[3]], "a cohesive glide is set down whole: {s:?}");
-
-        // Effects that do not return, or have no duration, are left out (web `said.js`).
-        let bad = serde_json::json!([
-            { "move": [0.4, 0.0], "duration": 10.0 },
-            { "move": [0.4, 0.0], "duration": 0.0, "returns": true },
-            { "move": [0.4], "duration": 3.0, "returns": true }
-        ]);
-        let mut still = layer_book(&[[50.0, 50.0]], serde_json::json!([]), bad, 0.1, false);
-        let s = strokes_at(&mut still, 0.0, 0.0)[0];
-        assert_eq!([s[2], s[3]], [320.0, 240.0]);
-    }
-
-    #[test]
-    fn layer_motion_anchored_sway_plants_the_ground_and_parallax_offsets_the_page() {
-        let bp = serde_json::json!([{ "id": "layer", "sway": [0.03, 1.6, 0.9] }]);
-        // a root at v = 0.95 (below the anchor) and a canopy stroke at the top row
-        let mut eng = layer_book(&[[50.0, 95.0], [60.0, 0.0]], bp, serde_json::json!([]), 1.0, false);
-        let mut canopy_moved = false;
-        for i in 0..80 {
-            let s = strokes_at(&mut eng, f64::from(i) * 0.173, 0.0);
-            near(s[0][2], 320.0, "root x");
-            near(s[0][3], 240.0 + 0.45 * 640.0, "root y");
-            canopy_moved |= (s[1][2] - (320.0 + 0.1 * 640.0)).abs() > 2.0;
-            assert!((s[1][2] - (320.0 + 0.1 * 640.0)).abs() <= 0.03 * 640.0 + 0.1);
-        }
-        assert!(canopy_moved, "the canopy sways");
-
-        // Parallax: the cosine clock carries the whole layer in page units, at every depth alike.
-        let bp = serde_json::json!([{ "id": "layer", "parallax": [0.02, 0.01], "parallaxDuration": 10.0 }]);
-        let mut eng = layer_book(&[[50.0, 50.0]], bp, serde_json::json!([]), 1.0, false);
-        let s = strokes_at(&mut eng, 0.0, 0.0)[0];
-        near(s[2], 320.0 - 0.01 * 640.0, "parallax x at t=0");
-        near(s[3], 240.0 - 0.005 * 640.0, "parallax y at t=0");
-        let s = strokes_at(&mut eng, 10.0, 0.0)[0];
-        near(s[2], 320.0 + 0.01 * 640.0, "parallax x at t=10");
-    }
-
-    #[test]
-    fn layer_motion_pulse_fades_the_layer_off_and_back_without_ribboning() {
-        let bp = serde_json::json!([{ "id": "layer", "opacity": 0.8, "pulse": [0.0, 1.0, 8.0] }]);
-        let mut eng = layer_book(&[[50.0, 50.0], [20.0, 30.0]], bp, serde_json::json!([]), 1.0, false);
-        let on = strokes_at(&mut eng, 2.0, 0.0);
-        assert_eq!(on.len(), 2);
-        assert_eq!(on[0][6], (232.0_f32 / 255.0 * 0.8 * 255.0).round(), "peak: opacity x pulse");
-        let half = strokes_at(&mut eng, 0.0, 0.0);
-        assert_eq!(half[0][6], (232.0_f32 / 255.0 * 0.4 * 255.0).round(), "midpoint: half");
-        assert!(strokes_at(&mut eng, 6.0, 0.0).is_empty(), "trough: skipped");
-        assert_eq!(eng.entity_bounds()[0].visible, 0);
-        let back = strokes_at(&mut eng, 10.0, 0.0);
-        assert_eq!(back.len(), 2);
-        assert_eq!([back[1][0], back[1][1]], [back[1][2], back[1][3]], "fresh strokes, no stale ribbon");
-
-        let hidden = serde_json::json!([{ "id": "layer", "visible": false }]);
-        let mut eng = layer_book(&[[50.0, 50.0]], hidden, serde_json::json!([]), 1.0, false);
-        assert!(strokes_at(&mut eng, 1.0, 0.0).is_empty());
-    }
-
-    #[test]
-    fn layer_motion_zero_motion_and_unmatched_backplates_leave_the_book_as_it_was() {
-        let rest = [[50.0, 50.0], [10.0, 80.0], [90.0, 5.0]];
-        let mut legacy = layer_book(&rest, serde_json::json!([]), serde_json::json!([]), 1.12, false);
-        let plain = serde_json::json!([
-            { "id": "layer" },
-            // web-only planes (no painted entity of that id) change nothing natively
-            { "id": "ghost", "visible": false, "parallax": [0.05, 0.01] }
-        ]);
-        let mut layered = layer_book(&rest, plain, serde_json::json!([]), 1.12, false);
-        assert!(layered.entities[0].layer_motion.is_some());
-        for m in [0.0, 1.3, 47.0] {
-            let (a, b) = (strokes_at(&mut legacy, m, 0.0), strokes_at(&mut layered, m, 0.0));
-            assert_eq!(a.len(), b.len());
-            for (sa, sb) in a.iter().zip(&b) {
-                for k in 0..7 {
-                    assert!((sa[k] - sb[k]).abs() < 1e-3, "t={m} field {k}: {sa:?} vs {sb:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn layer_motion_same_painting_scene_change_cross_fades_in_place() {
-        let rest = [[50.0, 50.0], [10.0, 80.0], [90.0, 5.0]];
-        let at_rest: Vec<[f32; 2]> = rest
-            .iter()
-            .map(|p| [320.0 + (p[0] as f32 / 100.0 - 0.5) * 640.0, 240.0 + (p[1] as f32 / 100.0 - 0.5) * 640.0])
-            .collect();
-        let mut same = layer_book(&rest, serde_json::json!([{ "id": "layer" }]), serde_json::json!([]), 1.0, false);
-        for sb in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let s = strokes_at(&mut same, 3.7, sb);
-            for (k, want) in at_rest.iter().enumerate() {
-                near(s[k][2], want[0], &format!("sb={sb} stroke {k} x"));
-                near(s[k][3], want[1], &format!("sb={sb} stroke {k} y"));
-            }
-        }
-        // Two different paintings still disperse through the morph, as before.
-        let mut other = layer_book(&rest, serde_json::json!([]), serde_json::json!([]), 1.0, true);
-        let s = strokes_at(&mut other, 3.7, 0.5);
-        let spread: f32 = s.iter().zip(&at_rest).map(|(g, w)| (g[2] - w[0]).hypot(g[3] - w[1])).sum();
-        assert!(spread > 5.0, "a real morph disperses (spread {spread})");
-    }
-
-    // ---- Entity ranges, picking and id-addressed overrides ----
-
-    /// One-scene book: each `(id, painting, hold)` gets its own 100×100 white painting (the given
-    /// `x` / `y` / `o` fields) held as `main` at size 1, so in a 640×480 frame a painting pixel
-    /// `(50, 50)` held `at: [ax, ay]` lands at `(320 + 640·ax, 240 + 640·ay)` with radius ~3.5 px.
-    fn pick_book(ents: &[(&str, Value, Value)]) -> BrushworkEngine {
-        let (mut paintings, mut entities, mut holds) = (Map::new(), Map::new(), Map::new());
-        for (id, painting, hold) in ents {
-            let mut p = painting.clone();
-            p["width"] = serde_json::json!(100);
-            p["height"] = serde_json::json!(100);
-            p["palette"] = serde_json::json!(["#ffffff"]);
-            let key = format!("{id}_paint");
-            paintings.insert(key.clone(), p);
-            entities.insert(id.to_string(), serde_json::json!({ "brush": 0.5, "forms": { "main": { "painting": key } } }));
-            let mut h = hold.clone();
-            h["as"] = serde_json::json!("main");
-            h["size"] = serde_json::json!(1.0);
-            holds.insert(id.to_string(), h);
-        }
-        let book = serde_json::json!({
-            "paintings": paintings, "entities": entities,
-            "scenes": [{ "name": "s", "holds": holds }]
-        });
-        BrushworkEngine::from_book_value(&book, 1024).unwrap()
-    }
-
-    fn dot(at: [f64; 2], depth: f64) -> (Value, Value) {
-        (serde_json::json!({ "x": [50], "y": [50] }), serde_json::json!({ "at": at, "depth": depth }))
-    }
-
-    fn frame_at(eng: &mut BrushworkEngine, moment: f64) {
-        eng.step(moment, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
-    }
-
-    fn picked(eng: &BrushworkEngine, x: f32, y: f32, tolerance: f32) -> Option<&str> {
-        eng.pick_entity(x, y, tolerance).and_then(|i| eng.entity_id(i))
-    }
-
-    /// Ranges cover every instance exactly once, back to front, without gaps.
-    fn assert_ranges_tile(eng: &BrushworkEngine) {
-        let mut next = 0u32;
-        for r in eng.entity_ranges() {
-            assert_eq!(r.first, next, "ranges are contiguous: {:?}", eng.entity_ranges());
-            assert!(r.count > 0);
-            next += r.count;
-        }
-        assert_eq!(next as usize, eng.instance_count());
-    }
-
-    #[test]
-    fn entity_ranges_follow_draw_order_and_picks_take_the_topmost_overlap_then_reverse() {
-        let (bp, bh) = dot([0.0, 0.0], 0.5);
-        let (fp, fh) = dot([0.01, 0.0], 0.0);
-        let mut eng = pick_book(&[("back", bp.clone(), bh.clone()), ("front", fp.clone(), fh.clone())]);
-        frame_at(&mut eng, 0.0);
-        assert_ranges_tile(&eng);
-        let (back, front) = (eng.entity_index_of("back").unwrap(), eng.entity_index_of("front").unwrap());
-        let owners: Vec<u32> = eng.entity_ranges().iter().map(|r| r.entity_index).collect();
-        assert_eq!(owners, vec![back as u32, front as u32], "farther first");
-
-        // back at x=320, front at x=326.4, both ~3.5 px: 323.2 is under both, the later one wins.
-        assert_eq!(picked(&eng, 323.2, 240.0, 0.0), Some("front"));
-        assert_eq!(picked(&eng, 317.5, 240.0, 0.0), Some("back"), "only the lower stroke covers here");
-        assert_eq!(picked(&eng, 360.0, 240.0, 4.0), None);
-
-        // Tolerance reaches just past the footprint, nearest wins, and is clamped.
-        // (rest dabs lie along angle 0, so straight down from the centre the reach is the radius,
-        // shrunk by depth exactly as the shader does: depth 0 → depth_t = 0.25 / 1.35)
-        let r = f32::from_le_bytes(eng.instance_bytes()[16..20].try_into().unwrap());
-        let edge = 240.0 + r * (1.0 - 0.25 * 0.22 * (0.25 / 1.35));
-        assert_eq!(picked(&eng, 326.4, edge + 1.5, 1.0), None);
-        assert_eq!(picked(&eng, 326.4, edge + 1.5, 2.0), Some("front"));
-        assert_eq!(picked(&eng, 326.4, edge + 50.0, 1e9), None, "tolerance clamps to 32 px");
-        assert_eq!(picked(&eng, 326.4, edge + 1.5, f32::NAN), None, "NaN tolerance is 0");
-        assert_eq!(picked(&eng, f32::NAN, 240.0, 4.0), None);
-
-        // Reversal: swap the depths and the overlap belongs to the other entity.
-        let (bh2, fh2) = (serde_json::json!({ "at": [0.0, 0.0], "depth": 0.0 }), serde_json::json!({ "at": [0.01, 0.0], "depth": 0.5 }));
-        let mut flipped = pick_book(&[("back", bp, bh2), ("front", fp, fh2)]);
-        frame_at(&mut flipped, 0.0);
-        let owners: Vec<u32> = flipped.entity_ranges().iter().map(|r| r.entity_index).collect();
-        assert_eq!(owners, vec![front as u32, back as u32]);
-        assert_eq!(picked(&flipped, 323.2, 240.0, 0.0), Some("back"));
-
-        // Identity: ids round-trip, an identity override draws the same bytes, unknown ids refuse.
-        assert_eq!(eng.entity_id(front), Some("front"));
-        assert_eq!(eng.entity_index_of("nobody"), None);
-        let baseline = eng.instance_bytes().to_vec();
-        assert!(eng.set_entity_override_by_id("front", 1.0, 1.0, 0.0, 0.0));
-        frame_at(&mut eng, 0.0);
-        assert_eq!(eng.instance_bytes(), baseline.as_slice());
-        assert!(!eng.set_entity_override_by_id("nobody", 2.0, 1.0, 0.0, 0.0));
-        assert!(!eng.set_entity_override(99, 2.0, 1.0, 0.0, 0.0));
-    }
-
-    #[test]
-    fn picks_follow_the_shader_capsule_for_elongated_rest_dabs_and_capped_long_ribbons() {
-        // A vertical (a = 90°), fully elongated (rl = 28) rest dab: reaches well past its radius
-        // along its angle, but not across it.
-        let dab = serde_json::json!({ "x": [50], "y": [50], "a": [90], "rl": [28] });
-        let mut eng = pick_book(&[("dab", dab, serde_json::json!({ "at": [0.0, 0.0], "depth": 0.0 }))]);
-        frame_at(&mut eng, 0.0);
-        let r = f32::from_le_bytes(eng.instance_bytes()[16..20].try_into().unwrap());
-        let r_eff = r * (1.0 - 0.25 * 0.22 * (0.25 / 1.35));
-        let half = r_eff * (0.28 + 1.05);
-        assert_eq!(picked(&eng, 320.0, 240.0 + r_eff + half - 0.3, 0.0), Some("dab"), "along the dab");
-        assert_eq!(picked(&eng, 320.0 + r_eff + 0.5, 240.0, 0.0), None, "across it, only the radius");
-
-        // A long ribbon (p0 → p1 = 200 px): the shader draws a centred capsule capped at 4.5 radii,
-        // so its far ends are empty space.
-        let off = 0;
-        let b = &mut eng.instance_bytes;
-        b[off..off + 4].copy_from_slice(&120.0_f32.to_le_bytes());
-        b[off + 4..off + 8].copy_from_slice(&240.0_f32.to_le_bytes());
-        b[off + 8..off + 12].copy_from_slice(&320.0_f32.to_le_bytes());
-        let cap = r_eff * 4.5;
-        assert_eq!(picked(&eng, 220.0 - cap - r_eff + 0.3, 240.0, 0.0), Some("dab"));
-        assert_eq!(picked(&eng, 125.0, 240.0, 0.0), None, "p0 end is not painted");
-        assert_eq!(picked(&eng, 315.0, 240.0, 0.0), None, "p1 end is not painted");
-    }
-
-    #[test]
-    fn picks_fall_through_gaps_and_zero_alpha_strokes_and_track_moved_and_hidden_entities() {
-        let (gp, gh) = dot([0.0, 0.0], 0.5);
-        let fence = serde_json::json!({ "x": [30, 70], "y": [50, 50] });
-        let veil = serde_json::json!({ "x": [50], "y": [50], "o": [0] });
-        let mut eng = pick_book(&[
-            ("ground", gp, gh),
-            ("fence", fence, serde_json::json!({ "at": [0.0, 0.0], "depth": 0.0 })),
-            ("veil", veil, serde_json::json!({ "at": [0.0, 0.0], "depth": -0.5 })),
-        ]);
-        frame_at(&mut eng, 0.0);
-        assert_ranges_tile(&eng);
-        let veil_idx = eng.entity_index_of("veil").unwrap() as u32;
-        let veil_range = *eng.entity_ranges().last().unwrap();
-        assert_eq!(veil_range.entity_index, veil_idx, "the veil is drawn last");
-        assert_eq!(eng.instance_bytes()[veil_range.first as usize * BRUSHWORK_INSTANCE_STRIDE_BYTES + 27], 0);
-
-        // Fence posts at x=192 and x=448; the clear gap between them (and the invisible veil over
-        // it) lets the ground stroke underneath be hit.
-        assert_eq!(picked(&eng, 320.0, 240.0, 2.0), Some("ground"));
-        assert_eq!(picked(&eng, 192.0, 240.0, 2.0), Some("fence"));
-        assert_eq!(picked(&eng, 448.0, 240.0, 0.0), Some("fence"));
-        assert_eq!(picked(&eng, 256.0, 240.0, 2.0), None, "the gap itself is empty");
-
-        // Moved: a preview offset carries the hit and the bounds with it; cancel puts both back.
-        let ground = eng.entity_index_of("ground").unwrap();
-        let rest_bounds = eng.entity_bounds()[ground];
-        assert!(eng.set_entity_override_by_id("ground", 1.0, 1.0, 0.1, 0.0));
-        frame_at(&mut eng, 0.0);
-        assert_ranges_tile(&eng);
-        assert_eq!(picked(&eng, 320.0, 240.0, 2.0), None);
-        assert_eq!(picked(&eng, 384.0, 240.0, 0.0), Some("ground"));
-        near(eng.entity_bounds()[ground].min_x, rest_bounds.min_x + 64.0, "moved bounds");
-
-        // Hidden: a zero-alpha preview emits nothing for it, so it cannot be hit.
-        assert!(eng.set_entity_override_by_id("ground", 1.0, 0.0, 0.0, 0.0));
-        frame_at(&mut eng, 0.0);
-        assert_ranges_tile(&eng);
-        assert!(eng.entity_ranges().iter().all(|r| r.entity_index as usize != ground));
-        assert_eq!(eng.entity_bounds()[ground].visible, 0);
-        assert_eq!(picked(&eng, 320.0, 240.0, 2.0), None);
-
-        eng.clear_all_entity_overrides();
-        frame_at(&mut eng, 0.0);
-        assert_eq!(picked(&eng, 320.0, 240.0, 2.0), Some("ground"));
-        assert_eq!(eng.entity_bounds()[ground], rest_bounds);
-    }
-
-    #[test]
-    fn preview_and_cancel_forget_only_the_edited_entitys_ribbon_trail() {
-        let (ep, eh) = dot([0.0, 0.0], 0.0);
-        // A slow drifter ribbons from frame to frame (well inside the ribbon cap).
-        let mut book_ents = vec![("edited", ep, eh)];
-        book_ents.push(("drifter", serde_json::json!({ "x": [50], "y": [50] }), serde_json::json!({ "at": [0.0, 0.3], "depth": 0.5 })));
-        let mut eng = pick_book(&book_ents);
-        let drifter = eng.entity_index_of("drifter").unwrap();
-        let drift_form = &mut eng.entities[drifter].forms[0];
-        drift_form.runs = Some(RunMotion { by_x: 1.0, by_y: 0.0, speed: 0.01, round: true });
-
-        let stroke_of = |eng: &BrushworkEngine, id: &str| -> [f32; 4] {
-            let idx = eng.entity_index_of(id).unwrap() as u32;
-            let r = eng.entity_ranges().iter().find(|r| r.entity_index == idx).unwrap();
-            let c = &eng.instance_bytes()[r.first as usize * BRUSHWORK_INSTANCE_STRIDE_BYTES..];
-            let f = |o: usize| f32::from_le_bytes(c[o..o + 4].try_into().unwrap());
-            [f(0), f(4), f(8), f(12)]
-        };
-        let ribbons = |s: [f32; 4]| s[0] != s[2] || s[1] != s[3];
-
-        frame_at(&mut eng, 1.0);
-        frame_at(&mut eng, 1.0 + 1.0 / 60.0);
-        assert!(ribbons(stroke_of(&eng, "drifter")));
-
-        // A 6.4 px preview nudge is under the ribbon cap, yet the edited stroke is set down whole.
-        assert!(eng.set_entity_override_by_id("edited", 1.0, 1.0, 0.01, 0.0));
-        frame_at(&mut eng, 1.0 + 2.0 / 60.0);
-        let s = stroke_of(&eng, "edited");
-        assert!(!ribbons(s), "no stale ribbon after preview: {s:?}");
-        near(s[2], 326.4, "previewed x");
-        assert!(ribbons(stroke_of(&eng, "drifter")), "other entities keep their trail");
-
-        // Re-sending the same preview keeps trails; cancel sets it down whole at rest again.
-        assert!(eng.set_entity_override_by_id("edited", 1.0, 1.0, 0.01, 0.0));
-        assert_eq!(eng.prev_slots[eng.entities[eng.entity_index_of("edited").unwrap()].forms[0].prev_slot_idx.unwrap()].valid_len, 1);
-        eng.clear_all_entity_overrides();
-        frame_at(&mut eng, 1.0 + 3.0 / 60.0);
-        let s = stroke_of(&eng, "edited");
-        assert!(!ribbons(s), "no stale ribbon after cancel: {s:?}");
-        near(s[2], 320.0, "cancelled x");
-        assert!(ribbons(stroke_of(&eng, "drifter")));
-    }
-
-    #[test]
-    fn entity_ranges_and_picks_reflect_only_instances_the_budget_kept() {
-        // 1022 one-dot entities, a three-dot comb and a far one-dot `late` drawn last: 1026 dots
-        // halve (every other dot) to 1022 + 2 + 1, and the 1024-instance budget then drops `late`.
-        let mut ents: Vec<(String, Value, Value)> = (0..1022)
-            .map(|k| {
-                let (p, h) = dot([0.0, 0.0], 0.0);
-                (format!("e{k:04}"), p, h)
-            })
-            .collect();
-        ents.push(("comb".into(), serde_json::json!({ "x": [20, 50, 80], "y": [50, 50, 50] }), serde_json::json!({ "at": [0.0, -0.3], "depth": 0.0 })));
-        let (lp, lh) = dot([0.4, 0.3], -1.0);
-        ents.push(("late".into(), lp, lh));
-        let borrowed: Vec<(&str, Value, Value)> = ents.iter().map(|(id, p, h)| (id.as_str(), p.clone(), h.clone())).collect();
-        let mut eng = pick_book(&borrowed);
-        frame_at(&mut eng, 0.0);
-
-        assert_eq!(eng.instance_count(), 1024);
-        assert_ranges_tile(&eng);
-        assert_eq!(eng.entity_ranges().len(), 1023, "`late` emitted nothing and has no range");
-        let late = eng.entity_index_of("late").unwrap();
-        assert!(eng.entity_ranges().iter().all(|r| r.entity_index as usize != late));
-        assert_eq!(eng.entity_bounds()[late].visible, 0);
-        assert_eq!(picked(&eng, 320.0 + 256.0, 240.0 + 192.0, 4.0), None, "a dropped entity cannot be hit");
-
-        // The comb kept its outer teeth (x=128, x=512) and lost the middle one (x=320).
-        let comb = eng.entity_index_of("comb").unwrap();
-        assert_eq!(eng.entity_ranges().iter().find(|r| r.entity_index as usize == comb).unwrap().count, 2);
-        assert_eq!(picked(&eng, 128.0, 48.0, 0.0), Some("comb"));
-        assert_eq!(picked(&eng, 512.0, 48.0, 0.0), Some("comb"));
-        assert_eq!(picked(&eng, 320.0, 48.0, 4.0), None, "a dot the budget skipped cannot be hit");
-
-        // The pile at the centre belongs to whichever of its entities was drawn last.
-        let top = eng.entity_ranges().iter().rev().find(|r| r.entity_index as usize != comb).unwrap().entity_index;
-        assert_eq!(eng.pick_entity(320.0, 240.0, 0.0), Some(top as usize));
-    }
 }

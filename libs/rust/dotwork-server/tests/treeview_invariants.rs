@@ -23,7 +23,7 @@ use dotwork_server::workspace_store::{
 fn test_store() -> Arc<SessionStore> {
     SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     )
 }

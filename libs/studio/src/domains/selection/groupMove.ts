@@ -22,6 +22,7 @@ export interface MultiSelectMoveContext {
   stageSize: Size;
   zoom: number;
   inspectorSections: readonly InspectorSection[];
+  inspectorSectionsForItem?: (entityId: string) => readonly InspectorSection[];
   pcInterface?: PcGraphInterface | null;
   pcTree?: PcLayerTree | null;
   rects?: Readonly<Record<string, Box>>;
@@ -37,7 +38,9 @@ function buildItemCtx(
     box: item.box,
     stageSize: ctx.stageSize,
     zoom: ctx.zoom || 1,
-    inspectorSections: ctx.inspectorSections,
+    inspectorSections: ctx.inspectorSectionsForItem
+      ? ctx.inspectorSectionsForItem(item.id)
+      : ctx.inspectorSections,
     pcInterface: ctx.pcInterface,
     pcTree: ctx.pcTree,
     rects: ctx.rects as Record<string, Box> | undefined,

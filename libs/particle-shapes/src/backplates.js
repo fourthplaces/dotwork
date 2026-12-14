@@ -212,7 +212,9 @@ export function createBackplatePass(gl, { makeShader }) {
       const zWorld = bp.depth * PAGE.wide;
       const persp = EYE / Math.max(0.4, EYE + zWorld);
       const compScale = bp.depth > 0 ? (EYE + zWorld) / EYE : 1;
-      const effSize = bp.size * compScale;
+      const baseSize =
+        ov && typeof ov.size === 'number' && Number.isFinite(ov.size) && ov.size > 0 ? ov.size : bp.size;
+      const effSize = baseSize * compScale;
       const halfPageW = PAGE.wide * effSize * fracW * 0.5;
       const halfPageH = PAGE.wide * effSize * fracH * 0.5;
 

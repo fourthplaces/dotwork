@@ -79,7 +79,7 @@ fn live_draft_lifecycle_zero_disk_mutation_restart_recovery_and_atomic_save() {
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid, _, _) = store
@@ -167,7 +167,7 @@ fn live_draft_lifecycle_zero_disk_mutation_restart_recovery_and_atomic_save() {
     // 4. Simulate browser close + full server restart: fresh SessionStore auto-restores unsaved draft!
     let store2 = SessionStore::new(
         LlmDesignerProvider::from_env(),
-        AutoVisionProvider::from_env(),
+        AutoVisionProvider::disabled(),
         false,
     );
     let (sid2, _, _) = store2

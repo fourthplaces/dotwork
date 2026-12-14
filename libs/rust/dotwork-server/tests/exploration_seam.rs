@@ -356,6 +356,7 @@ impl dotwork_server::vision::VisionProvider for FastTestVisionProvider {
             coreml_available: true,
             qwen_available: true,
             ops: vec!["cutout".to_string(), "decompose".to_string()],
+            provider_pinned: false,
         }
     }
 
@@ -881,27 +882,25 @@ async fn wave2_brushwork_n_illustrations_lazy_slicing_locked_craft_and_metal_gpu
             .expect("canonical brushwork-gpu playable bundle");
         assert!(playable.requires.iter().any(|r| r == "brushwork-gpu"));
 
-        // Verify the actual ZIP bundle contains `portableGpu` + compiled Metal MSL + embedded book!
+        // Verify the actual ZIP bundle contains `portableGpu` + compiled Metal MSL + embedded book + .dwpt chunks!
         let (_mime, zip_bytes) = store
             .exploration_get_artifact(&ws, &playable.digest)
             .expect("artifact readable");
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip_bytes)).expect("valid zip");
-        let mut manifest_str = String::new();
-        use std::io::Read as _;
-        archive
-            .by_name("bundle.json")
-            .expect("bundle.json inside .dotwork")
-            .read_to_string(&mut manifest_str)
-            .unwrap();
-        let manifest: serde_json::Value = serde_json::from_str(&manifest_str).unwrap();
+        let packed = dotwork_compiler::export::PackedBundle::from_zip(
+            &zip_bytes,
+            dotwork_compiler::export::ReadLimits::default(),
+        )
+        .expect("valid canonical .dotwork zip");
+        let manifest = serde_json::to_value(&packed.bundle).unwrap();
         assert!(
             manifest.get("portableGpu").is_some(),
             "Brushwork candidate MUST carry portableGpu compiled Metal passes for native iOS playback!"
         );
         assert!(manifest.to_string().contains("metalMsl"));
-        // Verify the embedded `skin.book` actually loads into the real Metal Brushwork runtime with live brushstrokes!
-        let rt_engine = dotwork_runtime::brushwork::BrushworkEngine::from_book_value(
+        // Verify the embedded `skin.book` + `.dwpt` painting chunks load into the real Metal Brushwork runtime!
+        let rt_engine = dotwork_runtime::brushwork::BrushworkEngine::from_book_with_assets(
             &manifest["skin"]["book"],
+            |k| packed.assets.get(k).map(Vec::as_slice),
             32_768,
         )
         .expect("Brushwork candidate book must load cleanly into real Metal BrushworkEngine");
@@ -2811,6 +2810,7 @@ async fn demo_doodle_brushwork_pipeline_live() {
                 coreml_available: true,
                 qwen_available: true,
                 ops: vec!["cutout".to_string(), "decompose".to_string()],
+                provider_pinned: false,
             }
         }
         fn run<'a>(
@@ -3263,7 +3263,6 @@ async fn audit3_interaction_mode_and_brushwork_look_filter_parity() {
 /// parity are all observable.
 mod brushwork_peel_living_actors {
     use std::collections::{BTreeMap, HashMap};
-    use std::io::Read as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     use std::time::Duration;
@@ -3413,16 +3412,50 @@ mod brushwork_peel_living_actors {
         }
 
         fn has_inference(&self) -> bool {
-            false
+            *self.peel_mode.lock().unwrap() != PeelMode::Fail
         }
 
         fn inference_json<'a>(
             &'a self,
-            _system_prompt: &'a str,
-            _user_prompt: &'a str,
+            system_prompt: &'a str,
+            user_prompt: &'a str,
             _images: &'a [VisionImageInput],
         ) -> CapInferenceFuture<'a> {
-            Box::pin(async { Err("offline".to_string()) })
+            if !system_prompt.to_ascii_lowercase().contains("multiplane") {
+                return Box::pin(async { Err("offline".to_string()) });
+            }
+            if !user_prompt.contains("Your previous reply was rejected") {
+                self.peel_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            let mode = *self.peel_mode.lock().unwrap();
+            let layers_json: Vec<Value> = self
+                .hero_layers
+                .iter()
+                .map(|(id, label, _)| {
+                    let role = id
+                        .rsplit_once('_')
+                        .map(|(r, _)| r)
+                        .unwrap_or(id.as_str());
+                    serde_json::json!({
+                        "role": role,
+                        "label": label,
+                        "instruction": format!("Isolate {label} cleanly."),
+                    })
+                })
+                .collect();
+            Box::pin(async move {
+                match mode {
+                    PeelMode::Hero => Ok(serde_json::json!({
+                        "scene": "Mock multiplane painting",
+                        "layers": layers_json,
+                    })),
+                    PeelMode::Fail => Err("hero peel unavailable".to_string()),
+                    PeelMode::Hang => {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        Err("hero peel hung".to_string())
+                    }
+                }
+            })
         }
 
         fn has_image_generation(&self) -> bool {
@@ -3437,12 +3470,75 @@ mod brushwork_peel_living_actors {
             Box::pin(async { Err("offline".to_string()) })
         }
 
+        fn edit_image<'a>(
+            &'a self,
+            prompt: &'a str,
+            _reference_images: &'a [VisionImageInput],
+        ) -> CapImageFuture<'a> {
+            let mode = *self.peel_mode.lock().unwrap();
+            // Parse `[layer <id>]` emitted by `brushwork_hero::build_edit_prompt`.
+            let target_id = prompt
+                .strip_prefix("[layer ")
+                .and_then(|s| s.split(']').next())
+                .unwrap_or("")
+                .to_string();
+            let found = self
+                .hero_layers
+                .iter()
+                .find(|(id, _, _)| id == &target_id)
+                .or_else(|| {
+                    target_id
+                        .rsplit_once('_')
+                        .and_then(|(_, n)| n.parse::<usize>().ok())
+                        .and_then(|i| self.hero_layers.get(i))
+                })
+                .map(|(_, _, b)| b.clone());
+            self.peel_max_concurrency
+                .fetch_max(self.budget.max_concurrency.max(1), Ordering::SeqCst);
+            Box::pin(async move {
+                match mode {
+                    PeelMode::Fail => Err("hero peel unavailable".to_string()),
+                    PeelMode::Hang => {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        Err("hero peel hung".to_string())
+                    }
+                    PeelMode::Hero => {
+                        let raw = found.ok_or_else(|| format!("unknown mock layer `{target_id}`"))?;
+                        // Composite transparent pixels onto pure `#FF00FF` for non-sky_base layers
+                        // so `brushwork_hero`'s real chroma-key + despill validator runs end-to-end!
+                        if target_id.starts_with("sky_base_") {
+                            Ok(raw)
+                        } else {
+                            let rgba = image::load_from_memory(&raw)
+                                .map_err(|e| e.to_string())?
+                                .to_rgba8();
+                            let (w, h) = rgba.dimensions();
+                            let mut rgb = image::RgbImage::new(w, h);
+                            for (x, y, px) in rgba.enumerate_pixels() {
+                                if px[3] < 128 {
+                                    rgb.put_pixel(x, y, image::Rgb([255, 0, 255]));
+                                } else {
+                                    rgb.put_pixel(x, y, image::Rgb([px[0], px[1], px[2]]));
+                                }
+                            }
+                            let mut buf = Vec::new();
+                            image::DynamicImage::ImageRgb8(rgb)
+                                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                                .map_err(|e| e.to_string())?;
+                            Ok(buf)
+                        }
+                    }
+                }
+            })
+        }
+
         fn vision_guarantees(&self) -> VisionGuarantees {
             VisionGuarantees {
                 subject_cutout: true,
                 layer_decomposition: true,
                 max_layers: 12,
                 supports_independent_layers: true,
+                vision_provider_pinned: false,
             }
         }
 
@@ -3451,23 +3547,6 @@ mod brushwork_peel_living_actors {
             assert_eq!(op, VisionOp::Decompose, "blind fallback must prefer multi-layer decompose");
             let res = layers_result(&self.blind_layers);
             Box::pin(async move { Ok(res) })
-        }
-
-        fn peel_hero<'a>(&'a self, _image_bytes: &'a [u8], max_concurrency: usize) -> CapVisionFuture<'a> {
-            self.peel_calls.fetch_add(1, Ordering::SeqCst);
-            self.peel_max_concurrency.fetch_max(max_concurrency, Ordering::SeqCst);
-            let mode = *self.peel_mode.lock().unwrap();
-            let res = layers_result(&self.hero_layers);
-            Box::pin(async move {
-                match mode {
-                    PeelMode::Hero => Ok(res),
-                    PeelMode::Fail => Err("hero peel unavailable".to_string()),
-                    PeelMode::Hang => {
-                        tokio::time::sleep(Duration::from_secs(30)).await;
-                        Err("hero peel hung".to_string())
-                    }
-                }
-            })
         }
 
         fn validate_pc_draft(&self, pc_files: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
@@ -3571,12 +3650,12 @@ mod brushwork_peel_living_actors {
     fn hero_peel_layers() -> Vec<(String, String, Vec<u8>)> {
         vec![
             ("sky_base_0".into(), "Sky base".into(), sky()),
-            ("far_2".into(), "Far hills".into(), far_hills()),
-            ("mid_3".into(), "Cottage".into(), mid_cottage()),
-            ("tree_6".into(), "Oak tree".into(), oak_tree()),
-            ("character_7".into(), "Traveler".into(), traveler()),
-            ("butterfly_9".into(), "Butterfly".into(), butterfly()),
-            ("foreground_10".into(), "Wildflowers".into(), wildflowers()),
+            ("far_1".into(), "Far hills".into(), far_hills()),
+            ("mid_2".into(), "Cottage".into(), mid_cottage()),
+            ("tree_3".into(), "Oak tree".into(), oak_tree()),
+            ("character_4".into(), "Traveler".into(), traveler()),
+            ("butterfly_5".into(), "Butterfly".into(), butterfly()),
+            ("foreground_6".into(), "Wildflowers".into(), wildflowers()),
         ]
     }
 
@@ -3587,12 +3666,18 @@ mod brushwork_peel_living_actors {
         })
     }
 
-    /// The Hero peel with the cottage's attached window light right after its parent (`mid_3` → `light_4`).
+    /// The Hero peel with the cottage's attached window light right after its parent (`mid_2` → `light_3`).
     fn hero_peel_layers_with_light() -> Vec<(String, String, Vec<u8>)> {
-        let mut layers = hero_peel_layers();
-        let after_mid = layers.iter().position(|(id, ..)| id == "mid_3").expect("mid_3") + 1;
-        layers.insert(after_mid, ("light_4".into(), "Cottage windows".into(), cottage_windows()));
-        layers
+        vec![
+            ("sky_base_0".into(), "Sky base".into(), sky()),
+            ("far_1".into(), "Far hills".into(), far_hills()),
+            ("mid_2".into(), "Cottage".into(), mid_cottage()),
+            ("light_3".into(), "Cottage windows".into(), cottage_windows()),
+            ("tree_4".into(), "Oak tree".into(), oak_tree()),
+            ("character_5".into(), "Traveler".into(), traveler()),
+            ("butterfly_6".into(), "Butterfly".into(), butterfly()),
+            ("foreground_7".into(), "Wildflowers".into(), wildflowers()),
+        ]
     }
 
     fn legacy_demo_layers() -> Vec<(String, String, Vec<u8>)> {
@@ -3683,18 +3768,16 @@ mod brushwork_peel_living_actors {
             .expect("generated brushwork.pc lowers to a BookDocument")
     }
 
-    fn bundle_book(host: &PeelMockHost, patch: &CandidateDocPatch) -> Value {
+    fn bundle_packed(host: &PeelMockHost, patch: &CandidateDocPatch) -> (Value, dotwork_compiler::export::PackedBundle) {
         let zip_bytes = host.bytes(&patch.asset_digests["brushwork.dotwork"]);
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip_bytes)).expect("valid .dotwork zip");
-        let mut manifest = String::new();
-        archive
-            .by_name("bundle.json")
-            .expect("bundle.json")
-            .read_to_string(&mut manifest)
-            .unwrap();
-        let manifest: Value = serde_json::from_str(&manifest).unwrap();
+        let packed = dotwork_compiler::export::PackedBundle::from_zip(
+            &zip_bytes,
+            dotwork_compiler::export::ReadLimits::default(),
+        )
+        .expect("valid .dotwork zip");
+        let manifest = serde_json::to_value(&packed.bundle).unwrap();
         assert!(manifest.get("portableGpu").is_some(), "living playable keeps compiled GPU passes");
-        manifest["skin"]["book"].clone()
+        (manifest["skin"]["book"].clone(), packed)
     }
 
     fn swing_of(book: &Value, id: &str) -> Vec<Value> {
@@ -3842,10 +3925,10 @@ mod brushwork_peel_living_actors {
             let paintings = book["paintings"].as_object().cloned().unwrap_or_default();
             let lowered = validate_and_lower_pc(pc, &paintings);
             assert!(pc.contains("Bone("), "rigged actors emit Bone elements:\n{pc}");
-            for actor in ["tree_6", "character_7", "butterfly_9"] {
+            for actor in ["tree_3", "character_4", "butterfly_5"] {
                 assert_rigged_actor(pc, &book, &lowered, actor);
             }
-            for scenery in ["sky_base_0", "far_2", "mid_3", "foreground_10"] {
+            for scenery in ["sky_base_0", "far_1", "mid_2", "foreground_6"] {
                 assert!(pc.contains(&format!("Backplate {scenery}(")), "scenery `{scenery}` stays a backplate");
                 assert!(backplate_ids(&book).contains(&scenery.to_string()));
             }
@@ -3854,37 +3937,271 @@ mod brushwork_peel_living_actors {
             assert!(book["entities"].get("butterfly_gold").is_none());
 
             // The compiled native bundle carries the same actors and loads into the real runtime.
-            let skin_book = bundle_book(&host, patch);
-            for actor in ["tree_6", "character_7", "butterfly_9"] {
+            let (skin_book, packed) = bundle_packed(&host, patch);
+            for actor in ["tree_3", "character_4", "butterfly_5"] {
                 assert!(!swing_of(&skin_book, actor).is_empty(), "bundle book keeps rig for `{actor}`");
             }
-            let rt = dotwork_runtime::brushwork::BrushworkEngine::from_book_value(&skin_book, 32_768)
-                .expect("living book loads into the native Brushwork runtime");
+            let rt = dotwork_runtime::brushwork::BrushworkEngine::from_book_with_assets(
+                &skin_book,
+                |k| packed.assets.get(k).map(Vec::as_slice),
+                32_768,
+            )
+            .expect("living book loads into the native Brushwork runtime");
             assert!(rt.total_painting_dots() >= 500);
         }
     }
 
-    /// Only the attached light and its parent root carry `editGroup` (= the root's sanitized id),
-    /// on BOTH the living and calm holds; every other hold stays ungrouped.
-    fn assert_light_edit_group(book: &Value, root: &str, light: &str, what: &str) {
+    /// Attached light is nested under its parent root in BOTH living and calm holds (`children`),
+    /// with zero shadow `editGroup` metadata anywhere.
+    fn assert_light_nested_under_parent(book: &Value, root: &str, light: &str, what: &str) {
         for scene in ["living", "calm"] {
             let holds = scene_holds(book, scene);
-            for member in [root, light] {
-                assert!(holds.iter().any(|(id, _)| id == member), "{what}: `{scene}` must hold `{member}`");
+            let (_, root_hold) = holds
+                .iter()
+                .find(|(id, _)| id == root)
+                .unwrap_or_else(|| panic!("{what}: `{scene}` must hold `{root}`"));
+            assert!(
+                !holds.iter().any(|(id, _)| id == light),
+                "{what}: `{scene}` attached `{light}` should be nested inside `{root}.children`, not top-level"
+            );
+            let child = root_hold
+                .get("children")
+                .and_then(|c| c.get(light))
+                .unwrap_or_else(|| panic!("{what}: `{scene}` `{root}.children` must contain `{light}`: {root_hold}"));
+            assert!(child.get("editGroup").is_none(), "{what}: no shadow editGroup");
+            assert!(root_hold.get("editGroup").is_none(), "{what}: no shadow editGroup");
+        }
+    }
+
+    /// `(parent hold id, hold without its children)` of `id` at any depth in scene `scene`.
+    fn find_hold(book: &Value, scene: &str, id: &str) -> Option<(Option<String>, Value)> {
+        fn walk(holds: &Value, parent: Option<&str>, id: &str) -> Option<(Option<String>, Value)> {
+            let map = holds.as_object()?;
+            if let Some(hold) = map.get(id) {
+                let mut bare = hold.clone();
+                if let Some(obj) = bare.as_object_mut() {
+                    obj.remove("children");
+                }
+                return Some((parent.map(str::to_string), bare));
             }
-            for (id, hold) in &holds {
-                let expected = (id == root || id == light).then_some(root);
-                assert_eq!(
-                    hold.get("editGroup").and_then(Value::as_str),
-                    expected,
-                    "{what}: `{scene}` hold `{id}` editGroup: {hold}"
-                );
+            map.iter().find_map(|(hid, h)| h.get("children").and_then(|c| walk(c, Some(hid), id)))
+        }
+        let s = book["scenes"].as_array()?.iter().find(|s| s["name"] == scene)?;
+        walk(&s["holds"], None, id)
+    }
+
+    /// What the native engine draws for each plane: its entity and, per scene, where it is held.
+    fn plane_repr(book: &Value, plane_ids: &[String]) -> Value {
+        let mut out = Map::new();
+        for id in plane_ids {
+            let mut scenes = Map::new();
+            for scene in ["living", "calm"] {
+                let (parent, hold) = find_hold(book, scene, id)
+                    .unwrap_or_else(|| panic!("native book `{scene}` must hold plane `{id}`: {}", book["scenes"]));
+                scenes.insert(scene.to_string(), serde_json::json!({ "parent": parent, "hold": hold }));
             }
+            out.insert(
+                id.clone(),
+                serde_json::json!({ "entity": book["entities"][id], "scenes": scenes }),
+            );
+        }
+        Value::Object(out)
+    }
+
+    /// Instances each entity emitted in one frame of `scene` (fully arrived), by entity id.
+    fn emitted_by_entity(
+        rt: &mut dotwork_runtime::brushwork::BrushworkEngine,
+        scene: &str,
+        calm: bool,
+    ) -> BTreeMap<String, u32> {
+        let names = rt.scene_names().iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let to = names.iter().position(|n| n == scene).unwrap_or_else(|| panic!("scene `{scene}` in {names:?}"));
+        let from = (to + 1) % names.len();
+        let summary = rt.step_between(2.0, 1.0 / 60.0, 1280.0, 960.0, from, to, 1.0, calm);
+        let mut out = BTreeMap::new();
+        let mut total = 0usize;
+        for range in rt.entity_ranges() {
+            let id = rt.entity_id(range.entity_index as usize).expect("range names an entity").to_string();
+            assert!(out.insert(id.clone(), range.count).is_none(), "`{id}` drawn twice in `{scene}`");
+            total += range.count as usize;
+        }
+        assert_eq!(total, summary.instance_count, "ranges cover every emitted instance in `{scene}`");
+        out
+    }
+
+    fn entity_width(rt: &dotwork_runtime::brushwork::BrushworkEngine, id: &str) -> f32 {
+        let idx = rt.entity_index_of(id).unwrap_or_else(|| panic!("entity `{id}`"));
+        let b = rt
+            .entity_bounds()
+            .iter()
+            .find(|b| b.entity_index as usize == idx)
+            .unwrap_or_else(|| panic!("bounds for `{id}`"));
+        b.max_x - b.min_x
+    }
+
+    /// The generated `.pc` (attached light nested in its cottage) adopted into a real session,
+    /// re-lowered by the reactor and re-exported through `SessionStore::export_dotwork`: the
+    /// exported native book's planes match the candidate bundle's (entity, hold, nesting, size,
+    /// depth; living and calm), every plane emits its own instances in the Rust engine, Studio's
+    /// live payload and workspace `book.json` carry each plane once (as a `Backplate`), and a
+    /// Studio resize of the parent plane carries the nested light in the next export.
+    #[tokio::test]
+    async fn peel_hero_generated_pc_relowers_and_reexports_the_candidate_planes() {
+        use dotwork_server::workspace_store::{DocOp, WorkspaceTransaction};
+
+        let mut host = PeelMockHost::new(PeelMode::Hero);
+        host.hero_layers = hero_peel_layers_with_light();
+        let engine = BrushworkCreativeEngine::new();
+        let req = request(
+            "peel-reexport",
+            ExploreIntent::Generate,
+            ExploreFidelity::Full,
+            1,
+            vec![doodle_input(&host)],
+            None,
+        );
+        engine.explore(&req, &host).await.expect("full explore");
+        let (_cand, patch) = host.take_candidates().remove(0);
+        let cand_book: Value = host.json(&patch.asset_digests["book.json"]);
+        let plane_ids: Vec<String> = backplate_ids(&cand_book)
+            .into_iter()
+            .filter(|id| {
+                let bound = cand_book["backplates"]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|b| b["id"] == id.as_str()))
+                    .and_then(|b| b["painting"].as_str())
+                    .is_some();
+                bound
+            })
+            .collect();
+        for id in ["mid_2", "light_3"] {
+            assert!(plane_ids.iter().any(|p| p == id), "`{id}` is a painted plane: {plane_ids:?}");
+        }
+        let (cand_skin, cand_packed) = bundle_packed(&host, &patch);
+        let cand_planes = plane_repr(&cand_skin, &plane_ids);
+        assert_eq!(cand_planes["light_3"]["scenes"]["living"]["parent"], "mid_2", "{cand_planes}");
+        assert_eq!(cand_planes["light_3"]["scenes"]["calm"]["parent"], "mid_2");
+
+        // Adopt the candidate into a real session: workspace assets first, then the `.pc` sources
+        // (the reactor re-lowers `brushwork.pc` into `assets/book.json`).
+        let store = super::new_test_store();
+        let (sid, _, _) = store
+            .open_session(dotwork_server::OpenSessionInput {
+                title: Some("Peel Re-export".to_string()),
+                engine: Some("particle".to_string()),
+                ..Default::default()
+            })
+            .expect("open session");
+        let mut seed = WorkspaceTransaction::new("designer", "designer", "Adopt candidate assets");
+        for (rel, digest) in &patch.asset_digests {
+            if rel.starts_with("layers/") {
+                seed.ops.push(DocOp::PutBlob {
+                    path: format!("assets/{rel}"),
+                    bytes: host.bytes(digest),
+                    media_type: Some("image/png".to_string()),
+                    retention: None,
+                });
+            }
+        }
+        seed.ops.push(DocOp::PutText {
+            path: "assets/book.json".to_string(),
+            content: String::from_utf8(host.bytes(&patch.asset_digests["book.json"])).expect("utf8 book"),
+            media_type: Some("application/json".to_string()),
+            retention: None,
+        });
+        store.apply_workspace_transaction(&sid, seed).expect("seed assets");
+        for (path, src) in &patch.pc_files {
+            store.write_pc_file(&sid, path, src, "designer").expect("write generated .pc");
+        }
+
+        // Studio's view of the source: each plane once, as a Backplate (never also an entity).
+        let live = store.compile_pc_engine(&sid, "brushwork.pc").expect("compile brushwork.pc");
+        let ws_book: Value = serde_json::from_slice(
+            &store.get_asset(&sid, "book.json").expect("read").expect("book.json exists"),
+        )
+        .expect("parse book.json");
+        for (what, b) in [("live payload", &live["payload"]), ("workspace book.json", &ws_book)] {
+            let plates = backplate_ids(b);
+            for id in &plane_ids {
+                assert_eq!(plates.iter().filter(|p| *p == id).count(), 1, "{what}: one `{id}` Backplate");
+                assert!(b["entities"].get(id).is_none(), "{what}: plane `{id}` must not also be an entity");
+                for scene in ["living", "calm"] {
+                    assert!(find_hold(b, scene, id).is_none(), "{what}: `{scene}` must not hold plane `{id}`");
+                }
+            }
+        }
+
+        // Re-export through the production path; the native book's planes match the candidate's.
+        let export = |label: &str| {
+            let exported = store.export_dotwork(&sid, None, None).unwrap_or_else(|e| panic!("{label}: {e}"));
+            let packed = dotwork_compiler::export::PackedBundle::from_bytes(
+                &exported.bytes,
+                None,
+                dotwork_compiler::export::ReadLimits::default(),
+            )
+            .expect("canonical reader accepts the export");
+            let book = packed.bundle.skin.book.clone().expect("skin.book");
+            (book, packed)
+        };
+        let (out_book, out_packed) = export("re-export");
+        assert_eq!(plane_repr(&out_book, &plane_ids), cand_planes, "re-exported planes match the candidate");
+
+        let load = |book: &Value, packed: &dotwork_compiler::export::PackedBundle| {
+            dotwork_runtime::brushwork::BrushworkEngine::from_book_with_assets(
+                book,
+                |k| packed.assets.get(k).map(Vec::as_slice),
+                // Far above the sampled total, so no shared budget ever trims a plane.
+                262_144,
+            )
+            .expect("native book loads into the Rust Brushwork runtime")
+        };
+        let mut cand_rt = load(&cand_skin, &cand_packed);
+        let mut out_rt = load(&out_book, &out_packed);
+        for (scene, calm) in [("living", false), ("calm", true)] {
+            let cand_emitted = emitted_by_entity(&mut cand_rt, scene, calm);
+            let out_emitted = emitted_by_entity(&mut out_rt, scene, calm);
+            for id in &plane_ids {
+                let n = out_emitted.get(id).copied().unwrap_or(0);
+                assert!(n > 0, "re-export `{scene}`: plane `{id}` emits instances: {out_emitted:?}");
+                assert_eq!(cand_emitted.get(id), Some(&n), "`{scene}` `{id}` instances match the candidate");
+            }
+        }
+
+        // Studio resize of the parent plane: one AST edit; the nested light follows in the export.
+        let light_before = {
+            emitted_by_entity(&mut out_rt, "living", false);
+            (entity_width(&out_rt, "light_3"), entity_width(&out_rt, "mid_2"))
+        };
+        store
+            .dispatch_command(
+                &sid,
+                "brushwork.entity.transform",
+                &serde_json::json!({ "path": "pc/brushwork.pc", "backplateId": "mid_2", "size": 1.344 }),
+                "designer",
+                None,
+            )
+            .expect("resize mid_2");
+        let (resized, resized_packed) = export("export after resize");
+        let resized_planes = plane_repr(&resized, &plane_ids);
+        for scene in ["living", "calm"] {
+            let mid = &resized_planes["mid_2"]["scenes"][scene]["hold"];
+            let light = &resized_planes["light_3"]["scenes"][scene];
+            assert!((mid["size"].as_f64().unwrap() - 1.344).abs() < 1e-6, "{scene}: parent resized: {mid}");
+            assert_eq!(light["parent"], "mid_2", "{scene}: light stays nested");
+            assert!((light["hold"]["size"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{scene}: light stays relative 1");
+            assert_eq!(light["hold"]["depth"], cand_planes["light_3"]["scenes"][scene]["hold"]["depth"]);
+        }
+        let mut resized_rt = load(&resized, &resized_packed);
+        emitted_by_entity(&mut resized_rt, "living", false);
+        let light_after = (entity_width(&resized_rt, "light_3"), entity_width(&resized_rt, "mid_2"));
+        for (what, before, after) in [("light_3", light_before.0, light_after.0), ("mid_2", light_before.1, light_after.1)] {
+            let ratio = after / before.max(1e-3);
+            assert!((1.08..1.32).contains(&ratio), "`{what}` scales with its parent plane: {before} -> {after}");
         }
     }
 
     #[tokio::test]
-    async fn peel_hero_attached_light_shares_root_edit_group_in_book_manifest_and_bundle() {
+    async fn peel_hero_attached_light_nests_under_parent_in_pc_book_manifest_and_bundle() {
         let mut host = PeelMockHost::new(PeelMode::Hero);
         host.hero_layers = hero_peel_layers_with_light();
         let engine = BrushworkCreativeEngine::new();
@@ -3912,7 +4229,7 @@ mod brushwork_peel_living_actors {
         assert_eq!(ids, hero_ids);
 
         let book: Value = host.json(&patch.asset_digests["book.json"]);
-        // The grouping follows the REAL attachment: the light rides its parent's parallax.
+        // The nesting follows the REAL attachment: the light rides its parent's parallax and links via `parent`.
         let plate = |id: &str| {
             book["backplates"]
                 .as_array()
@@ -3920,36 +4237,47 @@ mod brushwork_peel_living_actors {
                 .cloned()
                 .unwrap_or_else(|| panic!("backplate `{id}`"))
         };
-        assert_eq!(plate("light_4")["parallax"], plate("mid_3")["parallax"], "light shares mid_3's parallax");
-        assert!(plate("mid_3").get("editGroup").is_none(), "no backplate/appearance change");
+        assert_eq!(plate("light_3")["parallax"], plate("mid_2")["parallax"], "light shares mid_2's parallax");
+        assert_eq!(plate("light_3")["parent"], serde_json::json!("mid_2"), "attached light declares parent");
+        assert!(plate("mid_2").get("editGroup").is_none(), "no shadow editGroup");
+        assert_eq!(plate("mid_2")["painting"], serde_json::json!("mid_2_paint"), "plane binds its sampled painting");
+        assert_eq!(plate("light_3")["painting"], serde_json::json!("light_3_paint"));
 
-        // Serialized book.json: scope is exactly root + light, in both scenes.
-        assert_light_edit_group(&book, "mid_3", "light_4", "book.json");
-
-        // layeredManifest: same group on the two matching layers only, for web selection.
-        let manifest = book["layeredManifest"]["layers"].as_array().expect("layeredManifest.layers");
-        let mut grouped: Vec<&str> = Vec::new();
-        for layer in manifest {
-            let id = layer["id"].as_str().unwrap();
-            let expected = (id == "mid_3" || id == "light_4").then_some("mid_3");
-            assert_eq!(layer.get("editGroup").and_then(Value::as_str), expected, "manifest layer `{id}`");
-            if expected.is_some() {
-                grouped.push(id);
+        // Serialized book.json carries plane structure only as `backplates`: no plane entity or hold
+        // (the workspace copy never makes Studio's web pass draw a plane twice).
+        for id in ["mid_2", "light_3"] {
+            assert!(book["entities"].get(id).is_none(), "book.json must not carry plane entity `{id}`");
+            for scene in ["living", "calm"] {
+                assert!(find_hold(&book, scene, id).is_none(), "book.json `{scene}` must not hold plane `{id}`");
             }
         }
-        assert_eq!(grouped, ["mid_3", "light_4"]);
 
-        // The generated .pc is unchanged in language: it still validates and lowers.
+        // layeredManifest: attached light links via `parent`, no shadow `editGroup`.
+        let manifest = book["layeredManifest"]["layers"].as_array().expect("layeredManifest.layers");
+        for layer in manifest {
+            let id = layer["id"].as_str().unwrap();
+            let expected_parent = (id == "light_3").then_some("mid_2");
+            assert_eq!(layer.get("parent").and_then(Value::as_str), expected_parent, "manifest layer `{id}`");
+            assert!(layer.get("editGroup").is_none(), "no shadow editGroup on `{id}`");
+        }
+
+        // The generated .pc uses native nested Backplate syntax: validates and lowers cleanly.
         let paintings = book["paintings"].as_object().cloned().unwrap_or_default();
         let pc = &patch.pc_files["brushwork.pc"];
-        assert!(!pc.contains("editGroup"), "no new .pc language:\n{pc}");
+        assert!(!pc.contains("editGroup"), "no shadow editGroup in .pc:\n{pc}");
+        assert!(pc.contains("painting: \"mid_2_paint\""), "Backplate binds its painting in .pc:\n{pc}");
         validate_and_lower_pc(pc, &paintings);
 
-        // The packed .dotwork export keeps the group and still loads into the native runtime.
-        let skin_book = bundle_book(&host, &patch);
-        assert_light_edit_group(&skin_book, "mid_3", "light_4", "packed .dotwork skin book");
-        dotwork_runtime::brushwork::BrushworkEngine::from_book_value(&skin_book, 32_768)
-            .expect("grouped book loads into the native Brushwork runtime");
+        // The packed .dotwork (native book) derives the plane entities with the light nested in its
+        // parent's hold in both scenes, and loads into the native runtime.
+        let (skin_book, packed) = bundle_packed(&host, &patch);
+        assert_light_nested_under_parent(&skin_book, "mid_2", "light_3", "packed .dotwork skin book");
+        dotwork_runtime::brushwork::BrushworkEngine::from_book_with_assets(
+            &skin_book,
+            |k| packed.assets.get(k).map(Vec::as_slice),
+            32_768,
+        )
+        .expect("nested book loads into the native Brushwork runtime");
     }
 
     #[tokio::test]
@@ -4034,7 +4362,7 @@ mod brushwork_peel_living_actors {
         assert_eq!(host.vision_calls.load(Ordering::SeqCst), 0, "successful peel never needs blind vision");
         let (r2, patch2) = host.take_candidates().remove(0);
         assert_eq!(r2.revision, 2);
-        assert!(patch2.pc_files["brushwork.pc"].contains("ActorTree6"));
+        assert!(patch2.pc_files["brushwork.pc"].contains("ActorTree3"));
 
         // A hanging peel is abandoned promptly on cancellation, emitting nothing.
         host.set_mode(PeelMode::Hang);
@@ -4051,5 +4379,153 @@ mod brushwork_peel_living_actors {
         assert_eq!(host.peel_calls.load(Ordering::SeqCst), 2);
         assert_eq!(host.vision_calls.load(Ordering::SeqCst), 0, "cancelled run never falls back");
         assert!(host.take_candidates().is_empty(), "cancelled run emits no candidate");
+    }
+
+    #[tokio::test]
+    async fn brushwork_scoped_selection_refines_only_selected_subject_and_preserves_locked_layers() {
+        use dotwork_server::exploration::{DescribeContext, NormalizedRegion, SelectionRef};
+        let host = PeelMockHost::new(PeelMode::Hero);
+        let engine = BrushworkCreativeEngine::new();
+
+        // 1. Engine truthfully advertises scoped selection support.
+        let offer = engine.describe(&DescribeContext::default());
+        assert!(offer.steering.supports_selection_scope);
+
+        // 2. Preview -> Continue to obtain a multiplane Hero-peeled candidate (r2).
+        let preview = request(
+            "scoped-prev",
+            ExploreIntent::Generate,
+            ExploreFidelity::Preview,
+            1,
+            vec![doodle_input(&host)],
+            None,
+        );
+        engine.explore(&preview, &host).await.unwrap();
+        let (r1, _) = host.take_candidates().remove(0);
+
+        let cont = request(
+            "scoped-cont",
+            ExploreIntent::Continue,
+            ExploreFidelity::Full,
+            1,
+            vec![],
+            Some(base_of(&r1)),
+        );
+        engine.explore(&cont, &host).await.unwrap();
+        let (r2, patch2) = host.take_candidates().remove(0);
+        assert_eq!(r2.revision, 2);
+
+        // Collect all layer digests from parent r2.
+        let parent_layer_digests: BTreeMap<String, String> = patch2
+            .asset_digests
+            .iter()
+            .filter(|(k, _)| k.starts_with("layers/"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        assert!(
+            parent_layer_digests.len() >= 3,
+            "expected multiplane layers, got {:?}",
+            parent_layer_digests.keys().collect::<Vec<_>>()
+        );
+        let target_layer_id = "tree_3";
+        let target_asset_key = format!("layers/{target_layer_id}.png");
+        assert!(
+            parent_layer_digests.contains_key(&target_asset_key),
+            "expected {target_asset_key} in {:?}",
+            parent_layer_digests.keys().collect::<Vec<_>>()
+        );
+
+        // 3. Branch from r2 with a selection targeting ONLY `tree_3`.
+        let mut scoped_req = request(
+            "scoped-refine",
+            ExploreIntent::Generate,
+            ExploreFidelity::Full,
+            1,
+            vec![],
+            Some(base_of(&r2)),
+        );
+        scoped_req.instruction = Some("Give the oak tree golden autumn leaves".to_string());
+        scoped_req.steering.selection = Some(SelectionRef {
+            node_id: None,
+            layer_id: Some(target_layer_id.to_string()),
+            region: None,
+            label: Some("Oak tree".to_string()),
+        });
+        engine.explore(&scoped_req, &host).await.unwrap();
+
+        let (branched, patch_branch) = host.take_candidates().remove(0);
+        assert_eq!(branched.parent_candidate_id.as_deref(), Some(r2.id.as_str()));
+        assert_eq!(branched.parent_revision, Some(2));
+        assert!(
+            patch_branch.pc_files["brushwork.pc"].contains("ActorTree3"),
+            "branched editable Paperclip source preserves rigged actor structure"
+        );
+
+        // 4. Verify ONLY the targeted layer changed; EVERY OTHER layer is byte/digest-identical!
+        assert_ne!(
+            patch_branch.asset_digests.get(&target_asset_key),
+            parent_layer_digests.get(&target_asset_key),
+            "targeted layer `{target_asset_key}` must update on scoped refinement"
+        );
+        for (layer_key, parent_digest) in &parent_layer_digests {
+            if layer_key == &target_asset_key {
+                continue;
+            }
+            assert_eq!(
+                patch_branch.asset_digests.get(layer_key),
+                Some(parent_digest),
+                "locked layer `{layer_key}` must remain digest-identical during scoped edit"
+            );
+        }
+
+        // 5. Also verify region-masked refinement on unsliced r1 leaves pixels outside region byte-exact.
+        let r1_study_digest = r1
+            .artifacts
+            .iter()
+            .find(|a| a.role == ArtifactRole::Study)
+            .unwrap()
+            .digest
+            .clone();
+        let (_, r1_study_bytes) = host.read_artifact(&r1_study_digest).unwrap();
+        let r1_img = image::load_from_memory(&r1_study_bytes).unwrap().to_rgba8();
+
+        let mut region_req = request(
+            "scoped-region",
+            ExploreIntent::Generate,
+            ExploreFidelity::Preview,
+            1,
+            vec![],
+            Some(base_of(&r1)),
+        );
+        region_req.instruction = Some("Brighten the upper-right sky".to_string());
+        region_req.steering.selection = Some(SelectionRef {
+            node_id: None,
+            layer_id: None,
+            region: Some(NormalizedRegion {
+                x: 0.5,
+                y: 0.0,
+                width: 0.5,
+                height: 0.5,
+            }),
+            label: Some("Upper-right sky".to_string()),
+        });
+        engine.explore(&region_req, &host).await.unwrap();
+        let (reg_cand, _) = host.take_candidates().remove(0);
+        let reg_study_digest = reg_cand
+            .artifacts
+            .iter()
+            .find(|a| a.role == ArtifactRole::Study)
+            .unwrap()
+            .digest
+            .clone();
+        let (_, reg_study_bytes) = host.read_artifact(&reg_study_digest).unwrap();
+        let reg_img = image::load_from_memory(&reg_study_bytes).unwrap().to_rgba8();
+
+        // Bottom-left pixel (outside x=0.5..1.0, y=0.0..0.5) must be byte-exact to parent r1!
+        assert_eq!(
+            reg_img.get_pixel(4, reg_img.height() - 5),
+            r1_img.get_pixel(4, r1_img.height() - 5),
+            "pixels outside circled NormalizedRegion must stay byte-exact"
+        );
     }
 }

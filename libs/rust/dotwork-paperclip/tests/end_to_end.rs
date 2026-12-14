@@ -775,8 +775,8 @@ fn brushwork_kitchen_sink_book_to_pc_lossless_roundtrip() {
 
     // Shared cast `of: "her"` preserved cleanly!
     let twin_hold = lowered.scenes[0].hold("her_twin").expect("her_twin hold");
-    assert_eq!(twin_hold.unknown.get("of"), Some(&serde_json::json!("her")));
-    assert_eq!(twin_hold.unknown.get("as"), Some(&serde_json::json!("gliding")));
+    assert_eq!(twin_hold.of.as_deref(), Some("her"));
+    assert_eq!(twin_hold.as_form.as_deref(), Some("gliding"));
     assert_eq!(lowered.scenes[1].unknown.get("change"), Some(&serde_json::json!("morph")));
     assert_eq!(lowered.entities.0.len(), 3, "must not duplicate `her` entity for `her_twin`");
 }
@@ -975,14 +975,14 @@ fn brushwork_live_thread_and_effect_children_roundtrip_one_to_one() {
     assert_eq!(th.unknown["forms"]["surge"]["thread"]["sparks"], serde_json::json!(true));
 
     let orb_a = lowered.scenes[0].hold("orb_a").expect("orb_a hold");
-    assert_eq!(orb_a.unknown["of"], serde_json::json!("orb"));
+    assert_eq!(orb_a.of.as_deref(), Some("orb"));
     assert_eq!(orb_a.unknown["effects"].as_array().unwrap().len(), 1);
     assert_eq!(orb_a.unknown["effects"][0]["duration"], serde_json::json!(4));
     let gt0 = lowered.scenes[0].hold("golden_thread").expect("gt hold");
     assert_eq!(gt0.unknown["follows"], serde_json::json!(["orb_a", "orb_b", "orb_c"]));
     assert_eq!(gt0.unknown["curve"]["kind"], serde_json::json!("cubic"));
     let gt1 = lowered.scenes[1].hold("golden_thread").expect("gt surge hold");
-    assert_eq!(gt1.unknown["as"], serde_json::json!("surge"));
+    assert_eq!(gt1.as_form.as_deref(), Some("surge"));
 }
 
 #[test]
@@ -1053,7 +1053,7 @@ public component FindingLight {
 
     // Scene 2's `orb_coral_echo` shares Scene 1's `orb_coral` entity via `of`!
     let echo_hold = book.scenes[1].hold("orb_coral_echo").expect("echo hold");
-    assert_eq!(echo_hold.unknown.get("of"), Some(&serde_json::json!("orb_coral")));
+    assert_eq!(echo_hold.of.as_deref(), Some("orb_coral"));
     assert!(!echo_hold.unknown.contains_key("tint"), "prop args must not leak onto BookHold");
 
     // Engine compile emits real AST `source_id`s that resolve directly in `paperclip::evaluate_node_by_id`!
@@ -1154,14 +1154,14 @@ public component Voyage {
     let hold_c = book.scenes[0].hold("hero_c").expect("hero_c hold");
 
     // `override hull { variant stormy }` sets active form `as: "stormy"` on the hold!
-    assert_eq!(hold_a.unknown.get("as"), Some(&serde_json::json!("stormy")));
-    assert_eq!(hold_b.unknown.get("as"), Some(&serde_json::json!("stormy")));
-    assert_eq!(hold_c.unknown.get("as"), Some(&serde_json::json!("main")));
+    assert_eq!(hold_a.as_form.as_deref(), Some("stormy"));
+    assert_eq!(hold_b.as_form.as_deref(), Some("stormy"));
+    assert_eq!(hold_c.as_form.as_deref(), Some("main"));
 
     // Identical override specs across Scene 1 and Scene 2 share the exact same entity ID (`hero_a`) for smooth morphing!
     assert_eq!(
-        hold_b.unknown.get("of"),
-        Some(&serde_json::json!("hero_a")),
+        hold_b.of.as_deref(),
+        Some("hero_a"),
         "identical Brushwork overrides across scenes must deduplicate entity identity"
     );
 

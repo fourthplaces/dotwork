@@ -610,7 +610,23 @@ pub fn validate_component_types(
             top_level_prop_names.insert(prop.name.clone());
         }
 
-        if ns.is_none() && schema.reserved_props.iter().any(|r| r == &prop.name) {
+        let is_children_slot_prop = prop.name == "children"
+            && match prop.type_expr.as_ref() {
+                Some(TypeExpr::Primitive {
+                    primitive: PrimitiveType::Slot,
+                }) => true,
+                Some(TypeExpr::Optional { inner }) => matches!(
+                    inner.as_ref(),
+                    TypeExpr::Primitive {
+                        primitive: PrimitiveType::Slot
+                    }
+                ),
+                _ => false,
+            };
+        if ns.is_none()
+            && !is_children_slot_prop
+            && schema.reserved_props.iter().any(|r| r == &prop.name)
+        {
             diags.push(Diagnostic {
                 severity: DiagnosticSeverity::Error,
                 altitude: DiagnosticAltitude::Component,
@@ -1119,6 +1135,7 @@ fn check_expr_matches_primitive(
         PrimitiveType::String | PrimitiveType::Seed => match expr {
             Expr::Str(_) | Expr::Keyword(_) | Expr::Number(_) if p == PrimitiveType::Seed => Ok(()),
             Expr::Str(_) | Expr::Keyword(_) => Ok(()),
+            Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("icon") => Ok(()),
             _ => Err(format!("expected `{}`", p.as_str())),
         },
         PrimitiveType::Int => match expr {
@@ -1250,8 +1267,12 @@ fn check_expr_matches_primitive(
         },
         PrimitiveType::Asset => match expr {
             Expr::Str(_) => Ok(()),
-            Expr::FunctionCall { name, .. } if name == "asset" || name == "url" => Ok(()),
-            _ => Err("expected `asset` (`asset(\"./...\")` or URL string)".to_string()),
+            Expr::FunctionCall { name, .. }
+                if matches!(name.as_str(), "asset" | "url" | "icon") =>
+            {
+                Ok(())
+            }
+            _ => Err("expected `asset` (`asset(\"./...\")`, `icon(...)`, or URL string)".to_string()),
         },
         PrimitiveType::Slot => Ok(()),
     }

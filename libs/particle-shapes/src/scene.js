@@ -194,6 +194,8 @@ function threadShapeOf(entity, entities, palette, wide, apart) {
             ...target,
             at: [target.at[0] + dx * wide, target.at[1] + dy * wide, target.at[2] + dz * wide]
           }),
+          entityName: entry.of,
+          offset: [dx * wide, dy * wide, dz * wide],
           scale: target.scale ?? 1,
           held: target.heldBy ? [...target.heldBy].reverse().map(standingOf) : null
         };
@@ -201,6 +203,8 @@ function threadShapeOf(entity, entities, palette, wide, apart) {
       const target = entities[entry];
       return {
         ...standingOf(target),
+        entityName: entry,
+        offset: [0, 0, 0],
         scale: target.scale ?? 1,
         held: target.heldBy ? [...target.heldBy].reverse().map(standingOf) : null
       };
@@ -322,7 +326,8 @@ function sceneOf(scene, palette, apart = 1, forms = formsOf(palette)) {
     const turning = [];
     for (let up = named[entity.parent]; up; up = named[up.parent]) {
       const { at, size, sways, set, motions } = entities[up.name];
-      if (!setsNothing(set) || motions.length) turning.push({ at, size, sways, set, motions });
+      if (!setsNothing(set) || motions.length)
+        turning.push({ entityName: up.name, at, size, sways, set, motions });
     }
     entities[entity.name].heldBy = turning.length ? turning : null;
   }

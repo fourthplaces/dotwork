@@ -51,14 +51,29 @@ impl SessionStore {
         design_id: Option<&str>,
         targets: Option<Vec<String>>,
     ) -> Result<ExportedDotwork, String> {
+        let platforms = match targets {
+            Some(list) if !list.is_empty() => {
+                Some(parse_platforms(&list.join(",")).map_err(|e| e.to_string())?)
+            }
+            _ => None,
+        };
+
         // Snapshot the Book (lowered from the live `.pc`, hydrated from the workspace) and the
         // bytes it names under the lock; the canonical compiler runs after it is released.
+        // If the caller asked for a specific existing `design_id`, export that design instead.
         let brushwork_export = {
             let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            brushwork_export_source(s)?
+            let explicit_design = design_id
+                .filter(|id| !id.is_empty())
+                .is_some_and(|id| s.designs.iter().any(|d| d.id == id));
+            if explicit_design {
+                None
+            } else {
+                brushwork_export_source(s, &self.allowed_roots())?
+            }
         };
 
         if let Some(source) = brushwork_export {
@@ -69,6 +84,7 @@ impl SessionStore {
                 &source.images,
                 source.poster_png.as_deref(),
                 behavior_js.as_deref(),
+                platforms,
             );
         }
 
@@ -87,10 +103,6 @@ impl SessionStore {
                 .ok_or_else(|| format!("Design \"{target_id}\" not found in session \"{session_id}\"."))?
         };
 
-        let platforms = match targets {
-            Some(list) if !list.is_empty() => Some(parse_platforms(&list.join(",")).map_err(|e| e.to_string())?),
-            _ => None,
-        };
         let mut remix = Remix {
             platforms,
             scene: design.scene.clone(),
@@ -419,7 +431,18 @@ impl SessionStore {
                 } else {
                     self.export_dotwork(session_id, req.design_id.as_deref(), None)
                         .ok()
-                        .and_then(|e| String::from_utf8(e.bytes).ok())
+                        .and_then(|e| {
+                            if e.bytes.starts_with(b"PK\x03\x04") {
+                                dotwork_compiler::export::PackedBundle::from_zip(
+                                    &e.bytes,
+                                    dotwork_compiler::export::ReadLimits::default(),
+                                )
+                                    .ok()
+                                    .and_then(|p| p.to_json().ok())
+                            } else {
+                                String::from_utf8(e.bytes).ok()
+                            }
+                        })
                         .unwrap_or_else(|| "{}".to_string())
                 };
                 self.emit_export_progress(ExportProgress {
@@ -725,7 +748,10 @@ struct BrushworkExportSource {
 
 /// The Brushwork export source for a session, or `None` when the session isn't Brushwork (or has
 /// no Book at all), so the design export runs as before.
-fn brushwork_export_source(s: &Session) -> Result<Option<BrushworkExportSource>, String> {
+fn brushwork_export_source(
+    s: &Session,
+    allowed_roots: &[PathBuf],
+) -> Result<Option<BrushworkExportSource>, String> {
     let mut entries: Vec<&PcEntrypoint> = s
         .pc_entries
         .iter()
@@ -739,7 +765,7 @@ fn brushwork_export_source(s: &Session) -> Result<Option<BrushworkExportSource>,
     if !is_brushwork {
         return Ok(None);
     }
-    let lowered = lower_workspace_book(&s.workspace, &entries)?;
+    let lowered = lower_workspace_book(s, &entries, allowed_roots)?;
     let from_pc = lowered.is_some();
     let mut book = match lowered {
         Some(book) => book,
@@ -789,16 +815,15 @@ fn brushwork_export_source(s: &Session) -> Result<Option<BrushworkExportSource>,
 /// load, or whose `Book` fails to lower or has no scenes, is an error rather than a silent fallback
 /// to a different Book.
 fn lower_workspace_book(
-    workspace: &WorkspaceDocumentStore,
+    s: &Session,
     entries: &[&PcEntrypoint],
+    allowed_roots: &[PathBuf],
 ) -> Result<Option<Value>, String> {
     if entries.is_empty() {
         return Ok(None);
     }
-    let loader = workspace
-        .text_map_under("pc/")
-        .into_iter()
-        .fold(paperclip::MemoryFileLoader::default(), |loader, (rel, text)| loader.with_file(rel, text));
+    let pc_files = s.effective_pc_files();
+    let loader = super::pc_live::SessionPcLoader::for_session(s, &pc_files, allowed_roots.to_vec());
     for entry in entries {
         let lowered = paperclip::PcGraph::load(&entry.path, &loader).and_then(|graph| {
             let renders_book = graph
@@ -877,7 +902,7 @@ pub fn pack_brushwork_dotwork(
 ) -> Result<ExportedDotwork, String> {
     let book: Value = serde_json::from_slice(book_bytes)
         .map_err(|e| format!("Invalid Brushwork book.json: {e}"))?;
-    pack_brushwork_book(title, book, &BTreeMap::new(), poster_png, behavior_js)
+    pack_brushwork_book(title, book, &BTreeMap::new(), poster_png, behavior_js, None)
 }
 
 /// [`pack_brushwork_dotwork`] for a parsed Book, baking each backplate image in `images` (keyed by
@@ -889,6 +914,7 @@ pub(super) fn pack_brushwork_book(
     images: &BTreeMap<String, Vec<u8>>,
     poster_png: Option<&[u8]>,
     behavior_js: Option<&str>,
+    platforms: Option<Vec<dotwork_runtime::schema::Platform>>,
 ) -> Result<ExportedDotwork, String> {
     let resolved_title = book
         .get("title")
@@ -907,7 +933,10 @@ pub(super) fn pack_brushwork_book(
         .trim_matches('-')
         .to_string();
     let slug = if slug.is_empty() { "brushwork".to_string() } else { slug };
-    let options = BuildOptions { platforms: Vec::new(), ..BuildOptions::default() };
+    let options = BuildOptions {
+        platforms: platforms.unwrap_or_default(),
+        ..BuildOptions::default()
+    };
     let mut packed = dotwork_compiler::export::bundle_for_book(&typed, &slug, &options)
         .map_err(|e| format!("pack Brushwork .dotwork: {e}"))?;
     if typed.name.is_none() {
@@ -945,7 +974,14 @@ pub(super) fn pack_brushwork_book(
         let key = packed.add_asset(mime, poster.to_vec(), None, None);
         packed.bundle.baked.poster = Some(key);
     }
-    packed.behavior_js = behavior_js.map(str::to_string);
+    if let Some(js) = behavior_js {
+        packed.add_script(
+            dotwork_runtime::schema::ScriptRole::Behavior,
+            dotwork_compiler::export::container::BEHAVIOR_ENTRY,
+            js,
+            None,
+        );
+    }
     packed.rehash_skin();
 
     let bytes = packed.to_zip().map_err(|e| format!("pack Brushwork .dotwork: {e}"))?;

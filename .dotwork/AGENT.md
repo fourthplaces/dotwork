@@ -170,7 +170,7 @@ Paperclip provides the bones (layout, slots, tokens, variants, SSR-safe React co
 - **DNF variants**: `style variant a + b, c [extends m] { ... }` (`+` AND, `,` OR).
 - **Slots & overrides**: `slot name { style { ... } style global "<t>" { ... } fallback }`, `insert name { ... }`, `override a.b { style/text/args }`.
 - **Docco (`/** ... */`)**: `@control`, `@min`, `@max`, `@step`, `@sweet`, `@range`, `@unit`, `@row`, `@group`, `@role`, `@hidden` (or `where { ... }`).
-- **Common instance args**: `id`, `at`, `size`, `on`, `as`, `change`, `enter`, `exit`, `className`, `style`, `mode`.
+- **Common instance args**: `id`, `mode`.
 
 ## 4. Expressions, Tokens & Built-ins
 - **Token refs**: bare `t.accent` (`var(t.accent)` also accepted).
