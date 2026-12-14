@@ -392,4 +392,54 @@ describe('session-routed brushwork transforms in the Studio machine', () => {
     assert.deepEqual(machine.getState().stage.pendingHoldTransforms, {});
     assert.equal(history().length, 1);
   });
+
+  it('routes Layers-drawer depth, entity visibility, entity delete, and Book look straight to .pc (zero local op-log)', () => {
+    const { machine, changes, history } = setup(true);
+
+    machine.dispatch({
+      type: 'ui/layerDepthAdjusted',
+      projectId: PROJECT_ID,
+      layerId: 'clouds',
+      depth: 0.42,
+    });
+    const depthEntry = changes.at(-1)?.entry;
+    assert.deepEqual(
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, depthEntry!),
+      { path: PC_PATH, scene: 'calm', holdId: 'clouds', depth: 0.42 },
+    );
+
+    machine.dispatch({
+      type: 'ui/entityVisibilityToggled',
+      entityId: 'clouds',
+    });
+    const visEntry = changes.at(-1)?.entry;
+    assert.deepEqual(
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, visEntry!),
+      { path: PC_PATH, scene: 'calm', holdId: 'clouds', depth: 0.42, visible: false },
+    );
+
+    machine.dispatch({
+      type: 'ui/entityDeleted',
+      entityId: 'clouds',
+    });
+    const delEntry = changes.at(-1)?.entry;
+    assert.deepEqual(
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, delEntry!),
+      { path: PC_PATH, scene: 'calm', holdId: 'clouds', delete: true },
+    );
+
+    machine.dispatch({
+      type: 'ui/inspectorControlChanged',
+      targetId: null,
+      controlId: 'style.look',
+      value: 'watercolour',
+    });
+    const lookEntry = changes.at(-1)?.entry;
+    assert.deepEqual(
+      buildBrushworkTransformParams(PC_PATH, machine.getState().stage.baseBook, lookEntry!),
+      { path: PC_PATH, bookLook: 'watercolour' },
+    );
+
+    assert.equal(history().length, 0, 'none of depth/visibility/delete/look should pollute the unsaved local op-log');
+  });
 });

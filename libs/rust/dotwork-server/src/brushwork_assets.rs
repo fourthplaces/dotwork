@@ -1,14 +1,13 @@
 //! Canonical fill-missing hydration of a freshly lowered Brushwork Book from the session workspace.
 //!
 //! A `.pc` lowering is the sole authority for structure, hold placement, hold membership, nested
-//! hierarchy (`Backplate` children and nested scene holds) and the set of multiplane `backplates`:
-//! a lowering with no `Backplate` has none, even when `assets/book.json` still lists the planes
-//! it had before the last one was deleted. Session-sampled dot paintings (`assets/paintings/*.json`
-//! and `assets/book.json` `paintings`), plus calibrated `look`, `changes`, and `layeredManifest`
-//! metadata live in the workspace and are filled in **only where the fresh Book is missing them**:
-//! authored `.pc` values always win, and removed holds or backplates are never resurrected from
-//! stale `assets/book.json`. A filled `layeredManifest` keeps only the layers whose id the fresh
-//! Book still has (a backplate, entity or hold), each plane's `parent` taken from the fresh Book.
+//! hierarchy (`Backplate` children and nested scene holds), `changes`, `look` presence, and the set
+//! of multiplane `backplates`: deleting `Backplate`, `look`, or `changes` from `.pc` deletes them
+//! cleanly and never resurrects stale values from derived `assets/book.json`.
+//!
+//! Only binary/sampled workspace assets (`assets/paintings/*.json` and legacy `paintings` map),
+//! matching preset calibration for an **explicitly authored** `.pc` `look: "<preset>"`, and
+//! `layeredManifest` metadata (filtered strictly to surviving ids) are filled in.
 //!
 //! A legacy Book read raw from `assets/book.json` (no `.pc`) is its own structure; hydrating it
 //! from the same file changes nothing structural.
@@ -35,7 +34,6 @@ pub fn hydrate<W: WorkspaceReader + ?Sized>(book: &mut Value, workspace: &W) {
 pub(crate) struct Hydration {
     paintings: Map<String, Value>,
     look: Option<Value>,
-    changes: Option<Value>,
     layered_manifest: Option<Value>,
 }
 
@@ -49,9 +47,9 @@ impl Hydration {
             if let Some(Value::Object(map)) = prev.remove("paintings") {
                 out.paintings = map;
             }
-            out.look = prev.remove("look").filter(|v| !v.is_null());
-            out.changes = prev.remove("changes").filter(Value::is_object);
-            // `backplates` are structure: never read back from `assets/book.json`.
+            // Calibrated look object is only used to expand a matching authored `.pc` `look: "<preset>"`.
+            out.look = prev.remove("look").filter(Value::is_object);
+            // `backplates` and `changes` are authored `.pc` structure: never resurrected from `assets/book.json`.
             out.layered_manifest = prev.remove("layeredManifest").filter(Value::is_object);
         }
         // Standalone painting files win over the copy embedded in `book.json`.
@@ -85,25 +83,21 @@ impl Hydration {
             }
         }
         if let Some(look) = &self.look {
-            let fills = match obj.get("look") {
-                None | Some(Value::Null) => true,
-                // A preset name may be expanded by its calibrated object, but never by one
-                // calibrated for a different preset (the author changed it).
+            // Only expand an explicitly authored `.pc` preset name when the workspace carries
+            // a calibrated look object for that exact preset; never resurrect a deleted `look`.
+            let expands_authored_preset = match obj.get("look") {
                 Some(Value::String(preset)) => {
                     look.is_object()
                         && look
                             .get("preset")
                             .and_then(Value::as_str)
-                            .is_none_or(|p| p == preset.as_str())
+                            .is_some_and(|p| p == preset.as_str())
                 }
                 _ => false,
             };
-            if fills {
+            if expands_authored_preset {
                 obj.insert("look".to_string(), look.clone());
             }
-        }
-        if let Some(changes) = &self.changes {
-            obj.entry("changes").or_insert_with(|| changes.clone());
         }
         if let Some(manifest) = &self.layered_manifest {
             if !obj.contains_key("layeredManifest") {
@@ -194,9 +188,8 @@ mod tests {
             if let Some(Value::Object(p)) = prev.remove("paintings") {
                 h.paintings = p;
             }
-            h.look = prev.remove("look");
-            h.changes = prev.remove("changes");
-            h.layered_manifest = prev.remove("layeredManifest");
+            h.look = prev.remove("look").filter(Value::is_object);
+            h.layered_manifest = prev.remove("layeredManifest").filter(Value::is_object);
         }
         h
     }
@@ -274,5 +267,28 @@ mod tests {
         h.apply(&mut legacy);
         assert_eq!(legacy["backplates"], raw["backplates"]);
         assert_eq!(legacy["layeredManifest"], raw["layeredManifest"]);
+    }
+
+    #[test]
+    fn deleted_look_and_changes_are_never_resurrected_from_book_json() {
+        let h = hydration(json!({
+            "look": { "preset": "gouache studio", "paper": 0.42 },
+            "changes": { "wind": { "duration": 3.0 } }
+        }));
+        // When `.pc` omits `look` and `changes`, neither is resurrected.
+        let mut omitted = json!({ "entities": {}, "scenes": [] });
+        h.apply(&mut omitted);
+        assert!(omitted.get("look").is_none(), "deleted look must not resurrect: {omitted}");
+        assert!(omitted.get("changes").is_none(), "deleted changes must not resurrect: {omitted}");
+
+        // When `.pc` authors a matching preset name, its calibrated object expands cleanly.
+        let mut matching = json!({ "look": "gouache studio", "entities": {}, "scenes": [] });
+        h.apply(&mut matching);
+        assert_eq!(matching["look"]["paper"], json!(0.42));
+
+        // When `.pc` authors a different preset name, the stale calibration is ignored.
+        let mut changed = json!({ "look": "watercolour", "entities": {}, "scenes": [] });
+        h.apply(&mut changed);
+        assert_eq!(changed["look"], json!("watercolour"));
     }
 }

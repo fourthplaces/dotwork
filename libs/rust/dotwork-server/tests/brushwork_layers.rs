@@ -217,3 +217,48 @@ fn nested_hold_parent_resize_and_move_carries_child_in_one_ast_op() {
     close(&hold(&b, 0, "house")["size"], &[0.2]);
     close(&hold(&b, 0, "house")["at"], &[0.5, 0.6]);
 }
+
+#[test]
+fn brushwork_transform_persists_visibility_delete_backplate_depth_and_book_look_to_pc_with_undo() {
+    let (store, sid) = open();
+
+    // 1. Hold visibility toggle (`visible: false` -> alpha 0, then `visible: true` removes arg).
+    transform(&store, &sid, json!({ "scene": "Living", "holdId": "tree", "visible": false }))
+        .expect("hide tree");
+    let b = book(&store, &sid);
+    assert_eq!(b["scenes"][0]["holds"]["tree"]["visible"], json!(false));
+    close(&b["scenes"][0]["holds"]["tree"]["alpha"], &[0.0]);
+    assert!(source(&store, &sid).contains("visible: false"));
+
+    transform(&store, &sid, json!({ "scene": "Living", "holdId": "tree", "visible": true }))
+        .expect("show tree");
+    let b = book(&store, &sid);
+    assert!(b["scenes"][0]["holds"]["tree"].get("visible").is_none());
+    assert!(!source(&store, &sid).contains("visible: false"));
+
+    // 2. Backplate depth & visibility persist directly into `.pc` and undo cleanly.
+    transform(&store, &sid, json!({ "backplateId": "hills", "depth": 0.42, "visible": false }))
+        .expect("adjust hills depth and visibility");
+    let b = book(&store, &sid);
+    close(&plate(&b, "hills")["depth"], &[0.42]);
+    assert_eq!(plate(&b, "hills")["visible"], json!(false));
+    assert!(store.undo(&sid).expect("undo hills").0.is_some());
+    let b = book(&store, &sid);
+    close(&plate(&b, "hills")["depth"], &[0.66]);
+    assert!(plate(&b, "hills").get("visible").is_none());
+
+    // 3. Root `Book(look: "...")` persists directly into `.pc` and lowers cleanly.
+    transform(&store, &sid, json!({ "bookLook": "watercolour" })).expect("set bookLook");
+    let b = book(&store, &sid);
+    assert_eq!(b["look"], json!("watercolour"));
+    assert!(source(&store, &sid).contains("look: \"watercolour\""));
+    assert!(store.undo(&sid).expect("undo bookLook").0.is_some());
+    assert!(book(&store, &sid).get("look").is_none());
+
+    // 4. Deleting a hold removes it from `.pc` and one session undo restores it cleanly.
+    transform(&store, &sid, json!({ "scene": "Living", "holdId": "tree", "delete": true }))
+        .expect("delete tree hold");
+    assert!(book(&store, &sid)["scenes"][0]["holds"].get("tree").is_none());
+    assert!(store.undo(&sid).expect("undo delete").0.is_some());
+    assert!(book(&store, &sid)["scenes"][0]["holds"].get("tree").is_some());
+}

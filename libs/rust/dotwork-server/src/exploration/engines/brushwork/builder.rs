@@ -882,11 +882,11 @@ pub(super) fn build_brushwork_book_and_bundle(
         ),
     );
     let safe_title = title.replace('"', "'");
-    let _ = active_look_preset;
+    let safe_look = active_look_preset.replace('"', "'");
     pc_files.insert(
         "brushwork.pc".to_string(),
         format!(
-            "target dotwork/brushwork\n\n{pc_component_defs}public component LivingStudy {{\n  render Book(name: \"{safe_title}\") {{\n{pc_backplate_lines}    Scene living(name: \"living\") {{\n{pc_living_holds}    }}\n    Scene calm(name: \"calm\") {{\n{pc_calm_holds}    }}\n  }}\n}}\n"
+            "target dotwork/brushwork\n\n{pc_component_defs}public component LivingStudy {{\n  render Book(name: \"{safe_title}\", look: \"{safe_look}\") {{\n{pc_backplate_lines}    Scene living(name: \"living\") {{\n{pc_living_holds}    }}\n    Scene calm(name: \"calm\") {{\n{pc_calm_holds}    }}\n  }}\n}}\n"
         ),
     );
 

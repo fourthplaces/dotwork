@@ -166,7 +166,7 @@ pub fn brushwork_target_schema() -> TargetSchema {
         allow_unknown_elements: false,
         supports_child_mounts: false,
         elements: vec![
-            ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title", "change", "transparent"], true)
+            ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title", "change", "transparent", "look"], true)
                 .with_role(ElementRole::Document),
             ElementSchema::new(
                 "Backplate",

@@ -109,6 +109,7 @@ pub fn lower_book_with_source_map(
     let mut book_name = Some(book_comp.name.clone());
     let mut book_title_explicit: Option<String> = None;
     let mut book_change: Option<String> = None;
+    let mut book_look: Option<Value> = None;
     let mut book_transparent = false;
     let mut changes_map: Map<String, Value> = Map::new();
 
@@ -141,6 +142,12 @@ pub fn lower_book_with_source_map(
             "transparent" => {
                 if let Expr::Bool(b) = resolved {
                     book_transparent = b;
+                }
+            }
+            "look" => {
+                let val = expr_to_json_value(&resolved);
+                if !val.is_null() {
+                    book_look = Some(val);
                 }
             }
             _ => {}
@@ -397,6 +404,9 @@ pub fn lower_book_with_source_map(
     }
     if let Some(ch) = book_change {
         unknown.insert("change".to_string(), Value::String(ch));
+    }
+    if let Some(look) = book_look {
+        unknown.insert("look".to_string(), look);
     }
 
     // Lower root `Book` component `prop`s (and their `role`, `range`, `step`, `label` constraints)
@@ -970,6 +980,14 @@ fn lower_scene_instance(
             "depth" => hold.depth = resolved.as_f64(),
             "order" => hold.order = resolved.as_f64(),
             "alpha" => hold.alpha = resolved.as_f64(),
+            "visible" => {
+                if let Expr::Bool(b) = resolved {
+                    hold.unknown.insert("visible".to_string(), Value::Bool(b));
+                    if !b {
+                        hold.alpha = Some(0.0);
+                    }
+                }
+            }
             "on" => hold.on = resolved.as_str_like().map(str::to_string),
             "palette" => hold.palette = Some(expand_palette_value(expr_to_json_value(&resolved))),
             "tint" => {

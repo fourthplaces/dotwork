@@ -72,6 +72,10 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
   let lastStyleJson = '';
   let lastHighlightKey = '';
   let exportSeq = 0;
+  // Chronological undo/redo recency: prevents session history from permanently starving
+  // host authoring edits (and vice versa) when both stacks have entries.
+  let lastUndoSource: 'session' | 'host' = 'session';
+  let lastSessionCursor = -1;
 
   function triggerBrowserDownload(filename: string, href: string, revokeAfter = false) {
     if (typeof document === 'undefined') return;
@@ -727,6 +731,26 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         syncScopedVariantsToHost(host, state);
       }
 
+      if (state.stage.sessionCursor !== before.stage.sessionCursor && state.stage.sessionCursor > lastSessionCursor) {
+        lastUndoSource = 'session';
+      }
+      lastSessionCursor = state.stage.sessionCursor;
+      if (
+        state.stage.authoringCanUndo &&
+        !before.stage.authoringCanUndo
+      ) {
+        lastUndoSource = 'host';
+      }
+      if (
+        event.type === 'ui/inspectorControlChanged' &&
+        !event.controlId.startsWith('pc.') &&
+        !event.controlId.startsWith('schemaArg.') &&
+        !findStyleSchemaForControl(event.controlId) &&
+        state.stage.pendingHoldTransforms === before.stage.pendingHoldTransforms
+      ) {
+        lastUndoSource = 'host';
+      }
+
       if (!host) return;
 
       if (event.type === 'store/hydrated') {
@@ -758,24 +782,30 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         case 'ui/simReset':
           host.send({ kind: 'resetSim' });
           return;
-        case 'ui/historyUndone':
-          if (before.stage.authoringCanUndo && !before.stage.sessionCanUndo) {
+        case 'ui/historyUndone': {
+          const canSession = before.stage.sessionCanUndo && Boolean(deps.sessionUndo);
+          const canHost = before.stage.authoringCanUndo && Boolean(host.authoring?.undo);
+          if (lastUndoSource === 'host' && canHost) {
             host.authoring?.undo?.();
-          } else if (before.stage.sessionCanUndo && deps.sessionUndo) {
-            void deps.sessionUndo();
-          } else if (before.stage.authoringCanUndo) {
+          } else if (canSession) {
+            void deps.sessionUndo?.();
+          } else if (canHost) {
             host.authoring?.undo?.();
           }
           return;
-        case 'ui/historyRedone':
-          if (before.stage.authoringCanRedo && !before.stage.sessionCanRedo) {
+        }
+        case 'ui/historyRedone': {
+          const canSession = before.stage.sessionCanRedo && Boolean(deps.sessionRedo);
+          const canHost = before.stage.authoringCanRedo && Boolean(host.authoring?.redo);
+          if (lastUndoSource === 'host' && canHost) {
             host.authoring?.redo?.();
-          } else if (before.stage.sessionCanRedo && deps.sessionRedo) {
-            void deps.sessionRedo();
-          } else if (before.stage.authoringCanRedo) {
+          } else if (canSession) {
+            void deps.sessionRedo?.();
+          } else if (canHost) {
             host.authoring?.redo?.();
           }
           return;
+        }
         case 'ui/historyScrubbed':
           if (before.stage.sessionHistory.length > 0 && deps.sessionRestoreHistory) {
             void deps.sessionRestoreHistory(event.cursor);
@@ -896,6 +926,33 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         case 'ui/canvasLayerActivated':
           host.authoring?.activateCanvasLayer?.(event.canvasId, event.layerId);
           return;
+        case 'ui/entityVisibilityToggled':
+        case 'ui/entityDeleted': {
+          const key = holdTransformKey(state.stage.sceneIndex, event.entityId);
+          const entry = state.stage.pendingHoldTransforms[key];
+          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+            deps.onHoldTransform?.({
+              key,
+              entry,
+              controlId: event.type === 'ui/entityDeleted' ? 'entity.delete' : 'entity.visible',
+              gesturePhase: 'end',
+            });
+          }
+          return;
+        }
+        case 'ui/layerDepthAdjusted': {
+          const key = holdTransformKey(state.stage.sceneIndex, event.layerId);
+          const entry = state.stage.pendingHoldTransforms[key];
+          if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+            deps.onHoldTransform?.({
+              key,
+              entry,
+              controlId: 'entity.depth',
+              gesturePhase: 'end',
+            });
+          }
+          return;
+        }
         case 'ui/inspectorControlChanged': {
           if (
             event.controlId.startsWith('pc.') ||
@@ -915,6 +972,19 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
               seq,
             );
             return;
+          }
+          if (!event.targetId && event.controlId === 'style.look') {
+            const key = holdTransformKey(state.stage.sceneIndex, '__book_look__');
+            const entry = state.stage.pendingHoldTransforms[key];
+            if (entry && entry !== before.stage.pendingHoldTransforms[key]) {
+              deps.onHoldTransform?.({
+                key,
+                entry,
+                controlId: 'style.look',
+                gesturePhase: 'end',
+              });
+              return;
+            }
           }
           if (event.targetId) {
             // The reducer turned this into a session-routed hold/backplate transform preview (or cancelled it).

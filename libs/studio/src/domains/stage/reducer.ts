@@ -16,6 +16,7 @@ import {
   asBackplateSize,
   asHoldTransform,
   findBookHold,
+  findUniqueBackplate,
   findUniqueVisibleBackplate,
   holdTransformKey,
   mergeHoldTransform,
@@ -667,6 +668,42 @@ export const stageReducer = (
     case 'ui/entityVisibilityToggled': {
       const pid = draft.workspace.openProjectId;
       if (!pid) return;
+      // Session-backed Brushwork `.pc`: persist visibility (`visible: false` / remove) directly to `.pc`.
+      if (st.holdTransformRoute?.projectId === pid && st.baseBook) {
+        const sceneHolds = st.baseBook.scenes?.[st.sceneIndex]?.holds;
+        const hold = findBookHold(sceneHolds, event.entityId);
+        const bp = !hold ? findUniqueBackplate(st.baseBook, event.entityId) : null;
+        if (hold || bp) {
+          const key = holdTransformKey(st.sceneIndex, event.entityId);
+          const pending = st.pendingHoldTransforms[key];
+          const currentlyHidden = hold
+            ? pending?.hold?.visible !== undefined
+              ? !pending.hold.visible
+              : (hold as Record<string, unknown>).visible === false ||
+                (hold as Record<string, unknown>).alpha === 0
+            : pending?.backplate?.visible !== undefined
+              ? !pending.backplate.visible
+              : bp!.visible === false;
+          const nextVisible = currentlyHidden;
+          st.liveControlSeq += 1;
+          st.pendingHoldTransforms[key] = hold
+            ? {
+                projectId: pid,
+                sceneIndex: st.sceneIndex,
+                entityId: event.entityId,
+                hold: { ...(pending?.hold ?? {}), visible: nextVisible },
+                seq: st.liveControlSeq,
+              }
+            : {
+                projectId: pid,
+                sceneIndex: st.sceneIndex,
+                entityId: event.entityId,
+                backplate: { ...(pending?.backplate ?? {}), visible: nextVisible },
+                seq: st.liveControlSeq,
+              };
+          return;
+        }
+      }
       const ov = ensureOverrides(draft, pid);
       const { hiddenIds } = resolveBranchStateAtCursor(ov, st.sceneIndex);
       const nextHidden = !hiddenIds.has(event.entityId);
@@ -684,6 +721,32 @@ export const stageReducer = (
     case 'ui/entityDeleted': {
       const pid = draft.workspace.openProjectId;
       if (!pid) return;
+      // Session-backed Brushwork `.pc`: delete the hold or Backplate AST node directly in `.pc`.
+      if (st.holdTransformRoute?.projectId === pid && st.baseBook) {
+        const sceneHolds = st.baseBook.scenes?.[st.sceneIndex]?.holds;
+        const hold = findBookHold(sceneHolds, event.entityId);
+        const bp = !hold ? findUniqueBackplate(st.baseBook, event.entityId) : null;
+        if (hold || bp) {
+          const key = holdTransformKey(st.sceneIndex, event.entityId);
+          st.liveControlSeq += 1;
+          st.pendingHoldTransforms[key] = hold
+            ? {
+                projectId: pid,
+                sceneIndex: st.sceneIndex,
+                entityId: event.entityId,
+                hold: { delete: true },
+                seq: st.liveControlSeq,
+              }
+            : {
+                projectId: pid,
+                sceneIndex: st.sceneIndex,
+                entityId: event.entityId,
+                backplate: { delete: true },
+                seq: st.liveControlSeq,
+              };
+          return;
+        }
+      }
       const br = ensureActiveBranch(draft, pid);
       appendOpEntry(br, {
         id: `op-${event.id}`,
@@ -698,8 +761,35 @@ export const stageReducer = (
     case 'ui/layerDepthAdjusted': {
       const pid = draft.workspace.openProjectId;
       if (!pid || pid !== event.projectId) return;
-      const br = ensureActiveBranch(draft, pid);
       const rounded = Math.round(event.depth * 100) / 100;
+      // Session-backed Brushwork `.pc`: route depth edits directly to `.pc` via `brushwork.entity.transform`.
+      if (st.holdTransformRoute?.projectId === pid && st.baseBook) {
+        const sceneHolds = st.baseBook.scenes?.[st.sceneIndex]?.holds;
+        const hold = findBookHold(sceneHolds, event.layerId);
+        const bp = !hold ? findUniqueBackplate(st.baseBook, event.layerId) : null;
+        if (hold || bp) {
+          const key = holdTransformKey(st.sceneIndex, event.layerId);
+          const prev = st.pendingHoldTransforms[key];
+          st.liveControlSeq += 1;
+          st.pendingHoldTransforms[key] = hold
+            ? {
+                projectId: pid,
+                sceneIndex: st.sceneIndex,
+                entityId: event.layerId,
+                hold: mergeHoldTransform(prev?.hold, hold.at, { depth: rounded }),
+                seq: st.liveControlSeq,
+              }
+            : {
+                projectId: pid,
+                sceneIndex: st.sceneIndex,
+                entityId: event.layerId,
+                backplate: { ...(prev?.backplate ?? {}), depth: rounded },
+                seq: st.liveControlSeq,
+              };
+          return;
+        }
+      }
+      const br = ensureActiveBranch(draft, pid);
       const coalesceKey = `layer-depth:${st.sceneIndex}:${event.layerId}`;
       const last = br.cursor > 0 ? br.history[br.cursor - 1] : null;
       const nextEntry = {
@@ -772,6 +862,29 @@ export const stageReducer = (
             pid,
           )
         : projectBook(st.baseBook, st.sceneIndex, ov, null);
+
+      // Session-routed root `Book(look: "...")` preset edit: persist directly to `.pc`!
+      if (
+        routed &&
+        !event.targetId &&
+        event.controlId === 'style.look' &&
+        typeof event.value === 'string' &&
+        event.value.trim().length > 0
+      ) {
+        const cleanLook = event.value.trim();
+        const key = holdTransformKey(st.sceneIndex, '__book_look__');
+        st.liveControlSeq += 1;
+        st.pendingHoldTransforms[key] = {
+          projectId: pid,
+          sceneIndex: st.sceneIndex,
+          entityId: '__book_look__',
+          bookLook: cleanLook,
+          seq: st.liveControlSeq,
+        };
+        const br = ensureActiveBranch(draft, pid);
+        br.look = cleanLook;
+        return;
+      }
 
       // Session-routed size of a selected Book-level backplate: same transient preview and
       // coalesced commit path as holds. A hold with this id in the current scene always wins.
