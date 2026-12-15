@@ -1127,10 +1127,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotwork-brushwork"
+version = "0.1.0"
+dependencies = [
+ "dotwork-runtime",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dotwork-compiler"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "dotwork-brushwork",
  "dotwork-runtime",
  "image",
  "naga",
@@ -1168,6 +1178,7 @@ dependencies = [
 name = "dotwork-paperclip"
 version = "0.1.0"
 dependencies = [
+ "dotwork-brushwork",
  "dotwork-compiler",
  "dotwork-runtime",
  "paperclip",
@@ -1182,6 +1193,7 @@ dependencies = [
 name = "dotwork-player-ffi"
 version = "0.1.0"
 dependencies = [
+ "dotwork-brushwork",
  "dotwork-runtime",
  "serde_json",
 ]
@@ -1201,6 +1213,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "collab-guard",
+ "dotwork-brushwork",
  "dotwork-compiler",
  "dotwork-mcp-schema",
  "dotwork-paperclip",
