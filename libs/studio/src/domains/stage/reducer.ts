@@ -149,12 +149,16 @@ function purgeSessionBranchOverrides(st: DotworkState['stage'], projectId: strin
   if (!projectId) return;
   const ov = st.overridesByProject[projectId];
   if (!ov) return;
+  ov.look = 'brushed';
+  ov.knobs = { ...DEFAULT_STYLE_KNOBS };
   ov.hiddenEntityIds = [];
   ov.entityTints = {};
   ov.entityTransforms = {};
   ov.designerPatches = [];
   if (ov.branches) {
     for (const br of Object.values(ov.branches)) {
+      br.look = 'brushed';
+      br.knobs = { ...DEFAULT_STYLE_KNOBS };
       br.history = [];
       br.cursor = 0;
       br.styleOverrides = undefined;
@@ -251,6 +255,9 @@ export const stageReducer = (
       st.activeCanvasId = null;
       st.authoringCanUndo = false;
       st.authoringCanRedo = false;
+      if (selectIsSessionUndoDoc(draft)) {
+        purgeSessionBranchOverrides(st, event.projectId);
+      }
       return;
     }
     case 'ui/homePressed': {
@@ -317,6 +324,9 @@ export const stageReducer = (
           ? 'Analyzing illustration into 3D primitives…'
           : 'Loading crafted 3D scene…';
         st.progressValue = ov.branches[bid].baseKind === 'auto-image' ? null : 0.15;
+      }
+      if (selectIsSessionUndoDoc(draft)) {
+        purgeSessionBranchOverrides(st, pid);
       }
       return;
     }
@@ -903,6 +913,12 @@ export const stageReducer = (
         (sec) => sec.scope !== 'entity' && !sec.targetId,
       );
       if (event.path && draft.workspace.openProjectId) {
+        purgeSessionBranchOverrides(st, draft.workspace.openProjectId);
+      }
+      return;
+    }
+    case 'session/pcPagesLoaded': {
+      if (event.entries.length > 0 && draft.workspace.openProjectId) {
         purgeSessionBranchOverrides(st, draft.workspace.openProjectId);
       }
       return;

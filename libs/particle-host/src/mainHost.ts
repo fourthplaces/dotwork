@@ -243,6 +243,38 @@ export function createMainStageHost(
   let previewCandidateId: string | null = null;
   /** Single transactional baseline for uncommitted style/Roll/Sweep previews (zero parallel undo stack). */
   let ephemeralPreviewBaseline: RenderStyle | null = null;
+  /** Active `previewControl("style.*")` entries mirrored across native GPU and JS fallback. */
+  const previewStyleControls = new Map<string, InspectorControlValue>();
+
+  function commitSlotStyleEdit(
+    slot: ParticleSurfaceSlot,
+    beforeStyle: RenderStyle,
+    afterStyle: RenderStyle,
+  ) {
+    const stepDelta = computeStyleDelta(beforeStyle, afterStyle);
+    if (slot.activeVariantIds.length === 0) {
+      canonicalStyle = cloneJson(afterStyle);
+    } else if (slot.activeVariantIds.length === 1) {
+      const vid = slot.activeVariantIds[0];
+      savedVariants = savedVariants.map((sv) =>
+        sv.id === vid
+          ? { ...sv, delta: mergeStyleDelta(sv.delta, stepDelta), style: cloneJson(afterStyle) }
+          : sv,
+      );
+    } else {
+      const comboKey = canonicalComboKey(slot.activeVariantIds);
+      comboOverrides = {
+        ...comboOverrides,
+        [comboKey]: mergeStyleDelta(comboOverrides[comboKey] ?? {}, stepDelta),
+      };
+    }
+    for (const s of surfaces.values()) {
+      s.style = composeStyleForSlot(s);
+      applyStyleToSurface(s);
+      paintSurface(s);
+    }
+    emitActiveState();
+  }
 
   let activeSurfaceId: SurfaceId = '';
   const surfaces = new Map<SurfaceId, ParticleSurfaceSlot>();
@@ -364,14 +396,18 @@ export function createMainStageHost(
     if (cueLookOverrides) Object.assign(out, cueLookOverrides);
     for (const [k, v] of Object.entries(driverLookOverrides)) out[k] = v;
     const rawBookLook = (book as { look?: Record<string, unknown> } | null)?.look;
-    if (slot?.style) {
-      if (slot.style.overrides) {
-        Object.assign(out, slot.style.overrides);
+    // When transactional `previewStyleControls` are active on native GPU, `nativeRenderer.previewControl`
+    // owns those style preview entries; base look overrides stay anchored to the durable baseline.
+    const effectiveSlotStyle =
+      previewStyleControls.size > 0 && ephemeralPreviewBaseline ? ephemeralPreviewBaseline : slot?.style;
+    if (effectiveSlotStyle) {
+      if (effectiveSlotStyle.overrides) {
+        Object.assign(out, effectiveSlotStyle.overrides);
       }
       if (
-        typeof slot.style.knobs?.vivid === 'number' &&
-        Number.isFinite(slot.style.knobs.vivid) &&
-        Math.abs(slot.style.knobs.vivid - DEFAULT_STYLE_KNOBS.vivid) > 1e-4
+        typeof effectiveSlotStyle.knobs?.vivid === 'number' &&
+        Number.isFinite(effectiveSlotStyle.knobs.vivid) &&
+        Math.abs(effectiveSlotStyle.knobs.vivid - DEFAULT_STYLE_KNOBS.vivid) > 1e-4
       ) {
         const authoredVivid =
           typeof out.vivid === 'number'
@@ -379,12 +415,12 @@ export function createMainStageHost(
             : typeof rawBookLook?.vivid === 'number'
               ? rawBookLook.vivid
               : 1.0;
-        out.vivid = authoredVivid * slot.style.knobs.vivid;
+        out.vivid = authoredVivid * effectiveSlotStyle.knobs.vivid;
       }
       if (
-        typeof slot.style.knobs?.fat === 'number' &&
-        Number.isFinite(slot.style.knobs.fat) &&
-        Math.abs(slot.style.knobs.fat - DEFAULT_STYLE_KNOBS.fat) > 1e-4
+        typeof effectiveSlotStyle.knobs?.fat === 'number' &&
+        Number.isFinite(effectiveSlotStyle.knobs.fat) &&
+        Math.abs(effectiveSlotStyle.knobs.fat - DEFAULT_STYLE_KNOBS.fat) > 1e-4
       ) {
         const authoredWide =
           typeof out.wideBy === 'number'
@@ -392,10 +428,26 @@ export function createMainStageHost(
             : typeof rawBookLook?.wideBy === 'number'
               ? rawBookLook.wideBy
               : 1.0;
-        out.wideBy = authoredWide * slot.style.knobs.fat;
+        out.wideBy = authoredWide * effectiveSlotStyle.knobs.fat;
       }
     }
     return Object.keys(out).length > 0 ? out : null;
+  }
+
+  function replayLivePreviewsToNative(targetBook: BookDocument, sceneIdx: number) {
+    if (!nativeRenderer?.isReady()) return;
+    for (const [cid, val] of previewStyleControls.entries()) {
+      nativeRenderer.previewControl(targetBook, sceneIdx, cid, val);
+    }
+    for (const [bpId, size] of previewBackplateSizes.entries()) {
+      nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.size', size, bpId);
+    }
+    for (const [eid, patch] of previewHoldTransforms.entries()) {
+      if (patch.x !== undefined) nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.x', patch.x, eid);
+      if (patch.y !== undefined) nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.y', patch.y, eid);
+      if (patch.size !== undefined) nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.size', patch.size, eid);
+      if (patch.depth !== undefined) nativeRenderer.previewControl(targetBook, sceneIdx, 'entity.depth', patch.depth, eid);
+    }
   }
 
   function syncNativeLookAndHighlight() {
@@ -550,6 +602,7 @@ export function createMainStageHost(
       if (activeSlot) {
         applyStyleToSurface(activeSlot);
         applyHighlightToSurface(activeSlot);
+        if (previewHoldTransforms.size > 0) applyPreviewHoldTransformsToCompiled(activeSlot);
       }
       paintAllSurfaces();
       if (activeSlot) emitFreshActiveRects(activeSlot);
@@ -625,6 +678,7 @@ export function createMainStageHost(
             setJsCanvasVisible(false);
             nativeSnapNextFrame = true;
             syncNativeLookAndHighlight();
+            replayLivePreviewsToNative(book, idx);
             if (userEditedTransition) syncNativeTransitionConfig(resolveTransitionForScene(idx));
             if (activeSlot) {
               paintSurface(activeSlot);
@@ -653,6 +707,7 @@ export function createMainStageHost(
       nativeRenderer.loadBook(targetBook, targetSceneIndex);
       nativeSnapNextFrame = true;
       syncNativeLookAndHighlight();
+      replayLivePreviewsToNative(targetBook, targetSceneIndex);
       if (userEditedTransition) syncNativeTransitionConfig(resolveTransitionForScene(targetSceneIndex));
     }
     return true;
@@ -727,6 +782,7 @@ export function createMainStageHost(
   const baselineThreadFrames = new Map<object, { x: number; y: number; z: number }>();
 
   function clearLivePreviewState() {
+    previewStyleControls.clear();
     if (ephemeralPreviewBaseline !== null) {
       ephemeralPreviewBaseline = null;
       previewCandidateId = null;
@@ -739,6 +795,147 @@ export function createMainStageHost(
     previewBackplateSizes.clear();
     baselineHoldFrames.clear();
     baselineThreadFrames.clear();
+  }
+
+  function applyPreviewHoldTransformsToCompiled(slot: ParticleSurfaceSlot): boolean {
+    if (!book || !compiled || compiled.count <= 0) return false;
+    const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
+    const pic = compiled.picture(clampedIdx) as unknown as {
+      touch?: () => void;
+      made?: { top?: { holdings?: () => LiveHoldingRef[] } };
+    };
+    const holdings = pic?.made?.top?.holdings?.();
+    if (!holdings || holdings.length === 0) return false;
+
+    const sc = book.scenes?.[clampedIdx];
+    const sceneWide = ((typeof (sc as { wide?: number } | undefined)?.wide === 'number'
+      ? (sc as { wide?: number }).wide!
+      : 1) || 1) * 2.4;
+
+    // Snapshot baseline frames for all holdings and Thread targetFrames once per compiled scene.
+    for (const h of holdings) {
+      if (h.frame && !baselineHoldFrames.has(h.frame)) {
+        baselineHoldFrames.set(h.frame, {
+          x: h.frame.x,
+          y: h.frame.y,
+          z: h.frame.z,
+          size: h.frame.size,
+        });
+      }
+      if (h.frame?.held) {
+        for (const anc of h.frame.held) {
+          if (!baselineHoldFrames.has(anc)) {
+            baselineHoldFrames.set(anc, { x: anc.x, y: anc.y, z: anc.z, size: anc.size });
+          }
+        }
+      }
+      if (h.made?.sum === 'thread' && Array.isArray(h.made.targetFrames)) {
+        for (const tf of h.made.targetFrames) {
+          if (!baselineThreadFrames.has(tf)) {
+            baselineThreadFrames.set(tf, { x: tf.x, y: tf.y, z: tf.z });
+          }
+        }
+      }
+    }
+
+    // Build parent -> child hold map for the active scene so dragging a parent moves its nested subtree.
+    const parentOf = new Map<string, string>();
+    const explicitDepthSet = new Set<string>();
+    const walkHolds = (holds: Record<string, BookHold> | undefined, parentId: string | null) => {
+      if (!holds) return;
+      for (const [id, h] of Object.entries(holds)) {
+        if (parentId) parentOf.set(id, parentId);
+        if (h && typeof h.depth === 'number' && Number.isFinite(h.depth)) {
+          explicitDepthSet.add(id);
+        }
+        if (h?.children && typeof h.children === 'object' && !Array.isArray(h.children)) {
+          walkHolds(h.children, id);
+        }
+      }
+    };
+    walkHolds(sc?.holds, null);
+
+    // Compute effective world frame for every entity from baseline + active preview overrides.
+    const baseByEntity = new Map<string, SavedFrame>();
+    for (const h of holdings) {
+      if (h.frame && !baseByEntity.has(h.entity)) {
+        baseByEntity.set(h.entity, baselineHoldFrames.get(h.frame)!);
+      }
+    }
+    const resolvedByEntity = new Map<string, SavedFrame>();
+    const resolveEntityFrame = (eid: string): SavedFrame | null => {
+      const cached = resolvedByEntity.get(eid);
+      if (cached) return cached;
+      const base = baseByEntity.get(eid);
+      if (!base) return null;
+      let x = base.x;
+      let y = base.y;
+      let z = base.z;
+      let size = base.size;
+      const pid = parentOf.get(eid);
+      if (pid) {
+        const pBase = baseByEntity.get(pid);
+        const pNow = resolveEntityFrame(pid);
+        if (pBase && pNow && pBase.size > 0) {
+          const k = pNow.size / pBase.size;
+          x = pNow.x + (base.x - pBase.x) * k;
+          y = pNow.y + (base.y - pBase.y) * k;
+          size = base.size * k;
+          if (!explicitDepthSet.has(eid)) {
+            z = pNow.z + (base.z - pBase.z) * k;
+          }
+        }
+      }
+      const ov = previewHoldTransforms.get(eid);
+      if (ov) {
+        if (ov.x !== undefined) x = ov.x * sceneWide;
+        if (ov.y !== undefined) y = ov.y * sceneWide;
+        if (ov.size !== undefined) size = ov.size;
+        if (ov.depth !== undefined) z = ov.depth * sceneWide;
+      }
+      const out = { x, y, z, size };
+      resolvedByEntity.set(eid, out);
+      return out;
+    };
+
+    for (const h of holdings) {
+      if (h.frame) {
+        const next = resolveEntityFrame(h.entity);
+        if (next) {
+          h.frame.x = next.x;
+          h.frame.y = next.y;
+          h.frame.z = next.z;
+          h.frame.size = next.size;
+        }
+        if (h.frame.held) {
+          for (const anc of h.frame.held) {
+            if (!anc.entityName) continue;
+            const ancNext = resolveEntityFrame(anc.entityName);
+            if (ancNext) {
+              anc.x = ancNext.x;
+              anc.y = ancNext.y;
+              anc.z = ancNext.z;
+              anc.size = ancNext.size;
+            }
+          }
+        }
+      }
+      if (h.made?.sum === 'thread' && Array.isArray(h.made.targetFrames)) {
+        for (const tf of h.made.targetFrames) {
+          if (!tf.entityName) continue;
+          const next = resolveEntityFrame(tf.entityName);
+          const off = tf.offset ?? [0, 0, 0];
+          if (next) {
+            tf.x = next.x + off[0];
+            tf.y = next.y + off[1];
+            tf.z = next.z + off[2];
+          }
+        }
+      }
+    }
+
+    pic.touch?.();
+    return true;
   }
 
   function applyHighlightToSurface(slot: ParticleSurfaceSlot) {
@@ -1526,10 +1723,15 @@ export function createMainStageHost(
 
   function clearPreview(restoreBaseline = true) {
     const slot = getActiveSurface();
+    const hadNativeStylePreview = previewStyleControls.size > 0;
+    previewStyleControls.clear();
     if (ephemeralPreviewBaseline && restoreBaseline && slot) {
       slot.style = cloneJson(ephemeralPreviewBaseline);
       ephemeralPreviewBaseline = null;
       previewCandidateId = null;
+      if (hadNativeStylePreview && activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
+        nativeRenderer.clearPreviewControl();
+      }
       applyStyleToSurface(slot);
       paintSurface(slot);
       return;
@@ -1574,6 +1776,7 @@ export function createMainStageHost(
     sceneIndex: number;
     style: RenderStyle;
     activeVariantId?: string | null;
+    activeVariantIds?: string[];
     initialCanvas?: HTMLCanvasElement | null;
   }): ParticleSurfaceSlot {
     const id = opts.id ?? `canvas-${surfaceCounter++}`;
@@ -1587,7 +1790,7 @@ export function createMainStageHost(
       sceneIndex: opts.sceneIndex,
       style: cloneJson(opts.style),
       activeVariantId: opts.activeVariantId ?? String(opts.sceneIndex),
-      activeVariantIds: [],
+      activeVariantIds: opts.activeVariantIds ? [...opts.activeVariantIds] : [],
       canvas: null,
       painter: null,
       show: null,
@@ -1897,6 +2100,17 @@ export function createMainStageHost(
       const activeSlot = getActiveSurface();
       const activeIdx = activeSlot ? activeSlot.sceneIndex : 0;
       syncNativeBackend(nextBook, activeIdx);
+      if (preserveLivePreview && activeSlot && activeEngineMode !== 'rust-wasm-gpu') {
+        if (previewRoleOverrides.size > 0 || roleOverrides.size > 0) {
+          syncRoleRemapsToSurfaces();
+        }
+        if (previewHoldTransforms.size > 0) {
+          applyPreviewHoldTransformsToCompiled(activeSlot);
+        }
+        if (previewBackplateSizes.size > 0) {
+          applyHighlightToSurface(activeSlot);
+        }
+      }
       const dotCount = paintAllSurfaces();
       const { entities, rects: authoredRects, palette } = extractEntitiesForScene(
         nextBook,
@@ -2206,12 +2420,15 @@ export function createMainStageHost(
   ) {
     const isNativeSlot = slot.id === activeSurfaceId && activeEngineMode === 'rust-wasm-gpu';
     if (!isNativeSlot && (!compiled || !slot.show)) return;
-    if (ephemeralPreviewBaseline !== null) {
+    if (ephemeralPreviewBaseline !== null || previewStyleControls.size > 0) {
+      previewStyleControls.clear();
       ephemeralPreviewBaseline = null;
       previewCandidateId = null;
       slot.style = composeStyleForSlot(slot);
       applyStyleToSurface(slot);
     }
+    previewHoldTransforms.clear();
+    previewBackplateSizes.clear();
     const totalScenes = compiled ? compiled.count : Math.max(1, book?.scenes?.length ?? 1);
     const clamped = Math.max(0, Math.min(targetIdx, totalScenes - 1));
     const prevIdx = slot.sceneIndex;
@@ -2289,6 +2506,8 @@ export function createMainStageHost(
     if (source?.kind === 'duplicate') {
       const src = surfaces.get(source.sourceSurfaceId) ?? ref;
       if (!src) return;
+      const dupVariantIds = [...src.activeVariantIds];
+      const dupStyle = composeStyleForSlot({ ...src, activeVariantIds: dupVariantIds });
       const created = createSurfaceSlot({
         id: requestedId,
         title: `${src.title} Copy`,
@@ -2297,8 +2516,9 @@ export function createMainStageHost(
         width: src.width,
         height: src.height,
         sceneIndex: src.sceneIndex,
-        style: src.style,
+        style: dupStyle,
         activeVariantId: src.activeVariantId,
+        activeVariantIds: dupVariantIds,
       });
       activeSurfaceId = created.id;
       emitBoard();
@@ -2309,6 +2529,25 @@ export function createMainStageHost(
     if (source?.kind === 'variant') {
       const saved = savedVariants.find((v) => v.id === source.variantId);
       if (saved) {
+        const variantIds = [saved.id];
+        const composed = composeStyleForSlot({
+          ...(ref ?? {
+            id: '',
+            title: '',
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+            sceneIndex: saved.sceneIndex,
+            style: canonicalStyle,
+            activeVariantId: saved.id,
+            activeVariantIds: variantIds,
+            canvas: null,
+            painter: null,
+            show: null,
+          }),
+          activeVariantIds: variantIds,
+        });
         const created = createSurfaceSlot({
           id: requestedId,
           title: saved.label,
@@ -2317,8 +2556,9 @@ export function createMainStageHost(
           width: w,
           height: h,
           sceneIndex: saved.sceneIndex,
-          style: saved.style,
+          style: composed,
           activeVariantId: saved.id,
+          activeVariantIds: variantIds,
         });
         activeSurfaceId = created.id;
         emitBoard();
@@ -2348,8 +2588,9 @@ export function createMainStageHost(
         width: w,
         height: h,
         sceneIndex: targetIdx,
-        style: ref?.style ?? cloneJson(canonicalStyle),
+        style: cloneJson(canonicalStyle),
         activeVariantId: scKey,
+        activeVariantIds: [],
       });
       activeSurfaceId = created.id;
       emitBoard();
@@ -2357,7 +2598,7 @@ export function createMainStageHost(
       return;
     }
 
-    // Default addCanvas: pick next unused scene on multi-scene books, or clone active style
+    // Default addCanvas: pick next unused scene on multi-scene books, anchored to canonicalStyle
     const usedScenes = new Set([...surfaces.values()].map((s) => s.sceneIndex));
     let targetScene = ref?.sceneIndex ?? 0;
     if (compiled.count > 1) {
@@ -2380,8 +2621,9 @@ export function createMainStageHost(
       width: w,
       height: h,
       sceneIndex: targetScene,
-      style: ref?.style ?? { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } },
+      style: cloneJson(canonicalStyle),
       activeVariantId: String(targetScene),
+      activeVariantIds: [],
     });
     activeSurfaceId = created.id;
     emitBoard();
@@ -2454,32 +2696,10 @@ export function createMainStageHost(
       if (applyTransitionControl(controlId, value, targetEntityId)) return;
       const slot = getActiveSurface();
       if (!slot || !book || !controlId.startsWith('style.')) return;
-      clearPreview(false);
-      const beforeStyle = cloneJson(slot.style);
+      clearPreview(true);
+      const beforeStyle = composeStyleForSlot(slot);
       const afterStyle = applyStyleValuesMap(beforeStyle, { [controlId]: value }, book, slot.sceneIndex);
-      const stepDelta = computeStyleDelta(beforeStyle, afterStyle);
-      if (slot.activeVariantIds.length === 0) {
-        canonicalStyle = cloneJson(afterStyle);
-        slot.style = cloneJson(afterStyle);
-      } else if (slot.activeVariantIds.length === 1) {
-        const vid = slot.activeVariantIds[0];
-        savedVariants = savedVariants.map((sv) =>
-          sv.id === vid
-            ? { ...sv, delta: mergeStyleDelta(sv.delta, stepDelta), style: cloneJson(afterStyle) }
-            : sv,
-        );
-        slot.style = composeStyleForSlot(slot);
-      } else {
-        const comboKey = canonicalComboKey(slot.activeVariantIds);
-        comboOverrides = {
-          ...comboOverrides,
-          [comboKey]: mergeStyleDelta(comboOverrides[comboKey] ?? {}, stepDelta),
-        };
-        slot.style = composeStyleForSlot(slot);
-      }
-      applyStyleToSurface(slot);
-      paintSurface(slot);
-      emitActiveState();
+      commitSlotStyleEdit(slot, beforeStyle, afterStyle);
     },
     previewControl(controlId, value, targetEntityId) {
       const slot = getActiveSurface();
@@ -2511,6 +2731,39 @@ export function createMainStageHost(
           targetEntityId ?? undefined,
         );
         if (applied) {
+          // Mirror active transactional preview in host state so native -> JS fallback (e.g. a
+          // subsequent `role.*` preview) preserves style/entity previews regardless of call order.
+          if (controlId.startsWith('style.')) {
+            if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = composeStyleForSlot(slot);
+            previewStyleControls.set(controlId, value);
+            slot.style = applyStyleValuesMap(
+              ephemeralPreviewBaseline,
+              Object.fromEntries(previewStyleControls),
+              book,
+              slot.sceneIndex,
+            );
+          } else if (
+            targetEntityId &&
+            typeof value === 'number' &&
+            Number.isFinite(value)
+          ) {
+            const bps = Array.isArray(book.backplates) ? book.backplates : [];
+            if (controlId === 'entity.size' && value > 0 && bps.some((bp) => bp?.id === targetEntityId)) {
+              previewBackplateSizes.set(targetEntityId, value);
+            } else if (
+              controlId === 'entity.x' ||
+              controlId === 'entity.y' ||
+              (controlId === 'entity.size' && value > 0) ||
+              controlId === 'entity.depth'
+            ) {
+              const patch: PreviewHoldPatch = { ...(previewHoldTransforms.get(targetEntityId) ?? {}) };
+              if (controlId === 'entity.x') patch.x = value;
+              else if (controlId === 'entity.y') patch.y = value;
+              else if (controlId === 'entity.size') patch.size = value;
+              else if (controlId === 'entity.depth') patch.depth = value;
+              previewHoldTransforms.set(targetEntityId, patch);
+            }
+          }
           nativeSnapNextFrame = !playing || calm;
           paintSurface(slot);
           emitFreshActiveRects(slot);
@@ -2519,8 +2772,14 @@ export function createMainStageHost(
         return false;
       }
       if (controlId.startsWith('style.')) {
-        if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = cloneJson(slot.style);
-        slot.style = applyStyleValuesMap(slot.style, { [controlId]: value }, book, slot.sceneIndex);
+        if (!ephemeralPreviewBaseline) ephemeralPreviewBaseline = composeStyleForSlot(slot);
+        previewStyleControls.set(controlId, value);
+        slot.style = applyStyleValuesMap(
+          ephemeralPreviewBaseline,
+          Object.fromEntries(previewStyleControls),
+          book,
+          slot.sceneIndex,
+        );
         applyStyleToSurface(slot);
         paintSurface(slot);
         return true;
@@ -2548,18 +2807,6 @@ export function createMainStageHost(
       // 2. Scene hold live transform (0ms holding.frame + descendants + live Thread anchors + picture.touch())
       if (!compiled || compiled.count <= 0) return false;
       const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
-      const pic = compiled.picture(clampedIdx) as unknown as {
-        touch?: () => void;
-        made?: { top?: { holdings?: () => LiveHoldingRef[] } };
-      };
-      const holdings = pic?.made?.top?.holdings?.();
-      if (!holdings || holdings.length === 0) return false;
-
-      const sc = book.scenes?.[clampedIdx];
-      const sceneWide = ((typeof (sc as { wide?: number } | undefined)?.wide === 'number'
-        ? (sc as { wide?: number }).wide!
-        : 1) || 1) * 2.4;
-
       const patch: PreviewHoldPatch = { ...(previewHoldTransforms.get(targetEntityId) ?? {}) };
       if (controlId === 'entity.x') patch.x = value;
       else if (controlId === 'entity.y') patch.y = value;
@@ -2567,130 +2814,8 @@ export function createMainStageHost(
       else if (controlId === 'entity.depth') patch.depth = value;
       else return false;
       previewHoldTransforms.set(targetEntityId, patch);
+      if (!applyPreviewHoldTransformsToCompiled(slot)) return false;
 
-      // Snapshot baseline frames for all holdings and Thread targetFrames once per compiled scene.
-      for (const h of holdings) {
-        if (h.frame && !baselineHoldFrames.has(h.frame)) {
-          baselineHoldFrames.set(h.frame, {
-            x: h.frame.x,
-            y: h.frame.y,
-            z: h.frame.z,
-            size: h.frame.size,
-          });
-        }
-        if (h.frame?.held) {
-          for (const anc of h.frame.held) {
-            if (!baselineHoldFrames.has(anc)) {
-              baselineHoldFrames.set(anc, { x: anc.x, y: anc.y, z: anc.z, size: anc.size });
-            }
-          }
-        }
-        if (h.made?.sum === 'thread' && Array.isArray(h.made.targetFrames)) {
-          for (const tf of h.made.targetFrames) {
-            if (!baselineThreadFrames.has(tf)) {
-              baselineThreadFrames.set(tf, { x: tf.x, y: tf.y, z: tf.z });
-            }
-          }
-        }
-      }
-
-      // Build parent -> child hold map for the active scene so dragging a parent moves its nested subtree.
-      const parentOf = new Map<string, string>();
-      const explicitDepthSet = new Set<string>();
-      const walkHolds = (holds: Record<string, BookHold> | undefined, parentId: string | null) => {
-        if (!holds) return;
-        for (const [id, h] of Object.entries(holds)) {
-          if (parentId) parentOf.set(id, parentId);
-          if (h && typeof h.depth === 'number' && Number.isFinite(h.depth)) {
-            explicitDepthSet.add(id);
-          }
-          if (h?.children && typeof h.children === 'object' && !Array.isArray(h.children)) {
-            walkHolds(h.children, id);
-          }
-        }
-      };
-      walkHolds(sc?.holds, null);
-
-      // Compute effective world frame for every entity from baseline + active preview overrides.
-      const baseByEntity = new Map<string, SavedFrame>();
-      for (const h of holdings) {
-        if (h.frame && !baseByEntity.has(h.entity)) {
-          baseByEntity.set(h.entity, baselineHoldFrames.get(h.frame)!);
-        }
-      }
-      const resolvedByEntity = new Map<string, SavedFrame>();
-      const resolveEntityFrame = (eid: string): SavedFrame | null => {
-        const cached = resolvedByEntity.get(eid);
-        if (cached) return cached;
-        const base = baseByEntity.get(eid);
-        if (!base) return null;
-        let x = base.x;
-        let y = base.y;
-        let z = base.z;
-        let size = base.size;
-        const pid = parentOf.get(eid);
-        if (pid) {
-          const pBase = baseByEntity.get(pid);
-          const pNow = resolveEntityFrame(pid);
-          if (pBase && pNow && pBase.size > 0) {
-            const k = pNow.size / pBase.size;
-            x = pNow.x + (base.x - pBase.x) * k;
-            y = pNow.y + (base.y - pBase.y) * k;
-            size = base.size * k;
-            if (!explicitDepthSet.has(eid)) {
-              z = pNow.z + (base.z - pBase.z) * k;
-            }
-          }
-        }
-        const ov = previewHoldTransforms.get(eid);
-        if (ov) {
-          if (ov.x !== undefined) x = ov.x * sceneWide;
-          if (ov.y !== undefined) y = ov.y * sceneWide;
-          if (ov.size !== undefined) size = ov.size;
-          if (ov.depth !== undefined) z = ov.depth * sceneWide;
-        }
-        const out = { x, y, z, size };
-        resolvedByEntity.set(eid, out);
-        return out;
-      };
-
-      for (const h of holdings) {
-        if (h.frame) {
-          const next = resolveEntityFrame(h.entity);
-          if (next) {
-            h.frame.x = next.x;
-            h.frame.y = next.y;
-            h.frame.z = next.z;
-            h.frame.size = next.size;
-          }
-          if (h.frame.held) {
-            for (const anc of h.frame.held) {
-              if (!anc.entityName) continue;
-              const ancNext = resolveEntityFrame(anc.entityName);
-              if (ancNext) {
-                anc.x = ancNext.x;
-                anc.y = ancNext.y;
-                anc.z = ancNext.z;
-                anc.size = ancNext.size;
-              }
-            }
-          }
-        }
-        if (h.made?.sum === 'thread' && Array.isArray(h.made.targetFrames)) {
-          for (const tf of h.made.targetFrames) {
-            if (!tf.entityName) continue;
-            const next = resolveEntityFrame(tf.entityName);
-            const off = tf.offset ?? [0, 0, 0];
-            if (next) {
-              tf.x = next.x + off[0];
-              tf.y = next.y + off[1];
-              tf.z = next.z + off[2];
-            }
-          }
-        }
-      }
-
-      pic.touch?.();
       paintSurface(slot);
       const { entities } = extractEntitiesForScene(book, clampedIdx, paintingNamed);
       const rects = measureCompiledRects(compiled, clampedIdx, entities, slot.width, slot.height);
@@ -2709,15 +2834,37 @@ export function createMainStageHost(
         // Always flush JS painters immediately so hidden/fallback painters never retain stale remaps.
         syncRoleRemapsToSurfaces();
       }
-      const restoredStyle = Boolean(
-        ephemeralPreviewBaseline !== null && (!controlId || controlId.startsWith('style.')),
-      );
-      if (restoredStyle) {
-        ephemeralPreviewBaseline = null;
-        previewCandidateId = null;
-        for (const s of surfaces.values()) {
-          s.style = composeStyleForSlot(s);
-          applyStyleToSurface(s);
+      let restoredStyle = false;
+      if (!controlId) {
+        if (ephemeralPreviewBaseline !== null || previewStyleControls.size > 0) {
+          restoredStyle = true;
+          previewStyleControls.clear();
+          ephemeralPreviewBaseline = null;
+          previewCandidateId = null;
+          for (const s of surfaces.values()) {
+            s.style = composeStyleForSlot(s);
+            applyStyleToSurface(s);
+          }
+        }
+      } else if (controlId.startsWith('style.')) {
+        const hadKey = previewStyleControls.delete(controlId);
+        if (hadKey || ephemeralPreviewBaseline !== null) {
+          restoredStyle = true;
+          if (previewStyleControls.size === 0 && previewCandidateId === null) {
+            ephemeralPreviewBaseline = null;
+            for (const s of surfaces.values()) {
+              s.style = composeStyleForSlot(s);
+              applyStyleToSurface(s);
+            }
+          } else if (slot && book && ephemeralPreviewBaseline) {
+            slot.style = applyStyleValuesMap(
+              ephemeralPreviewBaseline,
+              Object.fromEntries(previewStyleControls),
+              book,
+              slot.sceneIndex,
+            );
+            applyStyleToSurface(slot);
+          }
         }
       }
       if (targetEntityId) {
@@ -2884,16 +3031,10 @@ export function createMainStageHost(
       if (!slot || !book) return;
       const cand = candidates.find((c) => c.id === candidateId);
       if (!cand) return;
-      const base = ephemeralPreviewBaseline ? cloneJson(ephemeralPreviewBaseline) : cloneJson(slot.style);
+      const beforeStyle = composeStyleForSlot(slot);
       clearPreview(false);
-      const afterStyle = applyStyleValuesMap(base, cand.values, book, slot.sceneIndex, subset);
-      if (slot.activeVariantIds.length === 0) {
-        canonicalStyle = cloneJson(afterStyle);
-      }
-      slot.style = afterStyle;
-      applyStyleToSurface(slot);
-      paintSurface(slot);
-      emitActiveState();
+      const afterStyle = applyStyleValuesMap(beforeStyle, cand.values, book, slot.sceneIndex, subset);
+      commitSlotStyleEdit(slot, beforeStyle, afterStyle);
     },
     saveCurrentVariant(label) {
       const slot = getActiveSurface();
@@ -3132,12 +3273,19 @@ export function createMainStageHost(
       case 'setActiveSurface':
         authoring.selectCanvas?.(cmd.surfaceId);
         return;
-      case 'setBook':
+      case 'setBook': {
         clearLivePreviewState();
+        savedVariants = [];
+        comboOverrides = {};
+        candidates = [];
+        previewCandidateId = null;
         canonicalStyle = cmd.style
           ? cloneJson(cmd.style as RenderStyle)
           : { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } };
+        const incomingBook = cmd.book as BookDocument;
         for (const s of surfaces.values()) {
+          s.activeVariantIds = [];
+          s.activeVariantId = sceneKeyFor(s.sceneIndex, incomingBook);
           s.style = composeStyleForSlot(s);
         }
         roleOverrides.clear();
@@ -3149,8 +3297,9 @@ export function createMainStageHost(
         nativeTransitionWindow = null;
         fallbackQueue = [];
         fallbackInFlight = null;
-        void compileAndSwap(cmd.book as BookDocument, cmd.sceneIndex ?? 0, cmd.style as RenderStyle | undefined);
+        void compileAndSwap(incomingBook, cmd.sceneIndex ?? 0, cmd.style as RenderStyle | undefined);
         return;
+      }
       case 'applyPayload': {
         authoring.clearPreviewControl?.();
         clearLivePreviewState();

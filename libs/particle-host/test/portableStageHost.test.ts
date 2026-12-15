@@ -1123,4 +1123,179 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
 
     host.dispose();
   });
+
+  it('recomputes canonical edits across multi-board surfaces, preserves variant identity on duplicate/spawn, persists applyCandidate on variants/combos, resets variants on setBook, and preserves style->role preview across fallback/recovery', async () => {
+    const nativeLookPatches: Array<{ grain?: number; relief?: number }> = [];
+    registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+      const canvas = createFreshCanvas();
+      return {
+        backend: 'webgpu',
+        canvas,
+        draw() {},
+        dispose() {},
+      };
+    });
+
+    const bookMulti = {
+      name: 'Stage C2 Matrix',
+      roleDefaults: { accent: '#ffaa00' },
+      entities: {
+        orb: {
+          dots: 32,
+          forms: { main: { painting: { shape: 'orb', colours: ['#ffaa00'] } } },
+        },
+      },
+      scenes: [
+        { name: 'S1', holds: { orb: { at: [0, 0], size: 0.4 } } },
+        { name: 'S2', holds: { orb: { at: [0.2, 0], size: 0.4 } } },
+      ],
+    } as unknown as BookDocument;
+
+    const plugin = createBrushworkEnginePlugin();
+    plugin.configureRuntime({
+      portableGpu: { passes: [{ id: 'strokes' }], maxInstances: 4096 },
+    });
+    const host = plugin.createHost({
+      surfaceId: 'main',
+      initialPayload: bookMulti,
+    } as unknown as Parameters<typeof plugin.createHost>[0]);
+
+    const facts: RendererFact[] = [];
+    host.subscribe((f) => facts.push(f));
+    host.authoring?.attachSurfaceElement?.('main', createMockContainer() as unknown as HTMLElement);
+    host.send({ kind: 'setPlaying', playing: false });
+    await flushMicrotasks();
+
+    const readControl = (id: string) => {
+      const last = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
+      assert.ok(last && last.kind === 'inspectorUpdated');
+      const ctrl = last.sections.flatMap((s) => s.controls).find((c) => c.id === id);
+      assert.ok(ctrl && 'value' in ctrl, `missing inspector control ${id}`);
+      return ctrl.value;
+    };
+    const readBoard = () => {
+      const last = [...facts].reverse().find((f) => f.kind === 'boardSynced');
+      assert.ok(last && last.kind === 'boardSynced');
+      return last;
+    };
+    const readAuthoring = () => {
+      const last = [...facts].reverse().find((f) => f.kind === 'authoringSynced');
+      assert.ok(last && last.kind === 'authoringSynced');
+      return last.authoring;
+    };
+
+    // 1. Native `style.*` preview BEFORE `role.*` preview (exact WS capture order!):
+    //    must survive native -> JS fallback AND survive JS -> native recovery on partial clear!
+    assert.equal(
+      (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode(),
+      'rust-wasm-gpu',
+    );
+    assert.equal(host.authoring?.previewControl?.('style.grain', 0.91), true);
+    assert.equal(host.authoring?.previewControl?.('role.accent', '#00ff88'), true);
+    await flushMicrotasks();
+    await flushMicrotasks();
+    assert.equal(
+      (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode(),
+      'js-fallback',
+    );
+    // Force an inspector sync by reading current active state via a benign toggle/check:
+    // JS fallback MUST retain the 0.91 grain preview (never dropped on fallback!).
+    host.authoring?.toggleParamLock?.('style.relief', false);
+    assert.equal(readControl('style.grain'), 0.91, 'style preview applied before role preview must survive native -> JS fallback');
+
+    // Clearing ONLY the role preview recovers native GPU while preserving the still-active style preview!
+    host.authoring?.clearPreviewControl?.('role.accent');
+    await flushMicrotasks();
+    assert.equal(
+      (host.authoring as unknown as { getActiveEngineMode: () => string }).getActiveEngineMode(),
+      'rust-wasm-gpu',
+      'clearing role preview should recover native GPU',
+    );
+    assert.equal(readControl('style.grain'), 0.91, 'style preview must remain active after clearing only role preview');
+
+    // Clearing all previews restores clean authored grain!
+    host.authoring?.clearPreviewControl?.();
+    assert.notEqual(readControl('style.grain'), 0.91);
+    void nativeLookPatches;
+
+    // 2. Multi-board canonical edits: editing Board A recomposes Board B immediately;
+    //    editing Board B afterward preserves Board A's edit!
+    host.authoring?.addCanvas?.();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const board2 = readBoard();
+    assert.equal(board2.canvases.length, 2);
+    const [boardA, boardB] = board2.canvases;
+    host.authoring?.selectCanvas?.(boardA.id);
+    host.authoring?.setControl?.('style.grain', 0.77);
+    host.authoring?.selectCanvas?.(boardB.id);
+    assert.equal(readControl('style.grain'), 0.77, 'Board B must immediately see canonical edit made on Board A');
+    host.authoring?.setControl?.('style.relief', 0.63);
+    host.authoring?.selectCanvas?.(boardA.id);
+    assert.equal(readControl('style.grain'), 0.77, 'editing Board B must never clobber Board A canonical edit');
+    assert.equal(readControl('style.relief'), 0.63, 'Board A must immediately see canonical edit made on Board B');
+
+    // 3. Duplicating & spawning saved variants preserves `activeVariantIds` so edits target the variant,
+    //    NOT global `canonicalStyle`!
+    host.authoring?.saveCurrentVariant?.('Storm');
+    const v1 = readAuthoring().variants.find((v) => v.lifecycle === 'saved' && v.label === 'Storm');
+    assert.ok(v1, 'saved variant Storm should exist');
+    host.authoring?.setControl?.('style.grain', 0.21);
+    // Board B (unflagged base board) must STILL hold canonical grain 0.77!
+    host.authoring?.selectCanvas?.(boardB.id);
+    assert.equal(readControl('style.grain'), 0.77, 'editing saved variant must not mutate canonicalStyle');
+
+    // Duplicate Board A (which has Storm active) and edit relief on the duplicate:
+    host.authoring?.duplicateCanvas?.(boardA.id);
+    host.authoring?.setControl?.('style.relief', 0.19);
+    // Board B (canonical base) must STILL keep relief 0.63!
+    host.authoring?.selectCanvas?.(boardB.id);
+    assert.equal(readControl('style.relief'), 0.63, 'editing duplicated saved-variant board must edit the variant, not canonicalStyle');
+    // Board A (also Storm) must immediately reflect Storm's new relief 0.19!
+    host.authoring?.selectCanvas?.(boardA.id);
+    assert.equal(readControl('style.relief'), 0.19, 'sibling board with same saved variant must stay in sync');
+
+    // 4. `applyCandidate` while a 2-way variant combo is active writes durably into `comboOverrides`
+    //    and survives switching away and back!
+    host.authoring?.selectCanvas?.(boardB.id);
+    host.authoring?.saveCurrentVariant?.('Warm');
+    const v2 = readAuthoring().variants.find((v) => v.lifecycle === 'saved' && v.label === 'Warm');
+    assert.ok(v2, 'saved variant Warm should exist');
+    host.send({ kind: 'setVariants', variants: { [v1.id]: true, [v2.id]: true } });
+    host.authoring?.sweepCandidates?.(2, true, 'explore15');
+    const playtestAfterSweep = [...facts].reverse().find((f) => f.kind === 'playtestSynced');
+    assert.ok(playtestAfterSweep && playtestAfterSweep.kind === 'playtestSynced');
+    const firstCand = playtestAfterSweep.playtest.candidates[0];
+    assert.ok(firstCand);
+    host.authoring?.applyCandidate?.(firstCand.id);
+    const comboGrainAfterApply = readControl('style.grain');
+    // Switch combo off and back on: candidate edit must persist durably in comboOverrides!
+    host.send({ kind: 'setVariants', variants: {} });
+    assert.equal(readControl('style.grain'), 0.77, 'canonical base remains untouched after combo applyCandidate');
+    host.send({ kind: 'setVariants', variants: { [v1.id]: true, [v2.id]: true } });
+    assert.equal(
+      readControl('style.grain'),
+      comboGrainAfterApply,
+      'applyCandidate under active variant combo must persist across recomposition',
+    );
+
+    // 5. `setBook` clears savedVariants, comboOverrides, and activeVariantIds cleanly!
+    host.send({ kind: 'setBook', book: bookMulti, sceneIndex: 0 });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const authAfterSetBook = readAuthoring();
+    assert.equal(
+      authAfterSetBook.variants.filter((v) => v.lifecycle === 'saved').length,
+      0,
+      'setBook must clear savedVariants from previous book',
+    );
+    assert.equal(
+      (authAfterSetBook.variantCombos ?? []).length,
+      0,
+      'setBook must clear comboOverrides from previous book',
+    );
+    assert.notEqual(readControl('style.grain'), 0.77, 'setBook must reset canonicalStyle and drop old variant deltas');
+
+    host.dispose();
+  });
 });

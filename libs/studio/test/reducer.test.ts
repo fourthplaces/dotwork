@@ -1263,4 +1263,142 @@ describe('Dotwork domains & reducers', () => {
     assert.equal(ovAfter?.branches?.crafted?.cursor, 0);
     assert.deepEqual(ovAfter?.hiddenEntityIds ?? [], []);
   });
+
+  it('purges stale branch history and non-default knobs when session/pcPagesLoaded activates .pc ownership and keeps selectors session-clean across variationPicked and project switches', () => {
+    const secondProject: ProjectSummary = {
+      ...SAMPLE_PROJECT,
+      id: 'p-sess-2',
+      title: 'Second Session Project',
+    };
+    const machine = createMachine({
+      initialState: {
+        ...initialState,
+        workspace: {
+          ...initialState.workspace,
+          projects: [SAMPLE_PROJECT, secondProject],
+          openProjectId: SAMPLE_PROJECT.id,
+        },
+      },
+      reducer: rootReducer,
+    });
+    machine.dispatch({
+      type: 'catalog/bookLoaded',
+      projectId: SAMPLE_PROJECT.id,
+      book: SAMPLE_BOOK,
+      sceneIndex: 0,
+    });
+
+    // Hydrate stale history + non-default look + non-default knobs BEFORE any `.pc` path is active!
+    machine.dispatch({
+      type: 'store/hydrated',
+      customProjects: [],
+      overridesByProject: {
+        [SAMPLE_PROJECT.id]: {
+          look: 'impasto',
+          knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.9, fat: 1.8 },
+          hiddenEntityIds: ['sun'],
+          entityTints: {},
+          entityTransforms: {},
+          designerPatches: [],
+          canvasSource: 'crafted',
+          autoImageUrl: null,
+          autoImageLabel: null,
+          activeBranchId: 'crafted',
+          branches: {
+            crafted: {
+              id: 'crafted',
+              label: 'Crafted',
+              sourceImageUrl: null,
+              baseKind: 'crafted',
+              look: 'impasto',
+              knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.9, fat: 1.8 },
+              styleOverrides: { grain: 0.99 },
+              history: [
+                {
+                  id: 'stale-hide',
+                  at: '2026-01-01T00:00:00Z',
+                  by: 'user',
+                  label: 'Hide Sun',
+                  ops: [{ op: 'remove_entity', entityId: 'sun' }],
+                },
+              ],
+              cursor: 1,
+            },
+          },
+        },
+        [secondProject.id]: {
+          look: 'watercolor',
+          knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.7 },
+          hiddenEntityIds: ['moon'],
+          entityTints: {},
+          entityTransforms: {},
+          designerPatches: [],
+          canvasSource: 'crafted',
+          autoImageUrl: null,
+          autoImageLabel: null,
+          activeBranchId: 'crafted',
+          branches: {
+            crafted: {
+              id: 'crafted',
+              label: 'Crafted',
+              sourceImageUrl: null,
+              baseKind: 'crafted',
+              look: 'watercolor',
+              knobs: { ...DEFAULT_STYLE_KNOBS, vivid: 1.7 },
+              history: [
+                {
+                  id: 'stale-2',
+                  at: '2026-01-01T00:00:00Z',
+                  by: 'user',
+                  label: 'Stale 2',
+                  ops: [{ op: 'remove_entity', entityId: 'moon' }],
+                },
+              ],
+              cursor: 1,
+            },
+          },
+        },
+      },
+    });
+
+    // Before `.pc` activation, standalone non-session projection still sees the hydrated state:
+    assert.equal(selectRenderStyle(machine.getState()).knobs.vivid, 1.9);
+    assert.equal(selectProjectedBook(machine.getState())?.scenes[0]?.holds?.sun, undefined);
+
+    // First `.pc` activation arrives strictly via `session/pcPagesLoaded`!
+    machine.dispatch({
+      type: 'session/pcPagesLoaded',
+      entries: [{ id: 'voyage', path: 'voyage.pc', target: 'dotwork/brushwork', label: 'Voyage', active: true }],
+      index: null,
+    });
+
+    const afterPages = machine.getState();
+    assert.equal(afterPages.session.activePcPath, 'voyage.pc');
+    // Both `selectProjectedBook` and `selectRenderStyle` must ignore/purge all stale branch overrides!
+    const projected = selectProjectedBook(afterPages);
+    assert.ok(projected?.scenes[0]?.holds?.sun, 'selectProjectedBook must never replay stale branch removal on a .pc session');
+    const style = selectRenderStyle(afterPages);
+    assert.equal(style.look, 'brushed');
+    assert.deepEqual(style.knobs, DEFAULT_STYLE_KNOBS);
+    assert.equal(style.overrides, undefined);
+
+    // `ui/variationPicked` on a session doc must also never resurrect stale knobs or history!
+    machine.dispatch({
+      type: 'ui/variationPicked',
+      noteId: 'n1',
+      replyId: 'r1',
+      choiceId: 'study-a',
+      choiceLabel: 'Study A',
+      choiceUrl: '/study-a.png',
+    });
+    const afterPick = machine.getState();
+    assert.deepEqual(selectRenderStyle(afterPick).knobs, DEFAULT_STYLE_KNOBS);
+    assert.equal(afterPick.stage.overridesByProject[SAMPLE_PROJECT.id]?.branches?.['study-a']?.history.length, 0);
+
+    // Switching projects while a `.pc` session is active purges hydrated shadow overrides on the opened project too!
+    machine.dispatch({ type: 'ui/projectOpened', projectId: secondProject.id });
+    const afterSwitch = machine.getState();
+    assert.equal(afterSwitch.stage.overridesByProject[secondProject.id]?.branches?.crafted?.history.length, 0);
+    assert.deepEqual(selectRenderStyle(afterSwitch).knobs, DEFAULT_STYLE_KNOBS);
+  });
 });

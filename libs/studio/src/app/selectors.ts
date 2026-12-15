@@ -80,9 +80,45 @@ export const selectActiveProject = (s: DotworkState): ProjectSummary | null =>
   memoActiveProject(s.workspace.projects, s.workspace.openProjectId);
 
 const memoActiveOverrides = memoize(
-  (proj: ProjectSummary | null, existing: ProjectOverrides | undefined): ProjectOverrides => {
+  (
+    proj: ProjectSummary | null,
+    existing: ProjectOverrides | undefined,
+    isSessionDoc: boolean,
+  ): ProjectOverrides => {
     const autoOnly =
       !proj?.pipeline?.canvas && Boolean(proj?.pipeline?.illustration || proj?.pipeline?.sketch);
+    if (isSessionDoc) {
+      // `.pc` session documents have ONE authoritative source (`.pc` on disk/server):
+      // never overlay shadow `VariationBranch` history, knobs, look, or override maps.
+      let cleanBranches: Record<string, VariationBranch> | undefined;
+      if (existing?.branches) {
+        cleanBranches = {};
+        for (const [bid, br] of Object.entries(existing.branches)) {
+          cleanBranches[bid] = {
+            ...br,
+            look: 'brushed',
+            knobs: { ...DEFAULT_STYLE_KNOBS },
+            styleOverrides: undefined,
+            history: [],
+            cursor: 0,
+          };
+        }
+      }
+      return {
+        look: 'brushed',
+        knobs: { ...DEFAULT_STYLE_KNOBS },
+        hiddenEntityIds: [],
+        entityTints: {},
+        entityTransforms: {},
+        designerPatches: [],
+        canvasSource: existing?.canvasSource ?? (autoOnly ? 'auto' : 'crafted'),
+        autoImageUrl:
+          existing?.autoImageUrl ?? proj?.pipeline?.illustration ?? proj?.pipeline?.sketch ?? null,
+        autoImageLabel: existing?.autoImageLabel ?? proj?.title ?? null,
+        activeBranchId: existing?.activeBranchId ?? (autoOnly ? 'v1' : 'crafted'),
+        branches: cleanBranches,
+      };
+    }
     return {
       look: existing?.look ?? proj?.defaultLook ?? 'brushed',
       knobs: { ...DEFAULT_STYLE_KNOBS, ...(existing?.knobs ?? {}) },
@@ -103,7 +139,7 @@ const memoActiveOverrides = memoize(
 export const selectActiveOverrides = (s: DotworkState): ProjectOverrides => {
   const proj = selectActiveProject(s);
   const existing = proj ? s.stage.overridesByProject[proj.id] : undefined;
-  return memoActiveOverrides(proj, existing);
+  return memoActiveOverrides(proj, existing, selectIsSessionUndoDoc(s));
 };
 
 const memoActiveBranch = memoize((ov: ProjectOverrides): VariationBranch => resolveActiveBranch(ov));
