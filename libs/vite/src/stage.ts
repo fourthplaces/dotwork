@@ -429,10 +429,10 @@ function DotworkStageApp() {
           });
         },
       },
-      React.createElement(Comp, {
-        ...variants,
-        ...(overrideKey !== '{}' ? { 'data-dw-override-key': overrideKey } : {}),
-      }),
+      React.createElement(
+        Comp,
+        overrideKey !== '{}' ? { 'data-dw-override-key': overrideKey } : {},
+      ),
     );
   }
 
