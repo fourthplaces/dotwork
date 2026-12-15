@@ -787,12 +787,31 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       host.send({ kind: 'seek', timeSeconds: 4 });
       assert.equal(drawnCounts[drawnCounts.length - 1], 64, 'filmstrip t=4 must reach settled S2');
 
-      // 3. Paused native `particle.transition.preview` schedules rAF frames instead of freezing at 1/60s!
-      rafCallbacks = [];
-      host.authoring?.setControl?.('particle.transition.preview', true);
-      assert.ok(rafCallbacks.length >= 1, 'paused native transition preview must schedule rAF animation');
+      // 3. Paused native `particle.transition.preview` schedules AND drives real 0->1 rAF progress + settlement!
+      let fakeNow = 1000;
+      const origPerfNow = performance.now.bind(performance);
+      performance.now = () => fakeNow;
+      try {
+        rafCallbacks = [];
+        host.authoring?.setControl?.('particle.transition.preview', true);
+        assert.ok(rafCallbacks.length >= 1, 'paused native transition preview must schedule rAF animation');
+        // Mid-transition at +2000ms (out of 4000ms default) must show both a+b (96 dots)!
+        fakeNow = 3000;
+        const midCb = rafCallbacks.shift()!;
+        midCb(fakeNow);
+        assert.equal(drawnCounts[drawnCounts.length - 1], 96, 'paused replay midpoint must render a+b transition');
+        // End of transition at +4500ms must settle back on S2 (64 dots) and stop scheduling!
+        fakeNow = 5500;
+        const endCb = rafCallbacks.shift()!;
+        endCb(fakeNow);
+        assert.equal(drawnCounts[drawnCounts.length - 1], 64, 'paused replay end must settle on S2');
+        assert.equal(rafCallbacks.length, 0, 'paused replay must stop rAF after settling');
+      } finally {
+        performance.now = origPerfNow;
+      }
 
-      // 4. Selecting JS-only transition family (`burst`) falls back honestly to JS instead of collapsing!
+      // 4. Selecting JS-only transition (`burst` or non-native river `'wander'`) falls back honestly to JS,
+      //    AND switching back to native `'wind'` recovers native GPU rendering cleanly!
       host.authoring?.setControl?.('particle.transition.kind', 'burst');
       await flushMicrotasks();
       assert.equal(
@@ -800,8 +819,61 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
         0,
         'JS fallback on burst transition must succeed cleanly',
       );
+      const countBeforeRecover = drawnCounts.length;
+      host.authoring?.setControl?.('particle.transition.kind', 'wind');
+      await flushMicrotasks();
+      assert.ok(
+        drawnCounts.length > countBeforeRecover,
+        'switching back from burst to native wind must recover native GPU rendering',
+      );
+      host.authoring?.setControl?.('particle.transition.kind', 'river');
+      host.authoring?.setControl?.('particle.transition.river', 'wander');
+      await flushMicrotasks();
+      assert.equal(
+        facts.filter((f) => f.kind === 'loadFailed').length,
+        0,
+        'non-native river wander must fall back to JS cleanly',
+      );
+      // Recover native GPU via `applyPayload` (also resets `userEditedTransition`)
+      host.send({ kind: 'setBook', book: twoSceneBook, sceneIndex: 0 });
+      await flushMicrotasks();
 
-      // 5. Cross-generation `setBook` interleaving between two `addCanvas()` fallbacks must preserve Book B's callback!
+      // 5. Mid-loop renderer loss during `captureFrames` MUST emit `exportFailed` (never partial `framesCaptured`!)
+      let drawThrowOnSecond = 0;
+      registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+        const canvas = createFreshCanvas();
+        return {
+          backend: 'webgpu',
+          canvas,
+          draw(_w: number, _h: number, input: BrushworkPortableGpuDrawInput) {
+            drawThrowOnSecond += 1;
+            if (drawThrowOnSecond >= 3) throw new Error('device lost mid-capture');
+            drawnCounts.push(input.instanceCount);
+          },
+          dispose() {},
+        };
+      });
+      const hostMidLoss = plugin.createHost({
+        surfaceId: 'main',
+        initialPayload: twoSceneBook,
+      } as unknown as Parameters<typeof plugin.createHost>[0]);
+      const midFacts: RendererFact[] = [];
+      hostMidLoss.subscribe((f) => midFacts.push(f));
+      hostMidLoss.authoring?.attachSurfaceElement?.('main', createMockContainer() as unknown as HTMLElement);
+      hostMidLoss.send({ kind: 'setPlaying', playing: false });
+      await flushMicrotasks();
+      hostMidLoss.send({ kind: 'captureFrames', requestId: 'req-mid-loss', times: [0, 0.5, 1.0] });
+      assert.ok(
+        midFacts.some((f) => f.kind === 'exportFailed' && f.requestId === 'req-mid-loss'),
+        'mid-loop captureFrames failure must emit exportFailed',
+      );
+      assert.ok(
+        !midFacts.some((f) => f.kind === 'framesCaptured' && f.requestId === 'req-mid-loss'),
+        'mid-loop captureFrames failure must NEVER emit partial framesCaptured',
+      );
+      hostMidLoss.dispose();
+
+      // 6. Cross-generation `setBook` interleaving between two `addCanvas()` fallbacks must preserve Book B's callback!
       const bookA = { ...twoSceneBook, name: 'Book A' } as unknown as BookDocument;
       const bookB = { ...twoSceneBook, name: 'Book B' } as unknown as BookDocument;
       host.send({ kind: 'setBook', book: bookA, sceneIndex: 0 });

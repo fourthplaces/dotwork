@@ -409,6 +409,7 @@ export function createMainStageHost(
   }
 
   let userEditedTransition = false;
+  let nativeFallbackReason: 'none' | 'transition' | 'other' = 'none';
   let fallbackInFlight: Promise<boolean> | null = null;
   let fallbackQueue: Array<() => void> = [];
   let nativeTransitionWindow: {
@@ -507,18 +508,33 @@ export function createMainStageHost(
   }
 
   function syncNativeTransitionConfig(cfg: ParticleTransitionConfig) {
-    if (!nativeRenderer?.isReady()) return;
     const mapped = resolveNativeTransitionArgs(cfg);
     if (!mapped) {
-      fallBackToJs(false);
+      if (activeEngineMode === 'rust-wasm-gpu') {
+        nativeFallbackReason = 'transition';
+        fallBackToJs(false);
+      }
       return;
     }
+    if (
+      activeEngineMode !== 'rust-wasm-gpu' &&
+      nativeFallbackReason === 'transition' &&
+      !gpuPermanentlyUnavailable &&
+      book
+    ) {
+      nativeForceJsForCurrentSession = false;
+      nativeFallbackReason = 'none';
+      const activeSlot = getActiveSurface();
+      syncNativeBackend(book, activeSlot ? activeSlot.sceneIndex : 0);
+    }
+    if (!nativeRenderer?.isReady()) return;
     nativeRenderer.setTransition(mapped.mode, mapped.strength, mapped.fade, mapped.seed);
   }
 
   function fallBackToJs(permanent = false, afterFallback?: () => void) {
     if (permanent) gpuPermanentlyUnavailable = true;
     else nativeForceJsForCurrentSession = true;
+    if (nativeFallbackReason !== 'transition') nativeFallbackReason = 'other';
     stopNativeTransitionPreview();
     nativeTransitionWindow = null;
     teardownNativeRenderer();
@@ -3114,6 +3130,7 @@ export function createMainStageHost(
       case 'setBook':
         roleOverrides.clear();
         nativeForceJsForCurrentSession = false;
+        nativeFallbackReason = 'none';
         lastCompileSig = '';
         userEditedTransition = false;
         stopNativeTransitionPreview();
@@ -3538,7 +3555,14 @@ export function createMainStageHost(
           const baseTime = tick / 60;
           const frames: string[] = [];
           for (const sec of cmd.times) {
-            if (!nativeRenderer?.isReady()) break;
+            if (!nativeRenderer?.isReady()) {
+              emit({
+                kind: 'exportFailed',
+                requestId: cmd.requestId,
+                message: 'Native GPU renderer lost during frame capture.',
+              });
+              return;
+            }
             const tSecs = baseTime + sec;
             const transitionBetween = nativeTransitionWindow
               ? {
@@ -3563,8 +3587,15 @@ export function createMainStageHost(
               snapToScene: !transitionBetween,
               transitionBetween,
             });
-            if (!nativeRenderer?.isReady()) break;
-            if (url) frames.push(url);
+            if (!nativeRenderer?.isReady() || !url) {
+              emit({
+                kind: 'exportFailed',
+                requestId: cmd.requestId,
+                message: 'Failed to capture native frame.',
+              });
+              return;
+            }
+            frames.push(url);
           }
           nativeSnapNextFrame = !playing || calm;
           paintSurface(slot);

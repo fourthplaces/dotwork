@@ -270,7 +270,16 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
     const savedTimeSecs = st0.stage.timelineTimeSeconds ?? 0;
     const savedSceneIdx = st0.stage.playtest?.activeSceneIndex ?? st0.stage.sceneIndex;
     const savedSceneItem = st0.stage.playtest?.scenes?.[savedSceneIdx];
-    const savedSceneControlValue = savedSceneItem?.id ?? savedSceneItem?.label ?? savedSceneIdx;
+    const savedSceneControlValue = savedSceneItem?.id ?? savedSceneIdx;
+    const savedControlValues = new Map<string, number | string | boolean>();
+    for (const sec of st0.stage.renderInspectorSections ?? []) {
+      for (const ctrl of sec.controls ?? []) {
+        const val = 'value' in ctrl ? ctrl.value : undefined;
+        if (typeof val === 'number' || typeof val === 'string' || typeof val === 'boolean') {
+          savedControlValues.set(ctrl.id, val);
+        }
+      }
+    }
     const savedDrivers = new Map<string, number | boolean>();
     for (const d of st0.stage.playtest?.drivers ?? []) {
       const val = (d as { value?: unknown }).value;
@@ -279,6 +288,8 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       }
     }
     const touchedDrivers = new Set<string>();
+    const touchedDurableControls = new Set<string>();
+    let usedPreviewControl = false;
     let mutatedScene = false;
     let mutatedTime = false;
     let mutatedPlaying = false;
@@ -286,7 +297,38 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
 
     try {
       if (plan.previewPatch) {
-        applyPatchToHost(host, plan.previewPatch);
+        const patch = plan.previewPatch;
+        if (patch.setScene) mutatedScene = true;
+        if (patch.fireCue) {
+          mutatedScene = true;
+          mutatedTime = true;
+        }
+        // Prefer transactional `previewControl` for style/entity controls so `clearPreviewControl`
+        // restores cleanly even when `hydrateSnapshot` is not implemented on the host!
+        const nonPreviewParams: Record<string, unknown> = {};
+        if (patch.setParams) {
+          for (const [k, v] of Object.entries(patch.setParams)) {
+            if (
+              (k.startsWith('style.') || k.startsWith('entity.')) &&
+              typeof host.authoring?.previewControl === 'function' &&
+              host.authoring.previewControl(k, v as number | string | boolean)
+            ) {
+              usedPreviewControl = true;
+            } else {
+              nonPreviewParams[k] = v;
+              touchedDurableControls.add(k);
+            }
+          }
+        }
+        if (patch.setRoles) {
+          for (const role of Object.keys(patch.setRoles)) {
+            touchedDurableControls.add(`role.${role}`);
+          }
+        }
+        applyPatchToHost(host, {
+          ...patch,
+          setParams: Object.keys(nonPreviewParams).length > 0 ? nonPreviewParams : undefined,
+        });
       }
 
       if (plan.kind === 'single') {
@@ -365,6 +407,8 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           reportProgress(i + 1, samples.length);
         }
       } else if (plan.kind === 'simulateInput') {
+        mutatedTime = true;
+        mutatedPlaying = true;
         const steps = (plan.steps ?? []).slice(0, 24);
         const captureEach = plan.captureAfterEach !== false;
         const canvasEl = deps.findActiveCanvas();
@@ -473,11 +517,21 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         }
       }
     } finally {
+      if (usedPreviewControl) {
+        host.authoring?.clearPreviewControl?.();
+      }
       if (plan.previewPatch && savedSnap && host.authoring?.hydrateSnapshot) {
         host.authoring.hydrateSnapshot(savedSnap);
       }
-      if (mutatedScene && host.authoring?.setControl) {
-        host.authoring.setControl('render.scene', savedSceneControlValue);
+      for (const cid of touchedDurableControls) {
+        if (savedControlValues.has(cid)) {
+          const prevVal = savedControlValues.get(cid)!;
+          if ((cid.includes('.') || cid.includes(':')) && host.authoring?.setControl) {
+            host.authoring.setControl(cid, prevVal);
+          } else {
+            host.authoring?.setParam?.(cid, prevVal);
+          }
+        }
       }
       for (const drv of touchedDrivers) {
         const prevVal = savedDrivers.get(drv) ?? (drv === 'pointerDown' ? false : 0);
@@ -489,8 +543,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           canvasEl.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }));
         }
       }
+      // Restore `seek` BEFORE `render.scene` so paused scene restore settles cleanly on the
+      // original scene instead of activating a transition-sampling window!
       if (mutatedTime) {
         host.send({ kind: 'seek', timeSeconds: savedTimeSecs });
+      }
+      if (mutatedScene && host.authoring?.setControl) {
+        host.authoring.setControl('render.scene', savedSceneControlValue);
       }
       if (mutatedPlaying) {
         host.send({ kind: 'setPlaying', playing: wasPlaying });

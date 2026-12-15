@@ -93,11 +93,17 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
 
     const commands: RendererCommand[] = [];
     const controls: Array<[string, unknown]> = [];
+    const previewEvents: string[] = [];
+    const orderedEvents: string[] = [];
     const captureTimes: Array<number | undefined> = [];
+    let currentPlaying = true;
 
     const host: StageHost = {
       send(cmd) {
         commands.push(cmd);
+        if (cmd.kind === 'seek') orderedEvents.push(`seek:${cmd.timeSeconds}`);
+        if (cmd.kind === 'setPlaying') orderedEvents.push(`playing:${cmd.playing}`);
+        if (cmd.kind === 'setDriver') orderedEvents.push(`driver:${cmd.driver}=${cmd.value}`);
       },
       subscribe() {
         return () => {};
@@ -109,6 +115,18 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
       authoring: {
         setControl(id, value) {
           controls.push([id, value]);
+          orderedEvents.push(`control:${id}=${value}`);
+        },
+        setParam(id, value) {
+          controls.push([id, value]);
+          orderedEvents.push(`param:${id}=${value}`);
+        },
+        previewControl(id, value) {
+          previewEvents.push(`preview:${id}=${value}`);
+          return id.startsWith('style.') || id.startsWith('entity.');
+        },
+        clearPreviewControl() {
+          previewEvents.push('clearPreview');
         },
       },
       dispose() {},
@@ -132,10 +150,17 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
         getState: () =>
           ({
             stage: {
-              playing: true,
+              playing: currentPlaying,
               timelineTimeSeconds: 2.5,
               sceneIndex: 0,
               renderBoardsByProject: {},
+              renderInspectorSections: [
+                {
+                  id: 'sec',
+                  title: 'Params',
+                  controls: [{ id: 'customParam', label: 'Custom', kind: 'number', value: 10 }],
+                },
+              ],
               playtest: {
                 activeSceneIndex: 0,
                 scenes: [
@@ -155,34 +180,45 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
         dispatch: () => {},
       } as unknown as StudioSessionWsDeps);
 
-      // 1. single(atSecs: 9) uses host.captureFrame({ time: 9 }) with ZERO seek/setPlaying mutations!
+      // 1. single(atSecs: 9) with previewPatch uses previewControl + clears it + restores durable param & scene!
       const runCapture = capturedHandler as CaptureHandler | null;
       assert.ok(runCapture);
       commands.length = 0;
+      orderedEvents.length = 0;
+      previewEvents.length = 0;
       const singleFrames = await runCapture({
         requestId: 'r-single',
-        plan: { kind: 'single', atSecs: 9 },
+        plan: {
+          kind: 'single',
+          atSecs: 9,
+          previewPatch: { setScene: 'S2', setParams: { 'style.grain': 0.9, customParam: 42 } },
+        },
         reportProgress: () => {},
       });
       assert.equal(singleFrames.length, 1);
       assert.deepEqual(captureTimes, [9]);
-      assert.equal(commands.length, 0, 'timed single capture must not mutate playing or seek');
+      assert.ok(previewEvents.includes('preview:style.grain=0.9'));
+      assert.equal(previewEvents[previewEvents.length - 1], 'clearPreview');
+      assert.ok(orderedEvents.includes('param:customParam=10'), 'durable param must restore to 10');
+      assert.equal(orderedEvents[orderedEvents.length - 1], 'control:render.scene=S1');
 
-      // 2. filmstrip restores S1, seek(2.5), and playing=true!
+      // 2. Paused filmstrip (`playing: false`) restores `seek(2.5)` BEFORE `render.scene=S1` so scene settles!
+      currentPlaying = false;
       commands.length = 0;
       controls.length = 0;
+      orderedEvents.length = 0;
       await runCapture({
         requestId: 'r-film',
         plan: { kind: 'filmstrip', fromState: 'S1', toState: 'S2', times: [0, 1] },
         reportProgress: () => {},
       });
-      assert.deepEqual(controls[controls.length - 1], ['render.scene', 'S1']);
-      const lastSeek = [...commands].reverse().find((c) => c.kind === 'seek');
-      assert.deepEqual(lastSeek, { kind: 'seek', timeSeconds: 2.5 });
-      const lastPlay = [...commands].reverse().find((c) => c.kind === 'setPlaying');
-      assert.deepEqual(lastPlay, { kind: 'setPlaying', playing: true });
+      const restoreSeekIdx = orderedEvents.lastIndexOf('seek:2.5');
+      const restoreSceneIdx = orderedEvents.lastIndexOf('control:render.scene=S1');
+      assert.ok(restoreSeekIdx >= 0 && restoreSceneIdx > restoreSeekIdx, 'seek must run BEFORE render.scene restore');
+      assert.equal(orderedEvents[orderedEvents.length - 1], 'playing:false');
 
       // 3. driverSweep restores scroll=0.35 and playing=true!
+      currentPlaying = true;
       commands.length = 0;
       await runCapture({
         requestId: 'r-sweep',
@@ -193,6 +229,20 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
       assert.deepEqual(lastDriver, { kind: 'setDriver', driver: 'scroll', value: 0.35 });
       const lastPlay2 = [...commands].reverse().find((c) => c.kind === 'setPlaying');
       assert.deepEqual(lastPlay2, { kind: 'setPlaying', playing: true });
+
+      // 4. simulateInput restores pointer drivers, seek time, and playing state!
+      orderedEvents.length = 0;
+      await runCapture({
+        requestId: 'r-sim',
+        plan: {
+          kind: 'simulateInput',
+          steps: [{ action: 'click', x: 0.5, y: 0.5 }],
+        },
+        reportProgress: () => {},
+      });
+      assert.ok(orderedEvents.includes('driver:pointerDown=false'));
+      assert.ok(orderedEvents.includes('seek:2.5'));
+      assert.equal(orderedEvents[orderedEvents.length - 1], 'playing:true');
 
       disconnect();
     } finally {

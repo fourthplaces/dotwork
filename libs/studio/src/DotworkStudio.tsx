@@ -1039,8 +1039,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       ref,
       () => ({
         capturePreviewPng(): string | null {
-          const candidate = resolveSurfaceCanvas(machine.getState().stage.activeCanvasId);
-          if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
+          const st = machine.getState();
+          if (st.stage.loading) return null;
+          const candidate = resolveSurfaceCanvas(st.stage.activeCanvasId);
+          if (!candidate || candidate.style?.display === 'none' || candidate.width === 0 || candidate.height === 0) {
+            return null;
+          }
           try {
             return candidate.toDataURL('image/png');
           } catch {
@@ -1323,6 +1327,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               url,
             })),
           });
+        } else if (fact.kind === 'exportFailed' && fact.requestId === reqId) {
+          clearTimeout(timer);
+          unsub();
+          machine.dispatch({
+            type: 'session/filmstripCaptured',
+            frames: machine.getState().session.filmstripFrames,
+          });
         }
       });
       host.send({ kind: 'captureFrames', requestId: reqId, times });
@@ -1446,9 +1457,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const st = machine.getState();
         const activeProj = selectActiveProject(st);
         const focus = buildStudioFocus(st, recentEditsRef.current);
-        const captured = await hostRef.current?.captureFrame?.({ format: 'png' }).catch(() => null);
-        const canvasEl = resolveSurfaceCanvas(st.stage.activeCanvasId);
-        const preview = captured?.dataUrl ?? (canvasEl ? await captureCanvasPngAsync(canvasEl) : null);
+        const host = hostRef.current;
+        let preview: string | null = null;
+        if (typeof host?.captureFrame === 'function') {
+          const captured = await host.captureFrame({ format: 'png' }).catch(() => null);
+          preview = captured?.dataUrl ?? null;
+        } else {
+          const canvasEl = resolveSurfaceCanvas(st.stage.activeCanvasId);
+          preview = canvasEl ? await captureCanvasPngAsync(canvasEl) : null;
+        }
         await sessionClient.syncContext(focus, preview).catch(() => {});
         return sessionClient.submitFeedback({
           message,
