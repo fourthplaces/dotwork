@@ -413,12 +413,12 @@ impl BrushworkEngine {
                             .ok_or_else(|| format!("entity \"{eid}\" preview \"{field}\" must be a finite f32"))
                     };
                     match k.as_str() {
-                        "offsetX" => next.offset_x = req_f32("offsetX")?,
-                        "offsetY" => next.offset_y = req_f32("offsetY")?,
+                        "offsetX" => next.offset_x = req_f32("offsetX")?.clamp(-1e6, 1e6),
+                        "offsetY" => next.offset_y = req_f32("offsetY")?.clamp(-1e6, 1e6),
                         "scaleMul" => next.scale_mul = req_f32("scaleMul")?.clamp(0.05, 8.0),
                         "alphaMul" => next.alpha_mul = req_f32("alphaMul")?.clamp(0.0, 1000.0),
-                        "rotationRad" => next.rotation_rad = req_f32("rotationRad")?,
-                        "depthOffset" => next.depth_offset = req_f32("depthOffset")?,
+                        "rotationRad" => next.rotation_rad = req_f32("rotationRad")?.clamp(-1e6, 1e6),
+                        "depthOffset" => next.depth_offset = req_f32("depthOffset")?.clamp(-1e6, 1e6),
                         "visible" => {
                             let b = v.as_bool().ok_or_else(|| {
                                 format!("entity \"{eid}\" preview \"visible\" must be a boolean")

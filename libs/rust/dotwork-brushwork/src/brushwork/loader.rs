@@ -664,10 +664,11 @@ impl BrushworkEngine {
                                 .and_then(Value::as_f64)
                                 .filter(|v| v.is_finite() && *v >= 1.0)
                                 .map(|v| v.round() as usize);
+                            let authored_alpha = num_f32(h_obj.get("alpha"), 1.0);
                             let own_alpha = if h_obj.get("visible").and_then(Value::as_bool) == Some(false) {
                                 0.0
                             } else {
-                                num_f32(h_obj.get("alpha"), 1.0)
+                                authored_alpha
                             };
                             let world_alpha = (own_alpha * parent.map_or(1.0, |p| p.alpha)).clamp(0.0, 1.0);
                             holds.push(SceneHold {
@@ -681,6 +682,7 @@ impl BrushworkEngine {
                                 depth: world_depth,
                                 has_explicit_depth: explicit_depth.is_some(),
                                 alpha: world_alpha,
+                                own_alpha: authored_alpha.clamp(0.0, 1.0),
                                 follows: [0; MAX_THREAD_FOLLOWS],
                                 follows_len: 0,
                                 effects,

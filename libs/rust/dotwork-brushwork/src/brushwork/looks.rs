@@ -546,10 +546,13 @@ pub(super) fn resolve_book_look(book_look: Option<&Value>, transparent: bool) ->
                 }
             }
             other if is_native_book_style_key(other) => {
-                if !val.as_f64().is_some_and(f64::is_finite) {
+                if !val
+                    .as_f64()
+                    .is_some_and(|n| n.is_finite() && (n as f32).is_finite())
+                {
                     gaps.push(NativeGap::UnsupportedLookFeature {
                         feature: key.clone(),
-                        detail: "expected finite number".to_string(),
+                        detail: "expected finite f32 number".to_string(),
                     });
                 }
             }
@@ -1375,13 +1378,26 @@ fn validate_entity_form<'a>(
                 {
                     return false;
                 }
-                if let Some(sw) = ar_obj.get("swirl").and_then(Value::as_object) {
-                    if sw
-                        .keys()
-                        .any(|k| !matches!(k.as_str(), "at" | "size" | "turns" | "inward"))
-                    {
+                if let Some(ret_v) = ar_obj.get("returns").filter(|v| !v.is_null()) {
+                    if !ret_v.is_boolean() {
                         return false;
                     }
+                }
+                let has_swirl = match ar_obj.get("swirl").filter(|v| !v.is_null()) {
+                    None => false,
+                    Some(Value::Object(sw)) => {
+                        if sw
+                            .keys()
+                            .any(|k| !matches!(k.as_str(), "at" | "size" | "turns" | "inward"))
+                        {
+                            return false;
+                        }
+                        true
+                    }
+                    Some(_) => return false,
+                };
+                if !has_swirl && ar_obj.get("size").is_some_and(|v| !v.is_null()) {
+                    return false;
                 }
                 let slice = std::slice::from_ref(ar);
                 if FlowPath::from_arrows(slice).is_some() {

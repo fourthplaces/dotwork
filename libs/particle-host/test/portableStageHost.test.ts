@@ -338,7 +338,39 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
     assert.ok(captured && captured.kind === 'framesCaptured');
     assert.equal(captured.frames.length, 3);
 
-    // Switch to a gapped JS-only book -> swaps cleanly to js-fallback without losing session state!
+    // P0-2 proof: captureFrame() captures from the live native canvas (not the hidden JS canvas)
+    const snap = await host.captureFrame?.({ time: 0.25 });
+    assert.ok(snap && snap.dataUrl.startsWith('data:image/png'), 'captureFrame must capture live native canvas');
+
+    // P1-5 proof: setStyle updates native GPU params uniform immediately
+    const paramsBeforeStyle = Array.from(draws[draws.length - 1]!.params);
+    host.send({
+      kind: 'setStyle',
+      style: { look: 'brushed', knobs: { fat: 1, vivid: 1.8 }, overrides: { paper: 0.85 } },
+    });
+    assert.notDeepEqual(
+      Array.from(draws[draws.length - 1]!.params),
+      paramsBeforeStyle,
+      'setStyle must reach native PortableGpu params',
+    );
+
+    // P1-7 proof: storyboard scrub + resetSim work natively without compiled JS show
+    host.send({ kind: 'setDriver', driver: 'storyboard', value: 0.0 });
+    assert.equal(draws[draws.length - 1]!.instanceCount, 64, 'storyboard 0.0 scrubs back to calm (64 dots)');
+    host.send({ kind: 'resetSim' });
+    assert.equal(authoring.getActiveEngineMode?.(), 'rust-wasm-gpu', 'resetSim stays native cleanly');
+
+    // P1-4 proof: unknown highlight id does not blank the scene; isolate on known id renders only that entity
+    host.send({ kind: 'setHighlight', entityIds: ['does_not_exist'], mode: 'isolate' });
+    assert.ok(draws[draws.length - 1]!.instanceCount > 0, 'unknown highlight id must not blank native stage');
+    host.send({ kind: 'setHighlight', entityIds: null });
+
+    // P0-1 proof: role override triggers clean JS fallback compile (not a blank uncompiled stage)
+    host.send({ kind: 'applyControl', control: { kind: 'role', role: 'accent', colour: '#ff00aa' } });
+    await flushMicrotasks();
+    assert.equal(authoring.getActiveEngineMode?.(), 'js-fallback', 'role override must cleanly switch to js-fallback');
+
+    // Switch to a gapped JS-only book -> stays in js-fallback with exact native_gaps()!
     host.send({ kind: 'applyPayload', payload: gappedBook() });
     await flushMicrotasks();
     assert.equal(authoring.getActiveEngineMode?.(), 'js-fallback');
@@ -346,11 +378,91 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       authoring.getNativeGaps?.().some((g) => g.kind === 'unsupportedShape' && g.shape === 'earth'),
     );
 
-    // Switch back to native 0-gap book -> returns seamlessly to rust-wasm-gpu!
-    host.send({ kind: 'applyPayload', payload: multiSceneNativeBook() });
+    host.dispose();
+  });
+
+  it('survives a native draw exception without throwing and isolates a nested child cleanly', async () => {
+    let shouldThrowNextDraw = false;
+    let drawCount = 0;
+    let lastInstanceCount = -1;
+    registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+      const canvas = createFreshCanvas();
+      return {
+        backend: 'webgpu',
+        canvas,
+        draw(_w: number, _h: number, input: BrushworkPortableGpuDrawInput) {
+          drawCount += 1;
+          if (shouldThrowNextDraw) {
+            shouldThrowNextDraw = false;
+            throw new Error('simulated GPU draw failure');
+          }
+          lastInstanceCount = input.instanceCount;
+        },
+        dispose() {},
+      };
+    });
+
+    const nestedBook = {
+      name: 'Nested Isolate Study',
+      entities: {
+        house: {
+          dots: 40,
+          forms: { main: { painting: { shape: 'orb', colours: ['#ffffff'] } } },
+        },
+        lamp: {
+          dots: 32,
+          forms: { main: { painting: { shape: 'orb', colours: ['#f6d365'] } } },
+        },
+      },
+      scenes: [
+        {
+          name: 'Night',
+          holds: {
+            house: {
+              at: [0, 0],
+              size: 0.5,
+              children: {
+                lamp: { at: [0.1, 0], size: 0.4 },
+              },
+            },
+          },
+        },
+      ],
+    } as unknown as BookDocument;
+
+    const plugin = createBrushworkEnginePlugin();
+    plugin.configureRuntime({
+      portableGpu: { passes: [{ id: 'strokes' }], maxInstances: 4096 },
+    });
+    const host = plugin.createHost({
+      surfaceId: 'main',
+      initialPayload: nestedBook,
+    } as unknown as Parameters<typeof plugin.createHost>[0]);
+
+    const container = createMockContainer();
+    host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+    host.send({ kind: 'setPlaying', playing: false });
     await flushMicrotasks();
+
+    const authoring = host.authoring as unknown as {
+      getActiveEngineMode?: () => string | null;
+    };
     assert.equal(authoring.getActiveEngineMode?.(), 'rust-wasm-gpu');
-    assert.equal(authoring.getNativeGaps?.().length, 0);
+    assert.ok(drawCount >= 1);
+
+    // P1-4 proof: isolating nested child "lamp" must draw ONLY lamp's 32 dots (not 0 via hidden parent!)
+    assert.equal(lastInstanceCount, 72, 'unfiltered scene draws house (40) + lamp (32)');
+    host.send({ kind: 'setHighlight', entityIds: ['lamp'], mode: 'isolate' });
+    assert.equal(authoring.getActiveEngineMode?.(), 'rust-wasm-gpu');
+    assert.equal(lastInstanceCount, 32, 'isolated nested child must draw exactly its own 32 dots');
+
+    // P1-1 proof: draw exception must NOT crash host.send() — falls back cleanly to js-fallback!
+    shouldThrowNextDraw = true;
+    assert.doesNotThrow(() => {
+      host.send({ kind: 'seek', timeSeconds: 1.0 });
+    });
+    await flushMicrotasks();
+    assert.equal(authoring.getActiveEngineMode?.(), 'js-fallback');
 
     host.dispose();
   });

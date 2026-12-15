@@ -279,16 +279,18 @@ export class PortableGpuWebGPURunner {
 
       rp.setPipeline(pso);
       rp.setBindGroup(0, bindGroup);
-      if (pass.spec.instanceStrideBytes && instBuf && (input.instanceCount ?? 0) > 0 && !pass.spec.isFinalPresent) {
-        rp.setVertexBuffer(0, instBuf);
-        const slices = input.passDraws?.[pass.spec.id];
-        if (slices && slices.length > 0) {
-          for (const sl of slices) {
-            if (sl.instanceCount <= 0) continue;
-            rp.draw(6, sl.instanceCount, 0, sl.firstInstance);
+      if (pass.spec.instanceStrideBytes && !pass.spec.isFinalPresent) {
+        if (instBuf && (input.instanceCount ?? 0) > 0) {
+          rp.setVertexBuffer(0, instBuf);
+          const slices = input.passDraws?.[pass.spec.id];
+          if (slices && slices.length > 0) {
+            for (const sl of slices) {
+              if (sl.instanceCount <= 0) continue;
+              rp.draw(6, sl.instanceCount, 0, sl.firstInstance);
+            }
+          } else {
+            rp.draw(6, input.instanceCount ?? 0, 0, 0);
           }
-        } else {
-          rp.draw(6, input.instanceCount ?? 0, 0, 0);
         }
       } else {
         rp.draw(3, 1, 0, 0);
@@ -301,6 +303,13 @@ export class PortableGpuWebGPURunner {
     }
 
     device.queue.submit([encoder.finish()]);
+  }
+
+  onDeviceLost(cb: (reason?: string) => void): void {
+    const dev = this.shared.device as unknown as { lost?: Promise<{ message?: string }> };
+    dev.lost?.then((info) => {
+      if (!this.disposed) cb(info?.message);
+    });
   }
 
   dispose(): void {

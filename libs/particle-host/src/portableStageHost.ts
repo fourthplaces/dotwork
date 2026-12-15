@@ -207,17 +207,22 @@ function findHoldInScene(
   holds: Record<string, BookHold> | undefined,
   entityId: string,
   parentSize = 1,
-): { hold: BookHold; parentSize: number } | null {
+  parentDepth: number | null = null,
+): { hold: BookHold; parentSize: number; inheritedDepth: number } | null {
   if (!holds || typeof holds !== 'object') return null;
   for (const [id, hold] of Object.entries(holds)) {
     if (!hold || typeof hold !== 'object') continue;
-    if (id === entityId) return { hold, parentSize };
+    const inheritedDepth = parentDepth !== null ? parentDepth - 0.005 : 0;
+    const resolvedDepth =
+      typeof hold.depth === 'number' && Number.isFinite(hold.depth) ? hold.depth : inheritedDepth;
+    if (id === entityId) return { hold, parentSize, inheritedDepth };
     const localSize =
       typeof hold.size === 'number' && Number.isFinite(hold.size) && hold.size > 0 ? hold.size : 1;
     const nested = findHoldInScene(
       hold.children as Record<string, BookHold> | undefined,
       entityId,
       parentSize * localSize,
+      resolvedDepth,
     );
     if (nested) return nested;
   }
@@ -270,7 +275,9 @@ export function buildPreviewPatchForControl(
       prev.scaleMul = value / baseSize;
     } else if (field === 'depth' && typeof value === 'number' && Number.isFinite(value)) {
       const baseDepth =
-        typeof authored?.depth === 'number' && Number.isFinite(authored.depth) ? authored.depth : 0;
+        typeof authored?.depth === 'number' && Number.isFinite(authored.depth)
+          ? authored.depth
+          : (found?.inheritedDepth ?? 0);
       prev.depthOffset = value - baseDepth;
     } else if (field === 'visible' && typeof value === 'boolean') {
       prev.visible = value;
@@ -305,6 +312,8 @@ export interface PortableBrushworkDrawFrameArgs {
   calm: boolean;
   /** When true (initial build, scene snap while paused, or seek), settles directly onto `sceneIndex` via `stepBetween(i, i, 1)`. */
   snapToScene?: boolean;
+  /** Optional continuous `[0..1]` storyboard timeline scrub position (forwarded natively to `engine.step`). */
+  storyboardProgress?: number;
 }
 
 export interface PortableBrushworkRenderer {
@@ -332,7 +341,8 @@ export interface CreatePortableBrushworkRendererOptions {
   maxInstances?: number;
   assets?: ReadonlyMap<string, Uint8Array> | Record<string, Uint8Array>;
   onReady?: () => void;
-  onFatalError?: (message: string) => void;
+  onFatalError?: (message: string, permanent?: boolean) => void;
+  onContextRestored?: () => void;
 }
 
 /**
@@ -410,16 +420,22 @@ export function createPortableBrushworkRenderer(
       mergedEntities[id] = { ...patch };
     }
     if (highlightIds && highlightIds.length > 0) {
-      const hlSet = new Set(highlightIds);
-      for (const id of entityIds) {
-        if (hlSet.has(id)) continue;
-        const cur = mergedEntities[id] ?? {};
-        if (highlightMode === 'isolate') {
-          cur.visible = false;
-        } else {
-          cur.alphaMul = (cur.alphaMul ?? 1) * 0.16;
+      const hlSet = new Set(highlightIds.filter((id) => entityIds.includes(id)));
+      if (hlSet.size > 0) {
+        for (const id of entityIds) {
+          const cur = mergedEntities[id] ?? {};
+          if (hlSet.has(id)) {
+            // Explicit `visible: true` on selected/isolated entity overrides ancestor dimming/hiding
+            // in Rust so a selected nested child renders at full alpha while its parent dims/hides.
+            cur.visible = true;
+            cur.alphaMul = cur.alphaMul ?? 1;
+          } else if (highlightMode === 'isolate') {
+            cur.visible = false;
+          } else {
+            cur.alphaMul = (cur.alphaMul ?? 1) * 0.16;
+          }
+          mergedEntities[id] = cur;
         }
-        mergedEntities[id] = cur;
       }
     }
 
@@ -448,7 +464,10 @@ export function createPortableBrushworkRenderer(
       if (disposed) return;
       const created = await options.runnerFactory(options.createFreshCanvas, options.passes, {
         onContextLost: () => {
-          if (!disposed) options.onFatalError?.('GPU context lost on Brushwork PortableGpu surface');
+          if (!disposed) options.onFatalError?.('GPU context lost on Brushwork PortableGpu surface', false);
+        },
+        onContextRestored: () => {
+          if (!disposed) options.onContextRestored?.();
         },
       });
       if (disposed) {
@@ -457,7 +476,10 @@ export function createPortableBrushworkRenderer(
         return;
       }
       if (!created) {
-        options.onFatalError?.('Unable to open WebGPU or WebGL2 PortableGpu session for Brushwork.');
+        options.onFatalError?.(
+          'Unable to open WebGPU or WebGL2 PortableGpu session for Brushwork.',
+          true,
+        );
         return;
       }
       session = created;
@@ -480,18 +502,29 @@ export function createPortableBrushworkRenderer(
       canvas.height = h;
     }
     const mustSnap = Boolean(args.snapToScene) || !args.playing || args.calm || args.dtSecs <= 0;
-    const count = mustSnap
-      ? engine.stepBetween(
-          args.timeSecs,
-          0,
-          w,
-          h,
-          args.sceneIndex,
-          args.sceneIndex,
-          1.0,
-          args.calm || !args.playing,
-        )
-      : engine.step(args.timeSecs, args.dtSecs, w, h, args.sceneName, undefined, false);
+    const count =
+      typeof args.storyboardProgress === 'number' && Number.isFinite(args.storyboardProgress)
+        ? engine.step(
+            args.timeSecs,
+            0,
+            w,
+            h,
+            undefined,
+            Math.max(0, Math.min(1, args.storyboardProgress)),
+            args.calm,
+          )
+        : mustSnap
+          ? engine.stepBetween(
+              args.timeSecs,
+              0,
+              w,
+              h,
+              args.sceneIndex,
+              args.sceneIndex,
+              1.0,
+              args.calm,
+            )
+          : engine.step(args.timeSecs, args.dtSecs, w, h, args.sceneName, undefined, false);
     lastSceneIndex = args.sceneIndex;
     frameUniformView[0] = w;
     frameUniformView[1] = h;
@@ -506,7 +539,7 @@ export function createPortableBrushworkRenderer(
       });
       return count;
     } catch (err) {
-      options.onFatalError?.(err instanceof Error ? err.message : String(err));
+      options.onFatalError?.(err instanceof Error ? err.message : String(err), false);
       return 0;
     }
   };

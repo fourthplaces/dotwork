@@ -79,6 +79,7 @@ export function ensurePortableGpuWebGL2Registered(): void {
     try {
       const gpuRunner = await PortableGpuWebGPURunner.create(webgpuCanvas, specs);
       if (gpuRunner) {
+        gpuRunner.onDeviceLost(() => hooks?.onContextLost?.());
         return {
           backend: 'webgpu',
           canvas: webgpuCanvas,

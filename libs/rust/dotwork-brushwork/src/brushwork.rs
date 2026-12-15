@@ -222,6 +222,9 @@ struct SceneHold {
     /// True when the hold authored an explicit `depth:` (independent of parent `depth_offset`).
     has_explicit_depth: bool,
     alpha: f32,
+    /// Authored own alpha (independent of parent `visible: false` / `alpha`) so toggling a hidden
+    /// parent to `visible: true` restores children to their exact authored alpha.
+    own_alpha: f32,
     follows: [u16; MAX_THREAD_FOLLOWS],
     follows_len: u8,
     /// Hold `effects` that `returns: true`: `[move.x, move.y, move.z, duration]` (web `swayed`).
@@ -730,6 +733,7 @@ impl BrushworkEngine {
             let mut eff_scale = 1.0_f32;
             let mut eff_alpha_mul = 1.0_f32;
             let mut eff_hidden = false;
+            let mut ancestor_force_show = false;
 
             let active_hold = hb.or(ha);
             let mut inherits_parent_depth = active_hold.is_some_and(|h| !h.has_explicit_depth);
@@ -743,6 +747,8 @@ impl BrushworkEngine {
                     if pov.active {
                         if pov.visible == Some(false) {
                             eff_hidden = true;
+                        } else if pov.visible == Some(true) {
+                            ancestor_force_show = true;
                         }
                         if let Some(ph) = ph_opt {
                             eff_x = ph.at_x + pov.offset_x + (eff_x - ph.at_x) * pov.scale_mul;
@@ -775,12 +781,26 @@ impl BrushworkEngine {
             if ov.active {
                 if ov.visible == Some(false) {
                     eff_hidden = true;
+                } else if ov.visible == Some(true) {
+                    // Explicit child `visible: true` (e.g. isolate/focus on a nested child)
+                    // overrides ancestor dimming/hiding so the selected child renders at full alpha.
+                    eff_hidden = false;
+                    eff_alpha_mul = ov.alpha_mul;
+                } else {
+                    eff_alpha_mul *= ov.alpha_mul;
                 }
                 eff_scale *= ov.scale_mul;
-                eff_alpha_mul *= ov.alpha_mul;
                 eff_x += ov.offset_x;
                 eff_y += ov.offset_y;
                 eff_d += ov.depth_offset;
+            } else if ancestor_force_show && !eff_hidden {
+                // When a hidden parent is previewed `visible: true`, restore its child's own_alpha
+                // proportionally by encoding a positive signal in `eff_alpha_mul` (handled below).
+                if let Some(h) = active_hold {
+                    if h.alpha <= 0.008 && h.own_alpha > 0.008 {
+                        eff_alpha_mul = -h.own_alpha;
+                    }
+                }
             }
 
             let sw = match (ha, hb) {
@@ -918,12 +938,15 @@ impl BrushworkEngine {
             if self.scratch_eff_hidden[e_idx] {
                 continue;
             }
-            let effective_vis_alpha = if ov.active && ov.visible == Some(true) && vis_alpha <= 0.008 {
-                1.0
+            let raw_alpha_mul = self.scratch_eff_alpha_mul[e_idx];
+            let effective_vis_alpha = if raw_alpha_mul < 0.0 {
+                -raw_alpha_mul
+            } else if ov.active && ov.visible == Some(true) && vis_alpha <= 0.008 {
+                hb.or(ha).map_or(1.0, |h| if h.own_alpha > 0.008 { h.own_alpha } else { 1.0 })
             } else {
                 vis_alpha
             };
-            let ov_alpha = self.scratch_eff_alpha_mul[e_idx];
+            let ov_alpha = if raw_alpha_mul < 0.0 { 1.0 } else { raw_alpha_mul };
             if (effective_vis_alpha * ov_alpha).clamp(0.0, 1.0) <= 0.008 {
                 continue;
             }
@@ -1155,10 +1178,15 @@ impl BrushworkEngine {
             if self.scratch_eff_hidden[e_idx] {
                 presence = 0.0;
             } else {
-                if ov.active && ov.visible == Some(true) && presence <= 0.008 {
-                    presence = 1.0;
+                let raw_alpha_mul = self.scratch_eff_alpha_mul[e_idx];
+                if raw_alpha_mul < 0.0 {
+                    presence = (-raw_alpha_mul).clamp(0.0, 1.0);
+                } else {
+                    if ov.active && ov.visible == Some(true) && presence <= 0.008 {
+                        presence = active_hold.map_or(1.0, |h| if h.own_alpha > 0.008 { h.own_alpha } else { 1.0 });
+                    }
+                    presence = (presence * raw_alpha_mul).clamp(0.0, 1.0);
                 }
-                presence = (presence * self.scratch_eff_alpha_mul[e_idx]).clamp(0.0, 1.0);
             }
             at_x += self.scratch_eff_delta_at[e_idx][0];
             at_y += self.scratch_eff_delta_at[e_idx][1];
