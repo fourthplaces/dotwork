@@ -902,27 +902,99 @@ describe('Unified Studio Brushwork StageHost (Rust WASM + PortableGpu backend)',
       assert.ok(capAfterRestore?.dataUrl.startsWith('data:image/png'));
       assert.equal(drawnCounts[0], 32, 'post-restore captureFrame({time:2}) must render settled S1 (32 dots), not stale S2->S1');
 
-      //    (b) `setControl('role.a', '#ff0000')` falls back to JS and `setControl('role.a', '')` recovers native GPU!
-      //        While on JS fallback, `previewControl('style.grain', 0.99)` -> `clearPreviewControl()` MUST restore exact style
-      //        and NEVER contaminate `styleBySceneKey` across scene switches!
-      host.authoring?.setControl?.('role.a', '#ff0000');
+      //    (b) `setControl('role.a', '#00ff00')` installs a durable role override; a temporary
+      //        `previewControl('role.a', '#ff0000')` -> `clearPreviewControl()` MUST preserve `#00ff00`
+      //        without snapping back to native GPU, and `previewControl('style.grain', 0.99)` active
+      //        during `setBook`/`applyPayload` MUST NOT survive into the reloaded book!
+      host.authoring?.setControl?.('role.a', '#00ff00');
       await flushMicrotasks();
-      assert.equal(host.authoring?.previewControl?.('style.grain', 0.99), true);
+      assert.equal(host.authoring?.previewControl?.('role.a', '#ff0000'), true);
       host.authoring?.clearPreviewControl?.();
-      host.authoring?.setControl?.('render.scene', 'S2');
-      host.authoring?.setControl?.('render.scene', 'S1');
-      const stateAfterClear = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
-      assert.ok(stateAfterClear && stateAfterClear.kind === 'inspectorUpdated');
-      const grainCtrl = stateAfterClear.sections.flatMap((s) => s.controls).find((c) => c.id === 'style.grain');
-      assert.ok(grainCtrl && 'value' in grainCtrl);
-      assert.notEqual(grainCtrl.value, 0.99, 'JS clearPreviewControl must restore pre-preview style and never contaminate styleBySceneKey');
+      // Durable `#00ff00` role override is STILL active (native GPU must NOT have stolen it away)
+      const drawsWhileDurableRoleActive = drawnCounts.length;
+      await flushMicrotasks();
+      assert.equal(
+        drawnCounts.length,
+        drawsWhileDurableRoleActive,
+        'clearing temporary previewRoleOverrides must preserve pre-existing durable roleOverrides',
+      );
+      // Style preview active during `setBook` reload MUST be recomposed and never leak into native look!
+      assert.equal(host.authoring?.previewControl?.('style.grain', 0.99), true);
+      host.send({ kind: 'setBook', book: twoSceneBook, sceneIndex: 0 });
+      await flushMicrotasks();
+      const afterReload = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
+      assert.ok(afterReload && afterReload.kind === 'inspectorUpdated');
+      const reloadGrain = afterReload.sections.flatMap((s) => s.controls).find((c) => c.id === 'style.grain');
+      assert.ok(reloadGrain && 'value' in reloadGrain);
+      assert.notEqual(reloadGrain.value, 0.99, 'active JS style preview must NEVER leak across setBook reload');
+
+      //    (c) Role-triggered fallback captureFrame awaits `fallbackInFlight` cleanly (never scrapes unready canvas)
+      //        and clearing `previewRoleOverrides` with no durable roles recovers native GPU!
+      assert.equal(host.authoring?.previewControl?.('role.a', '#ff0000'), true);
+      const roleCap = await host.captureFrame?.({ format: 'png' });
+      // Either null (headless without 2D/WebGL painter) or valid PNG — never throws or scrapes uncompiled canvas!
+      assert.ok(roleCap === null || Boolean(roleCap?.dataUrl.startsWith('data:image/png')));
       const drawsBeforeRoleClear = drawnCounts.length;
-      host.authoring?.setControl?.('role.a', '');
+      host.authoring?.clearPreviewControl?.();
       await flushMicrotasks();
       assert.ok(
         drawnCounts.length > drawsBeforeRoleClear,
-        'clearing role override via setControl("role.a", "") must recover native GPU rendering',
+        'clearing previewRoleOverrides when no durable roles exist must recover native GPU rendering',
       );
+
+      //    (d) Mid-loop null-URL PNG failure on a READY native renderer repaints the live frame BEFORE `exportFailed`!
+      let nullUrlDraws = 0;
+      let throwToDataUrl = false;
+      registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+        const canvas = createFreshCanvas();
+        const origToDataUrl = canvas.toDataURL.bind(canvas);
+        canvas.toDataURL = ((...a: Parameters<typeof canvas.toDataURL>) => {
+          if (throwToDataUrl) throw new Error('tainted canvas');
+          return origToDataUrl(...a);
+        }) as typeof canvas.toDataURL;
+        return {
+          backend: 'webgpu',
+          canvas,
+          draw() {
+            nullUrlDraws += 1;
+          },
+          dispose() {},
+        };
+      });
+      const hostNullUrl = plugin.createHost({
+        surfaceId: 'main',
+        initialPayload: twoSceneBook,
+      } as unknown as Parameters<typeof plugin.createHost>[0]);
+      const nullUrlFacts: RendererFact[] = [];
+      hostNullUrl.subscribe((f) => nullUrlFacts.push(f));
+      hostNullUrl.authoring?.attachSurfaceElement?.('main', createMockContainer() as unknown as HTMLElement);
+      hostNullUrl.send({ kind: 'setPlaying', playing: false });
+      await flushMicrotasks();
+      nullUrlDraws = 0;
+      throwToDataUrl = true;
+      hostNullUrl.send({ kind: 'captureFrames', requestId: 'req-null-url', times: [0, 0.5] });
+      assert.ok(
+        nullUrlFacts.some((f) => f.kind === 'exportFailed' && f.requestId === 'req-null-url'),
+        'null-URL PNG encode failure must emit exportFailed',
+      );
+      assert.ok(
+        nullUrlDraws >= 2,
+        `ready renderer null-URL failure must repaint live frame before exportFailed (saw ${nullUrlDraws} draws)`,
+      );
+      hostNullUrl.dispose();
+
+      // Restore clean runner factory for step 7
+      registerBrushworkPortableGpuRunnerFactory(async (createFreshCanvas) => {
+        const canvas = createFreshCanvas();
+        return {
+          backend: 'webgpu',
+          canvas,
+          draw(_w: number, _h: number, input: BrushworkPortableGpuDrawInput) {
+            drawnCounts.push(input.instanceCount);
+          },
+          dispose() {},
+        };
+      });
 
       // 7. Cross-generation `setBook` interleaving between two `addCanvas()` fallbacks must preserve Book B's callback!
       const bookA = { ...twoSceneBook, name: 'Book A' } as unknown as BookDocument;

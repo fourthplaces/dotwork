@@ -123,7 +123,7 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
         },
         previewControl(id, value) {
           previewEvents.push(`preview:${id}=${value}`);
-          return id.startsWith('style.') || id.startsWith('entity.');
+          return id.startsWith('style.') || id.startsWith('entity.') || id.startsWith('role.');
         },
         clearPreviewControl() {
           previewEvents.push('clearPreview');
@@ -259,9 +259,12 @@ describe('wsSessionSync transactional capture & authoritative captureFrame', () 
         reportProgress: () => {},
       });
       assert.ok(previewEvents.includes('preview:entity.x=0.25'));
+      assert.ok(previewEvents.includes('preview:role.accent=#ff0000'));
       assert.equal(previewEvents[previewEvents.length - 1], 'clearPreview');
-      assert.ok(orderedEvents.includes('control:role.accent=#ff0000'));
-      assert.ok(orderedEvents.includes('control:role.accent='), 'setRoles must be cleared in finally');
+      assert.ok(
+        !orderedEvents.includes('control:role.accent='),
+        'transactional role preview must NOT clobber pre-existing durable roles via durable setControl',
+      );
 
       await assert.rejects(
         () =>

@@ -782,7 +782,11 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Bru
           inner?.authoring?.setControl?.(controlId, value, targetEntityId);
         },
         previewControl(controlId, value, targetEntityId) {
-          if (controlId.startsWith('entity.') || controlId.startsWith('style.')) {
+          if (
+            controlId.startsWith('entity.') ||
+            controlId.startsWith('style.') ||
+            controlId.startsWith('role.')
+          ) {
             return Boolean(inner?.authoring?.previewControl?.(controlId, value, targetEntityId));
           }
           const propName = controlId.startsWith('pc.prop:')

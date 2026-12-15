@@ -567,7 +567,7 @@ export function createMainStageHost(
     lastCompileSig = '';
     const targetBook = book;
     const targetScene = activeSlot ? activeSlot.sceneIndex : 0;
-    const inFlight = compileAndSwap(targetBook, targetScene).then((ok) => {
+    const inFlight = compileAndSwap(targetBook, targetScene, undefined, true).then((ok) => {
       // Generation ownership guard: if `setBook` superseded this fallback, NEVER touch the new queue!
       if (fallbackInFlight !== inFlight) return false;
       fallbackInFlight = null;
@@ -605,7 +605,8 @@ export function createMainStageHost(
         passes &&
         runnerFactory &&
         options.createFreshCanvas &&
-        roleOverrides.size === 0,
+        roleOverrides.size === 0 &&
+        previewRoleOverrides.size === 0,
     );
     if (!canUseNative || !targetBook) {
       if (nativeRenderer) teardownNativeRenderer();
@@ -731,7 +732,13 @@ export function createMainStageHost(
   const baselineThreadFrames = new Map<object, { x: number; y: number; z: number }>();
 
   function clearLivePreviewState() {
-    jsPreviewStyleActive = false;
+    if (jsPreviewStyleActive) {
+      jsPreviewStyleActive = false;
+      for (const s of surfaces.values()) {
+        s.style = composeStyleForSlot(s);
+      }
+    }
+    previewRoleOverrides.clear();
     previewHoldTransforms.clear();
     previewBackplateSizes.clear();
     baselineHoldFrames.clear();
@@ -872,6 +879,7 @@ export function createMainStageHost(
   }
 
   const roleOverrides = new Map<string, string>();
+  const previewRoleOverrides = new Map<string, string>();
   let transparentGround = Boolean(options?.transparent);
   let geomRevision = 0;
   const geometry = createStageGeometryChannel({
@@ -925,7 +933,7 @@ export function createMainStageHost(
   }
 
   function computeRoleRemapPairs(): Array<[[number, number, number], [number, number, number]]> {
-    if (roleOverrides.size === 0 || !book) return [];
+    if ((roleOverrides.size === 0 && previewRoleOverrides.size === 0) || !book) return [];
     const raw = book as Record<string, unknown>;
     const roleDefaults =
       (raw['roleDefaults'] && typeof raw['roleDefaults'] === 'object'
@@ -935,8 +943,12 @@ export function createMainStageHost(
         ? (book.palette as Record<string, unknown>)
         : null);
     if (!roleDefaults) return [];
+    const merged = new Map<string, string>(roleOverrides);
+    for (const [role, hex] of previewRoleOverrides.entries()) {
+      merged.set(role, hex);
+    }
     const pairs: Array<[[number, number, number], [number, number, number]]> = [];
-    for (const [role, targetHex] of roleOverrides.entries()) {
+    for (const [role, targetHex] of merged.entries()) {
       const baseHex = roleDefaults[role];
       if (typeof baseHex !== 'string') continue;
       const fromRgb = hexToRgbUnit(baseHex);
@@ -1619,6 +1631,7 @@ export function createMainStageHost(
     nextBook: BookDocument,
     nextScene: number,
     nextStyle?: RenderStyle,
+    preserveLivePreview = false,
   ): Promise<boolean> {
     const seq = ++compileSeq;
     const prevBook = book;
@@ -1702,7 +1715,7 @@ export function createMainStageHost(
       return true;
     }
 
-    if (nextBook !== prevBook && roleOverrides.size === 0 && surfaces.size <= 1) {
+    if (nextBook !== prevBook && roleOverrides.size === 0 && previewRoleOverrides.size === 0 && surfaces.size <= 1) {
       nativeForceJsForCurrentSession = false;
     }
     // Fast path: 0-gap native Brushwork books execute directly on Rust WASM + PortableGpu with
@@ -1859,7 +1872,7 @@ export function createMainStageHost(
       }
       compiled = built;
       lastCompileSig = nextCompileSig;
-      clearLivePreviewState();
+      if (!preserveLivePreview) clearLivePreviewState();
 
       const resolvedInitialStyle: RenderStyle = nextStyle
         ? cloneJson(nextStyle)
@@ -2520,6 +2533,7 @@ export function createMainStageHost(
           roleOverrides.delete(role);
           if (
             roleOverrides.size === 0 &&
+            previewRoleOverrides.size === 0 &&
             activeEngineMode !== 'rust-wasm-gpu' &&
             nativeFallbackReason === 'role' &&
             !gpuPermanentlyUnavailable &&
@@ -2579,6 +2593,24 @@ export function createMainStageHost(
     previewControl(controlId, value, targetEntityId) {
       const slot = getActiveSurface();
       if (!slot || !book) return false;
+      if (controlId.startsWith('role.')) {
+        const role = controlId.slice('role.'.length);
+        if (!role) return false;
+        const hex = typeof value === 'string' ? value.trim() : '';
+        if (!hex) {
+          previewRoleOverrides.delete(role);
+        } else {
+          previewRoleOverrides.set(role, hex);
+          if (activeEngineMode === 'rust-wasm-gpu') {
+            nativeFallbackReason = 'role';
+            fallBackToJs(false);
+            return true;
+          }
+        }
+        syncRoleRemapsToSurfaces();
+        paintSurface(slot);
+        return true;
+      }
       if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
         const applied = nativeRenderer.previewControl(
           book,
@@ -2776,6 +2808,28 @@ export function createMainStageHost(
     },
     clearPreviewControl(controlId, targetEntityId) {
       const slot = getActiveSurface();
+      const hadPreviewRoles = previewRoleOverrides.size > 0;
+      if (!controlId) {
+        previewRoleOverrides.clear();
+      } else if (controlId.startsWith('role.')) {
+        previewRoleOverrides.delete(controlId.slice('role.'.length));
+      }
+      if (hadPreviewRoles) {
+        if (
+          roleOverrides.size === 0 &&
+          previewRoleOverrides.size === 0 &&
+          activeEngineMode !== 'rust-wasm-gpu' &&
+          nativeFallbackReason === 'role' &&
+          !gpuPermanentlyUnavailable &&
+          book
+        ) {
+          nativeForceJsForCurrentSession = false;
+          nativeFallbackReason = 'none';
+          if (syncNativeBackend(book, slot ? slot.sceneIndex : 0)) return;
+        } else {
+          syncRoleRemapsToSurfaces();
+        }
+      }
       if (activeEngineMode === 'rust-wasm-gpu' && nativeRenderer?.isReady()) {
         nativeRenderer.clearPreviewControl(controlId ?? undefined, targetEntityId ?? undefined);
         if (slot) {
@@ -3175,6 +3229,7 @@ export function createMainStageHost(
         authoring.selectCanvas?.(cmd.surfaceId);
         return;
       case 'setBook':
+        clearLivePreviewState();
         roleOverrides.clear();
         nativeForceJsForCurrentSession = false;
         nativeFallbackReason = 'none';
@@ -3187,6 +3242,7 @@ export function createMainStageHost(
         void compileAndSwap(cmd.book as BookDocument, cmd.sceneIndex ?? 0, cmd.style as RenderStyle | undefined);
         return;
       case 'applyPayload': {
+        clearLivePreviewState();
         userEditedTransition = false;
         stopNativeTransitionPreview();
         nativeTransitionWindow = null;
@@ -3571,7 +3627,14 @@ export function createMainStageHost(
           return;
         }
         const targetCanvas = slot?.canvas ?? fallbackCanvas;
-        if (!targetCanvas || targetCanvas.style?.display === 'none') {
+        if (
+          fallbackInFlight ||
+          !compiled ||
+          !slot?.painter ||
+          !slot?.show ||
+          !targetCanvas ||
+          targetCanvas.style?.display === 'none'
+        ) {
           emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Canvas is not mounted.' });
           return;
         }
@@ -3654,7 +3717,14 @@ export function createMainStageHost(
           return;
         }
         const targetCanvas = slot?.canvas ?? fallbackCanvas;
-        if (!slot?.show || !slot.painter || !targetCanvas || targetCanvas.style?.display === 'none') {
+        if (
+          fallbackInFlight ||
+          !compiled ||
+          !slot?.show ||
+          !slot.painter ||
+          !targetCanvas ||
+          targetCanvas.style?.display === 'none'
+        ) {
           emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Canvas is not ready for frame capture.' });
           return;
         }
@@ -3719,6 +3789,9 @@ export function createMainStageHost(
     format?: 'png' | 'webp' | 'svg';
     time?: number;
   }) => {
+    if (fallbackInFlight) {
+      await fallbackInFlight;
+    }
     const slot = getActiveSurface();
     const hasExplicitTime = typeof opts?.time === 'number' && Number.isFinite(opts.time);
     const captureTimeSecs = hasExplicitTime ? Math.max(0, opts!.time!) : tick / 60;
@@ -3776,6 +3849,10 @@ export function createMainStageHost(
     }
     const targetCanvas = slot?.canvas ?? fallbackCanvas;
     if (
+      fallbackInFlight ||
+      !compiled ||
+      !slot?.painter ||
+      !slot?.show ||
       !targetCanvas ||
       targetCanvas.style?.display === 'none' ||
       targetCanvas.width === 0 ||
@@ -3784,6 +3861,7 @@ export function createMainStageHost(
       return null;
     }
     try {
+      paintSurface(slot);
       return {
         dataUrl: targetCanvas.toDataURL('image/png'),
         width: targetCanvas.width,

@@ -344,13 +344,23 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             }
           }
         }
+        const nonPreviewRoles: Record<string, string> = {};
         if (patch.setRoles) {
-          for (const role of Object.keys(patch.setRoles)) {
-            touchedRoles.add(role);
+          for (const [role, hex] of Object.entries(patch.setRoles)) {
+            if (
+              typeof host.authoring?.previewControl === 'function' &&
+              host.authoring.previewControl(`role.${role}`, hex)
+            ) {
+              usedPreviewControl = true;
+            } else {
+              nonPreviewRoles[role] = hex;
+              touchedRoles.add(role);
+            }
           }
         }
         applyPatchToHost(host, {
           ...patch,
+          setRoles: Object.keys(nonPreviewRoles).length > 0 ? nonPreviewRoles : undefined,
           setParams: Object.keys(nonPreviewParams).length > 0 ? nonPreviewParams : undefined,
         });
       }
