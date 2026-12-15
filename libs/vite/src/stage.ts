@@ -265,6 +265,7 @@ function DotworkStageApp() {
     mergedOverrides[k] = { ...(mergedOverrides[k] ?? {}), ...v };
   }
   (globalThis as Record<string, unknown>).__dwStageOverrides = mergedOverrides;
+  const overrideKey = JSON.stringify(mergedOverrides);
 
   useEffect(() => {
     if (typeof document === 'undefined' || !document.body) return;
@@ -428,7 +429,10 @@ function DotworkStageApp() {
           });
         },
       },
-      React.createElement(Comp, { ...variants }),
+      React.createElement(Comp, {
+        ...variants,
+        ...(overrideKey !== '{}' ? { 'data-dw-override-key': overrideKey } : {}),
+      }),
     );
   }
 

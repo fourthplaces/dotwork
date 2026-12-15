@@ -391,10 +391,35 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
       }
     },
     setControl(controlId: string, value: InspectorControlValue) {
+      if (controlId === 'docVariants') {
+        const raw = typeof value === 'string' ? value : '';
+        const nextVariants: Record<string, boolean> = {};
+        for (const token of raw.trim().split(/\s+/)) {
+          if (token) nextVariants[token] = true;
+        }
+        desiredVariants = nextVariants;
+        postToSurface({ type: 'setVariants', variants: nextVariants });
+        return;
+      }
       if (controlId.startsWith('var.') && (typeof value === 'string' || typeof value === 'number')) {
         const key = controlId.slice('var.'.length);
         desiredVars[key] = value;
         postToSurface({ type: 'patchVars', vars: { [key]: value } });
+        return;
+      }
+      const sepIdx = controlId.indexOf('::');
+      const targetNodeId = sepIdx > 0 ? controlId.slice(0, sepIdx) : desiredSelectedNodeId;
+      const propName = sepIdx > 0 ? controlId.slice(sepIdx + 2) : controlId;
+      if (targetNodeId && propName) {
+        desiredNodeOverrides[targetNodeId] = {
+          ...(desiredNodeOverrides[targetNodeId] ?? {}),
+          [propName]: value,
+        };
+        postToSurface({
+          type: 'patchNodeOverrides',
+          nodeId: targetNodeId,
+          overrides: { [propName]: value },
+        });
       }
     },
   };
